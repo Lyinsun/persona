@@ -2,6 +2,7 @@ package extmgr
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -16,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
@@ -300,6 +302,73 @@ func TestExtensionAutoUpgrade(t *testing.T) {
 	}
 }
 
+func TestExtensionAutoUpgradeWebBundle(t *testing.T) {
+	h, mux, phone, market, dir, mid := upgradeHub(t)
+	upgrades := h.extensionUpgrades()
+	ctx := t.Context()
+	root := filepath.Join(dir, "web", "privileged", "home")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	publish := func(version, html string, policy wire.WebBundleActionMetadata, actions ...string) {
+		t.Helper()
+		setUIVersion(t, dir, version)
+		if err := os.WriteFile(filepath.Join(root, "index.html"), []byte(html), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		editManifest(t, dir, func(manifest map[string]any) {
+			pages := manifest["contributes"].(map[string]any)["ui"].([]any)
+			pages[0].(map[string]any)["web_bundle"] = wire.WebBundle{
+				Tier: wire.WebBundleTierPrivileged, Entry: "index.html", AllowedActions: actions,
+				ActionMetadata: map[string]wire.WebBundleActionMetadata{"save": policy},
+				Files:          []wire.WebBundleFile{{Path: "index.html", Bytes: int64(len(html)), Sha256: fmt.Sprintf("%x", sha256.Sum256([]byte(html)))}},
+			}
+		})
+		market.publish(dir)
+		if _, err := h.marketRead(ctx, mid); err != nil {
+			t.Fatal(err)
+		}
+	}
+	blocked := func(action string) {
+		t.Helper()
+		old := h.extensions.reg.Snapshot("example-ui")
+		up, _, _, ok := upgrades.candidateIn(old, i18n.En)
+		if !ok || up.State != upgradeNeedsConsent || len(up.AddedPermissions) != 1 ||
+			up.AddedPermissions[0].Key != "web_bundles" || !strings.Contains(up.AddedPermissions[0].Detail, action) {
+			t.Fatalf("missing expansion notice for %q: %+v", action, up)
+		}
+		market.mu.Lock()
+		before := market.downloads
+		market.mu.Unlock()
+		upgrades.upgrade(ctx)
+		market.mu.Lock()
+		defer market.mu.Unlock()
+		if market.downloads != before || installedVersion(h) != old.Record.Version {
+			t.Fatal("downloaded or installed a package before consent")
+		}
+	}
+	plain := wire.WebBundleActionMetadata{}
+	publish("1.1.0", "<p>One</p>", plain, "save", "open")
+	blocked("save")
+	code, preview := call(t, mux, "POST", "/api/v1/plugins/-/catalog/preview", phone, fmt.Sprintf(`{"market":%q,"plugin":"example-ui"}`, mid))
+	if code != 200 || preview["more_permissions"] != true {
+		t.Fatalf("preview: %d %v", code, preview)
+	}
+	if code, out := call(t, mux, "POST", "/api/v1/plugins/example-ui/-/upgrade", phone, fmt.Sprintf(`{"preview_id":%q,"permissions_digest":%q}`, preview["preview_id"], preview["permissions_digest"])); code != 200 {
+		t.Fatalf("confirm: %d %v", code, out)
+	}
+	strong := wire.WebBundleActionMetadata{Destructive: true}
+	publish("1.2.0", "<p>Two</p>", strong, "save")
+	upgrades.upgrade(ctx)
+	if got := installedVersion(h); got != "1.2.0" {
+		t.Fatalf("a removed action and stronger confirmation blocked automatic installation: %s", got)
+	}
+	publish("1.3.0", "<p>Two</p>", plain, "save")
+	blocked("save")
+	publish("1.4.0", "<p>Two</p>", strong, "save", "share")
+	blocked("share")
+}
+
 // One asking for more waits for the user (told once), who confirms it with the digest as for any upgrade.
 func TestExtensionAutoUpgradeMorePermissions(t *testing.T) {
 	h, mux, phone, mk, dir, mid := upgradeHub(t)
@@ -365,7 +434,7 @@ func TestExtensionAutoUpgradeNewHubSecretNeedsConsent(t *testing.T) {
 
 	// A hub-only secret leaves the digest unchanged but still needs consent before any download.
 	up, _, entry, ok := u.candidateIn(old, i18n.En)
-	if !ok || up.State != upgradeNeedsConsent || extension.Digest(entry.Parsed) != granted(old) {
+	if !ok || up.State != upgradeNeedsConsent || extension.Digest(entry.Parsed) != old.Record.GrantedDigest {
 		t.Fatalf("secret-only candidate: %+v, found %v", up, ok)
 	}
 	if len(up.AddedPermissions) != 1 || up.AddedPermissions[0].Key != "secrets" ||

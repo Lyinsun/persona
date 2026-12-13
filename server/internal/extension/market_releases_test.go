@@ -325,3 +325,18 @@ func TestSignedMarketReleaseProvenanceBindsResolution(t *testing.T) {
 		})
 	}
 }
+
+func TestPreviewRejectsPreviouslyVerifiedEntryAfterLastKeyRemoval(t *testing.T) {
+	key, sign := testKey(t)
+	raw := sign(releaseCatalog(t, testMarketRelease(t, "1.0.0", "", nil)))
+	fetched, err := ParseCatalog(raw, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	market := &Market{Spec: MarketSpec{Kind: "https", URL: "https://example.invalid/catalog.json"}}
+	reg := NewRegistry(t.TempDir(), newMemStore(), nil, 200)
+	_, err = reg.PreviewMarket(t.Context(), market, "example", &fetched.Index.Extensions[0], "")
+	if engineProblemKey(err) != "extension-market_security.private_signature" {
+		t.Fatalf("previously verified entry passed the signature gate after key removal: %v", err)
+	}
+}

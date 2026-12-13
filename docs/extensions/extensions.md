@@ -2720,6 +2720,13 @@ Release integration fixes the official key id at `3cce0f471911a1cf` and the fina
 
 ### Private market keys
 
+`Record.VerifiedProvenance` and `Preview.VerifiedProvenance` check the package's verified signer against the
+current marketplace record. Only the compiled-in pin at the official source yields `official_signed`. A private
+signer must still be trusted (`third_party_signed`), even if a different trusted key now signs the catalog.
+An unverified package from a keyless market, a local upload or a development directory is `unsigned`. A removed
+key or a failed check is invalid, not unsigned. Removing the last key does not let automatic upgrades replace
+signed code with unsigned code. These checks do not change the owner's sandbox settings.
+
 A nonofficial marketplace the owner publishes (a private repository, a site of their own) can be given one or more Ed25519 public keys, at most 8, so that rotation can overlap (`market add --key`, `market key add|remove`, `POST /markets` `keys`, `POST|DELETE /markets/{id}/keys`, or the admin UI's **Signing keys**). They are stored per marketplace in `plugin_markets.trusted_keys` (a JSON array; empty for every marketplace that existed before, so an upgraded manager changes nothing) and shown whole, since they are public.
 
 **What verification covers.** While a marketplace has keys, its catalog must be the same embedded envelope as the official one, with a signature by any one of them over the exact payload bytes; the payload pins every package's sha256 and size, so a verified catalog covers the packages. This is enforced wherever the official catalog's signature is: registering (a catalog that does not verify is not added), refreshes, scheduled and extension-initiated reads, every manager restart (the saved envelope is verified again), the catalog's `problem`, previews (the entry must come unchanged from a catalog one of the current keys verified) and the commit (the key set is part of the preview's trust snapshot: changing keys between preview and install refuses the install). A catalog that was read and does not verify (a bad signature, another signer, a plain index) quarantines the marketplace like the official one: `signature.state` `invalid`, nothing installed or upgraded from it, not even from its last good catalog, and a restart keeps the quarantine. A read that gets nothing (404, timeout) changes nothing, as for the official marketplace. Installs and upgrades record the verifying key in `market_key`, exactly as for the official key; rollback restores the previous version's own key.
@@ -3796,6 +3803,16 @@ original contribution ID. An extension with only static custom pages can declare
 On Web, a declarative extension page can push its own discovered custom subpage by setting `push.ui` to that
 page's ID. An `extension_page` stays out of the sidebar. Browser Back returns to the previous page, and the
 standard-view button follows the manifest's `fallback_ui`.
+
+Before installation, the owner sees each page's ID, whether it can call the extension, and which actions
+ask for confirmation. The permission digest binds those declarations, not the files. A new privileged page,
+an added action or a weaker confirmation requirement needs approval. Removing actions or requiring stronger
+confirmation does not. Automatic upgrades compare all other permissions against the saved digest, using the
+installed page contracts (or the older format without pages) after checking for expansion.
+
+The sealed page's `ConsentDigest()` covers its ID, tier, allowed actions and effective metadata. Its execution
+`Digest()` still binds the entry, files and privileged backend artifact. Styling and backend fixes can therefore
+rotate a running page without expanding install permissions. Neither digest is itself a grant or revives a revoked one.
 
 The installer verifies and seals the package's declared Web files. The Hub owner starts a restricted Agent
 review before granting access to the current page. Both an exact passing receipt and an active grant are required.

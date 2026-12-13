@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/channel"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/lazyre"
@@ -177,6 +178,10 @@ func (r *NodeRuntime) consent() *nodeConsent {
 // A plugin without a node program digests as it did before there were any (what installed plugins were granted holds),
 // and so does one whose connectors do not send as the user.
 func Digest(m *Manifest) string {
+	return digestWithWebBundles(m, webBundleCapabilities(m))
+}
+
+func digestWithWebBundles(m *Manifest, pages []webBundleCapability) string {
 	b, _ := json.Marshal(struct {
 		RunsCode        bool         `json:"runs_code"`
 		Permissions     Permissions  `json:"permissions"`
@@ -207,11 +212,27 @@ func Digest(m *Manifest) string {
 		MCPTools []string `json:"mcp_tools,omitempty"`
 		// Schedules: the ids of the declared scheduled jobs (contributes.schedules, #13402) are agreed to like a
 		// permission (nil when there are none, so every other digest stays byte-identical).
-		Schedules []string `json:"schedules,omitempty"`
+		Schedules  []string              `json:"schedules,omitempty"`
+		WebBundles []webBundleCapability `json:"web_bundles,omitempty"`
 	}{m.Runtime != nil, m.Permissions.normalized(), m.Topics(), m.Surfaces(), m.NodeProgram().consent(), m.ToolsConsent(), sendsAsUserIDs(m), outboundSenderIDs(m),
-		hostIntegrationConsent(m), sortedSchemes(m), sortedRepositoryHosts(m), sortedWebShellIDs(m), agentSkillIDs(m), mcpToolConsent(m), scheduleIDs(m)})
+		hostIntegrationConsent(m), sortedSchemes(m), sortedRepositoryHosts(m), sortedWebShellIDs(m), agentSkillIDs(m), mcpToolConsent(m), scheduleIDs(m), pages})
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
+}
+
+func AutoUpgradeNeedsConsent(current *Extension, next *Manifest) bool {
+	if MorePermissions(current, next) {
+		return true
+	}
+	granted := current.Record.GrantedDigest
+	if granted == "" {
+		granted = Digest(current.Full)
+	}
+	prior := webBundleCapabilities(current.Full)
+	if digestWithWebBundles(next, prior) == granted {
+		return false
+	}
+	return len(prior) == 0 || digestWithWebBundles(next, nil) != granted
 }
 
 // hostIntegrationConsent identifies the integration without its version: a
@@ -315,6 +336,33 @@ func webShellsLine(l i18n.Lang, title string, list []WebShellItem) PermissionLin
 	}
 	return PermissionLine{Key: "web_shells", Title: title,
 		Detail: permissionText(l, "web_shells_detail", i18n.Args{"names": strings.Join(names, permissionText(l, "list_separator"))})}
+}
+
+func webBundlesLine(lang i18n.Lang, title string, pages []webBundleCapability) PermissionLine {
+	var details []string
+	for _, page := range pages {
+		tier := "web_bundle_static"
+		if page.Tier == wire.WebBundleTierPrivileged {
+			tier = "web_bundle_privileged"
+		}
+		detail := permissionText(lang, tier, i18n.Args{"page": page.Page})
+		var actions []string
+		for _, action := range page.AllowedActions {
+			policy := page.ActionMetadata[action]
+			key := "web_bundle_action"
+			if policy.Destructive {
+				key = "web_bundle_destructive"
+			} else if policy.Confirm {
+				key = "web_bundle_confirm"
+			}
+			actions = append(actions, permissionText(lang, key, i18n.Args{"action": action}))
+		}
+		if len(actions) > 0 {
+			detail += permissionText(lang, "label_separator") + strings.Join(actions, permissionText(lang, "list_separator"))
+		}
+		details = append(details, detail)
+	}
+	return PermissionLine{Key: "web_bundles", Title: permissionText(lang, title), Detail: strings.Join(details, permissionText(lang, "sentence_separator"))}
 }
 
 // newRepositoryHosts are the hosts m's repository_providers claim that old's did not (old nil: all of them).
@@ -719,6 +767,9 @@ func explainWith(l i18n.Lang, m *Manifest, config json.RawMessage, ts Translatio
 		}
 		out = append(out, PermissionLine{Key: "ui_surfaces", Title: title, Detail: surfacesDetail(l, m, surfaces)})
 	}
+	if pages := webBundleCapabilities(m); len(pages) > 0 {
+		out = append(out, webBundlesLine(l, "web_bundles_title", pages))
+	}
 	if shells := m.WebShells(); len(shells) > 0 {
 		out = append(out, webShellsLine(l, permissionText(l, "web_shells_title"), shells))
 	}
@@ -921,6 +972,9 @@ func addedWith(l i18n.Lang, old, m *Manifest, config json.RawMessage, ts Transla
 	}
 	if len(surfaces) > 0 {
 		out = append(out, PermissionLine{Key: "ui_surfaces", Title: permissionText(l, "surfaces_more_title"), Detail: surfacesDetail(l, m, surfaces)})
+	}
+	if pages := expandedWebBundles(old, m); len(pages) > 0 {
+		out = append(out, webBundlesLine(l, "web_bundles_more_title", pages))
 	}
 	if shells := newWebShells(old, m); len(shells) > 0 {
 		out = append(out, webShellsLine(l, permissionText(l, "web_shells_more_title"), shells))

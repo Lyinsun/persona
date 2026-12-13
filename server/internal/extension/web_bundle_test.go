@@ -396,10 +396,25 @@ func TestWebBundleDigestAndUpgradeDiff(t *testing.T) {
 		t.Fatal("metadata or order of action declarations changed the page")
 	}
 	changed := map[string]string{"index.html": entry, "add.txt": "add", "styles.css": "a {color:tan}"}
+	style, err := reg.Preview(t.Context(), webPackageFixture(t, "1.2.0", "privileged", changed, "open", "save"), first.Record.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	styled := style.WebBundleSnapshot("page")
+	if !ValidSHA256(prior.ConsentDigest()) || styled.ConsentDigest() != prior.ConsentDigest() || styled.Digest() == prior.Digest() ||
+		style.Digest != first.Record.GrantedDigest || style.MorePermissions || len(style.AddedPermissions) != 0 {
+		t.Fatal("changing assets should rotate only the execution digest")
+	}
 	nextDir := webPackageFixture(t, "2.0.0", "privileged", changed, "publish", "open")
 	nextPreview, err := reg.Preview(t.Context(), nextDir, first.Record.ID)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !nextPreview.MorePermissions || nextPreview.WebBundleSnapshot("page").ConsentDigest() == prior.ConsentDigest() {
+		t.Fatal("new action did not change consent")
+	}
+	if _, err := reg.UpgradePlan(t.Context(), first.Record.ID, nextPreview.ID, "", nil, "test"); !errors.Is(err, errPlanDigest) {
+		t.Fatalf("upgrade without consent: %v", err)
 	}
 	updated, err := reg.Upgrade(t.Context(), first.Record.ID, nextPreview.ID, nextPreview.Digest, "test")
 	if err != nil {
@@ -508,6 +523,88 @@ func TestWebBundleReviewDistinguishesInstallFromAddOnlyUpgrade(t *testing.T) {
 				t.Errorf("is_initial_install = %s, want %s", got, tc.initial)
 			}
 		})
+	}
+}
+
+func TestWebBundlePermissionChanges(t *testing.T) {
+	page := func(id, tier, content, metadata string, actions ...string) string {
+		bundle := webBundleDeclaration(tier, "index.html", webFileDeclaration("index.html", content), actions...)
+		if metadata != "" {
+			bundle = strings.TrimSuffix(bundle, "}") + `,"action_metadata":{"reset":` + metadata + `}}`
+		}
+		return strings.Replace(webUIItem("nav_page", bundle), `"id":"page"`, `"id":"`+id+`"`, 1)
+	}
+	manifest := func(items string) *Manifest {
+		t.Helper()
+		parsed, err := Parse([]byte(webTestManifest("1.0.0", items, true)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return parsed
+	}
+	static := page("page", "static", "v1", "")
+	other := page("other", "privileged", "v1", "", "save")
+	privileged := page("page", "privileged", "v1", "")
+	plain := page("page", "privileged", "v1", "", "reset")
+	confirm := page("page", "privileged", "v1", `{"confirm":true}`, "reset")
+	destructive := page("page", "privileged", "v1", `{"destructive":true}`, "reset")
+	more := page("page", "privileged", "v1", "", "save", "reset")
+	for _, test := range []struct {
+		name, before, after string
+		changed, expanded   bool
+	}{
+		{"new privileged page", other, other + "," + privileged, true, true},
+		{"promote", static, privileged, true, true},
+		{"new action", plain, more, true, true},
+		{"drop confirmation", confirm, plain, true, true},
+		{"drop destructive confirmation", destructive, plain, true, true},
+		{"weaken destructive confirmation", destructive, confirm, true, true},
+		{"ask first", plain, confirm, true, false},
+		{"stronger confirmation", confirm, destructive, true, false},
+		{"remove protected action", destructive, privileged, true, false},
+		{"demote", plain, static, true, false},
+		{"new static page", other, other + "," + static, true, false},
+		{"only file changes", plain, page("page", "privileged", "v2", "", "reset"), false, false},
+		{"explicit false", plain, page("page", "privileged", "v1", `{"confirm":false}`, "reset"), false, false},
+		{"order", other + "," + more, page("page", "privileged", "v1", "", "reset", "save") + "," + other, false, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			before, after := manifest(test.before), manifest(test.after)
+			current := &Extension{Full: before, Record: Record{Granted: before.Permissions, GrantedDigest: Digest(before)}}
+			if changed := Digest(before) != Digest(after); changed != test.changed {
+				t.Errorf("digest changed = %t, want %t", changed, test.changed)
+			}
+			if expanded := MorePermissions(current, after); expanded != test.expanded {
+				t.Errorf("more permissions = %t, want %t", expanded, test.expanded)
+			}
+			for _, grant := range []string{Digest(before), digestWithWebBundles(before, nil), ""} {
+				current.Record.GrantedDigest = grant
+				if AutoUpgradeNeedsConsent(current, after) != test.expanded {
+					t.Errorf("unexpected auto-upgrade decision for grant %q", grant)
+				}
+			}
+			if added := Added(before, after); (len(added) > 0) != test.expanded {
+				t.Errorf("added permissions = %+v, want expansion %t", added, test.expanded)
+			}
+		})
+	}
+	before, after := manifest(plain), manifest(confirm)
+	current := &Extension{Full: before, Record: Record{GrantedDigest: strings.Repeat("a", 64)}}
+	if !AutoUpgradeNeedsConsent(current, after) {
+		t.Error("a tighter policy masked an unrelated grant mismatch")
+	}
+	before.Permissions.Network = []string{"example.com"}
+	current.Record.Granted, current.Record.GrantedDigest = before.Permissions, Digest(before)
+	if !AutoUpgradeNeedsConsent(current, after) {
+		t.Error("a tighter policy bypassed the non-page digest check")
+	}
+	for _, test := range []struct{ item, policy string }{{static, "view only"}, {plain, "without asking"}, {confirm, "ask first"}, {destructive, "destructive"}} {
+		lines := ExplainIn(i18n.En, manifest(test.item))
+		if !slices.ContainsFunc(lines, func(line PermissionLine) bool {
+			return line.Key == "web_bundles" && strings.Contains(line.Detail, "page") && strings.Contains(line.Detail, test.policy) && (test.item == static || strings.Contains(line.Detail, "reset"))
+		}) {
+			t.Errorf("missing page policy %q in %+v", test.policy, lines)
+		}
 	}
 }
 
@@ -633,6 +730,10 @@ func TestWebBundleBackendUpgradePreservesIndependentPage(t *testing.T) {
 		t.Fatal(err)
 	}
 	before, after := first.WebBundleReviewSnapshot("assistant", "page"), upgraded.WebBundleReviewSnapshot("assistant", "page")
+	if preview.MorePermissions || preview.Digest != first.Record.GrantedDigest ||
+		first.WebBundleSnapshot("page").ConsentDigest() != upgraded.WebBundleSnapshot("page").ConsentDigest() {
+		t.Fatal("backend-only upgrade changed consent")
+	}
 	if before.BackendArtifactDigest == "" || after.BackendArtifactDigest == before.BackendArtifactDigest ||
 		before.Digest == after.Digest || before.SourceRevision == after.SourceRevision ||
 		before.Identity.InstallID != after.Identity.InstallID {

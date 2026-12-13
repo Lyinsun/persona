@@ -136,6 +136,15 @@ func testInstalledMarketKeySnapshot(t *testing.T, h *Manager) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	market := h.extensions.markets.byID["official"].rec
+	if source := pv.VerifiedProvenance(market); source != extension.OfficialSigned() {
+		t.Fatalf("preview provenance: %s", source)
+	}
+	quarantined := market
+	quarantined.Signature.State = extension.SigInvalid
+	if source := pv.VerifiedProvenance(quarantined); source.Valid() {
+		t.Fatalf("preview survived quarantine: %s", source)
+	}
 	p, err := h.extensions.reg.Install(t.Context(), pv.ID, pv.Digest, "test")
 	if err != nil {
 		t.Fatal(err)
@@ -152,6 +161,9 @@ func testInstalledMarketKeySnapshot(t *testing.T, h *Manager) {
 	p = reopened.Get("example-ui")
 	if p == nil || p.Record.MarketKey != key.text || !h.extensions.fromTrustedMarket(t.Context(), p) {
 		t.Fatal("storage reload lost the verified snapshot")
+	}
+	if source := h.verifiedProvenance(t.Context(), p.Record); source != extension.OfficialSigned() {
+		t.Fatalf("reloaded package provenance: %s", source)
 	}
 	// An owner choice remains authoritative even for officially verified code.
 	h.extensions.sandboxes.settings.On = map[string]bool{"example-ui": true}
@@ -171,6 +183,9 @@ func testInstalledMarketKeySnapshot(t *testing.T, h *Manager) {
 	pv, err = reopened.Preview(t.Context(), "dir:"+dir, "example-ui")
 	if err != nil {
 		t.Fatal(err)
+	}
+	if source := pv.VerifiedProvenance(market); source != extension.Unsigned() {
+		t.Fatalf("local preview inherited a marketplace signature: %s", source)
 	}
 	p, err = reopened.Upgrade(t.Context(), "example-ui", pv.ID, pv.Digest, "test")
 	if err != nil {

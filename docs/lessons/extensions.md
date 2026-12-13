@@ -1,5 +1,10 @@
 # Lessons: extension settings lifecycle
 
+- A usable marketplace is not proof of a signed installation (#31301). Test removing the last trusted key with
+  both a staged preview and an installed package: the catalog can become unsigned, but neither package may
+  inherit that status. Test stricter page confirmation through installation too: an exact digest comparison
+  after download can accidentally block an upgrade the marketplace correctly classified as safe.
+
 - A built-in manager running as its own service or in a separate network namespace must not derive extension Hub access from a shared `hub.json` copy's `listen` (#27964). Only the Hub child is direct; every other deployment sets `extmgr.Options.HubRemote` and uses the manager-scoped relay, whose target is `Options.HubURL`. `hubURL()` is the single source for `PERSONA_HUB_URL`, initialize and the sandbox egress `HubAddr`; never add a `127.0.0.1:18660` fallback for a manager. The Hub's proof and `extensions.authorize` path treats `assistant` like any other manager, so test the real relay request and its proof for that id.
 
 - Record the previous sealed page when producing Web bundle review lineage (#24161). A privileged first install

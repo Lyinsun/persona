@@ -70,9 +70,6 @@ type Preview struct {
 	migrating     bool
 }
 
-// MarketTrust is the market address and trusted public key pinned at preview time; it adds no protocol field.
-func (pv *Preview) MarketTrust() (string, string) { return pv.marketSpec, pv.marketKey }
-
 // WebBundleSnapshot returns the server-verified page from this preview, when present.
 func (pv *Preview) WebBundleSnapshot(pageID string) *WebBundleSnapshot { return pv.webBundles[pageID] }
 
@@ -159,18 +156,14 @@ func (r *Registry) PreviewMarket(ctx context.Context, mk *Market, marketID strin
 		}
 		renameFrom = upgrade
 	}
-	verifiedKey := ""
-	if IsOfficialMarket(mk.Spec.String()) {
-		if e.verifiedKey == "" || e.verifiedKey != Official.SigningKey || e.verifiedKey != mk.TrustedKey || e.verifiedEntry != entryFingerprint(e) {
+	spec, verifiedKey := mk.Spec.String(), e.verifiedKey
+	provenance := verifiedSigner(spec, verifiedKey, mk.TrustedKeys)
+	if !provenance.Valid() || provenance == OfficialSigned() && verifiedKey != mk.TrustedKey ||
+		verifiedKey != "" && e.verifiedEntry != entryFingerprint(e) {
+		if IsOfficialMarket(spec) {
 			return nil, i18n.Err("extension-market_security.signature")
 		}
-		verifiedKey = e.verifiedKey
-	} else if len(mk.TrustedKeys) > 0 {
-		// A private market with owner keys: the entry must come from a catalog one of them verified, unchanged since.
-		if e.verifiedKey == "" || !slices.Contains(mk.TrustedKeys, e.verifiedKey) || e.verifiedEntry != entryFingerprint(e) {
-			return nil, i18n.Err("extension-market_security.private_signature")
-		}
-		verifiedKey = e.verifiedKey
+		return nil, i18n.Err("extension-market_security.private_signature")
 	}
 	if err := e.EngineProblem(r.build); err != nil {
 		return nil, err
@@ -180,7 +173,7 @@ func (r *Registry) PreviewMarket(ctx context.Context, mk *Market, marketID strin
 		return nil, fmt.Errorf("%s 没有这台 hub（%s）能用的包", e.Parsed.ID, Platform())
 	}
 	src := Source{Kind: "market", Path: marketID + "/" + e.Parsed.ID}
-	pv, err := r.previewIdentity(ctx, src, upgrade, renameFrom, IsOfficialMarket(mk.Spec.String()) && verifiedKey != "" && verifiedKey == Official.SigningKey, func(dir string) (string, error) {
+	pv, err := r.previewIdentity(ctx, src, upgrade, renameFrom, provenance == OfficialSigned(), func(dir string) (string, error) {
 		file, name, err := mk.Download(ctx, pkg, dir)
 		if err != nil {
 			return "", err
@@ -202,7 +195,7 @@ func (r *Registry) PreviewMarket(ctx context.Context, mk *Market, marketID strin
 		}
 		return nil, fmt.Errorf("下载的包（%s %s）的完整清单和市场索引（%s %s）不一致", m.ID, m.Version, e.Parsed.ID, e.Parsed.Version)
 	}
-	pv.Market, pv.marketSpec, pv.marketKey = marketID, mk.Spec.String(), TrustPin(mk.Spec.String(), mk.TrustedKey, mk.TrustedKeys)
+	pv.Market, pv.marketSpec, pv.marketKey = marketID, spec, TrustPin(spec, mk.TrustedKey, mk.TrustedKeys)
 	pv.verifiedMarketKey = verifiedKey
 	pv.RenameFrom, pv.replaces = renameFrom, e.Replaces
 	return pv, nil
@@ -217,7 +210,7 @@ func MorePermissions(cur *Extension, m *Manifest) bool {
 		slices.ContainsFunc(m.Topics(), func(t string) bool { return !slices.Contains(was.Topics(), t) }) ||
 		slices.ContainsFunc(m.Surfaces(), func(t string) bool { return !slices.Contains(was.Surfaces(), t) }) ||
 		len(newChannels(was, m)) > 0 || len(newSendsAsUser(was, m)) > 0 || len(newOutboundSenders(was, m)) > 0 || len(newRepositoryHosts(was, m)) > 0 ||
-		len(newWebShells(was, m)) > 0 || len(newAgentSkills(was, m)) > 0 ||
+		len(expandedWebBundles(was, m)) > 0 || len(newWebShells(was, m)) > 0 || len(newAgentSkills(was, m)) > 0 ||
 		len(newMCPTools(was, m)) > 0 || len(newAgentMCPTools(was, m)) > 0 ||
 		len(newSchedules(was, m)) > 0 ||
 		slices.ContainsFunc(m.ContributesTo(), func(t string) bool { return !slices.Contains(was.ContributesTo(), t) })

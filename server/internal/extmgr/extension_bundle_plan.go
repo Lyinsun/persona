@@ -291,8 +291,7 @@ func (h *Manager) guardExtensionPlan(ctx context.Context, previews []*extension.
 				return fail(i18n.Err("extension-identity.invalid"))
 			}
 		}
-		spec, key := pv.MarketTrust()
-		if spec != rec.Spec || key != extension.TrustPin(rec.Spec, rec.SigningKey, rec.TrustedKeys) {
+		if !pv.VerifiedProvenance(rec).Valid() {
 			return fail(i18n.Err("hub-extension_model.market_trust_changed"))
 		}
 	}

@@ -174,22 +174,7 @@ func (ps *extensions) fromTrustedMarket(ctx context.Context, p *extension.Extens
 	if p.Record.MarketKey == "" || !slices.Contains(officialMarketKeys, keyIDOf(p.Record.MarketKey)) {
 		return false
 	}
-	mid := extension.FromMarket(p.Record.Origin)
-	if mid == "" || ps.h == nil || ps.h.marketsLoad(ctx) != nil {
-		return false
-	}
-	ms := ps.h.marketsState()
-	ms.mu.Lock()
-	s := ms.byID[mid]
-	key := ""
-	if s != nil && extension.IsOfficialMarket(s.rec.Spec) && p.Record.MarketKey == extension.Official.SigningKey && s.rec.Signature.State == extension.SigSigned && s.rec.Signature.KeyID == keyIDOf(p.Record.MarketKey) {
-		key = p.Record.MarketKey
-	}
-	ms.mu.Unlock()
-	if key == "" {
-		return false
-	}
-	return slices.Contains(officialMarketKeys, keyIDOf(key))
+	return ps.h != nil && ps.h.verifiedProvenance(ctx, p.Record) == extension.OfficialSigned()
 }
 
 func (sb *extensionSandboxes) proxyIfStarted() *egress.Proxy {
