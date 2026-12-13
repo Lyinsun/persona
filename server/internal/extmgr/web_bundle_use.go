@@ -92,6 +92,9 @@ func (l *WebBundleLease) check(ext *extension.Extension) error {
 	if err := l.matches(ext); err != nil {
 		return err
 	}
+	if !l.manager.verifiedProvenance(l.ctx, ext.Record).Valid() {
+		return webBundleStale()
+	}
 	if _, err := buswire.Call(l.ctx, l.manager.opts.Hub, extwire.WebBundleUseMethod, l.use); err != nil {
 		return err
 	}

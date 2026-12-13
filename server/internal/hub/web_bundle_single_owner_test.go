@@ -57,6 +57,19 @@ func TestWebBundleSingleOwnerAPI(t *testing.T) {
 		}
 		return out
 	}
+	statusFor := func(path, token string) extwire.WebBundleStatus {
+		t.Helper()
+		request := httptest.NewRequest(http.MethodGet, path, nil)
+		request.RemoteAddr = "127.0.0.1:12345"
+		request.Header.Set("Authorization", "Bearer "+token)
+		response := httptest.NewRecorder()
+		srv.Config.Handler.ServeHTTP(response, request)
+		var status extwire.WebBundleStatus
+		if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &status) != nil {
+			t.Fatalf("GET %s: %d %s", path, response.Code, response.Body.String())
+		}
+		return status
+	}
 	devBody, _ := json.Marshal(map[string]string{"dir": dir})
 	do(http.StatusOK, http.MethodPost, "/api/v1/extensions/-/dev", h.cfg.Token, string(devBody))
 	web := do(http.StatusOK, http.MethodPost, "/api/v1/auth/tokens", h.cfg.Token, `{"name":"Fixture browser","kind":"web"}`)
@@ -70,13 +83,11 @@ func TestWebBundleSingleOwnerAPI(t *testing.T) {
 		{"device", deviceToken, h.cfg.Token}, {"master", h.cfg.Token, deviceToken},
 	} {
 		ownerPath := api + "/-/web-bundles/" + tc.page
-		initial := do(http.StatusOK, http.MethodGet, ownerPath, tc.ownerToken, "")
-		identity, ok := initial["identity"].(map[string]any)
-		if !ok || identity["owner"] != "hub:"+h.hubID() || initial["state"] != string(extwire.WebBundleUnreviewed) {
+		initial := statusFor(ownerPath, tc.ownerToken)
+		if initial.Identity.Owner != "hub:"+h.hubID() || initial.State != extwire.WebBundlePendingOwner || initial.Provenance != extwire.WebBundleUnsigned {
 			t.Fatalf("initial status: %v", initial)
 		}
-		intent, _ := json.Marshal(map[string]any{"page_revision": initial["page_revision"], "digest": initial["digest"]})
-		do(http.StatusConflict, http.MethodPost, ownerPath+"/authorize", tc.ownerToken, string(intent))
+		intent, _ := json.Marshal(initial.WebBundleIntent)
 		reviewBody, machine := "", "fixture-computer"
 		if tc.page == "device" {
 			body, _ := json.Marshal(extwire.WebBundleReviewRequest{Reviewer: &fixtureWebBundleAPIReviewer})
@@ -84,15 +95,15 @@ func TestWebBundleSingleOwnerAPI(t *testing.T) {
 		}
 		do(http.StatusAccepted, http.MethodPost, ownerPath+"/review", tc.ownerToken, reviewBody)
 		eventually(t, 5*time.Second, "passing review shared by both owner credentials", func() bool {
-			status := do(http.StatusOK, http.MethodGet, ownerPath, tc.otherToken, "")
-			receipt, _ := status["receipt"].(map[string]any)
-			return status["state"] == string(extwire.WebBundlePendingOwner) && receipt["machine_id"] == machine &&
-				receipt["digest"] == initial["digest"] && receipt["activation_id"] == initial["activation_id"]
+			status := statusFor(ownerPath, tc.otherToken)
+			receipt := status.Receipt
+			return status.State == extwire.WebBundlePendingOwner && receipt != nil && string(receipt.MachineID) == machine &&
+				receipt.Digest == initial.Digest && receipt.ActivationID == initial.ActivationID
 		})
 		if got := do(http.StatusOK, http.MethodPost, ownerPath+"/authorize", tc.ownerToken, string(intent)); got["state"] != string(extwire.WebBundleEnabled) {
 			t.Fatalf("enabled status: %v", got)
 		}
-		payloadPath = api + "/web-bundles/" + tc.page + "/payload?digest=" + initial["digest"].(string)
+		payloadPath = api + "/web-bundles/" + tc.page + "/payload?digest=" + string(initial.Digest)
 		for _, token := range []string{tc.ownerToken, tc.otherToken} {
 			if got := do(http.StatusOK, http.MethodGet, payloadPath, token, ""); got["html"] != html {
 				t.Fatalf("payload: %v", got)
@@ -186,8 +197,8 @@ func TestWebBundleSingleOwnerAPI(t *testing.T) {
 	if _, err := store.EnrollOwner(ctx, h.hubID(), deviceID, owner.Subject, "fixture-admin", "Test enrollment", 0); err != nil {
 		t.Fatal(err)
 	}
-	enrolled := do(http.StatusOK, http.MethodGet, ownerPath, deviceToken, "")
-	if identity := enrolled["identity"].(map[string]any); identity["owner"] != owner.Subject || enrolled["state"] != string(extwire.WebBundleUnreviewed) {
+	enrolled := statusFor(ownerPath, deviceToken)
+	if enrolled.Identity.Owner != owner.Subject || enrolled.State != extwire.WebBundlePendingOwner || enrolled.Grant != nil {
 		t.Fatalf("enrolled owner inherited the personal grant: %v", enrolled)
 	}
 	checkRefusals()

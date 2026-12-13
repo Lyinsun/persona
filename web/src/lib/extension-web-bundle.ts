@@ -1,13 +1,3 @@
-// Client contract, state derivation, and Hub HTTP adapter for Agent-reviewed sandboxed extension Web bundles (#22675).
-//
-// Matches the server-derived 3-state authorization model (PR 2 snapshots/static scanner + PR 3 restricted Agent review
-// & owner-device authorization):
-//   unreviewed -> reviewed_pending_owner -> enabled
-//
-// Every authorization gate in this module fails closed:
-//   - Only a matching PASS receipt for the exact (digest, revision) unlocks owner authorization;
-//   - HIGH_RISK and INCOMPLETE receipts hard-block authorization (no bypass);
-//   - Any digest/revision mismatch (such as an extension upgrade) drops authorization back to unreviewed.
 import { api, ApiError, enc } from "./api";
 import { t } from "../i18n";
 import { stampedHeaders } from "./manager-choice";
@@ -18,6 +8,7 @@ export const WEB_BUNDLE_GRANT_REVOKED = "extensions.web_bundle_grant_revoked";
 
 /** Server-derived 3-state authorization model for custom extension Web pages (PR 3). */
 export type WebBundleAuthState = "unreviewed" | "reviewed_pending_owner" | "enabled";
+export type WebBundleProvenance = "official_signed" | "third_party_signed" | "unsigned";
 
 /** Tier 1 static (offline QuickJS only, zero backend bridge) vs Tier 2 privileged (explicit allowed_actions allowlist). */
 export type WebBundleTier = "static" | "privileged";
@@ -126,6 +117,7 @@ export interface WebBundlePageStatus {
   icon?: string;
   nav_icon_url?: string;
   publisher: WebBundlePublisher;
+  provenance?: WebBundleProvenance;
   tier: WebBundleTier;
   entry: string;
   /** Server-derived 3-state status: unreviewed | reviewed_pending_owner | enabled. */
@@ -163,7 +155,15 @@ export interface WebBundlePayload {
   resources?: BundleResources;
 }
 
-/** UI gate state derived strictly from the server snapshot, receipt, and active review job. */
+export function webBundlePublisherLabel({ provenance, publisher }: WebBundlePageStatus): string {
+  if (provenance === "official_signed" || provenance === "third_party_signed") {
+    const label = t(provenance === "official_signed" ? "extensions-webbundle.publisher_official" : "extensions-webbundle.publisher_third_party");
+    return [label, publisher.name].filter(Boolean).join(" · ");
+  }
+  if (!publisher.verified) return t("extensions-webbundle.publisher_unsigned");
+  return publisher.name ? t("extensions-webbundle.publisher_verified", { name: publisher.name }) : t("extensions-webbundle.publisher_verified_default");
+}
+
 export type RiskGateViewState =
   | "unreviewed"
   | "reviewing"
@@ -194,29 +194,18 @@ export function hasActiveReviewJob(status: WebBundlePageStatus): boolean {
   return j.status === "queued" || j.status === "running";
 }
 
-/**
- * Derives the fail-closed UI gate state from a server status snapshot:
- * - Never enables a bundle without a matching PASS receipt for the exact digest & revision.
- * - Never unlocks owner authorization when HIGH_RISK, INCOMPLETE, reviewing, or unreviewed.
- */
 export function deriveRiskGateState(status: WebBundlePageStatus): RiskGateViewState {
-  if (status.state === "enabled" && hasValidPassReceipt(status)) return "enabled";
+  if (status.state === "enabled") return status.grant_id && status.authorized_at ? "enabled" : "unreviewed";
   if (hasActiveReviewJob(status)) return "reviewing";
+  if (canOwnerAuthorize(status)) return "reviewed_pending_owner";
   const receipt = matchingReceipt(status);
-  if (receipt) {
-    if (receipt.verdict === "HIGH_RISK") return "high_risk_blocked";
-    if (receipt.verdict === "INCOMPLETE") return "incomplete_blocked";
-    if (receipt.verdict === "PASS" && status.state === "reviewed_pending_owner") return "reviewed_pending_owner";
-  }
+  if (receipt?.verdict === "HIGH_RISK") return "high_risk_blocked";
+  if (receipt?.verdict === "INCOMPLETE") return "incomplete_blocked";
   return "unreviewed";
 }
 
-/**
- * Strictly gates the explicit owner "Authorize & Enable" action.
- * Unlocked ONLY when server state is `reviewed_pending_owner` with a matching `PASS` receipt and no active review job.
- */
 export function canOwnerAuthorize(status: WebBundlePageStatus): boolean {
-  return deriveRiskGateState(status) === "reviewed_pending_owner" && hasValidPassReceipt(status);
+  return status.state === "reviewed_pending_owner";
 }
 
 /** Summarizes per-file upgrade diff counts and total byte size. */
@@ -508,8 +497,10 @@ function projectHubStatus(value: unknown, extensionId: string, pageId: string): 
     : undefined;
   const grant = fields(raw.grant);
   const grantId = text(grant.id);
-  const authorizedAt = grantId && receipt?.verdict === "PASS" && grant.receipt_id === receipt.receipt_id &&
+  const authorizedAt = state === "enabled" && grantId &&
     grant.digest === digest && grant.page_revision === revision ? text(grant.granted_at) : undefined;
+  const provenance = raw.provenance === "official_signed" || raw.provenance === "third_party_signed" || raw.provenance === "unsigned"
+    ? raw.provenance : undefined;
   const publisher = text(raw.publisher);
   const job = text(raw.review_job_id);
   const reviewOptions = parseReviewOptions(raw.review_options);
@@ -520,7 +511,9 @@ function projectHubStatus(value: unknown, extensionId: string, pageId: string): 
     extension_name: text(raw.extension_name) ?? extensionId,
     page_id: pageId,
     page_title: text(raw.page_title) ?? pageId,
-    publisher: publisher && publisher !== "unsigned" ? { verified: true, name: publisher } : { verified: false },
+    provenance,
+    publisher: provenance === "official_signed" || provenance === "third_party_signed"
+      ? { verified: true, name: publisher === "unsigned" ? undefined : publisher } : { verified: false },
     tier,
     entry,
     state: state === "enabled" && !authorizedAt ? "unreviewed" : state,

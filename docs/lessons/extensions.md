@@ -1,5 +1,13 @@
 # Lessons: extension settings lifecycle
 
+- A retired Web page grant does not tell you whether the owner disabled the page (#31301). Package replacement
+  retires grants too. Keep the decision outside the activation row, test pruning before reopening, and check an
+  old confirmation against the new grant even when the same bytes return.
+
+- A retired Web page grant does not tell you whether the owner disabled the page (#31301). Package replacement
+  retires grants too. Keep the decision outside the activation row, test pruning before reopening, and check an
+  old confirmation against the new grant even when the same bytes return.
+
 - A usable marketplace is not proof of a signed installation (#31301). Test removing the last trusted key with
   both a staged preview and an installed package: the catalog can become unsigned, but neither package may
   inherit that status. Test stricter page confirmation through installation too: an exact digest comparison

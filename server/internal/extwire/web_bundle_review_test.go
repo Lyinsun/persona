@@ -161,6 +161,31 @@ func TestWebBundleActionContractWireCompatibility(t *testing.T) {
 	}
 }
 
+func TestWebBundleOwnerBindingRequiresVerifiedSourceAndConsent(t *testing.T) {
+	ref := PageSnapshotRef{Manager: "assistant", ExtensionID: "sample", PageID: "page"}
+	digest := PageDigest(fmt.Sprintf("%x", sha256.Sum256(nil)))
+	snapshot := PageSnapshot{Identity: PageSnapshotIdentity{PageSnapshotRef: ref, InstallID: "installed"},
+		Digest: digest, ConsentDigest: digest, Tier: WebBundleStatic, ActionContract: NewPageActionContract(nil), Publisher: "official_signed"}
+	ref.Owner = "owner"
+	for _, source := range []WebBundleProvenance{"", "key_removed", "official", "future"} {
+		snapshot.Provenance = source
+		if _, ok := snapshot.ForOwner(ref); ok {
+			t.Fatalf("accepted unverified provenance %q", source)
+		}
+	}
+	for _, source := range []WebBundleProvenance{WebBundleUnsigned, WebBundleThirdPartySigned, WebBundleOfficialSigned} {
+		snapshot.Provenance = source
+		bound, ok := snapshot.ForOwner(ref)
+		if !ok || bound.Provenance != source || bound.ConsentDigest != digest || bound.Digest == digest {
+			t.Fatalf("wrong owner binding for %q: %+v", source, bound)
+		}
+	}
+	snapshot.ConsentDigest = ""
+	if _, ok := snapshot.ForOwner(ref); ok {
+		t.Fatal("accepted missing consent digest")
+	}
+}
+
 func TestWebBundleReviewOptionWireCompatibility(t *testing.T) {
 	const old = `{"provider":"launcher.codex","model":"gpt-5.4","effort":"high","label":"Codex","default":true}`
 	var option WebBundleReviewOption

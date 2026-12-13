@@ -181,7 +181,7 @@ type WebBundleReviewRequest struct {
 type WebBundleGrant struct {
 	ID WebBundleGrantID `json:"id"`
 	WebBundleIntent
-	ReceiptID   WebBundleReceiptID `json:"receipt_id"`
+	ReceiptID   WebBundleReceiptID `json:"receipt_id,omitempty"`
 	OwnerDevice wireids.DeviceID   `json:"owner_device"`
 	GrantedAt   time.Time          `json:"granted_at"`
 }
@@ -196,6 +196,7 @@ type WebBundleStatus struct {
 	Tier                  WebBundleTier           `json:"tier"`
 	State                 WebBundleAvailability   `json:"state"`
 	Publisher             string                  `json:"publisher"`
+	Provenance            WebBundleProvenance     `json:"provenance"`
 	Files                 []PageSnapshotFile      `json:"files"`
 	UpgradeDiff           []PageFileChange        `json:"upgrade_diff"`
 	UpgradeActions        PageActionDiff          `json:"upgrade_actions,omitzero"`

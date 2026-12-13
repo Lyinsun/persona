@@ -1,10 +1,6 @@
 // Native Risk & Authorization Card for custom extension Web pages (#22675):
 //
-// Enforces the fail-closed 3-state authorization contract (unreviewed -> reviewed_pending_owner -> enabled) alongside
-// live reviewing progress and HIGH_RISK / INCOMPLETE hard-block states.
-//
 // Security invariants preserved in the UI:
-// - Never unlocks "Authorize & Enable" without a matching PASS receipt for the exact bound (digest, revision);
 // - Always renders the Agent's risk report as plain text (never parsed as HTML or Markdown);
 // - Displays an explicit anti-phishing notice, deterministic static scan findings, exact per-file SHA-256 manifest
 //   (highlighting upgrade diffs), and tier/allowed_actions summary;
@@ -23,6 +19,7 @@ import {
   serializeReviewerSelection,
   shortDigest,
   summarizeBundleFiles,
+  webBundlePublisherLabel,
   type RiskGateViewState,
   type StaticScanSeverity,
   type WebBundleFileDiffKind,
@@ -190,11 +187,7 @@ export function ExtensionWebRiskCard({
 
   const subtitle = nameBesideTitle(status.extension_name, status.page_title);
   const pill = statePillProps(gateState);
-  const publisherLabel = status.publisher.verified
-    ? status.publisher.name
-      ? t("extensions-webbundle.publisher_verified", { name: status.publisher.name })
-      : t("extensions-webbundle.publisher_verified_default")
-    : t("extensions-webbundle.publisher_unsigned");
+  const publisherLabel = webBundlePublisherLabel(status);
 
   const reviewBusy = busyAction === "review" || gateState === "reviewing";
   const authorizeBusy = busyAction === "authorize";
@@ -207,11 +200,11 @@ export function ExtensionWebRiskCard({
     ? t("extensions-webbundle.review_cta_running")
     : gateState === "incomplete_blocked"
       ? t("extensions-webbundle.review_cta_retry")
-      : gateState === "reviewed_pending_owner" || gateState === "high_risk_blocked"
+      : receipt
         ? t("extensions-webbundle.review_cta_rerun")
         : t("extensions-webbundle.review_cta_start");
   const reviewCtaTone = gateState === "reviewed_pending_owner" || gateState === "high_risk_blocked" ? "secondary" : "primary";
-  const reviewCtaIcon = gateState === "unreviewed" || gateState === "reviewing" ? "shield" : "retry";
+  const reviewCtaIcon = !receipt || reviewBusy ? "shield" : "retry";
 
   const activeSessionId = status.review_job?.session_id ?? receipt?.review_session_id;
   const activeMachineId = status.review_job?.machine_id ?? receipt?.review_machine_id;
@@ -351,7 +344,14 @@ export function ExtensionWebRiskCard({
           </div>
         )}
 
-        {gateState === "reviewed_pending_owner" && receipt && (
+        {gateState === "reviewed_pending_owner" && receipt && receipt.verdict !== "PASS" && (
+          <div className="rounded-control border border-line bg-inset px-3.5 py-3" role="alert">
+            <p className="text-meta font-semibold text-orange">{t(receipt.verdict === "HIGH_RISK" ? "extensions-webbundle.risk_warning" : "extensions-webbundle.incomplete_title")}</p>
+            <p className="mt-1 text-tree-row whitespace-pre-wrap break-words text-ink" data-agent-risk-report="">{receipt.report}</p>
+          </div>
+        )}
+
+        {gateState === "reviewed_pending_owner" && receipt?.verdict === "PASS" && (
           <div className="rounded-control border border-line bg-inset px-3.5 py-3" data-state-message="reviewed_pending_owner">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-1.5 text-meta font-semibold text-green">

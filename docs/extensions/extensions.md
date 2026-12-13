@@ -3814,9 +3814,10 @@ The sealed page's `ConsentDigest()` covers its ID, tier, allowed actions and eff
 `Digest()` still binds the entry, files and privileged backend artifact. Styling and backend fixes can therefore
 rotate a running page without expanding install permissions. Neither digest is itself a grant or revives a revoked one.
 
-The installer verifies and seals the package's declared Web files. The Hub owner starts a restricted Agent
-review before granting access to the current page. Both an exact passing receipt and an active grant are required.
-The review uses bounded evidence and refuses to authorize a review whose evidence could not be read in full.
+The installer verifies and seals the package's declared Web files. An officially signed page opens directly
+after installation. A third-party or unsigned page asks the owner once. The Hub remembers that decision
+across style and backend fixes, but never reuses the running page's grant for a replacement activation.
+Disabling a page keeps it off until the owner enables it again.
 
 The owner's status response from `GET /api/v1/extensions/{id}/-/web-bundles/{page}` can include
 `review_options`. Each option has a `label` and `provider` ID, with `model` and `effort` when set. The
@@ -3832,7 +3833,7 @@ An empty `POST` to the same path with `/review` appended starts the automatic re
 A JSON body can include a `reviewer` object with `provider` and optional `model` and `effort` overrides. Send
 the status's `page_revision` and `digest` together to fence the request to the displayed page. If the page
 has changed, the Hub returns a conflict and no review runs. An unavailable or invalid explicit selection
-requires a new choice. The review still needs a passing receipt before the owner can grant access.
+requires a new choice. A review is optional and does not decide access.
 
 The trusted Web host gets the entry HTML and local resources from
 `GET /api/v1/extensions/{id}/web-bundles/{page}/payload?digest=…`. It passes the HTML, linked classic scripts, and
@@ -3851,9 +3852,11 @@ The host posts to `/api/v1/extensions/{id}/web-bundles/{page}/actions/{action}` 
 revision, page digest and backend artifact digest from the running instance, plus `user_gesture`, `confirmed`
 and `payload`. The manager checks the sealed tier and action contract and the Hub checks the live authorization.
 The manager admits up to eight requests per page in ten seconds. Requests and replies are bounded to 16 KiB.
-`ui.action` receives the page ID, action and payload as `values`. The guest promise resolves with the optional
+`ui.action` receives the page ID, action and payload as `values`. As on declarative pages, the host supplies the
+client platform (Web for older requests) and the authenticated viewing device ID when available. Neither comes
+from the guest payload. The guest promise resolves with the optional
 `toast` and `state` strings from the result, or `false` on refusal. A change to the verified backend retires
-the dependent privileged grants. The new artifact needs its own review and authorization.
+the dependent privileged grants. With unchanged consent, the next open gets a fresh grant for the new artifact.
 
 ### Slot table
 
@@ -6369,14 +6372,16 @@ for an unavailable surface returns 404.
 
 ## Custom Web page review and authorization
 
-This flow serves people who choose to use a custom page in an extension. A page starts disabled. The owner's Agent
-reviews one immutable version, reports the risks it found, and leaves the decision to the owner. Existing declarative
-contributions keep their usual behavior, including other contributions in the same package.
+This flow serves people who open a custom page in an extension. The manager verifies the installed package's
+provenance against current marketplace trust. The Hub takes `official_signed`, `third_party_signed` or `unsigned`
+only from that sealed snapshot, never from a publisher label. A removed signer or failed verification cannot
+produce a usable snapshot. Existing declarative contributions keep their usual behavior.
 
-The Hub derives the state from the current snapshot, its review receipt, and its grant. `unreviewed` means no passing
-review for the current activation. `reviewed_pending_owner` means the current activation passed and needs the owner's
-approval. `enabled` requires that receipt and its active grant. A high-risk or incomplete review leaves the page
-unreviewed, including when the package was added with the development command.
+The Hub remembers consent by owner, manager, installation, extension and page. On first open, only an officially
+signed page receives a grant automatically. Otherwise `reviewed_pending_owner` means the owner can enable the page
+now, with or without a review. The Hub reuses consent only for the same provenance and capability digest. A new
+activation needs a fresh runtime grant; `enabled` means that grant is live. A review receipt is advisory and is
+not required to authorize or run a page. Older hubs can still report `unreviewed`.
 
 On a personal Hub with no enrolled subjects, a live full owner device or the Hub's own token can use the same
 personal owner subject. The Hub token follows its existing ingress policy. With enrollment enabled, a live device
@@ -6391,7 +6396,9 @@ the opaque string `page_revision` and `digest` from the status. Each operation r
 `review_job_id` while a review runs. The Hub gives the selected manager a one-use proof for that exact request and
 rechecks the live credential and enrollment mode while applying the decision in the page transaction.
 Duplicate authorization returns the active grant. Revocation invalidates the grant and advances the revision so a
-delayed authorization click needs a fresh owner decision.
+delayed authorization click needs a fresh owner decision. The revocation survives a restart, page removal and
+upgrade within this installation, even for official pages. Only an explicit authorization clears it. Older grants
+did not distinguish retirement from revocation. Where only revoked grants remain, migration requires a new decision.
 
 Review follows the owner's Assistant model when it supports isolated review, then falls back to a configured direct API
 or an eligible local launcher. The status lists the available choices in `review_options` with their launcher or API
@@ -6401,7 +6408,7 @@ Omit `reviewer` to use the current default. A model-only switch uses the new mod
 
 The isolated reviewer receives the files, scan, permissions, and diff as JSON evidence, in a message separate from the
 review instructions. Unsupported launchers, absent credentials, incomplete evidence, output truncation and timeouts
-leave the page gated. The runner requires complete evidence within a 256 KiB encoded limit. Only a structured
+prevent a passing review. The runner requires complete evidence within a 256 KiB encoded limit. Only a structured
 completion correlated to the selected execution, session and run can issue a receipt.
 
 On an owner request, the manager supplies the current `PageSnapshot` directly from its package verifier. It keeps the

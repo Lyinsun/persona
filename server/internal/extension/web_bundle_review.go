@@ -100,9 +100,9 @@ func (r *Registry) WithWebBundleExtension(id string, use func(*Extension) error)
 
 // WebBundleReviewSnapshot projects the package verifier's sealed data for the
 // Hub to bind to its enrolled owner. It never reopens bundle files.
-func (p *Extension) WebBundleReviewSnapshot(manager, page string) *extwire.PageSnapshot {
+func (p *Extension) WebBundleReviewSnapshot(manager, page string, source VerifiedProvenance) *extwire.PageSnapshot {
 	s := p.ReviewableWebBundle(page)
-	if s == nil {
+	if s == nil || !source.Valid() {
 		return nil
 	}
 	lineage := p.webBundlePageLineage(page, s)
@@ -111,6 +111,7 @@ func (p *Extension) WebBundleReviewSnapshot(manager, page string) *extwire.PageS
 			Manager: manager, ExtensionID: wireids.ExtensionID(p.Record.ID), PageID: extwire.WebBundlePageID(page),
 		}, InstallID: p.webBundleInstallID()},
 		SourceRevision: lineage.Revision, Digest: extwire.PageDigest(s.Digest()), Tier: extwire.WebBundleTier(s.Tier()),
+		ConsentDigest: extwire.PageDigest(s.ConsentDigest()), Provenance: source.kind,
 		PriorDigest: lineage.PriorDigest,
 		Entry:       s.Entry(), BackendArtifactDigest: extwire.PageDigest(s.backend), UpgradeDiff: lineage.Diff, UpgradeActions: lineage.Actions,
 		Publisher: MarketKeyID(p.Record.MarketKey), Permissions: webBundleReviewPermissions(p.Record.Granted),

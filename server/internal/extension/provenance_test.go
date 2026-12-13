@@ -30,6 +30,8 @@ func TestVerifiedProvenanceBindsPackageAndCurrentTrust(t *testing.T) {
 		{"wrong saved pin", wrongPin, Official.SigningKey, "invalid", false},
 		{"spoofed official", market(private, Official.SigningKey, Official.SigningKey), Official.SigningKey, "invalid", false},
 		{"no trusted keys", unsigned, "", "unsigned", true},
+		{"keys added after install", market(private, first, first), "", "unsigned", true},
+		{"keyless market removed", MarketRecord{}, "", "unsigned", true},
 		{"last key removed", unsigned, first, "key_removed", false},
 		{"private", market(private, first, first), first, "third_party_signed", true},
 		{"rotation overlap", market(private, second, first, second), first, "third_party_signed", true},
@@ -46,6 +48,9 @@ func TestVerifiedProvenanceBindsPackageAndCurrentTrust(t *testing.T) {
 				t.Fatalf("got %s (valid %t), want %s (valid %t)", source, source.Valid(), test.want, test.valid)
 			}
 		})
+	}
+	if verifiedSigner(private, "", []string{first}).Valid() {
+		t.Fatal("accepted an unsigned new package from a keyed market")
 	}
 	for _, record := range []Record{{Source: SourceDev}, {Source: SourceInstalled, Origin: "upload:example.zip"}} {
 		if source := record.VerifiedProvenance(official); source != Unsigned() {

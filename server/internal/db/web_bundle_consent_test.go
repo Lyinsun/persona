@@ -1,0 +1,132 @@
+package db
+
+import (
+	"errors"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/nwverse/persona/server/internal/extwire"
+)
+
+func TestWebBundleConsentMigration(t *testing.T) {
+	ctx := t.Context()
+	database, err := Attach(ctx, freshDatabase(t), HubSet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(database.Close)
+	if err := database.migrateFrom(ctx, buildOf(t, func(version int64) bool { return version < 20261213181023 }, nil)); err != nil {
+		t.Fatal(err)
+	}
+	_, err = database.pool.Exec(ctx, `INSERT INTO web_bundle_reviews VALUES
+		('receipt','owner','manager','install','ext','page','activation','digest','static','[]','','job','machine','session','run','PASS','ok','[]','',now());
+		INSERT INTO web_bundle_grants VALUES ('old','owner','manager','install','ext','page','activation','digest','receipt','device','rev',now(),now())`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := database.migrateFrom(ctx, buildOf(t, func(version int64) bool { return version <= 20261213181023 }, nil)); err != nil {
+		t.Fatal(err)
+	}
+	var revoked bool
+	if err := database.pool.QueryRow(ctx, `SELECT c.revoked_at IS NOT NULL FROM web_bundle_grants g
+		JOIN web_bundle_consents c USING (owner,manager,install_id,extension_id,page_id) WHERE g.receipt_id='receipt'`).Scan(&revoked); err != nil || !revoked {
+		t.Fatalf("lost historical receipt or revocation: %v", err)
+	}
+	_, err = database.pool.Exec(ctx, `UPDATE web_bundle_grants SET receipt_id='missing' WHERE id='old'`)
+	var violation *pgconn.PgError
+	if !errors.As(err, &violation) || violation.Code != "23503" {
+		t.Fatalf("missing receipt foreign key: %v", err)
+	}
+}
+
+func TestWebBundleConsentSurvivesReplacementAndRevocation(t *testing.T) {
+	for _, source := range []extwire.WebBundleProvenance{extwire.WebBundleOfficialSigned, extwire.WebBundleThirdPartySigned, extwire.WebBundleUnsigned} {
+		t.Run(string(source), func(t *testing.T) {
+			database := open(t)
+			owner := webBundleDevice(t, database, "owner-device", true)
+			page := webBundleSnapshot(owner.OwnerSubject, "assistant")
+			page.Provenance = source
+			var intent extwire.WebBundleIntent
+			command := func(op extwire.WebBundleOperation, want extwire.WebBundleAvailability) extwire.WebBundleStatus {
+				t.Helper()
+				reply, _, err := database.WebBundleOwnerCommand(t.Context(), owner, page.Identity.PageSnapshotRef, &page, op, intent, "")
+				status := reply.Status
+				if err != nil || status.State != want || status.Provenance != page.Provenance || status.Receipt != nil || (status.Grant != nil) != (want == extwire.WebBundleEnabled) {
+					t.Fatalf("%s: want %s, got %+v, %v", op, want, status, err)
+				}
+				intent = status.WebBundleIntent
+				return status
+			}
+			if source != extwire.WebBundleOfficialSigned {
+				command(extwire.WebBundleQuery, extwire.WebBundlePendingOwner)
+				command(extwire.WebBundleAuthorize, extwire.WebBundleEnabled)
+			}
+			first := command(extwire.WebBundleQuery, extwire.WebBundleEnabled)
+			use := extwire.WebBundleUse{Identity: page.Identity, WebBundleInstance: first.Instance()}
+			if err := database.CheckWebBundleUse(t.Context(), use); err != nil {
+				t.Fatal(err)
+			}
+			var noReceipt bool
+			if err := database.pool.QueryRow(t.Context(), `SELECT receipt_id IS NULL FROM web_bundle_grants WHERE id=$1`, use.GrantID).Scan(&noReceipt); err != nil || !noReceipt {
+				t.Fatalf("grant was not receipt-free: %v", err)
+			}
+			page.Digest = extwire.PageDigest(strings.Repeat("b", 64))
+			page.BackendArtifactDigest = extwire.PageDigest(strings.Repeat("d", 64))
+			next := command(extwire.WebBundleQuery, extwire.WebBundleEnabled)
+			if next.Grant.ID == use.GrantID || next.ActivationID == use.ActivationID || next.PageRevision == use.PageRevision || !errors.Is(database.CheckWebBundleUse(t.Context(), use), ErrWebBundleStale) {
+				t.Fatal("an old lease survived a new backend")
+			}
+			revoked := command(extwire.WebBundleRevoke, extwire.WebBundlePendingOwner)
+			if revoked.PageRevision == next.PageRevision {
+				t.Fatal("revoke did not fence stale clicks")
+			}
+			command(extwire.WebBundleQuery, extwire.WebBundlePendingOwner)
+			if _, err := database.PruneWebBundleInstallation(t.Context(), page.Identity.Manager, extwire.WebBundleInstallation{ExtensionID: page.Identity.ExtensionID, InstallID: page.Identity.InstallID}); err != nil {
+				t.Fatal(err)
+			}
+			database = connectTestDB(t)
+			page.SourceRevision = "updated"
+			command(extwire.WebBundleQuery, extwire.WebBundlePendingOwner)
+			command(extwire.WebBundleAuthorize, extwire.WebBundleEnabled)
+			page.SourceRevision = "updated-again"
+			command(extwire.WebBundleQuery, extwire.WebBundleEnabled)
+			if source != extwire.WebBundleUnsigned {
+				page.Provenance = extwire.WebBundleUnsigned
+				command(extwire.WebBundleQuery, extwire.WebBundlePendingOwner)
+				command(extwire.WebBundleAuthorize, extwire.WebBundleEnabled)
+			}
+			page.ConsentDigest = extwire.PageDigest(strings.Repeat("f", 64))
+			command(extwire.WebBundleQuery, extwire.WebBundlePendingOwner)
+			command(extwire.WebBundleAuthorize, extwire.WebBundleEnabled)
+		})
+	}
+}
+
+func TestWebBundleConcurrentFirstOpen(t *testing.T) {
+	database := open(t)
+	owner := webBundleDevice(t, database, "owner-device", true)
+	page := webBundleSnapshot(owner.OwnerSubject, "assistant")
+	page.Provenance = extwire.WebBundleOfficialSigned
+	var group sync.WaitGroup
+	instances := make(chan extwire.WebBundleInstance, 8)
+	for range cap(instances) {
+		group.Go(func() {
+			reply, err := webBundleCommand(database, owner, page, extwire.PageSnapshotActivation{}, extwire.WebBundleQuery)
+			if err != nil || reply.Status.Grant == nil {
+				t.Errorf("first open: %+v %v", reply.Status, err)
+				return
+			}
+			instances <- reply.Status.Instance()
+		})
+	}
+	group.Wait()
+	close(instances)
+	first := <-instances
+	for instance := range instances {
+		if instance != first {
+			t.Fatalf("concurrent open minted a second instance: %+v and %+v", first, instance)
+		}
+	}
+}

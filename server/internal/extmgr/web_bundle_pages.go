@@ -68,7 +68,9 @@ func (h *Manager) webBundleOwner(w http.ResponseWriter, r *http.Request, op extw
 		}
 	}
 	err := h.extensions.reg.WithWebBundleExtension(r.PathValue("id"), func(ext *extension.Extension) error {
-		p.Current = ext.WebBundleReviewSnapshot(h.webBundleManagerID(), r.PathValue("page"))
+		if ext != nil {
+			p.Current = ext.WebBundleReviewSnapshot(h.webBundleManagerID(), r.PathValue("page"), h.verifiedProvenance(ctx, ext.Record))
+		}
 		if p.Current != nil && op == extwire.WebBundleReview {
 			if reviewErr != nil {
 				return reviewErr

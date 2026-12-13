@@ -42,6 +42,7 @@ func webBundleSnapshot(owner, manager string) extwire.PageSnapshot {
 			Owner: owner, Manager: manager, ExtensionID: "sample-extension", PageID: "sample-page",
 		}, InstallID: "install-one"},
 		Tier: extwire.WebBundlePrivileged, Digest: extwire.PageDigest(strings.Repeat("a", 64)), Entry: "index.html",
+		ConsentDigest: extwire.PageDigest(strings.Repeat("e", 64)), Provenance: extwire.WebBundleUnsigned,
 		Files:    []extwire.PageSnapshotFile{{Path: "index.html", SHA256: "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824", Bytes: 5}},
 		Contents: map[string][]byte{"index.html": []byte("hello")}, ActionContract: extwire.NewPageActionContract([]string{"preview"}),
 		BackendArtifactDigest: extwire.PageDigest(strings.Repeat("c", 64)),
@@ -72,7 +73,7 @@ func webBundleCommand(d *DB, c devicewire.Caller, s extwire.PageSnapshot, a extw
 func startReview(t *testing.T, d *DB, c devicewire.Caller, s extwire.PageSnapshot, a extwire.PageSnapshotActivation) extwire.WebBundleReviewBinding {
 	t.Helper()
 	o, err := webBundleCommand(d, c, s, a, extwire.WebBundleReview)
-	if err != nil || o.Run == nil || o.Status.ReviewJobID == "" || o.Status.State != extwire.WebBundleUnreviewed ||
+	if err != nil || o.Run == nil || o.Status.ReviewJobID == "" ||
 		o.Status.ReviewExpiresAt.IsZero() || !o.Status.ReviewExpiresAt.Equal(o.Run.Job.ExpiresAt) {
 		t.Fatalf("start review: %+v %v", o.Status, err)
 	}
@@ -189,9 +190,6 @@ func TestWebBundleReviewGrantIsBoundAndAtomic(t *testing.T) {
 			t.Fatalf("non-owner %s: %v", caller.CredentialID, err)
 		}
 	}
-	if _, err := webBundleCommand(d, owner, s, a, extwire.WebBundleAuthorize); !errors.Is(err, ErrWebBundleNoPass) {
-		t.Fatalf("authorize before review: %v", err)
-	}
 	b := startReview(t, d, owner, s, a)
 	duplicate, err := webBundleCommand(d, owner, s, a, extwire.WebBundleReview)
 	if err != nil || duplicate.Run != nil || duplicate.Status.ReviewJobID != b.JobID || duplicate.Status.ReviewExpiresAt.IsZero() {
@@ -210,8 +208,8 @@ func TestWebBundleReviewGrantIsBoundAndAtomic(t *testing.T) {
 			t.Fatalf("unbound completion %+v: %v", forged.Binding, err)
 		}
 	}
-	if _, err := webBundleCommand(d, owner, s, a, extwire.WebBundleAuthorize); !errors.Is(err, ErrWebBundleNoPass) {
-		t.Fatalf("authorize following unbound completions: %v", err)
+	if current, err := webBundleCommand(d, owner, s, a, extwire.WebBundleQuery); err != nil || current.Status.Receipt != nil || current.Status.Grant != nil {
+		t.Fatalf("unbound completion changed authority: %+v %v", current.Status, err)
 	}
 	if err := d.FinishWebBundleReview(ctx, passingWebBundleReview(b)); err != nil {
 		t.Fatal(err)
@@ -242,7 +240,7 @@ func TestWebBundleReviewGrantIsBoundAndAtomic(t *testing.T) {
 	for range cap(results) {
 		wg.Go(func() {
 			g, err := webBundleCommand(d, owner, s, a, extwire.WebBundleAuthorize)
-			if err != nil || g.Status.State != extwire.WebBundleEnabled || g.Status.Grant == nil || g.Status.Grant.ReceiptID != status.Status.Receipt.ID {
+			if err != nil || g.Status.State != extwire.WebBundleEnabled || g.Status.Grant == nil || g.Status.Grant.ReceiptID != "" {
 				t.Errorf("authorize concurrently: %+v %v", g.Status, err)
 				return
 			}
@@ -286,7 +284,7 @@ func TestWebBundleReviewGrantIsBoundAndAtomic(t *testing.T) {
 	}
 }
 
-func TestWebBundleAdjudicationHardBlocksAuthorization(t *testing.T) {
+func TestWebBundleReviewDoesNotDecideAuthorization(t *testing.T) {
 	d := open(t)
 	ctx := context.Background()
 	owner := webBundleDevice(t, d, "owner-device", true)
@@ -327,12 +325,12 @@ func TestWebBundleAdjudicationHardBlocksAuthorization(t *testing.T) {
 				t.Fatal(err)
 			}
 			o, err := webBundleCommand(d, owner, s, a, extwire.WebBundleQuery)
-			if err != nil || o.Status.State != extwire.WebBundleUnreviewed || o.Status.Receipt == nil ||
+			if err != nil || o.Status.State != extwire.WebBundlePendingOwner || o.Status.Receipt == nil ||
 				o.Status.Receipt.Verdict != c.verdict || o.Status.Receipt.Failure != c.failure {
-				t.Fatalf("hard-blocked receipt: %+v %v", o.Status, err)
+				t.Fatalf("review receipt: %+v %v", o.Status, err)
 			}
-			if _, err := webBundleCommand(d, owner, s, a, extwire.WebBundleAuthorize); !errors.Is(err, ErrWebBundleNoPass) {
-				t.Fatalf("authorized after %s: %v", c.name, err)
+			if enabled, err := webBundleCommand(d, owner, s, a, extwire.WebBundleAuthorize); err != nil || enabled.Status.Grant == nil || enabled.Status.Grant.ReceiptID != "" {
+				t.Fatalf("could not authorize independently of %s: %v", c.name, err)
 			}
 		})
 	}
@@ -355,7 +353,7 @@ func TestWebBundleActivationFencesReviewRollbackAndReinstall(t *testing.T) {
 	other := s
 	other.Identity.Manager = "other-manager"
 	otherActivation := publishWebBundle(t, d, owner, other)
-	if _, err := webBundleCommand(d, owner, other, otherActivation, extwire.WebBundleAuthorize); !errors.Is(err, ErrWebBundleNoPass) {
+	if got, err := webBundleCommand(d, owner, other, otherActivation, extwire.WebBundleQuery); err != nil || got.Status.Grant != nil {
 		t.Fatalf("cross-manager grant: %v", err)
 	}
 	upgrade := s
@@ -379,15 +377,15 @@ func TestWebBundleActivationFencesReviewRollbackAndReinstall(t *testing.T) {
 	if err := <-reviewErr; !errors.Is(err, ErrWebBundleStale) {
 		t.Fatalf("upgrade/rollback let the outstanding review finish: %v", err)
 	}
-	if _, err := webBundleCommand(d, owner, s, rollback, extwire.WebBundleAuthorize); !errors.Is(err, ErrWebBundleNoPass) {
-		t.Fatalf("rollback resurrected a prior grant: %v", err)
+	if got, err := webBundleCommand(d, owner, s, rollback, extwire.WebBundleQuery); err != nil || got.Status.Grant == nil || got.Status.Grant.ID == use.GrantID {
+		t.Fatalf("rollback did not rotate the grant: %+v %v", got.Status, err)
 	}
 	if _, err := d.PruneWebBundleInstallation(ctx, s.Identity.Manager, extwire.WebBundleInstallation{ExtensionID: s.Identity.ExtensionID}); err != nil {
 		t.Fatal(err)
 	}
 	s.Identity.InstallID = "install-two"
 	reinstall := publishWebBundle(t, d, owner, s)
-	if _, err := webBundleCommand(d, owner, s, reinstall, extwire.WebBundleAuthorize); !errors.Is(err, ErrWebBundleNoPass) {
+	if got, err := webBundleCommand(d, owner, s, reinstall, extwire.WebBundleQuery); err != nil || got.Status.Grant != nil {
 		t.Fatalf("reinstall resurrected a prior grant: %v", err)
 	}
 	if err := pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {

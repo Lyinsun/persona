@@ -460,7 +460,12 @@ func TestWebBundleReviewDistinguishesInstallFromAddOnlyUpgrade(t *testing.T) {
 	const entry = "<main>Example</main>"
 	first, _ := installWebFixture(t, reg, webPackageFixture(t, "1.0.0", "privileged",
 		map[string]string{"index.html": entry}, "preview"))
-	initial := first.WebBundleReviewSnapshot("assistant", "page")
+	for _, invalid := range []VerifiedProvenance{{}, KeyRemoved()} {
+		if first.WebBundleReviewSnapshot("assistant", "page", invalid) != nil {
+			t.Fatalf("created a snapshot with %s provenance", invalid)
+		}
+	}
+	initial := first.WebBundleReviewSnapshot("assistant", "page", Unsigned())
 	if initial == nil || initial.PriorDigest != "" || first.Record.WebBundleLineage.Pages["page"].PriorDigest != "" ||
 		!slices.Equal(initial.UpgradeActions.Added, []string{"preview"}) {
 		t.Fatal("expected a privileged first install with an added action")
@@ -480,7 +485,10 @@ func TestWebBundleReviewDistinguishesInstallFromAddOnlyUpgrade(t *testing.T) {
 		t.Fatal(err)
 	}
 	current := reloaded.Snapshot(first.Record.ID)
-	upgrade := current.WebBundleReviewSnapshot("assistant", "page")
+	upgrade := current.WebBundleReviewSnapshot("assistant", "page", Unsigned())
+	if upgrade == nil || !initial.ConsentDigest.Valid() || initial.ConsentDigest != upgrade.ConsentDigest || upgrade.Provenance != extwire.WebBundleUnsigned {
+		t.Fatal("style-only update changed page consent or lost provenance")
+	}
 	if upgrade == nil || len(upgrade.UpgradeDiff) != 1 || upgrade.UpgradeDiff[0].Path != "styles.css" ||
 		upgrade.UpgradeDiff[0].Before != "" || !upgrade.UpgradeDiff[0].After.Valid() ||
 		len(upgrade.UpgradeActions.Added) != 0 || len(upgrade.UpgradeActions.Removed) != 0 {
@@ -621,7 +629,7 @@ func TestWebBundleConfirmationPolicyUpdatesRevision(t *testing.T) {
 		return root
 	}
 	first, _ := installWebFixture(t, reg, makePackage("1.0.0", ""))
-	initial := first.WebBundleReviewSnapshot("assistant", "page")
+	initial := first.WebBundleReviewSnapshot("assistant", "page", Unsigned())
 	if initial.Digest != "0fb7a2998bff2f2267ca22e1dcd81f23d3f20dc382d4cf9acf7fe9b83b7b3a95" {
 		t.Fatalf("the previously sealed digest without action metadata changed to %s", initial.Digest)
 	}
@@ -643,7 +651,7 @@ func TestWebBundleConfirmationPolicyUpdatesRevision(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		after := updated.WebBundleReviewSnapshot("assistant", "page")
+		after := updated.WebBundleReviewSnapshot("assistant", "page", Unsigned())
 		if after.BackendArtifactDigest != before.BackendArtifactDigest || after.Identity.InstallID != before.Identity.InstallID {
 			t.Fatalf("%s changed the backend or installation", tc.name)
 		}
@@ -729,7 +737,7 @@ func TestWebBundleBackendUpgradePreservesIndependentPage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	before, after := first.WebBundleReviewSnapshot("assistant", "page"), upgraded.WebBundleReviewSnapshot("assistant", "page")
+	before, after := first.WebBundleReviewSnapshot("assistant", "page", Unsigned()), upgraded.WebBundleReviewSnapshot("assistant", "page", Unsigned())
 	if preview.MorePermissions || preview.Digest != first.Record.GrantedDigest ||
 		first.WebBundleSnapshot("page").ConsentDigest() != upgraded.WebBundleSnapshot("page").ConsentDigest() {
 		t.Fatal("backend-only upgrade changed consent")
@@ -739,7 +747,7 @@ func TestWebBundleBackendUpgradePreservesIndependentPage(t *testing.T) {
 		before.Identity.InstallID != after.Identity.InstallID {
 		t.Fatal("backend-only upgrade did not replace the privileged page in the same installation")
 	}
-	if a, b := first.WebBundleReviewSnapshot("assistant", "help"), upgraded.WebBundleReviewSnapshot("assistant", "help"); a.Digest != b.Digest ||
+	if a, b := first.WebBundleReviewSnapshot("assistant", "help", Unsigned()), upgraded.WebBundleReviewSnapshot("assistant", "help", Unsigned()); a.Digest != b.Digest ||
 		a.SourceRevision != b.SourceRevision || b.BackendArtifactDigest != "" {
 		t.Fatal("backend-only upgrade changed the static page")
 	}
@@ -747,7 +755,7 @@ func TestWebBundleBackendUpgradePreservesIndependentPage(t *testing.T) {
 	if err := reloaded.Load(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if actual := reloaded.Snapshot(first.Record.ID).WebBundleReviewSnapshot("assistant", "page"); actual.SourceRevision != after.SourceRevision ||
+	if actual := reloaded.Snapshot(first.Record.ID).WebBundleReviewSnapshot("assistant", "page", Unsigned()); actual.SourceRevision != after.SourceRevision ||
 		actual.Identity.InstallID != after.Identity.InstallID || actual.Digest != after.Digest {
 		t.Fatal("restart changed the package's sealed activation")
 	}
@@ -755,14 +763,14 @@ func TestWebBundleBackendUpgradePreservesIndependentPage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if actual := rolled.WebBundleReviewSnapshot("assistant", "page"); actual.Digest != before.Digest || actual.SourceRevision == before.SourceRevision {
+	if actual := rolled.WebBundleReviewSnapshot("assistant", "page", Unsigned()); actual.Digest != before.Digest || actual.SourceRevision == before.SourceRevision {
 		t.Fatal("rollback reused the original privilege activation")
 	}
 	if err := reloaded.SetContribution(t.Context(), rolled.Record.ID, "ui", "page", false, "test"); err != nil {
 		t.Fatal(err)
 	}
 	off := reloaded.Snapshot(rolled.Record.ID)
-	if off.WebBundleReviewSnapshot("assistant", "page") != nil || off.WebBundleReviewSnapshot("assistant", "help") == nil {
+	if off.WebBundleReviewSnapshot("assistant", "page", Unsigned()) != nil || off.WebBundleReviewSnapshot("assistant", "help", Unsigned()) == nil {
 		t.Fatal("switching off the privileged contribution did not leave the other page available")
 	}
 }

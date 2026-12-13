@@ -18,11 +18,11 @@ import {
   canOwnerAuthorize,
   defaultWebBundleClient,
   deriveRiskGateState,
-  hasValidPassReceipt,
   isInvalidWebBundleReviewerError,
   isWebBundleUseRejected,
   reconcileReviewerSelection,
   serializeReviewerSelection,
+  webBundlePublisherLabel,
   WEB_BUNDLE_GRANT_REVOKED,
   type ExtensionWebBundleClient,
   type WebBundlePageStatus,
@@ -241,11 +241,7 @@ export function ExtensionWebBundleHost({
 
   const dark = typeof document !== "undefined" && document.documentElement.classList.contains("dark");
   const subtitle = nameBesideTitle(status.extension_name, status.page_title);
-  const publisherLabel = status.publisher.verified
-    ? status.publisher.name
-      ? t("extensions-webbundle.publisher_verified", { name: status.publisher.name })
-      : t("extensions-webbundle.publisher_verified_default")
-    : t("extensions-webbundle.publisher_unsigned");
+  const publisherLabel = webBundlePublisherLabel(status);
   const frameTitle = t("extensions-webbundle.frame_title", {
     extension: status.extension_name || status.extension_id,
     page: status.page_title || status.page_id,
@@ -419,7 +415,7 @@ export interface ExtensionWebBundleViewProps {
 }
 
 function withoutGrant(status: WebBundlePageStatus): WebBundlePageStatus {
-  return { ...status, state: hasValidPassReceipt(status) ? "reviewed_pending_owner" : "unreviewed",
+  return { ...status, state: "reviewed_pending_owner",
     grant_id: undefined, authorized_at: undefined };
 }
 
@@ -585,7 +581,6 @@ export function ExtensionWebBundleView({
     };
   }, [gateState, extensionId, pageId, manager, client]);
 
-  // Fetch the sealed bundle payload ONLY when server state is enabled with a matching PASS receipt.
   useEffect(() => {
     if (loading || revoking || !status || gateState !== "enabled") return;
     const controller = new AbortController();

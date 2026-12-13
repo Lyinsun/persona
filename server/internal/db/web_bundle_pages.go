@@ -16,7 +16,7 @@ import (
 var (
 	ErrWebBundleNotFound = errors.New("custom Web page not found")
 	ErrWebBundleStale    = errors.New("custom Web page changed")
-	ErrWebBundleNoPass   = errors.New("custom Web page needs a passing review")
+	ErrWebBundleNoPass   = errors.New("custom Web page is not enabled")
 )
 
 const webBundlePageKey = `owner=$1 AND manager=$2 AND extension_id=$3 AND page_id=$4`
@@ -29,6 +29,12 @@ type webBundlePage struct {
 	extwire.PageSnapshotActivation
 	snapshot extwire.PageSnapshot
 	job      *extwire.WebBundleReviewJob
+}
+
+func (p webBundlePage) matches(current extwire.PageSnapshot) bool {
+	previous := p.snapshot
+	return previous.Identity == current.Identity && previous.Digest == current.Digest && previous.SourceRevision == current.SourceRevision &&
+		previous.BackendArtifactDigest == current.BackendArtifactDigest && previous.Provenance == current.Provenance && previous.ConsentDigest == current.ConsentDigest
 }
 
 // Every write to the current review or grant takes the same page row lock.
@@ -62,7 +68,10 @@ func writeWebBundleSnapshot(ctx context.Context, tx pgx.Tx, snapshot extwire.Pag
 		tag, err := tx.Exec(ctx, `INSERT INTO web_bundle_pages(owner,manager,extension_id,page_id,activation_id,page_revision,snapshot,contents)
 				VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (owner,manager,extension_id,page_id) DO NOTHING`, args...)
 		if err == nil && tag.RowsAffected() != 1 {
-			err = ErrWebBundleStale
+			next, err = lockWebBundlePage(ctx, tx, snapshot.Identity.PageSnapshotRef, true)
+			if err == nil && !next.matches(snapshot) {
+				err = ErrWebBundleStale
+			}
 		}
 		return next, "", err
 	}
@@ -132,7 +141,7 @@ func (p webBundlePage) status(ctx context.Context, tx pgx.Tx) (extwire.WebBundle
 	s := p.snapshot
 	out := extwire.WebBundleStatus{
 		Identity: s.Identity, WebBundleIntent: extwire.WebBundleIntent{PageRevision: p.PageRevision, Digest: s.Digest},
-		ActivationID: p.ActivationID, Entry: s.Entry,
+		ActivationID: p.ActivationID, Entry: s.Entry, Provenance: s.Provenance,
 		Tier: s.Tier, Publisher: extwire.PlainWebBundleText(s.Publisher), Files: s.Files, UpgradeDiff: s.UpgradeDiff,
 		StaticScanSummary: s.StaticScanSummary, ActionContract: s.ActionContract, BackendArtifactDigest: s.BackendArtifactDigest,
 		UpgradeActions: s.UpgradeActions,
@@ -152,33 +161,27 @@ func (p webBundlePage) status(ctx context.Context, tx pgx.Tx) (extwire.WebBundle
 		ORDER BY created_at DESC, receipt_id DESC LIMIT 1`, p.ActivationID, s.Identity.Owner, s.Identity.Manager,
 		s.Identity.InstallID, s.Identity.ExtensionID, s.Identity.PageID, s.Digest, s.Tier, s.ActionContract, s.BackendArtifactDigest).
 		Scan(&r.ID, &r.JobID, &r.MachineID, &r.SessionID, &r.RunID, &r.Verdict, &r.Summary, &r.Findings, &r.Failure, &r.CreatedAt)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return out, nil
-	}
-	if err != nil {
+	if err == nil {
+		out.Receipt = &r
+	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return out, err
 	}
-	out.Receipt = &r
-	if r.Verdict != extwire.WebBundlePass {
-		return out, nil
-	}
-	g := extwire.WebBundleGrant{WebBundleIntent: out.WebBundleIntent, ReceiptID: r.ID}
-	err = tx.QueryRow(ctx, `SELECT id,owner_device,granted_at FROM web_bundle_grants
-		WHERE activation_id=$1 AND page_revision=$2 AND receipt_id=$3 AND revoked_at IS NULL`,
-		p.ActivationID, p.PageRevision, r.ID).Scan(&g.ID, &g.OwnerDevice, &g.GrantedAt)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return out, nil
-	}
-	if err == nil {
-		out.Grant = &g
-	}
+	out.Grant, err = p.activeGrant(ctx, tx)
 	return out, err
 }
 
-func webBundleAvailability(s extwire.WebBundleStatus) extwire.WebBundleAvailability {
-	if s.Receipt == nil || s.Receipt.Verdict != extwire.WebBundlePass {
-		return extwire.WebBundleUnreviewed
+func (p webBundlePage) activeGrant(ctx context.Context, tx pgx.Tx) (*extwire.WebBundleGrant, error) {
+	var grant extwire.WebBundleGrant
+	err := tx.QueryRow(ctx, `SELECT id,owner_device,granted_at,digest_d,page_revision,COALESCE(receipt_id,'') FROM web_bundle_grants
+		WHERE activation_id=$1 AND page_revision=$2 AND digest_d=$3 AND revoked_at IS NULL`,
+		p.ActivationID, p.PageRevision, p.snapshot.Digest).Scan(&grant.ID, &grant.OwnerDevice, &grant.GrantedAt, &grant.Digest, &grant.PageRevision, &grant.ReceiptID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
 	}
+	return &grant, err
+}
+
+func webBundleAvailability(s extwire.WebBundleStatus) extwire.WebBundleAvailability {
 	if s.Grant == nil {
 		return extwire.WebBundlePendingOwner
 	}
@@ -300,14 +303,16 @@ func (d *DB) WebBundleOwnerCommand(ctx context.Context, caller devicewire.Caller
 			if op == extwire.WebBundleServe && p.snapshot.Digest != intent.Digest {
 				return ErrWebBundleStale
 			}
-			status, err := p.status(ctx, tx)
+			grant, err := p.activeGrant(ctx, tx)
 			if err != nil {
 				return err
 			}
-			if status.Grant == nil {
+			if grant == nil {
 				return ErrWebBundleNoPass
 			}
-			out.Use = &extwire.WebBundleUse{Identity: status.Identity, SourceRevision: p.snapshot.SourceRevision, WebBundleInstance: status.Instance()}
+			out.Use = &extwire.WebBundleUse{Identity: p.snapshot.Identity, SourceRevision: p.snapshot.SourceRevision, WebBundleInstance: extwire.WebBundleInstance{
+				WebBundleIntent: grant.WebBundleIntent, ActivationID: p.ActivationID, GrantID: grant.ID, BackendArtifactDigest: p.snapshot.BackendArtifactDigest,
+			}}
 			return nil
 		}
 		if err != nil && !errors.Is(err, ErrWebBundleNotFound) {
@@ -319,7 +324,7 @@ func (d *DB) WebBundleOwnerCommand(ctx context.Context, caller devicewire.Caller
 		if current.Identity.PageSnapshotRef != ref || !current.Valid() {
 			return ErrOwnerAdmission
 		}
-		if p.ActivationID == "" || p.snapshot.Identity != current.Identity || p.snapshot.Digest != current.Digest || p.snapshot.SourceRevision != current.SourceRevision {
+		if !p.matches(*current) {
 			p, revoked, err = writeWebBundleSnapshot(ctx, tx, *current, p.ActivationID)
 			if err != nil {
 				return err
@@ -335,18 +340,31 @@ func (d *DB) WebBundleOwnerCommand(ctx context.Context, caller devicewire.Caller
 			return err
 		}
 		switch op {
-		case extwire.WebBundleQuery:
-			return nil
+		case extwire.WebBundleQuery, extwire.WebBundleAuthorize:
+			if out.Status.Grant != nil {
+				return nil
+			}
+			if op == extwire.WebBundleQuery {
+				allowed, err := p.hasConsent(ctx, tx)
+				if err != nil || !allowed {
+					return err
+				}
+			}
+			if err := p.saveConsent(ctx, tx, false); err != nil {
+				return err
+			}
+			return authorizeWebBundle(ctx, tx, caller.CredentialID, &out.Status)
 		case extwire.WebBundleReview:
-			if webBundleAvailability(out.Status) != extwire.WebBundleUnreviewed || out.Status.ReviewJobID != "" {
+			if out.Status.ReviewJobID != "" {
 				return nil
 			}
 			return startWebBundleReview(ctx, tx, p, machine, &out)
-		case extwire.WebBundleAuthorize:
-			return authorizeWebBundle(ctx, tx, p.ActivationID, caller.CredentialID, &out.Status)
 		case extwire.WebBundleRevoke:
+			if err := p.saveConsent(ctx, tx, true); err != nil {
+				return err
+			}
 			revoked, err = revokeWebBundleGrant(ctx, tx, p.ActivationID)
-			if err != nil || revoked == "" {
+			if err != nil {
 				return err
 			}
 			// An authorize click captured before revocation cannot re-enable the page.
@@ -365,19 +383,36 @@ func (d *DB) WebBundleOwnerCommand(ctx context.Context, caller devicewire.Caller
 	return out, revoked, err
 }
 
-func authorizeWebBundle(ctx context.Context, tx pgx.Tx, activation extwire.WebBundleActivationID, device devicewire.CredentialID, status *extwire.WebBundleStatus) error {
-	switch webBundleAvailability(*status) {
-	case extwire.WebBundleEnabled:
-		return nil
-	case extwire.WebBundlePendingOwner:
-	default:
-		return ErrWebBundleNoPass
+func (p webBundlePage) hasConsent(ctx context.Context, tx pgx.Tx) (bool, error) {
+	snapshot := p.snapshot
+	id := snapshot.Identity
+	var allowed bool
+	err := tx.QueryRow(ctx, `SELECT revoked_at IS NULL AND consent_digest=$6 AND provenance=$7 FROM web_bundle_consents
+		WHERE owner=$1 AND manager=$2 AND install_id=$3 AND extension_id=$4 AND page_id=$5`,
+		id.Owner, id.Manager, id.InstallID, id.ExtensionID, id.PageID, snapshot.ConsentDigest, snapshot.Provenance).Scan(&allowed)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return snapshot.Provenance == extwire.WebBundleOfficialSigned, nil
 	}
+	return allowed, err
+}
+
+func (p webBundlePage) saveConsent(ctx context.Context, tx pgx.Tx, revoke bool) error {
+	snapshot := p.snapshot
+	id := snapshot.Identity
+	_, err := tx.Exec(ctx, `INSERT INTO web_bundle_consents(owner,manager,install_id,extension_id,page_id,consent_digest,provenance,revoked_at)
+		VALUES($1,$2,$3,$4,$5,$6,$7,CASE WHEN $8 THEN clock_timestamp() END)
+		ON CONFLICT (owner,manager,install_id,extension_id,page_id) DO UPDATE SET
+		consent_digest=excluded.consent_digest,provenance=excluded.provenance,revoked_at=excluded.revoked_at`,
+		id.Owner, id.Manager, id.InstallID, id.ExtensionID, id.PageID, snapshot.ConsentDigest, snapshot.Provenance, revoke)
+	return err
+}
+
+func authorizeWebBundle(ctx context.Context, tx pgx.Tx, device devicewire.CredentialID, status *extwire.WebBundleStatus) error {
 	i := status.Identity
-	g := extwire.WebBundleGrant{ID: extwire.WebBundleGrantID(rand.Text()), WebBundleIntent: status.WebBundleIntent, ReceiptID: status.Receipt.ID, OwnerDevice: wireids.DeviceID(device)}
-	err := tx.QueryRow(ctx, `INSERT INTO web_bundle_grants(id,owner,manager,install_id,extension_id,page_id,activation_id,digest_d,receipt_id,owner_device,page_revision)
-		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING granted_at`,
-		g.ID, i.Owner, i.Manager, i.InstallID, i.ExtensionID, i.PageID, activation, g.Digest, g.ReceiptID, g.OwnerDevice, g.PageRevision).Scan(&g.GrantedAt)
+	g := extwire.WebBundleGrant{ID: extwire.WebBundleGrantID(rand.Text()), WebBundleIntent: status.WebBundleIntent, OwnerDevice: wireids.DeviceID(device)}
+	err := tx.QueryRow(ctx, `INSERT INTO web_bundle_grants(id,owner,manager,install_id,extension_id,page_id,activation_id,digest_d,owner_device,page_revision)
+		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING granted_at`,
+		g.ID, i.Owner, i.Manager, i.InstallID, i.ExtensionID, i.PageID, status.ActivationID, g.Digest, g.OwnerDevice, g.PageRevision).Scan(&g.GrantedAt)
 	if err == nil {
 		status.Grant = &g
 	}
@@ -393,8 +428,7 @@ func revokeWebBundleGrant(ctx context.Context, tx pgx.Tx, activation extwire.Web
 	return id, err
 }
 
-// CheckWebBundleUse checks a lease against the current page and its latest
-// receipt. An old open instance or confirmation cannot use a subsequent grant.
+// CheckWebBundleUse checks a lease against the current page and its active grant.
 func (d *DB) CheckWebBundleUse(ctx context.Context, use extwire.WebBundleUse) error {
 	return pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
 		if err := lockWebBundleSubject(ctx, tx, use.Identity.Owner); err != nil {
@@ -409,8 +443,8 @@ func (d *DB) CheckWebBundleUse(ctx context.Context, use extwire.WebBundleUse) er
 			p.snapshot.BackendArtifactDigest != use.BackendArtifactDigest {
 			return ErrWebBundleStale
 		}
-		status, err := p.status(ctx, tx)
-		if err == nil && (status.Grant == nil || status.Grant.ID != use.GrantID) {
+		grant, err := p.activeGrant(ctx, tx)
+		if err == nil && (grant == nil || grant.ID != use.GrantID) {
 			return ErrWebBundleStale
 		}
 		return err

@@ -21,6 +21,17 @@ type WebBundlePageID string
 type WebBundleInstallID string
 type WebBundleActivationID string
 type WebBundleTier string
+type WebBundleProvenance string
+
+const (
+	WebBundleOfficialSigned   WebBundleProvenance = "official_signed"
+	WebBundleThirdPartySigned WebBundleProvenance = "third_party_signed"
+	WebBundleUnsigned         WebBundleProvenance = "unsigned"
+)
+
+func (source WebBundleProvenance) Valid() bool {
+	return source == WebBundleOfficialSigned || source == WebBundleThirdPartySigned || source == WebBundleUnsigned
+}
 
 const (
 	WebBundleStatic     WebBundleTier = "static"
@@ -87,6 +98,8 @@ type PageActionDiff struct {
 type PageSnapshot struct {
 	Identity              PageSnapshotIdentity `json:"identity"`
 	Digest                PageDigest           `json:"digest"`
+	ConsentDigest         PageDigest           `json:"consent_digest"`
+	Provenance            WebBundleProvenance  `json:"provenance"`
 	PriorDigest           PageDigest           `json:"prior_digest,omitempty"`
 	SourceRevision        string               `json:"source_revision,omitempty"`
 	Tier                  WebBundleTier        `json:"tier"`
@@ -125,6 +138,10 @@ func BoundWebBundleDigest(identity PageSnapshotIdentity, bundle PageDigest) Page
 }
 
 func (s PageSnapshot) Valid() bool {
+	return s.Provenance.Valid() && s.ConsentDigest.Valid() && s.validManifest()
+}
+
+func (s PageSnapshot) validManifest() bool {
 	return s.Identity.PageSnapshotRef.Valid() && s.Identity.InstallID != "" && len(s.Identity.InstallID) <= 256 &&
 		s.Digest.Valid() && (s.Tier == WebBundleStatic && s.BackendArtifactDigest == "" ||
 		s.Tier == WebBundlePrivileged && s.BackendArtifactDigest.Valid()) &&

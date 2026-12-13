@@ -15,7 +15,6 @@ import (
 	"runtime"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -40,8 +39,11 @@ func TestWebBundlePrivilegedBackendProcess(t *testing.T) {
 						Type: "button", Title: "Open custom page", Action: &extension.UIAction{ID: "open", Push: &extension.Push{UI: "page"}},
 					}}}}}, nil
 				}
-				if method != "action" || p.Contribution != "page" || p.Platform != "web" || p.OwnerUIToken != "" {
+				if method != "action" || p.Contribution != "page" || p.OwnerUIToken != "" {
 					return nil, errors.New("unexpected bridge dispatch")
+				}
+				if p.Values["question"] == "viewer" {
+					return extension.ActionResult{Toast: p.Platform, View: &extension.View{State: string(p.ViewerDeviceID)}}, nil
 				}
 				return extension.ActionResult{Toast: p.Action, View: &extension.View{State: p.Values["question"]}}, nil
 			},
@@ -76,7 +78,8 @@ func testWebBundlePrivilegedActionRoutes(t *testing.T, personal bool) {
 		t.Fatal(err)
 	}
 	registerMachine(h, newMachine(h, MachineConfig{ID: "fixture-computer", Name: "Fixture computer"}))
-	ownerToken, device := randomToken(), randomToken()
+	ownerToken := randomToken()
+	device := "dev_" + hashToken(ownerToken)[:12]
 	if err := store.CreateDeviceToken(ctx, db.DeviceToken{ID: device, Role: roleFull, Name: "Fixture device", Kind: "ios"}, hashToken(ownerToken)); err != nil {
 		t.Fatal(err)
 	}
@@ -141,6 +144,7 @@ func testWebBundlePrivilegedActionRoutes(t *testing.T, personal bool) {
 		}
 	}
 	addDev()
+	clientPlatform := ""
 	request := func(method, path string, body any) (int, string) {
 		t.Helper()
 		var data []byte
@@ -153,6 +157,8 @@ func testWebBundlePrivilegedActionRoutes(t *testing.T, personal bool) {
 		}
 		r.Header.Set("Authorization", "Bearer "+ownerToken)
 		r.Header.Set("Accept-Language", "en")
+		r.Header.Set(extwire.HeaderDevice, "dev_ffffffffffff")
+		r.Header.Set("X-Persona-Client", clientPlatform)
 		r.Header.Set(ManagerHeader, assistantwire.AssistantID)
 		resp, err := srv.Client().Do(r)
 		if err != nil {
@@ -177,10 +183,9 @@ func testWebBundlePrivilegedActionRoutes(t *testing.T, personal bool) {
 	enable := func() extwire.WebBundleStatus {
 		t.Helper()
 		s := status()
-		if code, body := request(http.MethodPost, ownerPath+"/review", s.WebBundleIntent); code != http.StatusAccepted {
-			t.Fatalf("review: %d %s", code, body)
+		if s.State != extwire.WebBundlePendingOwner || s.Receipt != nil || s.Grant != nil {
+			t.Fatalf("expected a single owner decision: %+v", s)
 		}
-		eventually(t, 5*time.Second, "passing review", func() bool { return status().State == extwire.WebBundlePendingOwner })
 		if code, body := request(http.MethodPost, ownerPath+"/authorize", s.WebBundleIntent); code != http.StatusOK {
 			t.Fatalf("authorize: %d %s", code, body)
 		}
@@ -223,6 +228,21 @@ func testWebBundlePrivilegedActionRoutes(t *testing.T, personal bool) {
 		}
 	}
 	valid := extwire.WebBundleActionRequest{WebBundleInstance: initial.Instance(), UserGesture: true, Payload: map[string]string{"question": "example input"}}
+	viewer := valid
+	viewer.Payload = map[string]string{"question": "viewer"}
+	checkViewer := func(query, platform, id string) {
+		t.Helper()
+		code, body := request(http.MethodPost, actionPath+"solve"+query, viewer)
+		var result extwire.WebBundleActionResponse
+		if code != http.StatusOK || json.Unmarshal([]byte(body), &result) != nil || result.Toast != platform || string(result.State) != id {
+			t.Fatalf("expected platform %q, viewer %q: %d %s", platform, id, code, body)
+		}
+	}
+	checkViewer("", "web", device)
+	clientPlatform = "android/1.0"
+	checkViewer("", "android", device)
+	checkViewer("?platform=ios", "ios", device)
+	clientPlatform = ""
 	for _, tc := range []struct {
 		name  string
 		alter func(*extwire.WebBundleActionRequest)
@@ -266,6 +286,7 @@ func testWebBundlePrivilegedActionRoutes(t *testing.T, personal bool) {
 	if personal {
 		browser := ownerToken
 		ownerToken = h.cfg.Token
+		checkViewer("", "web", "")
 		if code, body := request(http.MethodPost, actionPath+"solve", valid); code != http.StatusOK || !strings.Contains(body, `"toast":"solve"`) {
 			t.Fatalf("Hub token using the same personal grant: %d %s", code, body)
 		}
@@ -274,13 +295,10 @@ func testWebBundlePrivilegedActionRoutes(t *testing.T, personal bool) {
 	write(extension.ManifestFile, strings.Replace(manifest, `,"action_metadata":{"reset":{"destructive":true}}`, "", 1), 0o600)
 	addDev()
 	policyUpdate := status()
-	if policyUpdate.State != extwire.WebBundleUnreviewed || policyUpdate.Receipt != nil || policyUpdate.Grant != nil ||
+	if policyUpdate.State != extwire.WebBundlePendingOwner || policyUpdate.Receipt != nil || policyUpdate.Grant != nil ||
 		policyUpdate.Digest == initial.Digest || policyUpdate.ActivationID == initial.ActivationID ||
 		policyUpdate.PageRevision == initial.PageRevision || policyUpdate.BackendArtifactDigest != initial.BackendArtifactDigest {
-		t.Fatalf("a confirmation-only upgrade did not require a new review: %+v", policyUpdate)
-	}
-	if code, body := request(http.MethodPost, ownerPath+"/authorize", policyUpdate.WebBundleIntent); code != http.StatusConflict || !strings.Contains(body, extwire.CodeWebBundleNeedsPass) {
-		t.Fatalf("a confirmation-only upgrade reused a PASS receipt: %d %s", code, body)
+		t.Fatalf("weaker confirmation did not require owner consent: %+v", policyUpdate)
 	}
 	reviewedPolicy := enable()
 	if code, body := request(http.MethodPost, actionPath+"reset", valid); code != http.StatusConflict || !strings.Contains(body, extwire.CodeWebBundleStale) {
@@ -293,14 +311,14 @@ func testWebBundlePrivilegedActionRoutes(t *testing.T, personal bool) {
 	}
 	addDev()
 	upgraded := status()
-	if upgraded.State != extwire.WebBundleUnreviewed || upgraded.Digest == reviewedPolicy.Digest || upgraded.BackendArtifactDigest == reviewedPolicy.BackendArtifactDigest {
-		t.Fatalf("a backend-only upgrade kept its grant: %+v", upgraded)
+	if upgraded.State != extwire.WebBundleEnabled || upgraded.Grant == nil || upgraded.Grant.ID == reviewedPolicy.Grant.ID ||
+		upgraded.Digest == reviewedPolicy.Digest || upgraded.BackendArtifactDigest == reviewedPolicy.BackendArtifactDigest {
+		t.Fatalf("a backend-only upgrade did not rotate the grant: %+v", upgraded)
 	}
-	fresh := enable()
 	if code, body := request(http.MethodPost, actionPath+"solve", valid); code != http.StatusConflict {
 		t.Fatalf("stale action after fresh authorization: %d %s", code, body)
 	}
-	valid.WebBundleInstance = fresh.Instance()
+	valid.WebBundleInstance = upgraded.Instance()
 	for range 8 {
 		if code, body := request(http.MethodPost, actionPath+"solve", valid); code != http.StatusOK {
 			t.Fatalf("action within the page rate: %d %s", code, body)
@@ -309,7 +327,7 @@ func testWebBundlePrivilegedActionRoutes(t *testing.T, personal bool) {
 	if code, body := request(http.MethodPost, actionPath+"solve", valid); code != http.StatusTooManyRequests {
 		t.Fatalf("page rate limit: %d %s", code, body)
 	}
-	if code, body := request(http.MethodPost, ownerPath+"/revoke", fresh.WebBundleIntent); code != http.StatusOK {
+	if code, body := request(http.MethodPost, ownerPath+"/revoke", upgraded.WebBundleIntent); code != http.StatusOK {
 		t.Fatalf("revoke: %d %s", code, body)
 	}
 	if code, body := request(http.MethodPost, actionPath+"solve", valid); code != http.StatusConflict {

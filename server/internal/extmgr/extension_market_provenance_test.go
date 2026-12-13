@@ -96,6 +96,18 @@ func TestInstalledMarketKeySnapshot(t *testing.T) {
 	testInstalledMarketKeySnapshot(t, h)
 }
 
+func TestInstalledSignatureAfterMarketRemoval(t *testing.T) {
+	h := provenanceTestManager(t, nil, nil, "")
+	installed := &extension.Extension{Record: extension.Record{Source: extension.SourceInstalled, ID: "sample", Origin: extension.MarketOrigin("gone", "sample")}}
+	if signature := h.marketSignatureOf(t.Context(), installed); signature.State != extSigUnsigned {
+		t.Fatalf("keyless package: %+v", signature)
+	}
+	installed.Record.MarketKey = newMarketKey(t).text
+	if signature := h.marketSignatureOf(t.Context(), installed); signature.State != extSigKeyRemoved {
+		t.Fatalf("signed package: %+v", signature)
+	}
+}
+
 func TestInstalledMarketKeyPostgresRestart(t *testing.T) {
 	address := os.Getenv("PERSONA_TEST_DATABASE_URL")
 	if address == "" {

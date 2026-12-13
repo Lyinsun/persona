@@ -276,7 +276,6 @@ describe("ExtensionWebRiskCard", () => {
     expect(container.textContent).toContain("Never enter passwords or Persona secrets");
     expect(container.textContent).toContain("Unsigned / Local");
 
-    // Authorize CTA strictly disabled before PASS receipt
     const authBtn = byTestId<HTMLButtonElement>("ext-web-authorize-btn");
     expect(authBtn.disabled).toBe(true);
     click(authBtn);
@@ -293,12 +292,12 @@ describe("ExtensionWebRiskCard", () => {
     expect(onFallback).toHaveBeenCalledTimes(1);
   });
 
-  it("hard-blocks Authorize & Enable on HIGH_RISK and INCOMPLETE verdicts", () => {
+  it("keeps legacy unreviewed pages blocked on HIGH_RISK and INCOMPLETE verdicts", () => {
     const onAuthorize = vi.fn();
     mount(
       <ExtensionWebRiskCard
         status={baseStatus({
-          state: "reviewed_pending_owner",
+          state: "unreviewed",
           receipt: {
             receipt_id: "r-high",
             digest: DIGEST_V1,
@@ -324,7 +323,7 @@ describe("ExtensionWebRiskCard", () => {
     mount(
       <ExtensionWebRiskCard
         status={baseStatus({
-          state: "reviewed_pending_owner",
+          state: "unreviewed",
           receipt: {
             receipt_id: "r-inc",
             digest: DIGEST_V1,
@@ -625,7 +624,7 @@ describe("ExtensionWebBundleHost and ExtensionWebBundleView", () => {
   });
 
   it("synchronously clears the live frame on its Hub grant revocation and rejects a stale enabled status", async () => {
-    const status = enabledStatus();
+    const status = enabledStatus({ receipt: undefined, provenance: "official_signed" });
     const client = clientFor(status);
     const terminate = vi.fn();
     mount(<ExtensionWebBundleView extensionId="steam" pageId="mahjong-table" manager="manager-example"
@@ -633,6 +632,7 @@ describe("ExtensionWebBundleHost and ExtensionWebBundleView", () => {
     await act(async () => {});
     const frame = container.querySelector("iframe")!;
     expect(frame).toBeTruthy();
+    expect(container.textContent).toContain("Official signature");
     frame.srcdoc = "<p>Previous drawing</p>";
     const emit = (manager: string, grant: string) => hubEvents.get(WEB_BUNDLE_GRANT_REVOKED)?.forEach(
       (receive) => receive({ manager, grant_id: grant }),
@@ -674,6 +674,7 @@ describe("ExtensionWebBundleHost and ExtensionWebBundleView", () => {
     const onRevoke = vi.fn();
     const enabledStatus = baseStatus({
       state: "enabled",
+      grant_id: "active-grant",
       authorized_at: "2026-12-04T12:05:00Z",
       receipt: {
         receipt_id: "r-pass",
@@ -718,6 +719,8 @@ describe("ExtensionWebBundleHost and ExtensionWebBundleView", () => {
   it("refuses to mount sandbox when payload digest mismatches status digest", () => {
     const enabledStatus = baseStatus({
       state: "enabled",
+      grant_id: "active-grant",
+      authorized_at: "2026-12-04T12:05:00Z",
       receipt: {
         receipt_id: "r-pass",
         digest: DIGEST_V1,
@@ -741,6 +744,7 @@ describe("ExtensionWebBundleHost and ExtensionWebBundleView", () => {
   it("restarts the sandbox cleanly when Run again is clicked after a runtime stop", () => {
     const enabledStatus = baseStatus({
       state: "enabled",
+      grant_id: "active-grant",
       authorized_at: "2026-12-04T12:05:00Z",
       receipt: {
         receipt_id: "r-pass",
@@ -787,8 +791,7 @@ describe("ExtensionWebBundleHost and ExtensionWebBundleView", () => {
   });
 
   it("recovers automatically when a matching digest payload arrives after a digest mismatch", () => {
-    const statusV1 = baseStatus({
-      state: "enabled",
+    const statusV1 = enabledStatus({
       digest: DIGEST_V1,
       revision: "fixture-revision-1",
       receipt: {
@@ -800,8 +803,7 @@ describe("ExtensionWebBundleHost and ExtensionWebBundleView", () => {
         reviewed_at: "2026-12-04T12:00:00Z",
       },
     });
-    const statusV2 = baseStatus({
-      state: "enabled",
+    const statusV2 = enabledStatus({
       digest: DIGEST_V2,
       revision: "fixture-revision-2",
       receipt: {
@@ -877,7 +879,7 @@ describe("ExtensionWebBundleHost and ExtensionWebBundleView", () => {
         return baseStatus({ review_job: job });
       }),
       authorize: vi.fn(async () => {
-        currentStatus = baseStatus({ state: "enabled", receipt: passReceipt, authorized_at: "2026-12-04T12:05:00Z" });
+        currentStatus = enabledStatus({ receipt: passReceipt });
         return currentStatus;
       }),
       revoke: vi.fn(() => new Promise<WebBundlePageStatus>((resolve) => { acknowledgeRevoke = resolve; })),
@@ -954,7 +956,7 @@ describe("ExtensionWebBundleHost and ExtensionWebBundleView", () => {
       manager: undefined,
     });
     await act(async () => acknowledgeRevoke(baseStatus({ state: "reviewed_pending_owner", revision: "fixture-revision-2" })));
-    await vi.waitFor(() => expect(byTestId<HTMLButtonElement>("ext-web-authorize-btn").disabled).toBe(true));
+    await vi.waitFor(() => expect(byTestId<HTMLButtonElement>("ext-web-authorize-btn").disabled).toBe(false));
     expect(client.revoke).toHaveBeenCalledTimes(1);
   });
 

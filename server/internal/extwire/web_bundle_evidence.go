@@ -13,7 +13,7 @@ import (
 func (r WebBundleReviewRun) Valid() bool {
 	b, s := r.Job.Binding, r.Snapshot
 	return b.Identity == s.Identity && b.Digest == s.Digest && b.ActivationID != "" && b.JobID != "" && b.RunID != "" &&
-		IsWebBundleReviewSession(string(b.SessionID)) && s.Valid()
+		IsWebBundleReviewSession(string(b.SessionID)) && s.validManifest()
 }
 
 // WebBundleReviewData separates host context from untrusted bundle files in the

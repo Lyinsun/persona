@@ -1,6 +1,7 @@
 package extmgr
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"io"
@@ -128,7 +129,8 @@ func (h *Manager) webBundleAction(w http.ResponseWriter, r *http.Request, in ext
 	item := items[slices.IndexFunc(items, func(u extension.UIItem) bool { return u.ID == page })]
 	slot, _ := extension.Slot(item.Placement)
 	params := extension.UIParams{Contribution: page, Action: action, Values: in.Payload, Placement: item.Placement, Size: slot.Size,
-		UIVersion: extension.UIVersion, Platform: "web", Locale: string(h.requestLang(r))}
+		UIVersion: extension.UIVersion, Platform: cmp.Or(requestUIPlatform(r, ""), wire.PlatformWeb),
+		ViewerDeviceID: viewerDeviceID(r.Context()), Locale: string(h.requestLang(r))}
 	if err := hp.proc.Call(lease.Context(), extwire.MethodUIAction, params, &result); err != nil {
 		if lease.Context().Err() != nil {
 			writeWebBundleError(w, r, webBundleStale())

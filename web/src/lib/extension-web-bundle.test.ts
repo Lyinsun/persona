@@ -61,9 +61,8 @@ describe("extension Web bundle fail-closed authorization gate", () => {
     expect(canOwnerAuthorize(reviewing)).toBe(false);
   });
 
-  it("hard-blocks authorization on HIGH_RISK and INCOMPLETE receipts even if state claims reviewed_pending_owner", () => {
+  it("keeps legacy unreviewed pages blocked and displays their findings", () => {
     const highRisk = makeStatus({
-      state: "reviewed_pending_owner",
       receipt: {
         receipt_id: "rcpt-high",
         digest: "sha256:abcdef1234567890abcdef1234567890",
@@ -78,7 +77,6 @@ describe("extension Web bundle fail-closed authorization gate", () => {
     expect(canOwnerAuthorize(highRisk)).toBe(false);
 
     const incomplete = makeStatus({
-      state: "reviewed_pending_owner",
       receipt: {
         receipt_id: "rcpt-inc",
         digest: "sha256:abcdef1234567890abcdef1234567890",
@@ -92,7 +90,7 @@ describe("extension Web bundle fail-closed authorization gate", () => {
     expect(canOwnerAuthorize(incomplete)).toBe(false);
   });
 
-  it("unlocks authorization ONLY on reviewed_pending_owner with an exact matching PASS receipt", () => {
+  it("uses the owner's pending state independently of optional review evidence", () => {
     const pass = makeStatus({
       state: "reviewed_pending_owner",
       receipt: {
@@ -108,7 +106,6 @@ describe("extension Web bundle fail-closed authorization gate", () => {
     expect(canOwnerAuthorize(pass)).toBe(true);
     expect(hasValidPassReceipt(pass)).toBe(true);
 
-    // Digest mismatch (upgrade) fails closed back to unreviewed
     const upgraded = makeStatus({
       state: "reviewed_pending_owner",
       digest: "sha256:9999999999999999",
@@ -116,15 +113,13 @@ describe("extension Web bundle fail-closed authorization gate", () => {
       receipt: pass.receipt,
     });
     expect(matchingReceipt(upgraded)).toBeUndefined();
-    expect(deriveRiskGateState(upgraded)).toBe("unreviewed");
-    expect(canOwnerAuthorize(upgraded)).toBe(false);
+    expect(deriveRiskGateState(upgraded)).toBe("reviewed_pending_owner");
+    expect(canOwnerAuthorize(upgraded)).toBe(true);
 
-    // Enabled without a matching PASS receipt also fails closed
-    const forgedEnabled = makeStatus({ state: "enabled" });
+    const forgedEnabled = makeStatus({ state: "enabled", receipt: pass.receipt });
     expect(deriveRiskGateState(forgedEnabled)).toBe("unreviewed");
 
-    // Enabled WITH matching PASS receipt transitions cleanly to enabled
-    const enabled = makeStatus({ state: "enabled", receipt: pass.receipt, authorized_at: "2026-12-04T12:05:00Z" });
+    const enabled = makeStatus({ state: "enabled", grant_id: "grant", authorized_at: "2026-12-04T12:05:00Z" });
     expect(deriveRiskGateState(enabled)).toBe("enabled");
   });
 
@@ -216,13 +211,45 @@ describe("extension Web bundle Hub control endpoints", () => {
     ]);
   });
 
-  it("keeps an old activation's receipt and a missing grant from opening the gate", async () => {
+  it("ignores an old activation's receipt and never runs without a grant", async () => {
     vi.spyOn(hub, "api")
       .mockResolvedValueOnce({ ...reviewed, activation_id: "rolled-back-activation" })
       .mockResolvedValueOnce({ ...reviewed, state: "enabled" });
     const client = createHubWebBundleClient();
-    expect(canOwnerAuthorize(await client.getStatus("fixture-web", "example"))).toBe(false);
+    const pending = await client.getStatus("fixture-web", "example");
+    expect(pending.receipt).toBeUndefined();
+    expect(canOwnerAuthorize(pending)).toBe(true);
     expect(deriveRiskGateState(await client.getStatus("fixture-web", "example"))).toBe("unreviewed");
+  });
+
+  const grant = { id: "grant", digest, page_revision: pageRevision, granted_at: receipt.created_at };
+
+  it.each(["official_signed", "third_party_signed", "unsigned"])("opens a receipt-free %s grant and projects its source", async (provenance) => {
+    vi.spyOn(hub, "api").mockResolvedValueOnce({ ...initial, publisher: "fixture-key", provenance, state: "enabled", grant });
+    const status = await createHubWebBundleClient().getStatus("fixture-web", "example");
+    expect(status.provenance).toBe(provenance);
+    expect(status.publisher.verified).toBe(provenance !== "unsigned");
+    expect(status.receipt).toBeUndefined();
+    expect(status.authorized_at).toBe(grant.granted_at);
+    expect(status.grant_id).toBe(grant.id);
+    expect(deriveRiskGateState(status)).toBe("enabled");
+  });
+
+  it.each([{ id: "" }, { granted_at: "" }, { digest: "old" }, { page_revision: "old" }])("rejects malformed or stale grants: %o", async (change) => {
+    vi.spyOn(hub, "api").mockResolvedValueOnce({ ...reviewed, state: "enabled", grant: { ...grant, ...change } });
+    const status = await createHubWebBundleClient().getStatus("fixture-web", "example");
+    expect(status.grant_id).toBeUndefined();
+    expect(deriveRiskGateState(status)).not.toBe("enabled");
+  });
+
+  it("never infers source or active authority from a publisher, receipt or stray grant", async () => {
+    vi.spyOn(hub, "api").mockResolvedValueOnce({ ...reviewed, provenance: "unknown", publisher: "official_signed", grant,
+      receipt: { ...receipt, verdict: "HIGH_RISK" } });
+    const status = await createHubWebBundleClient().getStatus("fixture-web", "example");
+    expect(status.provenance).toBeUndefined();
+    expect(status.publisher.verified).toBe(false);
+    expect(status.grant_id).toBeUndefined();
+    expect(canOwnerAuthorize(status)).toBe(true);
   });
 
   it("parses review_options metadata, reconciles by provider, and serializes strict reviewer payloads without unknown fields", async () => {

@@ -114,7 +114,7 @@ func findWebBundleRevocation(app *client, grant extwire.WebBundleGrantID) bool {
 	}
 }
 
-func TestWebBundleOwnerAPIRequiresAuthenticDeviceAndReview(t *testing.T) {
+func TestWebBundleOwnerAPIRequiresAuthenticDeviceNotReview(t *testing.T) {
 	h, srv, store := newBusHub(t)
 	ctx := context.Background()
 	h.cfg.Token = "fixture-master-token"
@@ -256,7 +256,8 @@ func TestWebBundleOwnerAPIRequiresAuthenticDeviceAndReview(t *testing.T) {
 	}
 	code, body := request(http.MethodGet, "", ownerToken, assistantwire.AssistantID, nil)
 	var initial extwire.WebBundleStatus
-	if code != http.StatusOK || json.Unmarshal([]byte(body), &initial) != nil || initial.State != extwire.WebBundleUnreviewed ||
+	if code != http.StatusOK || json.Unmarshal([]byte(body), &initial) != nil || initial.State != extwire.WebBundlePendingOwner ||
+		initial.Provenance != extwire.WebBundleUnsigned || initial.Grant != nil || initial.Receipt != nil ||
 		initial.ActivationID == "" || initial.Entry != "index.html" || initial.ExtensionName != "Fixture extension" || initial.PageTitle != "Example page" ||
 		initial.Publisher != "unsigned" || len(initial.Files) != 2 || len(initial.UpgradeDiff) != 2 ||
 		!strings.Contains(body, "script_element") || strings.Contains(body, `"contents"`) {
@@ -285,9 +286,6 @@ func TestWebBundleOwnerAPIRequiresAuthenticDeviceAndReview(t *testing.T) {
 	}
 	if code, body := request(http.MethodGet, "", ownerToken, otherManager, nil); code != http.StatusNotFound {
 		t.Fatalf("cross-manager routing: %d %s", code, body)
-	}
-	if code, body := request(http.MethodPost, "/authorize", ownerToken, assistantwire.AssistantID, intent); code != http.StatusConflict || !strings.Contains(body, extwire.CodeWebBundleNeedsPass) {
-		t.Fatalf("unreviewed authorization: %d %s", code, body)
 	}
 	tier0 := httptest.NewRequest(http.MethodGet, "/api/v1/extensions/-/prompts", nil)
 	tier0.RemoteAddr = "127.0.0.1:12345"
@@ -343,13 +341,13 @@ func TestWebBundleOwnerAPIRequiresAuthenticDeviceAndReview(t *testing.T) {
 	if err := a.call(extwire.WebBundleOwnerMethod.Name, extwire.WebBundleOwnerCommand{Proof: "caller-supplied-proof"}, nil); err == nil {
 		t.Fatal("manager manufactured an owner admission")
 	}
-	if code, _ := request(http.MethodPost, "/authorize", ownerToken, assistantwire.AssistantID, intent); code != http.StatusConflict {
-		t.Fatalf("authorization raced ahead of trusted completion: %d", code)
+	if code, body := request(http.MethodPost, "/authorize", ownerToken, assistantwire.AssistantID, intent); code != http.StatusOK || !strings.Contains(body, `"state":"enabled"`) {
+		t.Fatalf("owner decision waited for the optional review: %d %s", code, body)
 	}
 	close(review.complete)
 	eventually(t, 5*time.Second, "receipt from the bound review", func() bool {
 		code, body := request(http.MethodGet, "", ownerToken, assistantwire.AssistantID, nil)
-		return code == http.StatusOK && strings.Contains(body, `"state":"reviewed_pending_owner"`) && strings.Contains(body, "Reviewed all files.")
+		return code == http.StatusOK && strings.Contains(body, `"state":"enabled"`) && strings.Contains(body, "Reviewed all files.")
 	})
 	code, body = request(http.MethodPost, "/authorize", ownerToken, assistantwire.AssistantID, intent)
 	var enabled extwire.WebBundleStatus
@@ -415,10 +413,10 @@ func TestWebBundleOwnerAPIRequiresAuthenticDeviceAndReview(t *testing.T) {
 		t.Fatal("the previous activation survived package replacement")
 	}
 	upgraded := query()
-	if upgraded.State != extwire.WebBundleUnreviewed || upgraded.Digest == initial.Digest ||
+	if upgraded.State != extwire.WebBundleEnabled || upgraded.Digest == initial.Digest || upgraded.Grant == nil || upgraded.Grant.ID == enabled.Grant.ID ||
 		upgraded.Identity.InstallID != initial.Identity.InstallID || len(upgraded.UpgradeDiff) != 1 ||
 		upgraded.UpgradeDiff[0].Before != initial.Files[0].SHA256 || upgraded.UpgradeDiff[0].After != upgraded.Files[0].SHA256 {
-		t.Fatalf("package replacement lost its review fence or upgrade diff: %+v", upgraded)
+		t.Fatalf("package replacement lost consent, grant rotation or upgrade diff: %+v", upgraded)
 	}
 	if code, body := request(http.MethodPost, "/authorize", ownerToken, assistantwire.AssistantID, intent); code != http.StatusConflict ||
 		!strings.Contains(body, extwire.CodeWebBundleStale) {
@@ -446,15 +444,15 @@ func TestWebBundleOwnerAPIRequiresAuthenticDeviceAndReview(t *testing.T) {
 		t.Fatal("a retired job still had a writable receipt")
 	}
 	restored := query()
-	if restored.Digest != initial.Digest || restored.PageRevision == initial.PageRevision || restored.State != extwire.WebBundleUnreviewed {
-		t.Fatalf("restoring the old bytes resurrected their approval: %+v", restored)
+	if restored.Digest != initial.Digest || restored.PageRevision == initial.PageRevision || restored.State != extwire.WebBundleEnabled || restored.Grant == nil || restored.Grant.ID == enabled.Grant.ID {
+		t.Fatalf("restoring the old bytes did not rotate the grant: %+v", restored)
 	}
 	removed := devRequest(http.MethodDelete, "/api/v1/extensions/fixture-extension/-/dev", nil)
 	if removed.Code != http.StatusOK {
 		t.Fatalf("remove development package: %d %s", removed.Code, removed.Body.String())
 	}
 	addDev(content)
-	if reinstall := query(); reinstall.Identity.InstallID == restored.Identity.InstallID || reinstall.State != extwire.WebBundleUnreviewed {
+	if reinstall := query(); reinstall.Identity.InstallID == restored.Identity.InstallID || reinstall.State != extwire.WebBundlePendingOwner || reinstall.Grant != nil {
 		t.Fatalf("reinstall resurrected the old approval: %+v", reinstall)
 	}
 }
