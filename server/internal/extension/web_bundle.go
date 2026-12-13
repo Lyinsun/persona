@@ -24,7 +24,7 @@ import (
 type WebBundleSpec wire.WebBundle
 
 func (b *WebBundleSpec) UnmarshalJSON(raw []byte) error {
-	if err := wire.ValidateJSON("WebBundle", raw); err != nil {
+	if err := wire.ValidateJSON("StoredWebBundle", raw); err != nil {
 		return err
 	}
 	var spec wire.WebBundle
@@ -54,8 +54,8 @@ func (b *WebBundleSpec) UnmarshalJSON(raw []byte) error {
 			}
 		}
 		total += file.Bytes
-		if total > wire.WebBundlePageBytesMost {
-			return errors.New("web_bundle files exceed the page size limit")
+		if file.Bytes > PackageMost || total > PackageMost {
+			return errors.New("web_bundle files exceed the package size limit")
 		}
 	}
 	if !entryListed {
@@ -68,6 +68,20 @@ func (b *WebBundleSpec) UnmarshalJSON(raw []byte) error {
 	}
 	*b = WebBundleSpec(spec)
 	return nil
+}
+
+func (b WebBundleSpec) withinBudget() bool {
+	if len(b.Files) > wire.WebBundleFilesMost {
+		return false
+	}
+	var total int64
+	for _, file := range b.Files {
+		total += file.Bytes
+		if file.Bytes > wire.WebBundleFileBytesMost || total > wire.WebBundlePageBytesMost {
+			return false
+		}
+	}
+	return true
 }
 
 func (m *Manifest) hasOnlyStaticUI() bool {
@@ -288,21 +302,25 @@ func diffWebBundles(prior, next *WebBundleSnapshot) webBundleDiff {
 }
 
 func verifyWebPackage(ctx context.Context, m *Manifest, root, platform string) (webBundleSnapshots, error) {
+	return verifyWebPackageFor(ctx, m, root, platform, admitPackage)
+}
+
+func verifyWebPackageFor(ctx context.Context, m *Manifest, root, platform string, installed bool) (webBundleSnapshots, error) {
 	dirs, err := checkedWebDirs(m, root)
 	if err != nil {
 		return nil, err
 	}
-	sealed, err := sealWebBundles(ctx, m, root, platform, dirs)
+	sealed, err := sealWebBundles(ctx, m, root, platform, dirs, installed)
 	if err != nil {
 		return nil, err
 	}
-	if err := scanUndeclaredWebAssets(ctx, m, root, dirs, sealed); err != nil {
+	if err := scanUndeclaredWebAssets(ctx, m, root, dirs); err != nil {
 		return nil, err
 	}
 	return sealed, nil
 }
 
-func sealWebBundles(ctx context.Context, m *Manifest, root, platform string, shells []string) (webBundleSnapshots, error) {
+func sealWebBundles(ctx context.Context, m *Manifest, root, platform string, shells []string, installed bool) (webBundleSnapshots, error) {
 	items := m.WebBundleItems()
 	if len(items) == 0 {
 		return nil, nil
@@ -331,6 +349,9 @@ func sealWebBundles(ctx context.Context, m *Manifest, root, platform string, she
 	out := make(webBundleSnapshots, len(items))
 	var backend string
 	for _, u := range items {
+		if installed && !u.WebBundle.withinBudget() {
+			continue
+		}
 		s, err := sealWebBundle(ctx, root, u)
 		if err != nil {
 			return nil, err
@@ -385,6 +406,9 @@ func webBundleBackendDigest(runtime *Runtime, root, platform string) (string, er
 
 func sealWebBundle(ctx context.Context, root string, item UIItem) (*WebBundleSnapshot, error) {
 	dir := item.WebBundleDir()
+	if !item.WebBundle.withinBudget() {
+		return nil, webPackageError("page_limit", dir)
+	}
 	base := root
 	for part := range strings.SplitSeq(dir, "/") {
 		base = filepath.Join(base, part)

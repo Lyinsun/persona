@@ -1,5 +1,9 @@
 # Lessons: extension settings lifecycle
 
+- Installed page declarations outlive admission budgets (#31301). Keep their structure and permissions readable;
+  reject an over-budget page before reading its files, not the extension or its other pages. Test a registry restart
+  and re-enable using the same package that a fresh preview refuses.
+
 - Check the size of a page before encoding and the size of its response after encoding. Go's JSON encoder can turn
   a single `<` into six bytes. Relative imports and `url()` belong to the file that refers to them; resolve them
   against the seal before the stylesheet loses its directory in the sandbox. Never copy an arbitrary URL into the frame.
@@ -37,6 +41,10 @@
 
 - A registry reload can recover basic display metadata from a manifest that failed strict parsing (#18424).
   Validate setup links as the guide itself is decoded so that the recovery path can only project validated guides.
+
+- Installed page declarations outlive admission budgets (#31301). Keep their structure and permissions readable;
+  reject an over-budget page before reading its files, not the extension or its other pages. Test a registry restart
+  and re-enable using the same package that a fresh preview refuses.
 
 - Copying a local package directory erases a file's hard-link count (#22675). Check the opened source file before staging and check page links again when a preview commits, even if its content fingerprint would match. Keep the verified bytes with the page snapshot so edits to the package cannot change what later review reads.
 

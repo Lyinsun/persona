@@ -40,7 +40,7 @@ func (r *Registry) AddDevContext(ctx context.Context, dir string, config json.Ra
 	if err != nil {
 		return nil, err
 	}
-	sealed, err := sealWebBundles(ctx, m, dir, r.platform, webDirs)
+	sealed, err := sealWebBundles(ctx, m, dir, r.platform, webDirs, admitPackage)
 	if err != nil {
 		return nil, err
 	}
@@ -127,7 +127,7 @@ func (r *Registry) RestartDevContext(ctx context.Context, id string) error {
 		if err != nil {
 			return err
 		}
-		sealed, err := sealWebBundles(ctx, prior.Full, prior.Dir, r.platform, webDirs)
+		sealed, err := sealWebBundles(ctx, prior.Full, prior.Dir, r.platform, webDirs, admitPackage)
 		if err != nil {
 			return err
 		}

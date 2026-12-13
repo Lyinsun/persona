@@ -73,7 +73,7 @@ func (r *Registry) prepareEnable(ctx context.Context, p *Extension) (webBundleSn
 		return nil, err
 	}
 	if rec.Source == SourceInstalled && p.Dir != "" {
-		return verifyWebPackage(ctx, p.Full, p.Dir, r.platform)
+		return verifyWebPackageFor(ctx, p.Full, p.Dir, r.platform, restorePackage)
 	}
 	return p.webBundles, nil
 }

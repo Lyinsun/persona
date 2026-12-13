@@ -79,6 +79,23 @@ def web_bundle_limits() -> dict[str, int]:
             "files_most": bundle["properties"]["files"]["maxItems"], **bundle["x-limits"]}
 
 
+def stored_web_bundle_schema() -> str:
+    """Keep beta.4/5 declarations readable without relaxing the SDK's package schema."""
+    def qualify_refs(node: dict) -> dict:
+        if node.get("$ref", "").startswith("#/"):
+            node["$ref"] = "manifest.schema.json" + node["$ref"]
+        return node
+
+    manifest = json.loads((SCHEMA_DIR / "manifest.schema.json").read_text(), object_hook=qualify_refs)["$defs"]
+    bundle = manifest["WebBundle"]
+    del bundle["x-limits"]
+    files = bundle["properties"]["files"]
+    del files["maxItems"]
+    files["items"] = manifest["WebBundleFile"]
+    del files["items"]["properties"]["bytes"]["maximum"]
+    return json.dumps({"$defs": {"StoredWebBundle": bundle}}, indent=2)
+
+
 def outputs(defs: dict[str, Def]) -> dict[Path, str]:
     apps = for_apps(defs)
     # The calls are what a program and the hub say to each other: the SDKs' only.
@@ -103,6 +120,7 @@ def outputs(defs: dict[str, Def]) -> dict[Path, str]:
         out[p] = (ts if p == TS_SDK_OUT else ts_apps) + ts_limits
     for f in SCHEMA_FILES:
         out[GO_SCHEMA_DIR / f] = (SCHEMA_DIR / f).read_text()
+    out[GO_SCHEMA_DIR / "stored-web-bundle.schema.json"] = stored_web_bundle_schema()
     out.update(wire_outputs())
     return {p: (s.rstrip("\n") + "\n") for p, s in out.items()}
 
