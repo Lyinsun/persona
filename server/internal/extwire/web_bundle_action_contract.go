@@ -9,7 +9,7 @@ import (
 
 // PageActionContract holds the sealed action names. The current producer sends
 // an array for plain allowlists. The object form also records confirmation
-// and destructive actions. Receipt lookups compare the exact stored value.
+// and destructive actions.
 type PageActionContract struct {
 	actions []string
 	object  map[string][]string

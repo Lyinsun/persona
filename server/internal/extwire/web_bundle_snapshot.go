@@ -4,16 +4,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"path"
 	"strings"
 
-	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
-
-// WebBundleReviewEvidenceLimit bounds the complete encoded review request.
-// The runner also treats a model context rejection as an incomplete review.
-const WebBundleReviewEvidenceLimit = 256 << 10
 
 type PageDigest string
 type PageRevision string
@@ -105,11 +99,8 @@ type PageSnapshot struct {
 	Tier                  WebBundleTier        `json:"tier"`
 	Entry                 string               `json:"entry"`
 	Files                 []PageSnapshotFile   `json:"files"`
-	Contents              map[string][]byte    `json:"contents"`
-	EvidenceTooLarge      bool                 `json:"evidence_too_large,omitempty"`
 	ActionContract        PageActionContract   `json:"action_contract"`
 	BackendArtifactDigest PageDigest           `json:"backend_artifact_digest,omitempty"`
-	Permissions           *wire.Permissions    `json:"permissions,omitempty"`
 	StaticScanSummary     StaticScanSummary    `json:"static_scan_summary"`
 	UpgradeDiff           []PageFileChange     `json:"upgrade_diff"`
 	UpgradeActions        PageActionDiff       `json:"upgrade_actions,omitzero"`
@@ -146,33 +137,6 @@ func (s PageSnapshot) validManifest() bool {
 		s.Digest.Valid() && (s.Tier == WebBundleStatic && s.BackendArtifactDigest == "" ||
 		s.Tier == WebBundlePrivileged && s.BackendArtifactDigest.Valid()) &&
 		s.ActionContract.validFor(s.Tier)
-}
-
-// CompleteFiles checks that every manifest entry is available byte-for-byte to
-// the reviewer and that the manifest includes the entry point.
-func (s PageSnapshot) CompleteFiles() bool {
-	if len(s.Files) != len(s.Contents) {
-		return false
-	}
-	entry := false
-	seen := make(map[string]bool, len(s.Files))
-	for _, f := range s.Files {
-		if f.Path == "" || f.Path == "." || f.Path == ".." || path.Clean(f.Path) != f.Path ||
-			strings.HasPrefix(f.Path, "../") || path.IsAbs(f.Path) || strings.ContainsAny(f.Path, "\\\x00") || seen[f.Path] {
-			return false
-		}
-		seen[f.Path] = true
-		contents, ok := s.Contents[f.Path]
-		if !ok || len(contents) != f.Bytes {
-			return false
-		}
-		sum := sha256.Sum256(contents)
-		if PageDigest(hex.EncodeToString(sum[:])) != f.SHA256 {
-			return false
-		}
-		entry = entry || f.Path == s.Entry
-	}
-	return entry
 }
 
 type PageSnapshotActivation struct {

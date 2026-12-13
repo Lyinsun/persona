@@ -30,7 +30,6 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/nodeupdate"
 	"github.com/nwverse/persona/server/internal/assistant/repositorystore"
 	"github.com/nwverse/persona/server/internal/assistant/views"
-	"github.com/nwverse/persona/server/internal/assistant/webbundlereview"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/db"
@@ -47,7 +46,6 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/recordinghost"
 	"github.com/nwverse/persona/server/internal/update"
-	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // Main is `personad assistant`: the assistant as its own process, on the hub's bus. The hub starts one beside itself
@@ -511,15 +509,6 @@ func run(ctx context.Context, build update.Build, o runOptions) error {
 			return bh.Answer(ctx, method, params)
 		},
 		AssistantEvent: func(event string, params json.RawMessage) { bh.TellLocal(event, params) },
-		WebBundleReviewOptions: func(ctx context.Context) []extwire.WebBundleReviewOption {
-			if !svc.hello(ctx).WebBundleReviewSelection {
-				return nil
-			}
-			return svc.models().WebBundleReviewCatalog(ctx, devs).Options()
-		},
-		WebBundleReviewer: func(ctx context.Context, selection *extwire.WebBundleReviewerSelection) (wireids.MachineID, webbundlereview.Run, error) {
-			return svc.models().WebBundleReviewCatalog(ctx, devs).Select(selection)
-		},
 		// A meeting's audio socket (assistantwire.SocketRoutes): svc is made below, before the extensions run.
 		AssistantSocket:  func(w http.ResponseWriter, r *http.Request) { svc.ServeSocket(w, r) },
 		RecordingCapture: func() recordinghost.Capture { return svc.RecordingCapture() },

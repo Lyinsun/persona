@@ -18,7 +18,9 @@ const wireCorpusFiles = "testdata/wire-corpus-*.json"
 // retiredWireFields are the fields of a release's message that today's code no longer reads or writes on purpose, by
 // type and JSON path, each with the docs/protocol/rolling-upgrade-compatibility.md row that says what an older peer
 // gets instead.
-var retiredWireFields = map[string]map[string]string{}
+var retiredWireFields = map[string]map[string]string{
+	"assistantwire.Hello": {".web_bundle_review_selection": "Custom Web page authorization (#31301)"},
+}
 
 // wireLeaves are a JSON value's leaves by path (".a.b[0]"), each as its JSON text: scalars, and empty objects and
 // lists.

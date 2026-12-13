@@ -5,7 +5,6 @@ import (
 	"slices"
 	"time"
 
-	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
@@ -51,7 +50,7 @@ func nextWebBundleLineage(prior *Extension, signedBy string, sealed webBundleSna
 }
 
 func (p *Extension) webBundleInstallID() extwire.WebBundleInstallID {
-	// Packages installed before review used the registry's installed_at lineage.
+	// Packages installed before page lineage tracking used the registry's installed_at lineage.
 	return cmp.Or(p.Record.WebBundleLineage.InstallID, extwire.WebBundleInstallID(p.Record.InstalledAt.UTC().Truncate(time.Microsecond).Format(time.RFC3339Nano)))
 }
 
@@ -98,10 +97,10 @@ func (r *Registry) WithWebBundleExtension(id string, use func(*Extension) error)
 	return use(p)
 }
 
-// WebBundleReviewSnapshot projects the package verifier's sealed data for the
+// WebBundleOwnerSnapshot projects the package verifier's sealed data for the
 // Hub to bind to its enrolled owner. It never reopens bundle files.
-func (p *Extension) WebBundleReviewSnapshot(manager, page string, source VerifiedProvenance) *extwire.PageSnapshot {
-	s := p.ReviewableWebBundle(page)
+func (p *Extension) WebBundleOwnerSnapshot(manager, page string, source VerifiedProvenance) *extwire.PageSnapshot {
+	s := p.ActiveWebBundle(page)
 	if s == nil || !source.Valid() {
 		return nil
 	}
@@ -114,48 +113,21 @@ func (p *Extension) WebBundleReviewSnapshot(manager, page string, source Verifie
 		ConsentDigest: extwire.PageDigest(s.ConsentDigest()), Provenance: source.kind,
 		PriorDigest: lineage.PriorDigest,
 		Entry:       s.Entry(), BackendArtifactDigest: extwire.PageDigest(s.backend), UpgradeDiff: lineage.Diff, UpgradeActions: lineage.Actions,
-		Publisher: MarketKeyID(p.Record.MarketKey), Permissions: webBundleReviewPermissions(p.Record.Granted),
+		Publisher:      MarketKeyID(p.Record.MarketKey),
 		ActionContract: extwire.NewPageActionContract(s.contract.AllowedActions).WithMetadata(s.contract.ActionMetadata),
 	}
 	out.Files = make([]extwire.PageSnapshotFile, 0, len(s.contract.Files))
-	var bytes int64
 	for _, f := range s.contract.Files {
-		bytes += f.Bytes
 		out.Files = append(out.Files, extwire.PageSnapshotFile{Path: f.Path, SHA256: extwire.PageDigest(f.Sha256), Bytes: int(f.Bytes)})
 	}
 	out.StaticScanSummary.Findings = make([]string, 0, len(s.scan.Findings))
 	for _, finding := range s.scan.Findings {
 		out.StaticScanSummary.Findings = append(out.StaticScanSummary.Findings, finding.Kind+" ("+finding.Path+")")
 	}
-	out.EvidenceTooLarge = bytes > extwire.WebBundleReviewEvidenceLimit
-	if !out.EvidenceTooLarge {
-		out.Contents = make(map[string][]byte, len(s.data))
-		for i, f := range s.contract.Files {
-			out.Contents[f.Path] = []byte(s.data[i])
-		}
-	}
 	return out
 }
 
-func webBundleReviewPermissions(p Permissions) *wire.Permissions {
-	out := &wire.Permissions{
-		Network: slices.Clone(p.Network), Hub: slices.Clone(p.Hub), HubAPI: p.HubAPI,
-		LauncherKeys: p.LauncherKeys, GhLogin: p.GhLogin, UsageGateways: p.UsageGateways, AgentRuntimes: p.AgentRuntimes,
-		ErrorReports: p.ErrorReports, RoutineFacts: p.RoutineFacts, MeetingAudio: p.MeetingAudio, AuthRelay: p.AuthRelay,
-	}
-	if p.Browser != nil {
-		out.Browser = &wire.BrowserPermission{Sites: slices.Clone(p.Browser.Sites)}
-	}
-	if p.Storage != nil {
-		storage := wire.StoragePermission(*p.Storage)
-		storage.Keys = slices.Clone(storage.Keys)
-		storage.Patterns = slices.Clone(storage.Patterns)
-		out.Storage = &storage
-	}
-	return out
-}
-
-func (p *Extension) ReviewableWebBundle(page string) *WebBundleSnapshot {
+func (p *Extension) ActiveWebBundle(page string) *WebBundleSnapshot {
 	if p == nil || !p.Record.Enabled || slices.Contains(p.Record.DisabledContributions, ContributionKey("ui", page)) {
 		return nil
 	}
@@ -174,8 +146,7 @@ func (p *Extension) verifiedWebBundle(page string) *WebBundleSnapshot {
 	return s
 }
 
-// WebBundleInstallation lists the package's sealed versions without loading
-// evidence for a review or establishing authority for any owner.
+// WebBundleInstallation lists the package's sealed versions without establishing owner authority.
 func (p *Extension) WebBundleInstallation(id string) extwire.WebBundleInstallation {
 	out := extwire.WebBundleInstallation{ExtensionID: wireids.ExtensionID(id)}
 	if p == nil {
@@ -193,11 +164,11 @@ func (p *Extension) WebBundleInstallation(id string) extwire.WebBundleInstallati
 	return out
 }
 
-// MatchesWebBundle verifies that a job or use still addresses the installed
+// MatchesWebBundle verifies that a use still addresses the installed
 // activation, including when rollback returns to the same bytes.
 func (p *Extension) MatchesWebBundle(id extwire.PageSnapshotIdentity, digest extwire.PageDigest, revision string) bool {
 	page := string(id.PageID)
-	s := p.ReviewableWebBundle(page)
+	s := p.ActiveWebBundle(page)
 	return s != nil && string(id.ExtensionID) == p.Record.ID && id.InstallID == p.webBundleInstallID() &&
 		p.Record.WebBundleLineage.Pages[page].Revision == revision && extwire.BoundWebBundleDigest(id, extwire.PageDigest(s.Digest())) == digest
 }

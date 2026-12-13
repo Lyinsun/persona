@@ -13,7 +13,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -28,13 +27,10 @@ import (
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/extmgr"
 	"github.com/nwverse/persona/server/internal/extwire"
-	"github.com/nwverse/persona/server/internal/rpc"
-	"github.com/nwverse/persona/server/internal/wireids"
+	"github.com/nwverse/persona/server/internal/moduleswitch"
 )
 
-var fixtureWebBundleAPIReviewer = extwire.WebBundleReviewerSelection{Provider: "launcher.fixture-api", Model: "fixture-model", Effort: "high"}
-
-func webBundleManager(t *testing.T, h *Hub, srv *httptest.Server, id string, review func(context.Context, extwire.WebBundleReviewRun) extwire.WebBundleReviewResult) (*extmgr.Manager, *rawBus) {
+func webBundleManager(t *testing.T, h *Hub, srv *httptest.Server, id string) (*extmgr.Manager, *rawBus) {
 	t.Helper()
 	token := busToken(t, h, id, id)
 	var manager atomic.Pointer[extmgr.Manager]
@@ -48,29 +44,9 @@ func webBundleManager(t *testing.T, h *Hub, srv *httptest.Server, id string, rev
 	})
 	settings := &computerAppsSettings{values: map[string]json.RawMessage{}}
 	m := extmgr.New(extmgr.Options{Dir: t.TempDir(), Config: &extmgr.Config{}, Store: settings, ManagerID: id, Hub: peer.peer,
+		Modules: moduleswitch.Off(moduleswitch.Modules("builtinext.RegisterStandard")...),
 		DialRelay: func(ctx context.Context, q string) (*websocket.Conn, error) {
 			return bus.DialAt(ctx, srv.URL, token, srv.Client(), devicewire.RelayPath, q)
-		},
-		WebBundleReviewOptions: func(context.Context) []extwire.WebBundleReviewOption {
-			return []extwire.WebBundleReviewOption{
-				{WebBundleReviewerSelection: extwire.WebBundleReviewerSelection{Provider: "launcher.codex"},
-					Label: "Codex", Default: true, Agent: "codex", MachineID: "fixture-computer"},
-				{WebBundleReviewerSelection: extwire.WebBundleReviewerSelection{Provider: fixtureWebBundleAPIReviewer.Provider, Model: "fixture-default", Effort: "low"},
-					Label: "Fixture API", Agent: "claude", Direct: true, Models: []extwire.WebBundleReviewModel{
-						{ID: "fixture-default", Efforts: []string{"low"}, DefaultEffort: "low", Default: true},
-						{ID: extwire.WebBundleReviewModelID(fixtureWebBundleAPIReviewer.Model), Name: "Fixture model", Efforts: []string{fixtureWebBundleAPIReviewer.Effort}},
-					}},
-			}
-		},
-		WebBundleReviewer: func(_ context.Context, wanted *extwire.WebBundleReviewerSelection) (wireids.MachineID, func(context.Context, extwire.WebBundleReviewRun) extwire.WebBundleReviewResult, error) {
-			switch {
-			case wanted == nil:
-				return "fixture-computer", review, nil
-			case *wanted == fixtureWebBundleAPIReviewer:
-				return "", review, nil
-			default:
-				return "", nil, &rpc.Error{Code: extwire.CodeWebBundleInvalidReviewer}
-			}
 		},
 	})
 	manager.Store(m)
@@ -121,7 +97,6 @@ func TestWebBundleOwnerAPIRequiresAuthenticDeviceNotReview(t *testing.T) {
 	if err := h.initHubID(ctx); err != nil {
 		t.Fatal(err)
 	}
-	registerMachine(h, newMachine(h, MachineConfig{ID: "fixture-computer", Name: "Fixture computer"}))
 	owner, err := store.CreateOwnerSubject(ctx, h.hubID(), "Fixture owner", "fixture-admin", "Test enrollment")
 	if err != nil {
 		t.Fatal(err)
@@ -140,33 +115,9 @@ func TestWebBundleOwnerAPIRequiresAuthenticDeviceNotReview(t *testing.T) {
 		return token
 	}
 	ownerToken, fullToken := mkDevice(true), mkDevice(false)
-	type pendingReview struct {
-		run      extwire.WebBundleReviewRun
-		complete chan struct{}
-	}
-	started := make(chan pendingReview, 1)
-	manager, a := webBundleManager(t, h, srv, assistantwire.AssistantID, func(ctx context.Context, r extwire.WebBundleReviewRun) extwire.WebBundleReviewResult {
-		complete := make(chan struct{})
-		started <- pendingReview{r, complete}
-		select {
-		case <-ctx.Done():
-			return extwire.IncompleteWebBundleReview(extwire.ReviewUnavailable)
-		case <-complete:
-			return extwire.WebBundleReviewResult{Verdict: extwire.WebBundlePass, Summary: "Reviewed all files.", Findings: []string{}}
-		}
-	})
-	waitForReview := func() pendingReview {
-		t.Helper()
-		select {
-		case p := <-started:
-			return p
-		case <-time.After(5 * time.Second):
-			t.Fatal("review did not start")
-			return pendingReview{}
-		}
-	}
+	manager, a := webBundleManager(t, h, srv, assistantwire.AssistantID)
 	const otherManager = "m-1489bb"
-	_, b := webBundleManager(t, h, srv, otherManager, nil)
+	webBundleManager(t, h, srv, otherManager)
 	// AddDev grants development permissions while the package verifier seals
 	// the custom page and leaves it gated.
 	dir := t.TempDir()
@@ -257,24 +208,22 @@ func TestWebBundleOwnerAPIRequiresAuthenticDeviceNotReview(t *testing.T) {
 	code, body := request(http.MethodGet, "", ownerToken, assistantwire.AssistantID, nil)
 	var initial extwire.WebBundleStatus
 	if code != http.StatusOK || json.Unmarshal([]byte(body), &initial) != nil || initial.State != extwire.WebBundlePendingOwner ||
-		initial.Provenance != extwire.WebBundleUnsigned || initial.Grant != nil || initial.Receipt != nil ||
+		initial.Provenance != extwire.WebBundleUnsigned || initial.Grant != nil ||
 		initial.ActivationID == "" || initial.Entry != "index.html" || initial.ExtensionName != "Fixture extension" || initial.PageTitle != "Example page" ||
 		initial.Publisher != "unsigned" || len(initial.Files) != 2 || len(initial.UpgradeDiff) != 2 ||
 		!strings.Contains(body, "script_element") || strings.Contains(body, `"contents"`) {
 		t.Fatalf("page status: %d %s", code, body)
 	}
-	if opts := initial.ReviewOptions; len(opts) != 2 || !opts[0].Default || opts[0].Provider != "launcher.codex" ||
-		opts[0].Direct || opts[0].MachineID != "fixture-computer" || opts[0].Agent != "codex" ||
-		opts[1].Default || !opts[1].Direct || opts[1].MachineID != "" || opts[1].Agent != "claude" ||
-		len(opts[1].Models) != 2 || !opts[1].Models[0].Default || opts[1].Models[0].DefaultEffort != "low" ||
-		opts[1].Models[1].ID != extwire.WebBundleReviewModelID(fixtureWebBundleAPIReviewer.Model) || !slices.Contains(opts[1].Models[1].Efforts, fixtureWebBundleAPIReviewer.Effort) {
-		t.Fatalf("typed review options: %+v", opts)
+	for _, field := range []string{"review_options", "review_job_id", "review_expires_at", "receipt", "risk_report"} {
+		if strings.Contains(body, `"`+field+`"`) {
+			t.Fatalf("unexpected %s in page status: %s", field, body)
+		}
 	}
 	intent, _ := json.Marshal(initial.WebBundleIntent)
 	const runtimePath = "/api/v1/extensions/fixture-extension/web-bundles/page"
 	payloadPath := runtimePath + "/payload?digest=" + string(initial.Digest)
 	if code, body := api(http.MethodGet, payloadPath, ownerToken, assistantwire.AssistantID, nil); code != http.StatusConflict {
-		t.Fatalf("unreviewed payload read: %d %s", code, body)
+		t.Fatalf("unauthorized payload read: %d %s", code, body)
 	}
 	for _, token := range []string{h.cfg.Token, fullToken} {
 		if code, body := request(http.MethodPost, "/authorize", token, assistantwire.AssistantID, intent); code != http.StatusForbidden || !strings.Contains(body, extwire.CodeWebBundleOwner) {
@@ -293,62 +242,15 @@ func TestWebBundleOwnerAPIRequiresAuthenticDeviceNotReview(t *testing.T) {
 	tier0.Header.Set(ManagerHeader, assistantwire.AssistantID)
 	prompts := httptest.NewRecorder()
 	h.routes().ServeHTTP(prompts, tier0)
-	if prompts.Code != http.StatusOK || !strings.Contains(prompts.Body.String(), "Daily note") || len(started) != 0 {
+	if prompts.Code != http.StatusOK || !strings.Contains(prompts.Body.String(), "Daily note") {
 		t.Fatalf("Tier 0 declarative contribution while the custom page is gated: %d %s", prompts.Code, prompts.Body.String())
 	}
-	withSession := []byte(strings.TrimSuffix(string(intent), "}") + `,"reviewer_session_id":"some-chat"}`)
-	if code, body := request(http.MethodPost, "/review", ownerToken, assistantwire.AssistantID, withSession); code != http.StatusBadRequest {
-		t.Fatalf("caller supplied reviewer session: %d %s", code, body)
-	}
-	for _, invalid := range []string{
-		`{"reviewer":{"provider":"launcher.fixture-api","machine_id":"another-computer"}}`,
-		`{"reviewer":{"provider":"launcher.fixture-api","provider":"launcher.codex"}}`,
-		`{"reviewer":{"provider":"launcher.fixture-api","model":"fixture-model","effort":"max"}}`,
-		`{"page_revision":"invalid","reviewer":{"provider":"launcher.fixture-api"}}`,
-		`{"reviewer":{"provider":"launcher.unconfigured"}}`,
-	} {
-		if code, body := request(http.MethodPost, "/review", ownerToken, assistantwire.AssistantID, []byte(invalid)); code != http.StatusBadRequest {
-			t.Fatalf("invalid reviewer %s: %d %s", invalid, code, body)
-		}
-	}
-	managerSelection, _ := json.Marshal(extwire.WebBundleReviewRequest{WebBundleIntent: initial.WebBundleIntent, Reviewer: &fixtureWebBundleAPIReviewer})
-	if code, body := request(http.MethodPost, "/review", fullToken, assistantwire.AssistantID, managerSelection); code != http.StatusForbidden {
-		t.Fatalf("configured reviewer without owner proof: %d %s", code, body)
-	}
-	if code, body := request(http.MethodPost, "/review", ownerToken, assistantwire.AssistantID, intent); code != http.StatusAccepted || !strings.Contains(body, `"review_job_id"`) {
-		t.Fatalf("start review: %d %s", code, body)
-	}
-	review := waitForReview()
-	binding := review.run.Job.Binding
-	if string(review.run.Snapshot.Contents["index.html"]) != content || binding.Digest != initial.Digest {
-		t.Fatal("the reviewer did not receive the registered bytes and digest")
-	}
-	forged := extwire.WebBundleReviewCompletion{Binding: binding, Result: extwire.WebBundleReviewResult{
-		Verdict: extwire.WebBundlePass, Summary: "Synthetic forged result", Findings: []string{},
-	}}
-	if err := b.call(extwire.WebBundleFinishMethod.Name, forged, nil); err == nil {
-		t.Fatal("another manager finished the review")
-	}
-	forged.Binding.MachineID = ""
-	if err := a.call(extwire.WebBundleFinishMethod.Name, forged, nil); err == nil {
-		t.Fatal("a node job was completed as an in-manager review")
-	}
-	forged.Binding = binding
-	forged.Binding.RunID = "unbound-run"
-	if err := a.call(extwire.WebBundleFinishMethod.Name, forged, nil); err == nil {
-		t.Fatal("the manager submitted a completion for an unbound run")
+	if code, body := request(http.MethodPost, "/review", ownerToken, assistantwire.AssistantID, intent); code != http.StatusNotFound {
+		t.Fatalf("retired route: %d %s", code, body)
 	}
 	if err := a.call(extwire.WebBundleOwnerMethod.Name, extwire.WebBundleOwnerCommand{Proof: "caller-supplied-proof"}, nil); err == nil {
 		t.Fatal("manager manufactured an owner admission")
 	}
-	if code, body := request(http.MethodPost, "/authorize", ownerToken, assistantwire.AssistantID, intent); code != http.StatusOK || !strings.Contains(body, `"state":"enabled"`) {
-		t.Fatalf("owner decision waited for the optional review: %d %s", code, body)
-	}
-	close(review.complete)
-	eventually(t, 5*time.Second, "receipt from the bound review", func() bool {
-		code, body := request(http.MethodGet, "", ownerToken, assistantwire.AssistantID, nil)
-		return code == http.StatusOK && strings.Contains(body, `"state":"enabled"`) && strings.Contains(body, "Reviewed all files.")
-	})
 	code, body = request(http.MethodPost, "/authorize", ownerToken, assistantwire.AssistantID, intent)
 	var enabled extwire.WebBundleStatus
 	if code != http.StatusOK || json.Unmarshal([]byte(body), &enabled) != nil || enabled.State != extwire.WebBundleEnabled || enabled.Grant == nil {
@@ -379,7 +281,7 @@ func TestWebBundleOwnerAPIRequiresAuthenticDeviceNotReview(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer lease.Close()
-	if code, body := request(http.MethodPost, "/revoke", ownerToken, assistantwire.AssistantID, intent); code != http.StatusOK || !strings.Contains(body, `"state":"reviewed_pending_owner"`) {
+	if code, body := request(http.MethodPost, "/revoke", ownerToken, assistantwire.AssistantID, intent); code != http.StatusOK || !strings.Contains(body, `"revoked":true`) {
 		t.Fatalf("revocation: %d %s", code, body)
 	}
 	select {
@@ -425,24 +327,7 @@ func TestWebBundleOwnerAPIRequiresAuthenticDeviceNotReview(t *testing.T) {
 	if code, body := api(http.MethodGet, payloadPath, ownerToken, assistantwire.AssistantID, nil); code != http.StatusConflict {
 		t.Fatalf("obsolete payload after replacement: %d %s", code, body)
 	}
-	if code, body := request(http.MethodPost, "/review", ownerToken, assistantwire.AssistantID, managerSelection); code != http.StatusConflict ||
-		!strings.Contains(body, extwire.CodeWebBundleStale) {
-		t.Fatalf("stale explicit review started on replacement: %d %s", code, body)
-	}
-	upgradedSelection, _ := json.Marshal(extwire.WebBundleReviewRequest{WebBundleIntent: upgraded.WebBundleIntent, Reviewer: &fixtureWebBundleAPIReviewer})
-	if code, body := request(http.MethodPost, "/review", ownerToken, assistantwire.AssistantID, upgradedSelection); code != http.StatusAccepted {
-		t.Fatalf("review replacement: %d %s", code, body)
-	}
-	late := waitForReview()
-	if b := late.run.Job.Binding; b.MachineID != "" || b.ActivationID != upgraded.ActivationID || b.Digest != upgraded.Digest {
-		t.Fatalf("manager review binding: %+v", b)
-	}
 	addDev(content)
-	close(late.complete)
-	forged.Binding = late.run.Job.Binding
-	if err := a.call(extwire.WebBundleFinishMethod.Name, forged, nil); err == nil {
-		t.Fatal("a retired job still had a writable receipt")
-	}
 	restored := query()
 	if restored.Digest != initial.Digest || restored.PageRevision == initial.PageRevision || restored.State != extwire.WebBundleEnabled || restored.Grant == nil || restored.Grant.ID == enabled.Grant.ID {
 		t.Fatalf("restoring the old bytes did not rotate the grant: %+v", restored)

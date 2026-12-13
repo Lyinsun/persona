@@ -86,6 +86,15 @@ waiting for the profile. iOS still decodes the optional field for mixed-version 
 | Roll back the Manager binary | The old binary reads its original saved Labs preference. A GA Manager keeps the stored false, unset, and true states for rollback. |
 | Prepare a Node | The GA Manager sends `settings_v2: true` explicitly in `assistant.prepare` so older Nodes select the Settings skill. Nodes still accept the field being omitted by a pre-GA Manager. |
 
+### Custom Web page authorization (#31301)
+
+| Pair | Behavior |
+| --- | --- |
+| New Hub and older manager | The Hub omits `assistantwire.Hello.web_bundle_review_selection`. Older managers see no reviewer selection support. The Hub no longer routes review requests or accepts completion messages. |
+| Older Hub and new manager | The manager ignores the old selection bit and exposes no review handler. Upgrade the Hub before enabling pages without receipts. |
+| Older manager and new node | Node protocol 2 retires `web_bundle_review_models` and the review RPC. An old call gets an unknown-method error. Both protocol minimums remain 1 and the required capabilities are unchanged. |
+| New manager and older node | The manager ignores the old capability and never requests a review. Historical review session IDs remain reserved. |
+
 ### Single-session existence probes
 
 `session_exists_v1` is additive and does not raise the node protocol floor. A node announcing it answers

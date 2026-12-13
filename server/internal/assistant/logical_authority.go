@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -12,6 +13,13 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
+
+func checkReservedWebBundleSessions(ids ...string) error {
+	if slices.ContainsFunc(ids, extwire.IsWebBundleReviewSession) {
+		return i18n.Err("web-bundle.restricted_session")
+	}
+	return nil
+}
 
 type logicalAuthenticatedKey struct{}
 

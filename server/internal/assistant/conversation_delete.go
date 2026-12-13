@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
-	"github.com/nwverse/persona/server/internal/assistant/webbundlereview"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -170,7 +169,7 @@ func (s *Service) deletedConversation(ctx context.Context, machine, id string) (
 }
 
 func (s *Service) conversationAvailable(ctx context.Context, machine, id string) error {
-	if err := webbundlereview.CheckSessions(id); err != nil || id == "" {
+	if err := checkReservedWebBundleSessions(id); err != nil || id == "" {
 		return err
 	}
 	_, deleted, err := s.deletedConversation(ctx, machine, id)
@@ -568,7 +567,7 @@ func conversationWrite(method string) bool {
 // the old transcript it would copy, and neither may bypass a tombstone.
 func (s *Service) conversationParamsAvailable(ctx context.Context, machine string, params any) error {
 	ids := assistantwire.ConversationParamIDs(params)
-	if err := webbundlereview.CheckSessions(ids[:]...); err != nil {
+	if err := checkReservedWebBundleSessions(ids[:]...); err != nil {
 		return err
 	}
 	var err error

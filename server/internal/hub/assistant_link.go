@@ -265,7 +265,7 @@ func (l assistantLink) helloBase() assistantwire.Hello {
 	// machine's archived rows apart from its list (fleet.archived, fleet_link.go). TodoAnswerDelivery: it settles the
 	// receipts of recorded answers (todo.answer_delivery, todo_receipts.go).
 	out := assistantwire.Hello{Locale: string(h.userLang()), SecretHandoffGate: true, ArchivedApart: true, ApprovalMirrors: true,
-		SessionsPatch: proto.DecodeChangedSessions, WebBundleReviewSelection: true, ContextViewPush: true, QuestionBodyPush: true, TodoAnswerDelivery: true}
+		SessionsPatch: proto.DecodeChangedSessions, ContextViewPush: true, QuestionBodyPush: true, TodoAnswerDelivery: true}
 	if m, ok := h.mutesEvent(); ok { // the hub's mutes, before the manager pushes anything (fleet_link.go)
 		out.Mutes = m.Mutes
 	}
@@ -302,16 +302,16 @@ func (h *Hub) pushGradingForHello(ctx context.Context, id string) (bool, *assist
 		reasons = []string{}
 	}
 	return true, &assistantwire.PushGradingCards{
-		SupervisorHold:  cfg.Cards.SupervisorHold,
-		EscalateReasons: reasons,
-		HoldConclusions: cfg.Cards.HoldConclusions,
-		HoldAcceptance:  cfg.Cards.HoldAcceptance,
-		DecisionLevel:   cfg.Cards.DecisionLevel,
-		ReportLevel:     cfg.Cards.ReportLevel,
-	}, &assistantwire.PushGradingSnapshot{
-		Effective: wirePushGradingEffective(cfg),
-		Base:      wirePushGradingEffective(baseCfg),
-	}
+			SupervisorHold:  cfg.Cards.SupervisorHold,
+			EscalateReasons: reasons,
+			HoldConclusions: cfg.Cards.HoldConclusions,
+			HoldAcceptance:  cfg.Cards.HoldAcceptance,
+			DecisionLevel:   cfg.Cards.DecisionLevel,
+			ReportLevel:     cfg.Cards.ReportLevel,
+		}, &assistantwire.PushGradingSnapshot{
+			Effective: wirePushGradingEffective(cfg),
+			Base:      wirePushGradingEffective(baseCfg),
+		}
 }
 
 // deviceCallFrom answers device.call from manager from: the machines it lists are its own (the others' are in "others":

@@ -1,14 +1,9 @@
 package models
 
 import (
-	"context"
-	"slices"
 	"testing"
 
-	"github.com/nwverse/persona/server/internal/assistant/webbundlereview"
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/devices"
-	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -44,50 +39,5 @@ func TestLauncherViewsKeepRemoteAgentOutOfModelRuns(t *testing.T) {
 	}
 	if !seen["agy"] || !seen["agy-remote-cli"] {
 		t.Fatalf("views = %v", seen)
-	}
-}
-
-type webBundleReviewCatalogFleet struct{ webbundlereview.Fleet }
-
-func (webBundleReviewCatalogFleet) Summary(id string) (devices.Summary, bool) {
-	return devices.Summary{ID: id, Online: true, WebBundleReviewModels: true}, id == "server"
-}
-
-func (webBundleReviewCatalogFleet) ConnectedNodeIDs() []string { return []string{"server"} }
-
-func (webBundleReviewCatalogFleet) PendingMachineIDs(context.Context) ([]string, error) {
-	return nil, nil
-}
-
-func TestWebBundleReviewCatalogSkipsRuntimeNamedClaude(t *testing.T) {
-	for _, tc := range []struct {
-		source   string
-		provider string
-	}{
-		{source: "builtin", provider: "launcher.claude"},
-		{source: "paseo", provider: "launcher.codex"},
-	} {
-		t.Run(tc.source, func(t *testing.T) {
-			f := newFakeHub().withMachine()
-			f.devices = []assistantwire.Device{{ID: "server", Online: true, Reachable: true, ClaudeVersion: "2.1.0"}}
-			f.zshrc = map[string][]proto.Launcher{"server": {
-				{Name: "claude", Agent: "claude", Source: tc.source},
-				{Name: "codex", Agent: "codex", Source: "zshrc"},
-			}}
-			s := newTestService(t, f)
-			ctx := t.Context()
-			if err := s.host.Store().PutSetting(ctx, "model_config.assistant", ModelRecord{
-				Revision: 1, Binding: assistantwire.ModelBinding{Provider: "launcher.claude"},
-			}); err != nil {
-				t.Fatal(err)
-			}
-			options := s.WebBundleReviewCatalog(ctx, webBundleReviewCatalogFleet{}).Options()
-			if i := slices.IndexFunc(options, func(o extwire.WebBundleReviewOption) bool { return o.Default }); i == -1 || options[i].Provider != tc.provider {
-				t.Fatalf("reviewer options = %+v, want %s as default", options, tc.provider)
-			}
-			if tc.source != "builtin" && slices.ContainsFunc(options, func(o extwire.WebBundleReviewOption) bool { return o.Provider == "launcher.claude" }) {
-				t.Fatalf("runtime-backed Claude offered as an isolated reviewer: %+v", options)
-			}
-		})
 	}
 }

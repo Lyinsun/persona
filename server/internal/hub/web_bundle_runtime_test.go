@@ -77,7 +77,6 @@ func testWebBundlePrivilegedActionRoutes(t *testing.T, personal bool) {
 	} else if err := h.initHubID(ctx); err != nil {
 		t.Fatal(err)
 	}
-	registerMachine(h, newMachine(h, MachineConfig{ID: "fixture-computer", Name: "Fixture computer"}))
 	ownerToken := randomToken()
 	device := "dev_" + hashToken(ownerToken)[:12]
 	if err := store.CreateDeviceToken(ctx, db.DeviceToken{ID: device, Role: roleFull, Name: "Fixture device", Kind: "ios"}, hashToken(ownerToken)); err != nil {
@@ -92,9 +91,7 @@ func testWebBundlePrivilegedActionRoutes(t *testing.T, personal bool) {
 			t.Fatal(err)
 		}
 	}
-	webBundleManager(t, h, srv, assistantwire.AssistantID, func(context.Context, extwire.WebBundleReviewRun) extwire.WebBundleReviewResult {
-		return extwire.WebBundleReviewResult{Verdict: extwire.WebBundlePass, Summary: "Reviewed all files.", Findings: []string{}}
-	})
+	webBundleManager(t, h, srv, assistantwire.AssistantID)
 
 	const base = "/api/v1/extensions/fixture-privileged"
 	const ownerPath = base + "/-/web-bundles/page"
@@ -183,7 +180,7 @@ func testWebBundlePrivilegedActionRoutes(t *testing.T, personal bool) {
 	enable := func() extwire.WebBundleStatus {
 		t.Helper()
 		s := status()
-		if s.State != extwire.WebBundlePendingOwner || s.Receipt != nil || s.Grant != nil {
+		if s.State != extwire.WebBundlePendingOwner || s.Grant != nil {
 			t.Fatalf("expected a single owner decision: %+v", s)
 		}
 		if code, body := request(http.MethodPost, ownerPath+"/authorize", s.WebBundleIntent); code != http.StatusOK {
@@ -295,24 +292,24 @@ func testWebBundlePrivilegedActionRoutes(t *testing.T, personal bool) {
 	write(extension.ManifestFile, strings.Replace(manifest, `,"action_metadata":{"reset":{"destructive":true}}`, "", 1), 0o600)
 	addDev()
 	policyUpdate := status()
-	if policyUpdate.State != extwire.WebBundlePendingOwner || policyUpdate.Receipt != nil || policyUpdate.Grant != nil ||
+	if policyUpdate.State != extwire.WebBundlePendingOwner || policyUpdate.Grant != nil ||
 		policyUpdate.Digest == initial.Digest || policyUpdate.ActivationID == initial.ActivationID ||
 		policyUpdate.PageRevision == initial.PageRevision || policyUpdate.BackendArtifactDigest != initial.BackendArtifactDigest {
 		t.Fatalf("weaker confirmation did not require owner consent: %+v", policyUpdate)
 	}
-	reviewedPolicy := enable()
+	enabledPolicy := enable()
 	if code, body := request(http.MethodPost, actionPath+"reset", valid); code != http.StatusConflict || !strings.Contains(body, extwire.CodeWebBundleStale) {
 		t.Fatalf("an earlier grant survived a confirmation-only upgrade: %d %s", code, body)
 	}
-	valid.WebBundleInstance = reviewedPolicy.Instance()
+	valid.WebBundleInstance = enabledPolicy.Instance()
 	write("bin/backend", launcher+"# changed artifact\n", 0o700)
 	if code, body := request(http.MethodPost, actionPath+"solve", valid); code != http.StatusConflict {
 		t.Fatalf("changed on-disk backend: %d %s", code, body)
 	}
 	addDev()
 	upgraded := status()
-	if upgraded.State != extwire.WebBundleEnabled || upgraded.Grant == nil || upgraded.Grant.ID == reviewedPolicy.Grant.ID ||
-		upgraded.Digest == reviewedPolicy.Digest || upgraded.BackendArtifactDigest == reviewedPolicy.BackendArtifactDigest {
+	if upgraded.State != extwire.WebBundleEnabled || upgraded.Grant == nil || upgraded.Grant.ID == enabledPolicy.Grant.ID ||
+		upgraded.Digest == enabledPolicy.Digest || upgraded.BackendArtifactDigest == enabledPolicy.BackendArtifactDigest {
 		t.Fatalf("a backend-only upgrade did not rotate the grant: %+v", upgraded)
 	}
 	if code, body := request(http.MethodPost, actionPath+"solve", valid); code != http.StatusConflict {

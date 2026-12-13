@@ -137,7 +137,7 @@ func (ps *extensions) uiPlaces(placement, base, platform string) []UIPlace {
 				continue
 			}
 			custom := selected.WebBundle.Tier != ""
-			if custom && p.ReviewableWebBundle(selected.ID) == nil {
+			if custom && p.ActiveWebBundle(selected.ID) == nil {
 				selected, available = p.Manifest.DeclarativeUIFor(items, u, platform)
 				custom = false
 			}

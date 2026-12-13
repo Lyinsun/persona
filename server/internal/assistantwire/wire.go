@@ -79,9 +79,6 @@ type Hello struct {
 	// TodoAnswerDelivery means the hub takes EventTodoAnswerDelivery: it settles the receipts of answers the manager
 	// answered with delivered "pending" (#25289). An older hub never sends it, and drops the event.
 	TodoAnswerDelivery bool `json:"todo_answer_delivery,omitempty"`
-	// WebBundleReviewSelection means the Hub binds an optional reviewer choice
-	// to the owner request and supports jobs executed entirely by the manager.
-	WebBundleReviewSelection bool `json:"web_bundle_review_selection,omitempty"`
 	// QuietPush: the hub's push tiering switch (the low-distraction switch, docs/server/server.md) is on. The manager
 	// then holds back what is its own to send, by the same levels the hub filters pushes by: a supervised card is not
 	// handed to the owner on a timeout, a P1 escalation and conclusion / progress cards post nothing. An older hub never

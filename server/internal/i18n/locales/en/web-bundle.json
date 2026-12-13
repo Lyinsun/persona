@@ -10,12 +10,5 @@
   "stale": "The page changed. Reopen it and try again.",
   "needs_pass": "This page is disabled. Open it in Persona to enable it.",
   "unavailable": "Custom page authorization is unavailable right now.",
-  "unreviewed": "Your Agent has yet to review this version of the page.",
-  "reviewing": "Your Agent is reviewing this version of the page.",
-  "review_unavailable": "Your configured Agent could not complete the review on a confirmed computer.",
-  "review_timeout": "Your Agent ran out of time to review the page.",
-  "review_missing_files": "Some files were missing or changed before the review.",
-  "review_truncated": "Your Agent could not read all the evidence or return a complete report.",
-  "review_isolation": "Your Agent could not run the review with tools disabled.",
   "restricted_session": "This review session runs once with messaging and tools disabled."
 }

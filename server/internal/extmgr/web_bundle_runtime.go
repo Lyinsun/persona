@@ -57,7 +57,7 @@ func (h *Manager) webBundleRuntime(w http.ResponseWriter, r *http.Request, op ex
 		return
 	}
 	defer lease.Close()
-	bundle := p.ReviewableWebBundle(r.PathValue("page"))
+	bundle := p.ActiveWebBundle(r.PathValue("page"))
 	if invoke {
 		h.webBundleAction(w, r, request, p, bundle, lease)
 		return

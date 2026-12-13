@@ -3819,21 +3819,9 @@ after installation. A third-party or unsigned page asks the owner once. The Hub 
 across style and backend fixes, but never reuses the running page's grant for a replacement activation.
 Disabling a page keeps it off until the owner enables it again.
 
-The owner's status response from `GET /api/v1/extensions/{id}/-/web-bundles/{page}` can include
-`review_options`. Each option has a `label` and `provider` ID, with `model` and `effort` when set. The
-automatic reviewer carries `default: true`. Persona uses the owner's Assistant model when it can review in
-isolation, then prefers a configured direct API connection, then a supported Claude Code, Codex or Antigravity
-CLI on the trusted Assistant computer. Every reviewer receives the same sealed evidence and must return a
-verdict from a single turn without tool calls. Antigravity CLI can still declare its internal
-`manage_task` helper with the agent's tool list empty, as tracked in
-[google-antigravity/antigravity-cli#1015](https://github.com/google-antigravity/antigravity-cli/issues/1015).
-A turn that uses it is rejected.
-
-An empty `POST` to the same path with `/review` appended starts the automatic review for the current page.
-A JSON body can include a `reviewer` object with `provider` and optional `model` and `effort` overrides. Send
-the status's `page_revision` and `digest` together to fence the request to the displayed page. If the page
-has changed, the Hub returns a conflict and no review runs. An unavailable or invalid explicit selection
-requires a new choice. A review is optional and does not decide access.
+Before asking for consent, the Web client shows the verified source, page tier and allowed actions. It calls
+out actions that require confirmation or can change or delete data. Opening or enabling the page does not
+require a configured model, an Agent or a connected computer.
 
 The trusted Web host gets the entry HTML and local resources from
 `GET /api/v1/extensions/{id}/web-bundles/{page}/payload?digest=…`. It passes the HTML, linked classic scripts, and
@@ -3907,12 +3895,12 @@ In the manifest:
 
 ### Packaged Web pages
 
-Extension authors can declare a `web_bundle` on a `nav_page`, `extension_page` or its legacy name `plugin_page`. The declaration is accepted for package verification. These pages are withheld from active UI contributions until there is a host that can serve approved snapshots. [#22675](https://github.com/nwverse/persona/issues/22675)
+Extension authors can declare a `web_bundle` on a `nav_page`, `extension_page` or its legacy name `plugin_page`. The Web host serves only sealed snapshots with a live grant. [#22675](https://github.com/nwverse/persona/issues/22675)
 
 - Put every asset under `web/static/<page_id>/` for `tier: "static"`, or `web/privileged/<page_id>/` for `tier: "privileged"`. A manifest whose UI consists solely of static pages can omit the backend RPC runtime. Privileged pages can include `allowed_actions`, an array of distinct action names. Its order has no effect.
 - Set `entry` to a listed `.html` or `.htm` path relative to the page directory. List every regular file in `files` by ascending `path`, with its lowercase `sha256` and integer `bytes`. Use URL-unreserved characters and slash separators. Segments ending in a dot, case aliases, links and unlisted files are rejected. The scanner rejects recognizable cross-page references in HTML, CSS and JavaScript. `personad extension pack` includes the listed files.
 - Persona scans the extracted package on install and when switching an installed package on. Executable HTML, JavaScript, WebAssembly and scripted SVG outside a declared scope cause verification to fail. This includes scripted SVG supplied as artwork. A package that runs a process program, the default `process` runtime on the hub or a `node` program on computers, may carry JavaScript (`.js`, `.mjs`, `.cjs`, or a file whose content is JavaScript) outside `web/` as that program's code: the program already runs arbitrary code under the install consent, and a browser can reach a script only through an HTML or SVG document. HTML, WebAssembly and scripted SVG stay refused there, as does every script under `web/`. Packages with only static pages or a Deno backend keep the whole-package scan, so their only script outside declared pages is the verified Deno bundle. The separately verified Deno backend artifact and the files within a declared Web Shell retain their existing host contracts. A Web Shell cannot overlap a custom page directory.
-- Findings on verified page bytes include scripts, dynamic code, external endpoints, credential fields, and a heuristic for dense, high-entropy script. A privileged bridge marker such as `persona.callAction` or `personaBridge` blocks a static page. Findings describe what the scanner recognized and feed later review.
+- Findings on verified page bytes include scripts, dynamic code, external endpoints, credential fields, and a heuristic for dense, high-entropy script. A privileged bridge marker such as `persona.callAction` or `personaBridge` blocks a static page. The owner can inspect the findings before enabling the page.
 - The manager seals verified bytes in a snapshot with exact-path lookup. Its SHA-256 page digest binds the tier, entry, ordered file records and sorted action names. Extension metadata and files outside the page do not enter the digest. A privileged page can additionally bind a verified backend artifact digest. Upgrade previews use the verified snapshots to report added, modified and removed files and added and removed action names.
 
 ### Context
@@ -6357,7 +6345,7 @@ App-configured upstreams need no hub restart: changing settings/keys restarts th
 An extension can provide a dashboard or report as a local HTML bundle for a host-owned Web surface. The
 `web_surfaces` item names a package-relative `dir` containing `index.html`. Names are 1–40 characters and
 descriptions are at most 200 characters. Use a dedicated directory for each surface, separate from any Web Shell,
-reviewed Web Bundle or Deno backend. The shell file limits also apply here. Discovery checks the unpacked package
+sealed Web Bundle or Deno backend. The shell file limits also apply here. Discovery checks the unpacked package
 root, each directory component and every asset. It rejects symbolic links, hidden paths, and paths outside the package.
 
 `GET /api/v1/extensions/-/web-surfaces` lists enabled, locally available surface descriptors from the Extension
@@ -6370,7 +6358,7 @@ and recovery controls.
 Discovery returns an empty list when the Extension Manager has no available surfaces. A direct payload request
 for an unavailable surface returns 404.
 
-## Custom Web page review and authorization
+## Custom Web page authorization
 
 This flow serves people who open a custom page in an extension. The manager verifies the installed package's
 provenance against current marketplace trust. The Hub takes `official_signed`, `third_party_signed` or `unsigned`
@@ -6378,49 +6366,37 @@ only from that sealed snapshot, never from a publisher label. A removed signer o
 produce a usable snapshot. Existing declarative contributions keep their usual behavior.
 
 The Hub remembers consent by owner, manager, installation, extension and page. On first open, only an officially
-signed page receives a grant automatically. Otherwise `reviewed_pending_owner` means the owner can enable the page
-now, with or without a review. The Hub reuses consent only for the same provenance and capability digest. A new
-activation needs a fresh runtime grant; `enabled` means that grant is live. A review receipt is advisory and is
-not required to authorize or run a page. Older hubs can still report `unreviewed`.
+signed page receives a grant automatically. For third-party and unsigned pages, `reviewed_pending_owner` is the
+existing wire name for a page awaiting consent. One explicit authorization enables it. The Hub reuses consent
+only for the same provenance and capability digest. A new activation needs a fresh runtime grant. The Web client
+opens an `enabled` page only when its grant has an ID and `granted_at` and matches the current `digest` and
+`page_revision`.
 
 On a personal Hub with no enrolled subjects, a live full owner device or the Hub's own token can use the same
 personal owner subject. The Hub token follows its existing ingress policy. With enrollment enabled, a live device
 binding identifies the owner. When the administrator creates the first subject for this Hub, the personal subject's
-admissions, active leases and pending reviews are rejected. Enrolled owners review and authorize under their own
-subjects.
+admissions and active leases are rejected. Enrolled owners authorize under their own subjects.
 
 The owner can query `GET /api/v1/extensions/{id}/-/web-bundles/{page}` on the manager that owns the installation.
-The response includes a plain-text report, the verified publisher or `unsigned`, the file manifest,
-the upgrade diff, and the static scan findings. `POST` to `/review`, `/authorize`, or `/revoke` below that page with
-the opaque string `page_revision` and `digest` from the status. Each operation returns the current status, including
-`review_job_id` while a review runs. The Hub gives the selected manager a one-use proof for that exact request and
-rechecks the live credential and enrollment mode while applying the decision in the page transaction.
+The response includes the verified provenance and publisher, action contract, file manifest, upgrade diff and
+static scan findings. A disabled page has `revoked: true`. To enable or disable the page, `POST` to `/authorize`
+or `/revoke` below that path with the opaque `page_revision` and `digest` from the status. Each operation returns
+the current status. The Hub gives the selected manager a one-use proof for that exact request and rechecks the
+live credential and enrollment mode while applying the decision in the page transaction.
 Duplicate authorization returns the active grant. Revocation invalidates the grant and advances the revision so a
 delayed authorization click needs a fresh owner decision. The revocation survives a restart, page removal and
 upgrade within this installation, even for official pages. Only an explicit authorization clears it. Older grants
 did not distinguish retirement from revocation. Where only revoked grants remain, migration requires a new decision.
 
-Review follows the owner's Assistant model when it supports isolated review, then falls back to a configured direct API
-or an eligible local launcher. The status lists the available choices in `review_options` with their launcher or API
-identity and known models and reasoning efforts. For a local launcher, `machine_id` identifies the confirmed computer
-that can supply its live catalog. In `POST /review`, `reviewer` can specify `provider` and optional `model` and `effort`.
-Omit `reviewer` to use the current default. A model-only switch uses the new model's default effort.
-
-The isolated reviewer receives the files, scan, permissions, and diff as JSON evidence, in a message separate from the
-review instructions. Unsupported launchers, absent credentials, incomplete evidence, output truncation and timeouts
-prevent a passing review. The runner requires complete evidence within a 256 KiB encoded limit. Only a structured
-completion correlated to the selected execution, session and run can issue a receipt.
-
 On an owner request, the manager supplies the current `PageSnapshot` directly from its package verifier. It keeps the
 package stable until the Hub binds the verified digest to the admitted owner and applies the command. The publisher
-field identifies the verified market signing key, or reports `unsigned`. The report includes changes to files and
-allowed actions. The Hub stores the manifest and available review bytes together and keeps the old receipts and grants
-as history.
+field identifies the verified market signing key, or reports `unsigned`. The Hub does not consult historical review
+jobs or receipts. Session IDs reserved for those jobs remain ineligible for owner trust after upgrade.
 
 The manager's package record gives a fresh install ID to a reinstall and advances each affected page's revision on
 upgrade or rollback. A backend-only change advances the revision of the dependent privileged page. An unchanged
 static page keeps its revision. Removal and package replacement retire stale Hub activations and close their uses.
-The development path supplies the same sealed evidence and uses the same gates.
+The development path supplies the same sealed snapshot and uses the same gates.
 
 A renderer uses the sealed bytes for its activation and binds the instance and its confirmations to
 `OpenWebBundleUse`. A lost Hub connection closes active uses. Privileged dispatch checks the lease and the dependent

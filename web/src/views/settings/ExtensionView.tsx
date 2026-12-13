@@ -226,7 +226,6 @@ export function ExtensionUI({ client, manager, webBundlePlace, onFullViewport, .
             navIconUrl={webBundlePlace.nav_icon_url}
             onFullViewport={onFullViewport}
             onSwitchToFallback={(page) => navigate(pageHref(props.extension, page))}
-            onOpenReviewSession={(sid, mid) => { if (mid) navigate({ name: "session", mid, sid }); }}
           />
         </Suspense>
       </PageBoundary>

@@ -1,12 +1,10 @@
 package hub
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/json"
-	jsonv2 "encoding/json/v2"
 	"errors"
 	"io"
 	"net/http"
@@ -26,11 +24,10 @@ import (
 // storage call. The relay only carries the opaque proof. A manager cannot
 // substitute another owner, operation, page, revision or digest.
 type webBundleOwnerAdmission struct {
-	caller   devicewire.Caller
-	ref      extwire.PageSnapshotRef
-	op       extwire.WebBundleOperation
-	intent   extwire.WebBundleIntent
-	reviewer *extwire.WebBundleReviewerSelection
+	caller devicewire.Caller
+	ref    extwire.PageSnapshotRef
+	op     extwire.WebBundleOperation
+	intent extwire.WebBundleIntent
 }
 
 type webBundleOwnerProofKey struct{}
@@ -91,7 +88,7 @@ func (h *Hub) relayWebBundleOwner(w http.ResponseWriter, r *http.Request, op ext
 	a := webBundleOwnerAdmission{caller: caller, op: op, ref: extwire.PageSnapshotRef{
 		Owner: caller.OwnerSubject, Manager: manager, ExtensionID: wireids.ExtensionID(r.PathValue("id")), PageID: extwire.WebBundlePageID(r.PathValue("page")),
 	}}
-	if !a.ref.Valid() || r.URL.Query().Has("reviewer_session_id") || !admitWebBundleRequest(w, r, &a) {
+	if !a.ref.Valid() || !admitWebBundleRequest(w, r, &a) {
 		writeErr(w, http.StatusBadRequest, i18n.Err("web-bundle.invalid_request"))
 		return
 	}
@@ -108,37 +105,9 @@ func admitWebBundleRequest(w http.ResponseWriter, r *http.Request, a *webBundleO
 	case extwire.WebBundleServe:
 		a.intent.Digest = extwire.PageDigest(r.URL.Query().Get("digest"))
 		return a.intent.Digest.Valid()
-	case extwire.WebBundleReview:
-		return readWebBundleReviewRequest(w, r, a)
 	default:
 		return readWebBundleIntent(w, r, &a.intent)
 	}
-}
-
-func readWebBundleReviewRequest(w http.ResponseWriter, r *http.Request, a *webBundleOwnerAdmission) bool {
-	body := http.MaxBytesReader(w, r.Body, 4096)
-	defer body.Close()
-	raw, err := io.ReadAll(body)
-	if err != nil {
-		return false
-	}
-	r.Body, r.ContentLength, r.TransferEncoding = http.NoBody, 0, nil
-	if len(bytes.TrimSpace(raw)) == 0 {
-		return true
-	}
-	var request *extwire.WebBundleReviewRequest
-	if jsonv2.Unmarshal(raw, &request, jsonv2.RejectUnknownMembers(true)) != nil || request == nil ||
-		request.WebBundleIntent != (extwire.WebBundleIntent{}) && (request.PageRevision == "" || !request.Digest.Valid()) {
-		return false
-	}
-	a.intent, a.reviewer = request.WebBundleIntent, request.Reviewer
-	if a.reviewer != nil {
-		// The manager receives only the selection. The proof retains the page
-		// binding and prevents an older manager from silently ignoring the choice.
-		forward, _ := json.Marshal(a.reviewer)
-		r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(forward)), int64(len(forward))
-	}
-	return true
 }
 
 func readWebBundleIntent(w http.ResponseWriter, r *http.Request, intent *extwire.WebBundleIntent) bool {
@@ -157,8 +126,7 @@ func readWebBundleIntent(w http.ResponseWriter, r *http.Request, intent *extwire
 type webBundleLedger interface {
 	AdmitWebBundleOwner(context.Context, string, devicewire.CredentialID, string) (devicewire.Caller, error)
 	PruneWebBundleInstallation(context.Context, string, extwire.WebBundleInstallation) ([]extwire.WebBundleGrantID, error)
-	WebBundleOwnerCommand(context.Context, devicewire.Caller, extwire.PageSnapshotRef, *extwire.PageSnapshot, extwire.WebBundleOperation, extwire.WebBundleIntent, wireids.MachineID) (extwire.WebBundleOwnerReply, extwire.WebBundleGrantID, error)
-	FinishWebBundleReview(context.Context, extwire.WebBundleReviewCompletion) error
+	WebBundleOwnerCommand(context.Context, devicewire.Caller, extwire.PageSnapshotRef, *extwire.PageSnapshot, extwire.WebBundleOperation, extwire.WebBundleIntent) (extwire.WebBundleOwnerReply, extwire.WebBundleGrantID, error)
 	CheckWebBundleUse(context.Context, extwire.WebBundleUse) error
 }
 
@@ -172,7 +140,6 @@ func (h *Hub) webBundleLedger() (webBundleLedger, error) {
 func init() {
 	handleTypedBus(extwire.WebBundlePruneMethod, "custom Web page: ", (*Hub).busWebBundlePrune)
 	handleTypedBus(extwire.WebBundleOwnerMethod, "custom Web page: ", (*Hub).busWebBundleOwner)
-	handleTypedBus(extwire.WebBundleFinishMethod, "custom Web page: ", (*Hub).busWebBundleFinish)
 	handleTypedBus(extwire.WebBundleUseMethod, "custom Web page: ", (*Hub).busWebBundleUse)
 }
 
@@ -225,46 +192,12 @@ func (h *Hub) busWebBundleOwner(ctx context.Context, c *busConn, p extwire.WebBu
 		}
 		current = &bound
 	}
-	if current != nil && a.op == extwire.WebBundleReview {
-		machine := string(p.MachineID)
-		if !sameWebBundleReviewer(a.reviewer, p.Reviewer) || p.RunOnManager != (machine == "") ||
-			machine != "" && !h.webBundleReviewMachineTrusted(manager, machine) {
-			return extwire.WebBundleOwnerReply{}, &rpc.Error{Code: string(extwire.ReviewUnavailable), Message: "the isolated reviewer is unavailable"}
-		}
-	}
-	out, revoked, err := s.WebBundleOwnerCommand(ctx, a.caller, a.ref, current, a.op, a.intent, p.MachineID)
+	out, revoked, err := s.WebBundleOwnerCommand(ctx, a.caller, a.ref, current, a.op, a.intent)
 	if err == nil || errors.Is(err, db.ErrWebBundleStale) {
 		out.RevokedGrant = revoked
 		h.webBundleGrantRevoked(manager, revoked)
 	}
 	return out, webBundleBusError(err)
-}
-
-func sameWebBundleReviewer(want, got *extwire.WebBundleReviewerSelection) bool {
-	if want == nil || got == nil {
-		return want == got
-	}
-	return *want == *got
-}
-
-func (h *Hub) webBundleReviewMachineTrusted(manager, machine string) bool {
-	return h.machineByID(machine) != nil && h.machineOwner(machine) == manager && !h.machineUntrusted(machine)
-}
-
-func (h *Hub) busWebBundleFinish(ctx context.Context, c *busConn, p extwire.WebBundleReviewCompletion) (buswire.None, error) {
-	if c.managerID() != p.Binding.Identity.Manager {
-		return buswire.None{}, webBundleBusError(db.ErrOwnerAdmission)
-	}
-	s, err := h.webBundleLedger()
-	if err != nil {
-		return buswire.None{}, err
-	}
-	// A manager-local review has no node to recheck. The ledger still requires
-	// an exact match, including the empty machine ID of the admitted job.
-	if machine := string(p.Binding.MachineID); p.Result.Verdict == extwire.WebBundlePass && machine != "" && !h.webBundleReviewMachineTrusted(c.managerID(), machine) {
-		p.Result = extwire.IncompleteWebBundleReview(extwire.ReviewUnavailable)
-	}
-	return buswire.None{}, webBundleBusError(s.FinishWebBundleReview(ctx, p))
 }
 
 func (h *Hub) busWebBundleUse(ctx context.Context, c *busConn, p extwire.WebBundleUse) (buswire.None, error) {

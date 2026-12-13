@@ -51,9 +51,9 @@ func TestWebBundleConsentSurvivesReplacementAndRevocation(t *testing.T) {
 			var intent extwire.WebBundleIntent
 			command := func(op extwire.WebBundleOperation, want extwire.WebBundleAvailability) extwire.WebBundleStatus {
 				t.Helper()
-				reply, _, err := database.WebBundleOwnerCommand(t.Context(), owner, page.Identity.PageSnapshotRef, &page, op, intent, "")
+				reply, _, err := database.WebBundleOwnerCommand(t.Context(), owner, page.Identity.PageSnapshotRef, &page, op, intent)
 				status := reply.Status
-				if err != nil || status.State != want || status.Provenance != page.Provenance || status.Receipt != nil || (status.Grant != nil) != (want == extwire.WebBundleEnabled) {
+				if err != nil || status.State != want || status.Provenance != page.Provenance || (status.Grant != nil) != (want == extwire.WebBundleEnabled) {
 					t.Fatalf("%s: want %s, got %+v, %v", op, want, status, err)
 				}
 				intent = status.WebBundleIntent
@@ -79,7 +79,7 @@ func TestWebBundleConsentSurvivesReplacementAndRevocation(t *testing.T) {
 				t.Fatal("an old lease survived a new backend")
 			}
 			revoked := command(extwire.WebBundleRevoke, extwire.WebBundlePendingOwner)
-			if revoked.PageRevision == next.PageRevision {
+			if !revoked.Revoked || revoked.PageRevision == next.PageRevision {
 				t.Fatal("revoke did not fence stale clicks")
 			}
 			command(extwire.WebBundleQuery, extwire.WebBundlePendingOwner)
@@ -88,7 +88,9 @@ func TestWebBundleConsentSurvivesReplacementAndRevocation(t *testing.T) {
 			}
 			database = connectTestDB(t)
 			page.SourceRevision = "updated"
-			command(extwire.WebBundleQuery, extwire.WebBundlePendingOwner)
+			if !command(extwire.WebBundleQuery, extwire.WebBundlePendingOwner).Revoked {
+				t.Fatal("lost revocation after reopening")
+			}
 			command(extwire.WebBundleAuthorize, extwire.WebBundleEnabled)
 			page.SourceRevision = "updated-again"
 			command(extwire.WebBundleQuery, extwire.WebBundleEnabled)

@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -336,7 +335,7 @@ func TestWorkMachineNotifyStillReachesHub(t *testing.T) {
 func TestCustomCwdHubStartedAssistantAuthorization(t *testing.T) {
 	s, d, f, ext := privacyService(t)
 	st, ctx, customCwd := &memStore{}, context.Background(), "/tmp/custom-workdir"
-	extReview := string(extwire.WebBundleReviewSessionID([10]byte{1}))
+	extReview := "77656272-6576-4100-8000-000000000000"
 	s.setStore(func() Store { return st })
 	d.machines["twin"].home = "" // remote machine before home directory is reported
 	for _, r := range [][3]string{

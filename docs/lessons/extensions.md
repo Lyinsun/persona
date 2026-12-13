@@ -15,13 +15,9 @@
 
 - A built-in manager running as its own service or in a separate network namespace must not derive extension Hub access from a shared `hub.json` copy's `listen` (#27964). Only the Hub child is direct; every other deployment sets `extmgr.Options.HubRemote` and uses the manager-scoped relay, whose target is `Options.HubURL`. `hubURL()` is the single source for `PERSONA_HUB_URL`, initialize and the sandbox egress `HubAddr`; never add a `127.0.0.1:18660` fallback for a manager. The Hub's proof and `extensions.authorize` path treats `assistant` like any other manager, so test the real relay request and its proof for that id.
 
-- Record the previous sealed page when producing Web bundle review lineage (#24161). A privileged first install
+- Record the previous sealed page when producing Web bundle upgrade lineage (#24161). A privileged first install
   adds all its actions, and an upgrade that only adds files has no previous file digests. Test both cases through
-  the installed package's review snapshot.
-
-- A model-only Web bundle review pick must clear inherited effort through the API call (#24146). The catalog clears
-  the previous model's selection, but the connection resolver can restore its configured effort. Assert the model
-  and effort in the outgoing provider request. A provider catalog can also report a level its review protocol cannot encode.
+  the installed package's sealed snapshot.
 
 - Set up fake computers before connector startup, since the first connection check reads the computer map. For
   extension restart tests that need an official market, persist a signed fixture catalog through the market API.
@@ -73,28 +69,23 @@
 
 ## Custom Web page authorization
 
-- A package can return to an earlier digest after rollback or reinstall. Fence review completions by activation and
-  grants by receipt and revision. A confirmation carries the grant that opened it, including across revocation and
+- A package can return to an earlier digest after rollback or reinstall. Bind each grant to its activation and
+  revision. A confirmation carries the grant that opened it, including across revocation and
   reauthorization of the same digest. Persist package lineage with the registry transaction so a disconnected manager
   can prove that a restored digest is a new activation. Keep the revision of each page whose sealed contents and
   backend binding are unchanged.
 - Resolve the live owner credential at the Hub and carry a one-use proof bound to the exact page decision across
   the manager relay. A personal Hub uses the `hub:` subject namespace. Serialize its page transactions with the
   first subject insertion so admissions and leases captured before enrollment fail once enrollment commits.
-- Send the Hub status's opaque revision and digest with every decision. The receipt stays bound to its page
-  activation when owner revocation advances the revision. A client can still show the verified report after revoke.
-- Bind an explicit reviewer choice to the same one-use proof (#23259). Require the manager to echo it before
-  creating the job so an older manager cannot start the automatic reviewer for that request. An in-manager API
-  review has an empty machine ID in the ledger. A node receipt still has to match its original machine binding.
-- Check isolated CLI setup against the model request as well as the command line (#23259). Codex model metadata
-  can enable patching, clocks and delegation independently of feature flags. Antigravity's init event lists its
-  process inventory. Check the selected agent and permission mode there and reject tool and subagent steps in the turn.
+- Send the Hub status's opaque revision and digest with every decision. Retiring a runtime grant on upgrade is
+  different from disabling a page. Persist the owner's revocation separately so even a signed official page stays
+  off until explicitly enabled. Never infer consent from the absence of a grant or a historical review receipt.
 - Keep a custom page's declarative alias on the declarative renderer and action route. Dispatch its privileged
   actions only with the running instance's exact grant. A frame's browser-trusted click can authorize one
   synchronous worker callback. Startup, hover, timers and promise continuations cannot borrow it.
 - Use the manager's full discovery list to resolve a pushed Web bundle by extension and page ID. The sidebar
   projection only has `nav_page` places. Handle the push in both Web renderers so a custom subpage opens with the
-  review and authorization gate.
+  same authorization gate.
 - A local surface directory can be a link even if every file under it is regular (#23336). Check the package root and
   the declared directory's components before discovery. Open files without following links when reading the payload
   because a development folder can change between discovery and opening.

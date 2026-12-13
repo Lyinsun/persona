@@ -26,10 +26,7 @@ func TestWebBundleSingleOwnerAPI(t *testing.T) {
 	h.public.mu.Lock()
 	h.public.id = randomToken() // a fresh issuer in this package's shared database
 	h.public.mu.Unlock()
-	registerMachine(h, newMachine(h, MachineConfig{ID: "fixture-computer", Name: "Fixture computer"}))
-	webBundleManager(t, h, srv, assistantwire.AssistantID, func(context.Context, extwire.WebBundleReviewRun) extwire.WebBundleReviewResult {
-		return extwire.WebBundleReviewResult{Verdict: extwire.WebBundlePass, Summary: "Reviewed the sealed page.", Findings: []string{}}
-	})
+	webBundleManager(t, h, srv, assistantwire.AssistantID)
 
 	const api = "/api/v1/extensions/fixture-single"
 	const html = "<main>Example subpage</main>"
@@ -88,18 +85,6 @@ func TestWebBundleSingleOwnerAPI(t *testing.T) {
 			t.Fatalf("initial status: %v", initial)
 		}
 		intent, _ := json.Marshal(initial.WebBundleIntent)
-		reviewBody, machine := "", "fixture-computer"
-		if tc.page == "device" {
-			body, _ := json.Marshal(extwire.WebBundleReviewRequest{Reviewer: &fixtureWebBundleAPIReviewer})
-			reviewBody, machine = string(body), ""
-		}
-		do(http.StatusAccepted, http.MethodPost, ownerPath+"/review", tc.ownerToken, reviewBody)
-		eventually(t, 5*time.Second, "passing review shared by both owner credentials", func() bool {
-			status := statusFor(ownerPath, tc.otherToken)
-			receipt := status.Receipt
-			return status.State == extwire.WebBundlePendingOwner && receipt != nil && string(receipt.MachineID) == machine &&
-				receipt.Digest == initial.Digest && receipt.ActivationID == initial.ActivationID
-		})
 		if got := do(http.StatusOK, http.MethodPost, ownerPath+"/authorize", tc.ownerToken, string(intent)); got["state"] != string(extwire.WebBundleEnabled) {
 			t.Fatalf("enabled status: %v", got)
 		}

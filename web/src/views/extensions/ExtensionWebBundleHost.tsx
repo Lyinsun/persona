@@ -15,19 +15,14 @@ import { currentLanguage, t } from "../../i18n";
 import { errorText } from "../../lib/api";
 import {
   actionBinding,
-  canOwnerAuthorize,
   defaultWebBundleClient,
-  deriveRiskGateState,
-  isInvalidWebBundleReviewerError,
+  isWebBundleEnabled,
   isWebBundleUseRejected,
-  reconcileReviewerSelection,
-  serializeReviewerSelection,
   webBundlePublisherLabel,
   WEB_BUNDLE_GRANT_REVOKED,
   type ExtensionWebBundleClient,
   type WebBundlePageStatus,
   type WebBundlePayload,
-  type WebBundleReviewerSelection,
 } from "../../lib/extension-web-bundle";
 import { runCard } from "../../lib/html-runtime/host";
 import type { ActionPayload, ActionResult, StopReason } from "../../lib/html-runtime/protocol";
@@ -93,7 +88,7 @@ export function ExtensionWebBundleHost({
   const run = useRef<{ stop: () => void; disarm: () => void } | null>(null);
   const mounted = useRef(true);
 
-  const authorized = deriveRiskGateState(status) === "enabled";
+  const authorized = isWebBundleEnabled(status);
   const digestMatches = Boolean(status.digest && payload.digest === status.digest && payload.revision === status.revision);
 
   const [phase, setPhase] = useState<SandboxPhase>(() => {
@@ -394,43 +389,27 @@ export function ExtensionWebBundleHost({
   );
 }
 
-const REVIEW_POLL_MS = 2000;
-
 export interface ExtensionWebBundleViewProps {
   extensionId: string;
   pageId: string;
   manager?: string;
   /** Optional pre-loaded status (skips initial fetch when provided). */
   initialStatus?: WebBundlePageStatus;
-  /** Mockable API client adapter matching PR 2/3 endpoints. */
   client?: ExtensionWebBundleClient;
   fallbackUi?: string;
   icon?: string;
   navIconUrl?: string;
   onSwitchToFallback?: (fallbackUi: string) => void;
-  onOpenReviewSession?: (sessionId: string, machineId?: string) => void;
   /** Signals whether the authorized sandbox host is actively mounted and should fill the available viewport. */
   onFullViewport?: (active: boolean) => void;
   worker?: () => Worker;
 }
 
 function withoutGrant(status: WebBundlePageStatus): WebBundlePageStatus {
-  return { ...status, state: "reviewed_pending_owner",
+  return { ...status, state: "reviewed_pending_owner", revoked: true,
     grant_id: undefined, authorized_at: undefined };
 }
 
-/** POST mutations omit `review_options` (populated on GET); preserve the last fetched options for the same page. */
-function preserveReviewOptions(prev: WebBundlePageStatus | null, next: WebBundlePageStatus): WebBundlePageStatus {
-  if (next.review_options !== undefined || !prev?.review_options) return next;
-  if (prev.extension_id !== next.extension_id || prev.page_id !== next.page_id) return next;
-  return { ...next, review_options: prev.review_options };
-}
-
-/**
- * Full stateful controller for a custom extension Web page:
- * fetches authoritative status, drives the 3-state Risk & Authorization Card until `enabled`,
- * loads the digest-bound bundle payload, mounts `ExtensionWebBundleHost`, and tears down immediately on revoke.
- */
 export function ExtensionWebBundleView({
   extensionId,
   pageId,
@@ -441,58 +420,20 @@ export function ExtensionWebBundleView({
   icon,
   navIconUrl,
   onSwitchToFallback,
-  onOpenReviewSession,
   onFullViewport,
   worker,
 }: ExtensionWebBundleViewProps) {
   const [snapshot, setStatus] = useState<WebBundlePageStatus | null>(initialStatus ?? null);
   const [payload, setPayload] = useState<WebBundlePayload | null>(null);
   const [loading, setLoading] = useState(!initialStatus);
-  const [busyAction, setBusyAction] = useState<"review" | "authorize" | null>(null);
+  const [authorizing, setAuthorizing] = useState(false);
   const [revoking, setRevoking] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [reload, setReload] = useState(0);
   const [revoked, setRevoked] = useState<ReadonlySet<string>>(() => new Set());
-  const [pickedReviewer, setPickedReviewer] = useState<{
-    pageKey: string;
-    selection: WebBundleReviewerSelection;
-  } | null>(null);
   const status = snapshot?.grant_id && revoked.has(snapshot.grant_id) ? withoutGrant(snapshot) : snapshot;
   const current = useRef(status);
   useLayoutEffect(() => { current.current = status; }, [status]);
-  const targetRef = useRef({ active: true, key: `${extensionId}\0${pageId}\0${manager ?? ""}` });
-  useEffect(() => {
-    targetRef.current = { active: true, key: `${extensionId}\0${pageId}\0${manager ?? ""}` };
-    return () => { targetRef.current.active = false; };
-  }, [extensionId, pageId, manager]);
-
-  const pageKey = status ? `${status.extension_id}\0${status.page_id}\0${status.digest}` : "";
-  const selectedReviewer = useMemo(() => {
-    const manual = pickedReviewer && pickedReviewer.pageKey === pageKey ? pickedReviewer.selection : undefined;
-    return reconcileReviewerSelection(status?.review_options, manual);
-  }, [status?.review_options, pickedReviewer, pageKey]);
-
-  // Drop stale manual picks when the page/digest changes or the server removes the chosen provider.
-  useEffect(() => {
-    if (!pickedReviewer) return;
-    const options = status?.review_options;
-    const stillValid =
-      pickedReviewer.pageKey === pageKey &&
-      Boolean(options?.some((opt) => opt.provider === pickedReviewer.selection.provider));
-    if (!stillValid) setPickedReviewer(null);
-  }, [pickedReviewer, pageKey, status?.review_options]);
-
-  const handleSelectReviewer = useCallback((reviewer: WebBundleReviewerSelection) => {
-    if (!pageKey) return;
-    const selection = serializeReviewerSelection(reviewer);
-    if (!selection) return;
-    setPickedReviewer({ pageKey, selection });
-  }, [pageKey]);
-
-  const handleResetReviewer = useCallback(() => {
-    setPickedReviewer(null);
-  }, []);
-
   const rememberRevocation = useCallback((grantId: string) => {
     setRevoked((seen) => seen.has(grantId) ? seen : new Set(seen).add(grantId));
   }, []);
@@ -559,30 +500,10 @@ export function ExtensionWebBundleView({
     };
   }, [extensionId, pageId, manager, initialStatus, client, reload]);
 
-  const gateState = status ? deriveRiskGateState(status) : null;
-
-  // Poll server status while a restricted Agent review job is in flight.
-  useEffect(() => {
-    if (!status || gateState !== "reviewing") return;
-    let cancelled = false;
-    const timer = setInterval(() => {
-      client
-        .getStatus(extensionId, pageId, manager)
-        .then((next) => {
-          if (!cancelled) setStatus(next);
-        })
-        .catch(() => {
-          /* keep polling cleanly until resolved or unmounted */
-        });
-    }, REVIEW_POLL_MS);
-    return () => {
-      cancelled = true;
-      clearInterval(timer);
-    };
-  }, [gateState, extensionId, pageId, manager, client]);
+  const enabled = status && isWebBundleEnabled(status);
 
   useEffect(() => {
-    if (loading || revoking || !status || gateState !== "enabled") return;
+    if (loading || revoking || !status || !enabled) return;
     const controller = new AbortController();
     setError(null);
     client
@@ -598,45 +519,11 @@ export function ExtensionWebBundleView({
         setError(errorText(e));
       });
     return () => controller.abort();
-  }, [status, gateState, extensionId, pageId, manager, client, revoking, loading, pause]);
-
-  const handleStartReview = useCallback(async (reviewer?: WebBundleReviewerSelection) => {
-    if (!status) return;
-    const targetKey = `${extensionId}\0${pageId}\0${manager ?? ""}`;
-    const chosen = serializeReviewerSelection(reviewer ?? selectedReviewer);
-    setBusyAction("review");
-    setError(null);
-    try {
-      const next = await client.startReview(extensionId, pageId, {
-        digest: status.digest,
-        revision: status.revision,
-        manager,
-        ...(chosen ? { reviewer: chosen } : {}),
-      });
-      setStatus((prev) => prev === snapshot ? preserveReviewOptions(prev, next) : prev);
-    } catch (e: unknown) {
-      if (isInvalidWebBundleReviewerError(e)) {
-        setPickedReviewer(null);
-        setError(t("extensions-webbundle.invalid_reviewer_error"));
-        try {
-          const refreshed = await client.getStatus(extensionId, pageId, manager);
-          if (targetRef.current.active && targetRef.current.key === targetKey) {
-            setStatus((prev) => prev === snapshot ? refreshed : prev);
-          }
-        } catch {
-          // Keep the localized invalid-reviewer error visible even if the refresh fails.
-        }
-      } else {
-        setError(errorText(e));
-      }
-    } finally {
-      setBusyAction(null);
-    }
-  }, [status, snapshot, selectedReviewer, client, extensionId, pageId, manager]);
+  }, [status, enabled, extensionId, pageId, manager, client, revoking, loading, pause]);
 
   const handleAuthorize = useCallback(async () => {
-    if (!status || !canOwnerAuthorize(status)) return;
-    setBusyAction("authorize");
+    if (status?.state !== "reviewed_pending_owner") return;
+    setAuthorizing(true);
     setError(null);
     try {
       const next = await client.authorize(extensionId, pageId, {
@@ -644,11 +531,11 @@ export function ExtensionWebBundleView({
         revision: status.revision,
         manager,
       });
-      setStatus((prev) => prev === snapshot ? preserveReviewOptions(prev, next) : prev);
+      setStatus((prev) => prev === snapshot ? next : prev);
     } catch (e: unknown) {
       setError(errorText(e));
     } finally {
-      setBusyAction(null);
+      setAuthorizing(false);
     }
   }, [status, snapshot, client, extensionId, pageId, manager]);
 
@@ -663,7 +550,7 @@ export function ExtensionWebBundleView({
       if (status.grant_id) rememberRevocation(status.grant_id);
       setStatus((prev) =>
         prev?.digest === status.digest && (!prev.grant_id || prev.grant_id === status.grant_id)
-          ? preserveReviewOptions(prev, next)
+          ? next
           : prev,
       );
     } catch (e: unknown) {
@@ -688,7 +575,7 @@ export function ExtensionWebBundleView({
   const activeHost = Boolean(
     !loading &&
     presentation &&
-    gateState === "enabled" &&
+    enabled &&
     !revoking &&
     payload &&
     payload.digest === presentation.digest &&
@@ -716,7 +603,7 @@ export function ExtensionWebBundleView({
     );
   }
 
-  if (gateState === "enabled" && !revoking) {
+  if (enabled && !revoking) {
     if (!payload || payload.digest !== presentation.digest || payload.revision !== presentation.revision) {
       return (
         <div className="flex flex-col items-center justify-center gap-3 py-12">
@@ -744,16 +631,12 @@ export function ExtensionWebBundleView({
     <>
       <ExtensionWebRiskCard
         status={presentation}
-        busyAction={revoking ? "authorize" : busyAction}
+        authorizing={authorizing}
+        revoking={revoking}
         error={error}
         manager={manager}
-        selectedReviewer={selectedReviewer}
-        onSelectReviewer={handleSelectReviewer}
-        onResetReviewer={handleResetReviewer}
-        onStartReview={handleStartReview}
         onAuthorize={handleAuthorize}
         onSwitchToFallback={switchToFallback}
-        onOpenReviewSession={onOpenReviewSession}
       />
       {error && <Button tone="secondary" size="sm" onClick={retry}>{t("extensions-webbundle.retry_status")}</Button>}
     </>
