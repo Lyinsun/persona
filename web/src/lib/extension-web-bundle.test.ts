@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as hub from "./api";
+import { ACTION_BYTES_MOST, BUNDLE_PAYLOAD_BYTES_MOST } from "./html-runtime/limits";
 import {
   createHubWebBundleClient,
   isWebBundleEnabled,
@@ -53,6 +54,32 @@ describe("extension Web bundle Hub control endpoints", () => {
     backend_artifact_digest: "c".repeat(64),
   };
   const grant = { id: "grant", digest, page_revision: pageRevision, granted_at: "2026-12-04T12:00:00Z" };
+
+  it("reads a large sealed page through the bounded JSON reader, not the action budget", async () => {
+    const client = createHubWebBundleClient();
+    const script = "x".repeat(1024 * 1024);
+    const body = JSON.stringify({ digest, revision: pageRevision, entry: "index.html", html: "", assets: {}, resources: { scripts: { "assets/main.js": script } } });
+    const request = vi.spyOn(hub, "apiBlob").mockImplementation(async (_, init) =>
+      init!.readBlob!(new Response(body, { headers: { "Content-Type": "application/json; charset=utf-8" } })));
+    const payload = await client.loadBundle("fixture-web", "example", { digest });
+    expect(payload.resources?.scripts?.["assets/main.js"]).toBe(script);
+    expect(body.length).toBeGreaterThan(ACTION_BYTES_MOST);
+    request.mockImplementationOnce(async (_, init) => init!.readBlob!(new Response(body, {
+      headers: { "Content-Type": "application/json", "Content-Length": String(BUNDLE_PAYLOAD_BYTES_MOST + 1) },
+    })));
+    await expect(client.loadBundle("fixture-web", "example", { digest })).rejects.toThrow();
+  });
+
+  it("accepts the exact encoded limit and refuses one extra streamed byte without a length header", async () => {
+    const client = createHubWebBundleClient();
+    const body = JSON.stringify({ digest, revision: pageRevision, entry: "index.html", html: "", assets: {} });
+    const padded = body.padEnd(BUNDLE_PAYLOAD_BYTES_MOST, " ");
+    const read = (text: string) => new Response(text, { headers: { "Content-Type": "application/json" } });
+    const request = vi.spyOn(hub, "apiBlob").mockImplementation(async (_, init) => init!.readBlob!(read(padded)));
+    await expect(client.loadBundle("fixture-web", "example", { digest })).resolves.toMatchObject({ digest });
+    request.mockImplementationOnce(async (_, init) => init!.readBlob!(read(padded + " ")));
+    await expect(client.loadBundle("fixture-web", "example", { digest })).rejects.toThrow("exceeds blob limit");
+  });
 
   it("only sends bound owner decisions and projects the current capabilities", async () => {
     const request = vi.spyOn(hub, "api")

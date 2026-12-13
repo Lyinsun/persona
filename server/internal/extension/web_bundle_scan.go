@@ -522,20 +522,21 @@ var (
 	dynamicJS      = lazyre.New(`\b(?:eval\s*\(|new\s+Function\s*\(|WebAssembly\b)`)
 	bridgeJS       = lazyre.New(`(?i)\b(?:persona(?:Privileged)?Bridge|__persona_bridge__|persona:action)\b|\bpersona\s*(?:\.\s*(?:actions?|callAction|invokeAction|call|invoke|rpc)\b|\[\s*["'](?:actions?|callAction|invokeAction|call|invoke|rpc)["']\s*\])`)
 	cssReference   = lazyre.New(`(?i)url\(\s*([^)]+)\)|@import\s+(["'][^"']+["'])`)
-	jsReference    = lazyre.New(`\b(?:from|import|fetch|new\s+URL)\s*\(?\s*(["'][^"'\r\n]+["'])`)
+	jsReference    = lazyre.New(`(?:(?:^|[}\s*])from\s*|\bimport\s*(?:\(\s*)?|\b(?:fetch|new\s+URL)\s*\(\s*)(["'][^"'\r\n]+["'])`)
 )
 
 type webFileScan struct {
 	dir, name string
 	found     map[string]bool
+	listed    map[string]int
 }
 
-func scanWebFile(dir, name, b string) []staticScanFinding {
+func scanWebFile(dir, name, b string, listed map[string]int) []staticScanFinding {
 	byName := webKindByName(name)
 	var probe [webProbeBytes]byte
 	head, _ := readWebProbe(strings.NewReader(b), probe[:])
 	byContent := sniffWebContent(head)
-	scan := webFileScan{dir: dir, name: name, found: map[string]bool{}}
+	scan := webFileScan{dir: dir, name: name, found: map[string]bool{}, listed: listed}
 	var text string
 	decoded := false
 	decode := func() string {
@@ -557,6 +558,9 @@ func scanWebFile(dir, name, b string) []staticScanFinding {
 	}
 	if byName == webCSS {
 		scan.css(decode())
+	}
+	if strings.EqualFold(path.Ext(name), ".json") {
+		scan.network(b)
 	}
 	var findings []staticScanFinding
 	for _, kind := range slices.Sorted(maps.Keys(scan.found)) {
@@ -632,7 +636,8 @@ func (s webFileScan) markupDepth(body string, depth int) {
 					for value := range strings.SplitSeq(attr.Val, ";") {
 						s.referenceDepth(value, depth, false)
 					}
-				case key == "src" || key == "href" || key == "action" || key == "formaction" || key == "poster" || key == "data" || key == "to" || key == "from":
+				case key == "src" || key == "href" || key == "action" || key == "formaction" || key == "poster" ||
+					key == "data" && tag == "object" || (key == "to" || key == "from") && strings.Contains(attr.Val, ":"):
 					s.referenceDepth(attr.Val, depth, tag == "script" && key == "src")
 				case attr.Key != "xmlns" && !strings.HasPrefix(attr.Key, "xmlns:"):
 					s.network(attr.Val)
@@ -740,6 +745,10 @@ func (s webFileScan) referenceDepth(raw string, depth int, isScriptSrc bool) {
 		return
 	}
 	normalized := strings.ReplaceAll(value, "\\", "/")
+	if s.listed != nil && (hasURLSchemePrefix(normalized) || strings.HasPrefix(normalized, "//")) {
+		s.found[StaticExternalURL] = true
+		return
+	}
 	var p string
 	if u, err := url.Parse(normalized); err == nil {
 		if u.IsAbs() || u.Host != "" || u.Path == "" {
@@ -762,6 +771,13 @@ func (s webFileScan) referenceDepth(raw string, depth int, isScriptSrc bool) {
 		}
 	}
 	p = strings.ReplaceAll(p, "\\", "/")
+	if s.listed != nil {
+		_, listed := s.listed[path.Join(path.Dir(s.name), p)]
+		if !listed || strings.HasPrefix(p, "/") || strings.Contains(value, "\\") || slices.Contains(strings.Split(p, "/"), "..") {
+			s.found[StaticCrossBundle] = true
+		}
+		return
+	}
 	if strings.HasPrefix(p, "/") {
 		full := strings.TrimPrefix(path.Clean(p), "/")
 		if webTierPath(full) && full != s.dir && !strings.HasPrefix(full, s.dir+"/") {

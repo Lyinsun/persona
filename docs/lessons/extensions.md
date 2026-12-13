@@ -1,5 +1,9 @@
 # Lessons: extension settings lifecycle
 
+- Check the size of a page before encoding and the size of its response after encoding. Go's JSON encoder can turn
+  a single `<` into six bytes. Relative imports and `url()` belong to the file that refers to them; resolve them
+  against the seal before the stylesheet loses its directory in the sandbox. Never copy an arbitrary URL into the frame.
+
 - A retired Web page grant does not tell you whether the owner disabled the page (#31301). Package replacement
   retires grants too. Keep the decision outside the activation row, test pruning before reopening, and check an
   old confirmation against the new grant even when the same bytes return.

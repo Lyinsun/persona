@@ -72,6 +72,13 @@ def load_calls(defs: dict[str, Def]) -> list[Call]:
 # ---------------------------------------------------------------------------------------------------------------------
 
 
+def web_bundle_limits() -> dict[str, int]:
+    manifest = json.loads((SCHEMA_DIR / "manifest.schema.json").read_text())["$defs"]
+    bundle = manifest["WebBundle"]
+    return {"file_bytes_most": manifest["WebBundleFile"]["properties"]["bytes"]["maximum"],
+            "files_most": bundle["properties"]["files"]["maxItems"], **bundle["x-limits"]}
+
+
 def outputs(defs: dict[str, Def]) -> dict[Path, str]:
     apps = for_apps(defs)
     # The calls are what a program and the hub say to each other: the SDKs' only.
@@ -83,9 +90,17 @@ def outputs(defs: dict[str, Def]) -> dict[Path, str]:
                    for f in ("stream.schema.json", "view.schema.json", "protocol.schema.json")}
     schema_json = json.dumps(schema_docs, ensure_ascii=True, separators=(",", ":"))
     swift_schemas = '\npublic nonisolated enum ExtensionWireSchemas {\n    public static let json = ###"' + schema_json + '"###\n}\n'
-    out = {GO_OUT: gofmt(gen_go(defs, calls)), SWIFT_OUT: gen_swift(apps) + swift_schemas, KOTLIN_OUT: gen_kotlin(apps)}
+    limits = web_bundle_limits().items()
+    go_limits = "\nconst (\n" + "".join(f"WebBundle{camel(key)} = {value}\n" for key, value in limits) + ")\n"
+    ts_limits = "\n" + "".join(f"export const WEB_BUNDLE_{key.upper()} = {value};\n" for key, value in limits)
+    swift_limits = "\npublic nonisolated enum WebBundleLimits {\n" + "".join(
+        f"    public static let {lower_camel(key)} = {value}\n" for key, value in limits) + "}\n"
+    kotlin_limits = "\nobject WebBundleLimits {\n" + "".join(
+        f"    const val {key.upper()} = {value}\n" for key, value in limits) + "}\n"
+    out = {GO_OUT: gofmt(gen_go(defs, calls) + go_limits), SWIFT_OUT: gen_swift(apps) + swift_schemas + swift_limits,
+           KOTLIN_OUT: gen_kotlin(apps) + kotlin_limits}
     for p in TS_OUTS:
-        out[p] = ts if p == TS_SDK_OUT else ts_apps
+        out[p] = (ts if p == TS_SDK_OUT else ts_apps) + ts_limits
     for f in SCHEMA_FILES:
         out[GO_SCHEMA_DIR / f] = (SCHEMA_DIR / f).read_text()
     out.update(wire_outputs())

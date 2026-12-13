@@ -1564,7 +1564,10 @@ export interface WebBundle {
   tier: WebBundleTier;
   /** A listed .html or .htm entry relative to the page directory. */
   entry: string;
-  /** Every file in the page directory, in ascending path order with each path listed once. */
+  /**
+   * Every sealed HTML, script, stylesheet, image, font or JSON file, in ascending path order with each path listed
+   * once.
+   */
   files: WebBundleFile[];
   /** Privileged only. Exact extension action names that the page may request. */
   allowed_actions?: string[];
@@ -6762,3 +6765,11 @@ export interface CodeIntelError {
   code: CodeIntelRouteErrorCode;
   revision?: string;
 }
+
+export const WEB_BUNDLE_FILE_BYTES_MOST = 2097152;
+export const WEB_BUNDLE_FILES_MOST = 256;
+export const WEB_BUNDLE_PAGE_BYTES_MOST = 2097152;
+export const WEB_BUNDLE_PAYLOAD_BYTES_MOST = 13631488;
+export const WEB_BUNDLE_ACTION_BYTES_MOST = 16384;
+export const WEB_BUNDLE_QUERY_REQUEST_BYTES_MOST = 65536;
+export const WEB_BUNDLE_QUERY_RESPONSE_BYTES_MOST = 524288;

@@ -4,8 +4,27 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
+
+	"github.com/nwverse/persona/sdk/go/wire"
 )
+
+func TestWebBundlePayloadEncodingBudget(t *testing.T) {
+	payload := WebBundlePayload{Entry: "index.html", HTML: strings.Repeat("<", wire.WebBundlePageBytesMost)}
+	encoded, err := payload.Encode()
+	if err != nil || len(encoded) < 6*len(payload.HTML) {
+		t.Fatalf("full page with JSON escaping: %d bytes, %v", len(encoded), err)
+	}
+	var decoded WebBundlePayload
+	if err := json.Unmarshal(encoded, &decoded); err != nil || decoded.HTML != payload.HTML {
+		t.Fatalf("truncated payload: %v", err)
+	}
+	payload.HTML = strings.Repeat("<", WebBundlePayloadBytesMost/6+1)
+	if encoded, err := payload.Encode(); err == nil || encoded != nil {
+		t.Fatal("oversized payload returned to the client")
+	}
+}
 
 func TestWebBundleActionContractWireCompatibility(t *testing.T) {
 	for _, input := range []string{`[]`, `["preview"]`, `{"allowed_actions":["preview"]}`, `{"allowed_actions":null}`, `null`} {

@@ -1,86 +1,92 @@
-// Verified local bundle image assets for Tier 1 extension Web pages (#22675): the trusted host builds an immutable
-// path -> data:image/(png|webp|jpeg);base64,... table from the extension's sealed snapshot before handing operations
-// to the display frame. Zero network fetches, zero external URLs, zero SVG/HTML smuggling: every asset's path is
-// normalized fail-closed and its decoded magic bytes must match its declared media type.
 import { BUNDLE_ASSETS_BYTES_MOST, BUNDLE_ASSETS_COUNT_MOST, BUNDLE_IMAGE_BYTES_MOST } from "./limits";
+import type { BundleResources, WorkerBundleResources } from "./protocol";
 
-export type VerifiedImageMediaType = "image/png" | "image/webp" | "image/jpeg";
+const MEDIA = {
+  png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", gif: "image/gif",
+  avif: "image/avif", svg: "image/svg+xml", woff2: "font/woff2", woff: "font/woff", json: "application/json",
+} as const;
+export type VerifiedImageMediaType = Extract<(typeof MEDIA)[keyof typeof MEDIA], `image/${string}`>;
 
-const DATA_IMAGE_RE = /^data:(image\/(?:png|webp|jpeg));base64,([a-z0-9+/=\s]+)$/i;
-const SAFE_SEGMENT_RE = /^[A-Za-z0-9._-]+$/;
-
-/**
- * Normalizes a relative bundle asset path (for example "./assets/tiles/1m.png" -> "assets/tiles/1m.png").
- * Rejects absolute paths, path traversal (".."), schemes ("https:", "data:", "javascript:"), backslashes,
- * query strings, fragments, and control characters.
- */
 export function normalizeBundleAssetPath(raw: string): string | null {
-  if (typeof raw !== "string") return null;
-  const trimmed = raw.trim();
-  if (!trimmed || trimmed.length > 256) return null;
-  if (trimmed.startsWith("/") || trimmed.startsWith("\\") || trimmed.includes("\\")) return null;
-  if (/[?#\u0000-\u001f\u007f]/.test(trimmed)) return null;
-  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)) return null;
-
-  const rawParts = trimmed.split("/");
-  const out: string[] = [];
-  for (const part of rawParts) {
-    if (!part || part === ".") continue;
-    if (part === ".." || part.length > 128 || !SAFE_SEGMENT_RE.test(part)) return null;
-    out.push(part);
-  }
-  return out.length > 0 ? out.join("/") : null;
+  if (typeof raw !== "string" || !raw || raw.length > 4096) return null;
+  const parts = raw.split("/").filter(part => part !== ".");
+  if (!parts.length || parts.some(part => !/^[A-Za-z0-9._~-]*[A-Za-z0-9_~-]$/.test(part))) return null;
+  return parts.join("/");
 }
 
-/** Decodes the first `maxBytes` of a base64 payload to inspect file signatures without decoding huge blobs twice. */
-function decodeBase64Prefix(cleanBase64: string, maxBytes = 16): Uint8Array | null {
-  if (!cleanBase64 || cleanBase64.length % 4 === 1) return null;
-  const paddedLen = Math.min(cleanBase64.length, Math.ceil(maxBytes / 3) * 4);
-  let slice = cleanBase64.slice(0, paddedLen);
-  while (slice.length % 4 !== 0) slice += "=";
-  try {
-    const bin = atob(slice);
-    const out = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-    return out;
-  } catch {
-    return null;
-  }
+export function resolveBundlePath(base: string, raw: string): string | null {
+  const path = normalizeBundleAssetPath(raw);
+  return path && normalizeBundleAssetPath(base.slice(0, base.lastIndexOf("/") + 1) + path);
 }
 
-/** Detects verified raster image type strictly from file magic bytes (PNG, JPEG, WebP). */
 export function detectImageMediaType(bytes: Uint8Array): VerifiedImageMediaType | null {
-  if (bytes.length >= 8 &&
-    bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47 &&
-    bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a) {
-    return "image/png";
-  }
-  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
-    return "image/jpeg";
-  }
-  if (bytes.length >= 12 &&
-    bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 &&
-    bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50) {
-    return "image/webp";
+  const header = String.fromCharCode(...bytes.subarray(0, 16));
+  if (header.startsWith("\x89PNG\r\n\x1a\n")) return "image/png";
+  if (header.startsWith("\xff\xd8\xff")) return "image/jpeg";
+  if (header.startsWith("RIFF") && header.slice(8, 12) === "WEBP") return "image/webp";
+  if (header.startsWith("GIF87a") || header.startsWith("GIF89a")) return "image/gif";
+  if (header.slice(4, 8) === "ftyp") {
+    const size = new DataView(bytes.buffer, bytes.byteOffset, bytes.length).getUint32(0);
+    if (size < 16 || size > bytes.length || size % 4 !== 0) return null;
+    for (let offset = 8; offset < size; offset += 4) {
+      if (offset !== 12 && /^avi[fs]$/.test(String.fromCharCode(...bytes.subarray(offset, offset + 4)))) return "image/avif";
+    }
   }
   return null;
 }
 
-/**
- * Verifies a host-supplied image data URL: strictly image/png, image/webp, or image/jpeg with valid base64,
- * matching magic bytes, and length within `maxBytes`. Returns a canonical whitespace-free data URL or null.
- */
+const SVG_TAGS = new Set("svg g defs use symbol title desc path rect circle ellipse line polyline polygon text tspan linearGradient radialGradient stop clipPath mask pattern marker".split(" "));
+
+function staticSvg(text: string): boolean {
+  if (typeof DOMParser === "undefined" || /<!DOCTYPE|<\?(?!xml\s)/i.test(text)) return false;
+  const doc = new DOMParser().parseFromString(text, "image/svg+xml");
+  if (doc.documentElement.localName !== "svg") return false;
+  for (const node of doc.getElementsByTagName("*")) {
+    if (!SVG_TAGS.has(node.localName) || (node.namespaceURI && node.namespaceURI !== "http://www.w3.org/2000/svg")) return false;
+    for (const attr of node.attributes) {
+      if (attr.name === "xmlns" || attr.prefix === "xmlns") continue;
+      const value = attr.value.trim().replace(/url\(\s*['"]?#[\w.-]+['"]?\s*\)/gi, "");
+      if (/^on|^(base|src)$/i.test(attr.localName) || (attr.localName.toLowerCase() === "href" && !value.startsWith("#")) ||
+          /[\\@]|\/\*|url\s*\(|\/\/|javascript:/i.test(value)) return false;
+    }
+  }
+  return true;
+}
+
+function decodeAsset(payload: string): Uint8Array {
+  return Uint8Array.from(atob(payload), char => char.charCodeAt(0));
+}
+
+function decodeText(payload: string): string {
+  return new TextDecoder("utf-8", { fatal: true }).decode(decodeAsset(payload));
+}
+
+function verifyDataUrl(raw: string, maxBytes: number, expected?: string): string | null {
+  if (typeof raw !== "string" || raw.length > maxBytes) return null;
+  const match = /^data:([^;,]+);base64,([a-z0-9+/\s]+={0,2})$/i.exec(raw);
+  if (!match) return null;
+  const media = match[1].toLowerCase();
+  if (expected ? media !== expected : !media.startsWith("image/")) return null;
+  const payload = match[2].replace(/\s+/g, "");
+  if (!payload || payload.length % 4 !== 0) return null;
+  try {
+    if (media === MEDIA.svg) {
+      if (!staticSvg(decodeText(payload))) return null;
+    } else if (media === MEDIA.json) {
+      JSON.parse(decodeText(payload));
+    } else if (media === MEDIA.woff || media === MEDIA.woff2) {
+      if (!atob(payload.slice(0, 8)).startsWith(media === MEDIA.woff ? "wOFF" : "wOF2")) return null;
+    } else if (detectImageMediaType(decodeAsset(media === MEDIA.avif ? payload : payload.slice(0, 24))) !== media) {
+      return null;
+    }
+  } catch {
+    return null;
+  }
+  return `data:${media};base64,${payload}`;
+}
+
 export function verifyBundleImageDataUrl(raw: string, maxBytes = BUNDLE_IMAGE_BYTES_MOST): string | null {
-  if (typeof raw !== "string" || raw.length === 0 || raw.length > maxBytes) return null;
-  const m = DATA_IMAGE_RE.exec(raw.trim());
-  if (!m) return null;
-  const mediaType = m[1].toLowerCase() as VerifiedImageMediaType;
-  const payload = m[2].replace(/\s+/g, "");
-  if (!payload || !/^[A-Za-z0-9+/]+={0,2}$/.test(payload) || payload.length % 4 !== 0) return null;
-  const header = decodeBase64Prefix(payload, 16);
-  if (!header || detectImageMediaType(header) !== mediaType) return null;
-  const canonical = `data:${mediaType};base64,${payload}`;
-  return canonical.length <= maxBytes ? canonical : null;
+  return verifyDataUrl(raw, maxBytes);
 }
 
 export interface BundleAssetLimits {
@@ -89,30 +95,54 @@ export interface BundleAssetLimits {
   maxCount?: number;
 }
 
-/**
- * Builds an immutable map of normalized relative bundle paths -> verified raster data URLs.
- * Unverified, oversized, traversal, or non-raster entries are dropped fail-closed.
- */
 export function buildVerifiedBundleAssets(
   rawAssets: Readonly<Record<string, string>> | null | undefined,
   limits: BundleAssetLimits = {},
 ): ReadonlyMap<string, string> {
   const out = new Map<string, string>();
-  if (!rawAssets || typeof rawAssets !== "object") return out;
   const maxImageBytes = limits.maxImageBytes ?? BUNDLE_IMAGE_BYTES_MOST;
   const maxTotalBytes = limits.maxTotalBytes ?? BUNDLE_ASSETS_BYTES_MOST;
   const maxCount = limits.maxCount ?? BUNDLE_ASSETS_COUNT_MOST;
   let totalBytes = 0;
-
-  for (const [rawPath, rawUrl] of Object.entries(rawAssets)) {
+  for (const [rawPath, rawUrl] of Object.entries(rawAssets ?? {})) {
     if (out.size >= maxCount) break;
     const path = normalizeBundleAssetPath(rawPath);
-    if (!path) continue;
-    const verified = verifyBundleImageDataUrl(rawUrl, maxImageBytes);
-    if (!verified) continue;
-    if (totalBytes + verified.length > maxTotalBytes) continue;
+    if (!path || out.has(path)) continue;
+    const ext = path.slice(path.lastIndexOf(".") + 1).toLowerCase();
+    if (!Object.hasOwn(MEDIA, ext)) continue;
+    const verified = verifyDataUrl(rawUrl, maxImageBytes, MEDIA[ext as keyof typeof MEDIA]);
+    if (!verified || totalBytes + verified.length > maxTotalBytes) continue;
     totalBytes += verified.length;
     out.set(path, verified);
   }
   return out;
+}
+
+export function relativeAssets(files: Readonly<Record<string, string>> | undefined, entry: string, suffix?: RegExp): Record<string, string> {
+  const base = entry.slice(0, entry.lastIndexOf("/") + 1);
+  return Object.fromEntries(Object.entries(files ?? {}).filter(([name]) => name.startsWith(base) && (!suffix || suffix.test(name)) && normalizeBundleAssetPath(name) === name)
+    .map(([name, data]) => [name.slice(base.length), data]));
+}
+
+export function workerResources(entry: string, resources?: BundleResources, assets?: ReadonlyMap<string, string>): WorkerBundleResources {
+  const scripts = relativeAssets(resources?.scripts, entry, /\.m?js$/i);
+  const styles = relativeAssets(resources?.styles, entry, /\.css$/i);
+  const imports: Record<string, string[]> = {};
+  for (const [path, css] of Object.entries(styles)) {
+    const sheet = css.replace(/@import\s+(?:url\(\s*)?(['"]?)([\w./~-]+)\1\s*\)?\s*;/gi, (_, _quote, name: string) => {
+      const resolved = resolveBundlePath(path, name);
+      if (resolved && Object.hasOwn(styles, resolved)) (imports[path] ??= []).push(resolved);
+      return "";
+    });
+    styles[path] = sheet.replace(/url\(\s*(['"]?)([^'"()\s]+)\1\s*\)/gi, (original, _quote, name: string) => {
+      if (name.startsWith("#")) return original;
+      const resolved = resolveBundlePath(path, name);
+      return resolved && assets?.has(resolved) ? `url("${resolved}")` : "none";
+    });
+  }
+  const json: Record<string, string> = {};
+  for (const [path, url] of assets ?? []) {
+    if (url.startsWith("data:application/json;base64,")) json[path] = decodeText(url.slice(url.indexOf(",") + 1));
+  }
+  return { scripts, styles, imports, json };
 }

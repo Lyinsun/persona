@@ -3824,9 +3824,9 @@ out actions that require confirmation or can change or delete data. Opening or e
 require a configured model, an Agent or a connected computer.
 
 The trusted Web host gets the entry HTML and local resources from
-`GET /api/v1/extensions/{id}/web-bundles/{page}/payload?digest=…`. It passes the HTML, linked classic scripts, and
-linked styles from the seal to QuickJS as data. Relative PNG, JPEG and WebP assets are available to the display
-sanitizer. The worker and its display frame have no network access. The sandbox shows the extension's identity,
+`GET /api/v1/extensions/{id}/web-bundles/{page}/payload?digest=…`. It passes the HTML, linked classic scripts,
+modules, JSON imports and styles from the seal to QuickJS as data. The display sanitizer resolves local images
+and fonts from the same snapshot. The worker and its display frame have no network access. The sandbox shows the extension's identity,
 publisher, standard view when available, and revoke control in Persona's own chrome. The WebSocket revocation event
 closes the affected sandbox and pending confirmation immediately.
 
@@ -3900,8 +3900,21 @@ Extension authors can declare a `web_bundle` on a `nav_page`, `extension_page` o
 - Put every asset under `web/static/<page_id>/` for `tier: "static"`, or `web/privileged/<page_id>/` for `tier: "privileged"`. A manifest whose UI consists solely of static pages can omit the backend RPC runtime. Privileged pages can include `allowed_actions`, an array of distinct action names. Its order has no effect.
 - Set `entry` to a listed `.html` or `.htm` path relative to the page directory. List every regular file in `files` by ascending `path`, with its lowercase `sha256` and integer `bytes`. Use URL-unreserved characters and slash separators. Segments ending in a dot, case aliases, links and unlisted files are rejected. The scanner rejects recognizable cross-page references in HTML, CSS and JavaScript. `personad extension pack` includes the listed files.
 - Persona scans the extracted package on install and when switching an installed package on. Executable HTML, JavaScript, WebAssembly and scripted SVG outside a declared scope cause verification to fail. This includes scripted SVG supplied as artwork. A package that runs a process program, the default `process` runtime on the hub or a `node` program on computers, may carry JavaScript (`.js`, `.mjs`, `.cjs`, or a file whose content is JavaScript) outside `web/` as that program's code: the program already runs arbitrary code under the install consent, and a browser can reach a script only through an HTML or SVG document. HTML, WebAssembly and scripted SVG stay refused there, as does every script under `web/`. Packages with only static pages or a Deno backend keep the whole-package scan, so their only script outside declared pages is the verified Deno bundle. The separately verified Deno backend artifact and the files within a declared Web Shell retain their existing host contracts. A Web Shell cannot overlap a custom page directory.
-- Findings on verified page bytes include scripts, dynamic code, external endpoints, credential fields, and a heuristic for dense, high-entropy script. A privileged bridge marker such as `persona.callAction` or `personaBridge` blocks a static page. The owner can inspect the findings before enabling the page.
+- Build for a relative base. Link `.js` / `.mjs` chunks with `<script type="module">` and `.css` sheets with `<link rel="stylesheet">`. Imports and CSS `url()` resolve from the referring file, not from the package root. Use paths such as `./assets/index-42.js` and `./ui.woff2`, never absolute paths, `..` or external URLs. Web resolves only sealed files, without a network fallback.
+- Images (`.png`, `.jpg` / `.jpeg`, `.webp`, `.gif`, `.avif`, `.svg`), fonts (`.woff2`, `.woff`) and UTF-8 `.json` data must match their file types. SVG is an image only: use static shapes and local fragment references, without scripts, event handlers, external links or embedded documents. Import JSON as a default export, for example `import chart from "./chart.json"`. WebAssembly and other unrecognized files are refused.
+- **Seal:** at most 256 files and 2 MiB of original bytes per page, including the entry. One file can use up to 2 MiB. **Load:** the encoded JSON response allows 13 MiB for base64 or worst-case six-byte JSON escapes plus framing. **Bridge:** the existing action request and response each allow 16 KiB. The reserved read-only query limits are 64 KiB per request and 512 KiB per response; they do not enable a query endpoint.
+- The scanner rejects external references and reports scripts, dynamic code, forms, credential fields and, as a heuristic, dense high-entropy script. A privileged bridge marker such as `persona.callAction` or `personaBridge` blocks a static page. The owner can inspect the findings before enabling the page.
 - The manager seals verified bytes in a snapshot with exact-path lookup. Its SHA-256 page digest binds the tier, entry, ordered file records and sorted action names. Extension metadata and files outside the page do not enter the digest. A privileged page can additionally bind a verified backend artifact digest. Upgrade previews use the verified snapshots to report added, modified and removed files and added and removed action names.
+
+For a Vite, esbuild or Rollup build, emit the final files directly into a clean page directory with relative URLs and no source maps. Run the TypeScript SDK adapter in your build script, not in the page:
+
+```ts
+import { buildWebBundle } from "@persona/extension/web-bundle";
+
+const web_bundle = buildWebBundle("web/static/weather", { tier: "static", entry: "index.html" });
+```
+
+Use the result as the page's `web_bundle` in the manifest before `personad extension pack`. The adapter produces sorted byte counts and SHA-256 records without modifying the build. The manager independently verifies the files, content types and offline references at installation.
 
 ### Context
 

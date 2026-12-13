@@ -1520,7 +1520,8 @@ type WebBundle struct {
 	Tier WebBundleTier `json:"tier"`
 	// A listed .html or .htm entry relative to the page directory.
 	Entry string `json:"entry"`
-	// Every file in the page directory, in ascending path order with each path listed once.
+	// Every sealed HTML, script, stylesheet, image, font or JSON file, in ascending path order with each path listed
+	// once.
 	Files []WebBundleFile `json:"files"`
 	// Privileged only. Exact extension action names that the page may request.
 	AllowedActions []string `json:"allowed_actions,omitempty"`
@@ -13560,3 +13561,13 @@ var Calls = map[string]Call{
 	"mcp_tools.describe":               {Name: "mcp_tools.describe", From: "hub", Params: "MCPToolCallParams", Result: "MCPToolDescribeResult"},
 	"mcp_tools.do":                     {Name: "mcp_tools.do", From: "hub", Params: "MCPToolDoParams", Result: "MCPToolCallResult"},
 }
+
+const (
+	WebBundleFileBytesMost          = 2097152
+	WebBundleFilesMost              = 256
+	WebBundlePageBytesMost          = 2097152
+	WebBundlePayloadBytesMost       = 13631488
+	WebBundleActionBytesMost        = 16384
+	WebBundleQueryRequestBytesMost  = 65536
+	WebBundleQueryResponseBytesMost = 524288
+)

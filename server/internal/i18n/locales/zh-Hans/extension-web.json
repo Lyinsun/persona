@@ -1,5 +1,7 @@
 {
   "cross_bundle": "网页文件 {path} 引用了页面文件夹之外的路径。",
+  "external_url": "网页文件 {path} 引用了外部资源。请改用本页面中的文件。",
+  "unsupported_asset": "网页文件 {path} 的内容不受支持或不安全。",
   "file_integrity": "网页文件 {path} 的大小或 SHA-256 与清单不符。",
   "invalid_path": "网页路径 {path} 必须位于自己的文件夹内，且只能使用不含链接的普通文件。",
   "missing_file": "扩展包缺少清单中声明的网页路径 {path}。",

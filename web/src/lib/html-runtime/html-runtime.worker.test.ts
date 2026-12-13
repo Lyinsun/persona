@@ -3,7 +3,8 @@
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import type { BundleResources, CardInfo, FromWorker, ToWorker } from "./protocol";
+import { workerResources } from "./bundle-assets";
+import type { CardInfo, FromWorker, ToWorker, WorkerBundleResources } from "./protocol";
 
 type Self = { postMessage: (m: FromWorker) => void; onmessage?: (e: { data: ToWorker }) => void } & Record<string, unknown>;
 
@@ -18,7 +19,7 @@ afterEach(() => {
 });
 
 /** A worker of its own (a fresh module), started on `html`; resolves once it is ready or stopped. */
-async function start(html: string, opts?: { profile?: CardInfo["profile"]; bridge?: CardInfo["bridge"]; resources?: BundleResources }) {
+async function start(html: string, opts?: { profile?: CardInfo["profile"]; bridge?: CardInfo["bridge"]; resources?: WorkerBundleResources }) {
   const got: FromWorker[] = [];
   const self: Self = { postMessage: (m) => got.push(m), fetch: () => "net", XMLHttpRequest: class {}, WebSocket: class {} };
   (globalThis as Record<string, unknown>).self = self;
@@ -46,6 +47,41 @@ async function start(html: string, opts?: { profile?: CardInfo["profile"]; bridg
 }
 
 describe("the card's code in QuickJS", () => {
+  it("resolves linked stylesheets in dependency order without expanding cycles", async () => {
+    const resources = workerResources("nested/index.html", { styles: {
+      "nested/assets/app.css": `@import "./colors.css";main{color:var(--ink)}`,
+      "nested/assets/colors.css": `@import url(app.css);:root{--ink:navy}`,
+    } });
+    const worker = await start(`<link rel="stylesheet" href="./assets/app.css">`, { profile: "extension_web", resources });
+    const drawing = JSON.stringify(worker.ops());
+    expect(drawing.match(/--ink:navy/g)).toHaveLength(1);
+    expect(drawing.indexOf("--ink:navy")).toBeLessThan(drawing.indexOf("color:var(--ink)"));
+  });
+
+  it("runs a large sealed ES module graph with sibling chunks and static JSON but no network", async () => {
+    const worker = await start(`<main id="chart"></main><script type="module" src="./assets/index-12.js"></script>`, {
+      profile: "extension_web",
+      resources: {
+        scripts: {
+          "assets/index-12.js": `import {render} from './chart-34.mjs'; render();`,
+          "assets/chart-34.mjs": `import chart from './data.json'; const pad = "${"x".repeat(1024 * 1024)}";
+            export function render(){document.getElementById('chart').textContent = chart.title + ':' + pad.length + ':' + typeof fetch;}`,
+        },
+        json: { "assets/data.json": `{"title":"Local"}` },
+      },
+    });
+    expect(worker.got.filter(message => message.type === "error" || message.type === "stop")).toEqual([]);
+    expect(JSON.stringify(worker.ops())).toContain("Local:1048576:undefined");
+  });
+
+  it("refuses unlisted, traversal and external module imports", async () => {
+    const worker = await start(`<script type="module">import './missing.js'</script><script type="module">import '../outside.js'</script><script type="module">import 'https://example.com/remote.js'</script>`, {
+      profile: "extension_web", resources: { scripts: { "outside.js": `document.body.textContent='executed'` } },
+    });
+    expect(worker.got.filter(message => message.type === "error")).toHaveLength(3);
+    expect(JSON.stringify(worker.ops())).not.toContain("executed");
+  });
+
   it("runs linked sealed scripts and styles in QuickJS and permits one action during a trusted turn", async () => {
     const w = await start(`<link rel="stylesheet" href="./local.css"><button id="b">Run</button><script src="local.js"></script>`, {
       profile: "extension_web",

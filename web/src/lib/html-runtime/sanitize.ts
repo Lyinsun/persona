@@ -1,11 +1,11 @@
 // The page's side of an html card's drawing (#4215, docs/assistant/assistant-views.md "Security boundaries"): every
 // operation the card's worker sends is checked here before it reaches the display frame. Only allowlisted elements
 // and attributes pass, and no URL that could load anything gets through: no href, no src but an inline image, no
-// url() in CSS but a reference inside the card. The frame draws them with createElement / setAttribute / textContent
+// url() in CSS but a fragment or a sealed local asset. The frame draws them with createElement / setAttribute / textContent
 // (never innerHTML). The frame's own CSP (default-src 'none') and its sandbox are the next layer; this one must hold
 // without them.
 import { normalizeBundleAssetPath } from "./bundle-assets";
-import { CANVAS_AREA_MOST, CANVAS_SIDE_MOST, IMAGE_BYTES_MOST, LIMITS_CARD, type SanitizerLimits } from "./limits";
+import { CANVAS_AREA_MOST, CANVAS_SIDE_MOST, IMAGE_BYTES_MOST, LIMITS_CARD, LIMITS_EXTENSION_WEB, type RuntimeProfile, type SanitizerLimits } from "./limits";
 import { BODY_ID, HEAD_ID, HTML_ID, type Op } from "./protocol";
 import { serializeThemeVarsCss } from "./theme-tokens";
 
@@ -111,7 +111,7 @@ export function drawnAttr(tag: string, ns: string, name: string, value: string, 
   if (value.length > 64 * 1024 && !(ns !== "svg" && tag === "img" && name.toLowerCase() === "src")) return null;
   if (ns === "svg") {
     if (!SVG_ATTRS.has(name)) return isAria(name) || isData(name) ? value : null;
-    if (name === "style") return safeCss(value, true);
+    if (name === "style") return safeCss(value, true, opts?.bundleAssets);
     if (name === "attributeName") {
       const target = value.trim();
       return SVG_ATTRS.has(target) && target !== "style" && target !== "attributeName" ? target : null;
@@ -121,7 +121,7 @@ export function drawnAttr(tag: string, ns: string, name: string, value: string, 
   const n = name.toLowerCase();
   if (n.startsWith("on") || n === "href" || n === "srcset" || n === "action" || n === "formaction" || n === "poster" || n === "background") return null;
   if (!(HTML_ATTRS.has(n) || isAria(n) || isData(n) || (hasOwn(ELEMENT_ATTRS, tag) && ELEMENT_ATTRS[tag].has(n)))) return null;
-  if (n === "style") return safeCss(value, true);
+  if (n === "style") return safeCss(value, true, opts?.bundleAssets);
   if (n === "popover") {
     const v = value.trim().toLowerCase();
     return POPOVER_VALUES.has(v) ? v : null;
@@ -138,7 +138,7 @@ export function drawnAttr(tag: string, ns: string, name: string, value: string, 
       const rel = normalizeBundleAssetPath(value);
       if (rel) {
         const mapped = opts.bundleAssets.get(rel);
-        if (mapped && mapped.length <= maxImg) return mapped;
+        if (mapped?.startsWith("data:image/") && mapped.length <= maxImg) return mapped;
       }
     }
     return null;
@@ -176,18 +176,31 @@ function plainCss(css: string): string {
 
 /**
  * CSS the card may use, inline (a style attribute) or a sheet (a style element). What could load anything is taken
- * out: @import, @font-face, url() other than url(#id), image-set() and the like; -webkit-text-security (a password
+ * out: @import, unverified fonts and URLs, image-set() and the like; -webkit-text-security (a password
  * field look) too. If anything like that is still there afterwards, nothing of it is kept.
  */
-export function safeCss(css: string, inline: boolean): string {
-  let out = plainCss(css);
+export function safeCss(css: string, inline: boolean, assets?: ReadonlyMap<string, string>): string {
+  let out = plainCss(css).replaceAll("\0", "");
   if (inline) out = out.replace(/[{}]/g, "");
-  out = out.replace(/@import[^;{}]*(;|$)/gi, "").replace(/@font-face\s*\{[^}]*\}?/gi, "").replace(/@namespace[^;{}]*(;|$)/gi, "");
+  out = out.replace(/@import[^;{}]*(;|$)/gi, "").replace(/@namespace[^;{}]*(;|$)/gi, "");
+  out = out.replace(/@font-face\s*\{([^{}]*)\}/gi, (_, body: string) =>
+    assets && !inline && !/local\s*\(/i.test(body) ? `\0font\0{${body}}` : "");
   out = out.replace(/-webkit-text-security\s*:[^;}]*/gi, "");
+  const sealed: string[] = [];
+  let expanded = 0;
+  if (assets) out = out.replace(/url\(\s*(['"]?)([^'"()\s]+)\1\s*\)/gi, (original, _quote, name: string) => {
+    if (name.startsWith("#")) return original;
+    const path = normalizeBundleAssetPath(name);
+    const url = path && assets.get(path);
+    if (!url || !(url.startsWith("data:image/") || url.startsWith("data:font/"))) return "none";
+    expanded += url.length;
+    if (expanded > LIMITS_EXTENSION_WEB.cssBytesMost) throw new LimitError("css");
+    return `\0${sealed.push(url) - 1}\0`;
+  });
   out = out.replace(/url\s*\(\s*(['"]?)(?!#[\w-]+\1\s*\))[^)]*\)?/gi, "none");
   out = out.replace(/(?:-webkit-)?image-set\s*\(|cross-fade\s*\(|element\s*\(|image\s*\(|\bsrc\s*\(/gi, "none(");
   if (hasUrl(out.replace(LOCAL_URL, "")) || /@import|@font-face|@namespace|text-security|behavior\s*:|-moz-binding/i.test(out)) return "";
-  return out;
+  return out.replace(/\0(font|\d+)\0/g, (_, key: string) => key === "font" ? "@font-face" : `url("${sealed[Number(key)]}")`);
 }
 
 export class LimitError extends Error {}
@@ -406,7 +419,7 @@ export class Sanitizer {
 
   /** A style element's sheet from its text nodes, checked as a whole. */
   private sheet(id: number): string {
-    const css = safeCss((this.sheets.get(id) ?? []).map((t) => this.nodes.get(t)?.text ?? "").join(""), false);
+    const css = safeCss((this.sheets.get(id) ?? []).map((t) => this.nodes.get(t)?.text ?? "").join(""), false, this.attrOpts.bundleAssets);
     this.countCss(id, css.length);
     return css;
   }
@@ -452,13 +465,13 @@ export const FRAME_SANDBOX = "allow-scripts";
 
 /** The display frame's CSP: nothing loads or connects, no frame, no form, no base; only its own script (by nonce) runs;
  *  inline styles (the card's, checked) and inline images (data:) are what it draws with. */
-export function frameCsp(nonce: string): string {
+export function frameCsp(nonce: string, profile: RuntimeProfile = "card"): string {
   return [
     "default-src 'none'",
     `script-src 'nonce-${nonce}'`,
     "style-src 'unsafe-inline'",
     "img-src data:",
-    "font-src 'none'",
+    profile === "extension_web" ? "font-src data:" : "font-src 'none'",
     "media-src 'none'",
     "connect-src 'none'",
     "frame-src 'none'",
@@ -484,11 +497,11 @@ export function frameNonce(): string {
  * an opaque origin, without the app's storage, cookies or DOM. The card's code never runs here (it runs in QuickJS in a
  * worker); this frame's script only draws what the page checked and tells the page what the user did.
  */
-export function frameShell(dark: boolean, nonce: string, script: string, themeVars: Readonly<Record<string, string>> = {}): string {
+export function frameShell(dark: boolean, nonce: string, script: string, themeVars: Readonly<Record<string, string>> = {}, profile: RuntimeProfile = "card"): string {
   // the frame's own script (frame.js), never anything else: nothing in it may end or open a script element
   if (/<\/script|<script|<!--/i.test(script)) throw new Error("frame script: must not contain <script, </script or <!--");
   if (!/^[A-Za-z0-9_-]{16,}$/.test(nonce)) throw new Error("frame nonce: at least 16 URL-safe characters");
-  const csp = frameCsp(nonce);
+  const csp = frameCsp(nonce, profile);
   const ink = dark ? "#f2f2f4" : "#1c1c1e";
   const link = dark ? "#6cb4ff" : "#0a66c2";
   const rootCss = serializeThemeVarsCss(dark, themeVars);

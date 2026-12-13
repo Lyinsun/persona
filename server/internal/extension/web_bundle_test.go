@@ -337,10 +337,10 @@ func TestWebBundleScanFindings(t *testing.T) {
 		"app.js": app, "art.svg": art, "index.html": index, "min.mjs": highEntropy,
 		"module.wasm": "\x00asm\x01\x00\x00\x00", "style.css": `@import "https://example.com/default.css";`,
 	}
-	root := webPackageFixture(t, "1.0.0", "static", files)
-	reg, _, _ := newTestRegistry(t)
-	ext, _ := installWebFixture(t, reg, root)
-	snapshot := ext.WebBundleSnapshot("page")
+	var snapshot WebBundleSnapshot
+	for _, name := range slices.Sorted(maps.Keys(files)) {
+		snapshot.scan.Findings = append(snapshot.scan.Findings, scanWebFile("web/static/page", name, files[name], nil)...)
+	}
 	want := []staticScanFinding{
 		{"app.js", StaticDynamicCode}, {"app.js", StaticExternalURL}, {"app.js", StaticScriptFile},
 		{"index.html", StaticCredentialAutocomplete}, {"index.html", StaticDynamicCode}, {"index.html", StaticEventHandler},
@@ -383,7 +383,7 @@ func TestWebBundleRejectsCrossPageAndStaticBridge(t *testing.T) {
 func TestWebBundleDigestAndUpgradeDiff(t *testing.T) {
 	reg, _, _ := newTestRegistry(t)
 	const entry = "<main>Example</main>"
-	original := map[string]string{"index.html": entry, "remove.txt": "remove", "styles.css": "a {color:red}"}
+	original := map[string]string{"index.html": entry, "remove.js": "remove", "styles.css": "a {color:red}"}
 	first, _ := installWebFixture(t, reg, webPackageFixture(t, "1.0.0", "privileged", original, "save", "open"))
 	prior := first.WebBundleSnapshot("page")
 	metadata := webPackageFixture(t, "1.1.0", "privileged", original, "open", "save")
@@ -395,7 +395,7 @@ func TestWebBundleDigestAndUpgradeDiff(t *testing.T) {
 	if next := pv.WebBundleSnapshot("page"); next.Digest() != prior.Digest() || !reflect.DeepEqual(pv.webBundleChanges("page"), webBundleDiff{}) {
 		t.Fatal("metadata or order of action declarations changed the page")
 	}
-	changed := map[string]string{"index.html": entry, "add.txt": "add", "styles.css": "a {color:tan}"}
+	changed := map[string]string{"index.html": entry, "add.js": "add", "styles.css": "a {color:tan}"}
 	style, err := reg.Preview(t.Context(), webPackageFixture(t, "1.2.0", "privileged", changed, "open", "save"), first.Record.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -422,9 +422,9 @@ func TestWebBundleDigestAndUpgradeDiff(t *testing.T) {
 	}
 	next := updated.WebBundleSnapshot("page")
 	want := webBundleDiff{
-		Added:          []wire.WebBundleFile{{Path: "add.txt", Sha256: fmt.Sprintf("%x", sha256.Sum256([]byte("add"))), Bytes: 3}},
+		Added:          []wire.WebBundleFile{{Path: "add.js", Sha256: fmt.Sprintf("%x", sha256.Sum256([]byte("add"))), Bytes: 3}},
 		Modified:       []webBundleFileChange{{Before: prior.Files()[2], After: next.Files()[2]}},
-		Removed:        []wire.WebBundleFile{{Path: "remove.txt", Sha256: fmt.Sprintf("%x", sha256.Sum256([]byte("remove"))), Bytes: 6}},
+		Removed:        []wire.WebBundleFile{{Path: "remove.js", Sha256: fmt.Sprintf("%x", sha256.Sum256([]byte("remove"))), Bytes: 6}},
 		AddedActions:   []string{"publish"},
 		RemovedActions: []string{"save"},
 	}
@@ -1026,7 +1026,7 @@ func TestWebBundleScanRejectsControlURLAndSrcdocBypasses(t *testing.T) {
 
 	t.Run("iframe srcdoc HTML findings", func(t *testing.T) {
 		const htmlDoc = `<iframe srcdoc='<form><input type="password" autocomplete="current-password"></form><img src=x onerror="void 0"><a href="&#x01;javascript:void 0">x</a>'></iframe>`
-		findings := scanWebFile("web/static/page", "index.html", htmlDoc)
+		findings := scanWebFile("web/static/page", "index.html", htmlDoc, nil)
 		got := map[string]bool{}
 		for _, f := range findings {
 			got[f.Kind] = true

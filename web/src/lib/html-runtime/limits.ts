@@ -3,6 +3,11 @@
 // and shows why, with Retry; none is a hard quota on the browser tab, only on what the isolated runtime and the
 // page's copy of its drawing may take.
 
+import {
+  WEB_BUNDLE_ACTION_BYTES_MOST, WEB_BUNDLE_FILE_BYTES_MOST, WEB_BUNDLE_FILES_MOST, WEB_BUNDLE_PAGE_BYTES_MOST,
+  WEB_BUNDLE_PAYLOAD_BYTES_MOST, WEB_BUNDLE_QUERY_REQUEST_BYTES_MOST, WEB_BUNDLE_QUERY_RESPONSE_BYTES_MOST,
+} from "../extension-wire";
+
 /** One turn of the card's code (a script, an event handler, a timer): QuickJS's interrupt handler stops it past this. */
 export const TURN_MS = 200;
 /** Runtime the card's code may use in any BUDGET_WINDOW_MS. */
@@ -51,12 +56,14 @@ export const HIDDEN_GRACE_MS = 1000;
 export type RuntimeProfile = "card" | "extension_web";
 
 /** Bounds for a Tier 1 extension Web bundle page (larger than the 64 KB chat card limit while keeping strict guards). */
-export const BUNDLE_HTML_BYTES_MOST = 512 * 1024;
-export const BUNDLE_IMAGE_BYTES_MOST = 1024 * 1024;
-export const BUNDLE_ASSETS_BYTES_MOST = 8 * 1024 * 1024;
-export const BUNDLE_ASSETS_COUNT_MOST = 256;
-/** Shared with the Hub's WebBundleActionBytesMost. */
-export const ACTION_BYTES_MOST = 16 * 1024;
+export const BUNDLE_HTML_BYTES_MOST = WEB_BUNDLE_FILE_BYTES_MOST;
+export const BUNDLE_IMAGE_BYTES_MOST = Math.ceil(WEB_BUNDLE_FILE_BYTES_MOST / 3) * 4 + 64;
+export const BUNDLE_ASSETS_BYTES_MOST = WEB_BUNDLE_PAYLOAD_BYTES_MOST;
+export const BUNDLE_ASSETS_COUNT_MOST = WEB_BUNDLE_FILES_MOST;
+export const BUNDLE_PAYLOAD_BYTES_MOST = WEB_BUNDLE_PAYLOAD_BYTES_MOST;
+export const ACTION_BYTES_MOST = WEB_BUNDLE_ACTION_BYTES_MOST;
+export const QUERY_REQUEST_BYTES_MOST = WEB_BUNDLE_QUERY_REQUEST_BYTES_MOST;
+export const QUERY_RESPONSE_BYTES_MOST = WEB_BUNDLE_QUERY_RESPONSE_BYTES_MOST;
 
 export interface SanitizerLimits {
   nodesMost: number;
@@ -113,11 +120,11 @@ export const LIMITS_EXTENSION_WEB: Readonly<RuntimeLimits> = Object.freeze({
   timerMinMs: TIMER_MIN_MS,
   frameMs: FRAME_MS,
   nodesMost: 8000,
-  textBytesMost: 1024 * 1024,
-  cssBytesMost: 256 * 1024,
+  textBytesMost: WEB_BUNDLE_PAGE_BYTES_MOST,
+  cssBytesMost: WEB_BUNDLE_PAGE_BYTES_MOST * 2,
   opsPerBatchMost: 10_000,
   batchesPerSecondMost: 90,
-  batchBytesMost: 4 * 1024 * 1024,
+  batchBytesMost: BUNDLE_PAYLOAD_BYTES_MOST,
   frameEventsPerSecondMost: 180,
   imageBytesMost: BUNDLE_IMAGE_BYTES_MOST,
   htmlBytesMost: BUNDLE_HTML_BYTES_MOST,

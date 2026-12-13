@@ -1,7 +1,8 @@
-import { api, ApiError, enc } from "./api";
+import { api, apiBlob, ApiError, enc } from "./api";
+import { boundedBlobReader } from "./bounded-blob";
 import { t } from "../i18n";
 import { stampedHeaders } from "./manager-choice";
-import { ACTION_BYTES_MOST } from "./html-runtime/limits";
+import { ACTION_BYTES_MOST, BUNDLE_PAYLOAD_BYTES_MOST } from "./html-runtime/limits";
 import type { ActionPayload, ActionResult, BundleResources } from "./html-runtime/protocol";
 
 export const WEB_BUNDLE_GRANT_REVOKED = "extensions.web_bundle_grant_revoked";
@@ -87,7 +88,7 @@ export interface WebBundlePayload {
   entry: string;
   /** Entry HTML bytes decoded as UTF-8. */
   html: string;
-  /** Host-served allowlisted local image assets: normalized relative path -> data:image/(png|webp|jpeg);base64,... */
+  /** Sealed images, fonts and JSON keyed by their exact page-relative paths. */
   assets: Record<string, string>;
   /** Local executable and style text from the same seal, passed as data to QuickJS. */
   resources?: BundleResources;
@@ -308,13 +309,15 @@ export function createHubWebBundleClient(): ExtensionWebBundleClient {
     revoke(extensionId, pageId, opts) {
       return decide(extensionId, pageId, "revoke", opts);
     },
-    loadBundle(extensionId, pageId, opts) {
+    async loadBundle(extensionId, pageId, opts) {
       const q = new URLSearchParams({ digest: opts.digest });
-      return api<WebBundlePayload>(`${runtimeRoot(extensionId, pageId)}/payload?${q}`, {
+      const body = await apiBlob(`${runtimeRoot(extensionId, pageId)}/payload?${q}`, {
         headers: stampedHeaders(opts.manager),
         signal: opts.signal,
         dedupe: false,
+        readBlob: boundedBlobReader({ maxBytes: BUNDLE_PAYLOAD_BYTES_MOST, mimeTypes: ["application/json"] }),
       });
+      return JSON.parse(await body.text()) as WebBundlePayload;
     },
     async invokeAction(extensionId, pageId, action, { manager, signal, ...intent }) {
       const json = { ...intent, user_gesture: true };

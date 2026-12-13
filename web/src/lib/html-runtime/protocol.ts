@@ -27,6 +27,11 @@ export interface BundleResources {
   styles?: Record<string, string>;
 }
 
+export interface WorkerBundleResources extends BundleResources {
+  json?: Record<string, string>;
+  imports?: Record<string, string[]>;
+}
+
 export type ActionPayload = Record<string, string>;
 export interface ActionResult {
   toast?: string;
@@ -34,7 +39,7 @@ export interface ActionResult {
 }
 
 export type ToWorker =
-  | { type: "start"; module: WebAssembly.Module; html: string; info: CardInfo; profile?: RuntimeProfile; resources?: BundleResources }
+  | { type: "start"; module: WebAssembly.Module; html: string; info: CardInfo; profile?: RuntimeProfile; resources?: WorkerBundleResources }
   | { type: "event"; event: GuestEvent; gesture?: number }
   | { type: "settle"; id: number; ok: boolean; result?: string }
   | { type: "resize"; width: number; height: number }

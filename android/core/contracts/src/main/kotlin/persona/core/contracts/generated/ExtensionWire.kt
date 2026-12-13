@@ -2217,7 +2217,8 @@ data class ExtensionWebBundle(
      */
     val entry: String = "",
     /**
-     * Every file in the page directory, in ascending path order with each path listed once.
+     * Every sealed HTML, script, stylesheet, image, font or JSON file, in ascending path order with each path listed
+     * once.
      */
     val files: List<ExtensionWebBundleFile> = emptyList(),
     /**
@@ -10550,3 +10551,13 @@ data class ExtensionCodeIntelError(
     val code: ExtensionCodeIntelRouteErrorCode = ExtensionCodeIntelRouteErrorCode.Unknown(""),
     val revision: String? = null,
 )
+
+object WebBundleLimits {
+    const val FILE_BYTES_MOST = 2097152
+    const val FILES_MOST = 256
+    const val PAGE_BYTES_MOST = 2097152
+    const val PAYLOAD_BYTES_MOST = 13631488
+    const val ACTION_BYTES_MOST = 16384
+    const val QUERY_REQUEST_BYTES_MOST = 65536
+    const val QUERY_RESPONSE_BYTES_MOST = 524288
+}

@@ -1,5 +1,12 @@
 package extwire
 
+import (
+	"encoding/json"
+	"errors"
+
+	"github.com/nwverse/persona/sdk/go/wire"
+)
+
 const webBundleRuntimePath = "/api/v1/extensions/{id}/web-bundles/{page}"
 
 type WebBundlePlace struct {
@@ -21,6 +28,14 @@ type WebBundlePayload struct {
 	Resources WebBundleResources `json:"resources,omitzero"`
 }
 
+func (payload WebBundlePayload) Encode() ([]byte, error) {
+	raw, err := json.Marshal(payload)
+	if len(raw) > WebBundlePayloadBytesMost {
+		return nil, errors.New("web_bundle payload exceeds the encoded size limit")
+	}
+	return raw, err
+}
+
 // WebBundleInstance pins a page and any action confirmation to the grant it opened with.
 type WebBundleInstance struct {
 	WebBundleIntent
@@ -29,7 +44,12 @@ type WebBundleInstance struct {
 	BackendArtifactDigest PageDigest            `json:"backend_artifact_digest,omitempty"`
 }
 
-const WebBundleActionBytesMost = 16 << 10
+const (
+	WebBundlePayloadBytesMost       = wire.WebBundlePayloadBytesMost
+	WebBundleActionBytesMost        = wire.WebBundleActionBytesMost
+	WebBundleQueryRequestBytesMost  = wire.WebBundleQueryRequestBytesMost
+	WebBundleQueryResponseBytesMost = wire.WebBundleQueryResponseBytesMost
+)
 
 type WebBundleActionRequest struct {
 	WebBundleInstance

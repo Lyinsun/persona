@@ -265,18 +265,20 @@ func TestPackExtensionRejectsInvalidWebShellBundle(t *testing.T) {
 
 func TestPackExtensionIncludesStaticWebBundle(t *testing.T) {
 	dir := t.TempDir()
-	const body = "<main>Example</main>"
+	const body = `<main>Example</main><script type="module" src="./assets/index-42.js"></script>`
 	const entry = "web/static/page/nested/index.html"
+	const chunk = "web/static/page/nested/assets/index-42.js"
+	script := `const data="` + strings.Repeat("a", 512<<10) + `";`
 	manifest := fmt.Sprintf(`{
   "manifest_version":1,"id":"static-web","name":"Example","version":"1.0.0",
   "contributes":{"ui":[{"id":"page","title":"Example","placement":"nav_page","web_bundle":{
-    "tier":"static","entry":"nested/index.html","files":[{"path":"nested/index.html","sha256":"%x","bytes":%d}]
+    "tier":"static","entry":"nested/index.html","files":[{"path":"nested/assets/index-42.js","sha256":"%x","bytes":%d},{"path":"nested/index.html","sha256":"%x","bytes":%d}]
   }}]}
-}`, sha256.Sum256([]byte(body)), len(body))
-	if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, entry)), 0o755); err != nil {
+}`, sha256.Sum256([]byte(script)), len(script), sha256.Sum256([]byte(body)), len(body))
+	if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, chunk)), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	for name, data := range map[string]string{entry: body, extension.ManifestFile: manifest} {
+	for name, data := range map[string]string{entry: body, chunk: script, extension.ManifestFile: manifest} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -291,6 +293,9 @@ func TestPackExtensionIncludesStaticWebBundle(t *testing.T) {
 	}
 	if got, err := os.ReadFile(filepath.Join(root, entry)); err != nil || string(got) != body {
 		t.Fatalf("packed entry = %q, %v", got, err)
+	}
+	if got, err := os.ReadFile(filepath.Join(root, chunk)); err != nil || string(got) != script {
+		t.Fatalf("packed script chunk = %d bytes, %v", len(got), err)
 	}
 }
 

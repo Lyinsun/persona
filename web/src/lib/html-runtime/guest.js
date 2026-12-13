@@ -1212,13 +1212,20 @@
       bodyEl.appendChild(f);
       const resources = local ? JSON.parse(local) : {};
       if (resources.styles) {
-        for (const link of query(document, "link", false)) {
-          if ((link.getAttribute("rel") || "").toLowerCase() !== "stylesheet") continue;
-          const css = resource(resources.styles, link.getAttribute("href"));
-          if (css === undefined) continue;
+        const linked = new Set();
+        function addSheet(link, name) {
+          const css = resource(resources.styles, name);
+          if (css === undefined) return;
+          const key = name.split("/").filter(part => part && part !== ".").join("/");
+          if (linked.has(key)) return;
+          linked.add(key);
+          for (const dependency of resource(resources.imports, key) || []) addSheet(link, dependency);
           const style = document.createElement("style");
           style.textContent = css;
           link.parentNode.insertBefore(style, link);
+        }
+        for (const link of query(document, "link", false)) {
+          if ((link.getAttribute("rel") || "").toLowerCase() === "stylesheet") addSheet(link, link.getAttribute("href"));
         }
       }
       for (const s of query(document, "script", false)) {
@@ -1227,7 +1234,10 @@
         const text = s.hasAttribute("src") ? resource(resources.scripts, s.getAttribute("src")) : s.textContent;
         if (text !== undefined) scripts.push([s, text]);
       }
-      return scripts.length;
+      return scripts.map(([script, source], index) => {
+        if (info.profile !== "extension_web" || (script.getAttribute("type") || "").trim().toLowerCase() !== "module") return null;
+        return { name: script.getAttribute("src") || `inline-${index}.mjs`, source };
+      });
     },
     run(i) {
       if (!scripts[i]) return;

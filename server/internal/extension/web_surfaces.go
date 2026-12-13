@@ -76,7 +76,7 @@ func ReadWebSurfacePayload(item WebSurfaceItem, root string) (extwire.WebSurface
 	out := extwire.WebSurfacePayload{Entry: "index.html", Assets: map[string]string{}}
 	for _, name := range slices.Sorted(maps.Keys(files)) {
 		data := string(files[name])
-		for _, finding := range scanWebFile(item.Dir, name, data) {
+		for _, finding := range scanWebFile(item.Dir, name, data, nil) {
 			switch finding.Kind {
 			case StaticPrivilegedBridge:
 				return extwire.WebSurfacePayload{}, webPackageError("static_bridge", item.Dir+"/"+name)
@@ -87,7 +87,7 @@ func ReadWebSurfacePayload(item WebSurfaceItem, root string) (extwire.WebSurface
 		if name == out.Entry {
 			out.HTML = data
 		} else {
-			addWebResource(out.Assets, &out.Resources, name, data)
+			addWebResource(out.Assets, &out.Resources, name, sealedWebFile{body: data, media: sealedWebMediaType(name, data)})
 		}
 	}
 	return out, nil

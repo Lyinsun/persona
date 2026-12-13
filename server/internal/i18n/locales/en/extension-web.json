@@ -1,5 +1,7 @@
 {
   "cross_bundle": "The Web page file {path} refers to a path outside its page folder.",
+  "external_url": "The Web page file {path} links to an external resource. Use files from this page instead.",
+  "unsupported_asset": "The Web page file {path} has unsupported or unsafe contents.",
   "file_integrity": "The Web page file {path} differs from the size or SHA-256 in its manifest.",
   "invalid_path": "The Web page path {path} must stay in its own folder and use regular files without links.",
   "missing_file": "The package is missing the declared Web page path {path}.",

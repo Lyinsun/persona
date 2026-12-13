@@ -8,6 +8,7 @@ import { QuickJSFFI } from "@jitl/quickjs-wasmfile-release-sync/ffi";
 import moduleLoader from "@jitl/quickjs-wasmfile-release-sync/emscripten-module";
 import { newQuickJSWASMModuleFromVariant, newVariant, type QuickJSContext, type QuickJSHandle, type QuickJSRuntime, type QuickJSSyncVariant } from "quickjs-emscripten-core";
 import GUEST from "./guest.js?raw";
+import { resolveBundlePath } from "./bundle-assets";
 import { ACTION_BYTES_MOST, LIMITS_CARD, runtimeLimits, type RuntimeLimits } from "./limits";
 import { canvasFits } from "./sanitize";
 import type { CardInfo, FromWorker, StopReason, ToWorker } from "./protocol";
@@ -51,15 +52,18 @@ function failure(e: unknown): StopReason | null {
   return null;
 }
 
+type BundleModule = { name: string; source: string };
+
 /** One turn of the card's code: a call into the guest, its pending jobs, then what it drew goes to the page. */
-function turn(method: string, args: QuickJSHandle[] = [], budget = limits.turnMs, gesture?: number): unknown {
+function turn(method: string | BundleModule, args: QuickJSHandle[] = [], budget = limits.turnMs, gesture?: number): unknown {
   if (stopped || !vm || !rt) return undefined;
   const start = performance.now();
   deadline = start + budget;
   let value: unknown;
   try {
     actionGesture = gesture;
-    const res = vm.callFunction(api[method], vm.undefined, ...args);
+    const res = typeof method === "string" ? vm.callFunction(api[method], vm.undefined, ...args)
+      : vm.evalCode(method.source, method.name, { type: "module" });
     // Queued promise jobs can predate the click. Only its synchronous handler can use the permit.
     actionGesture = undefined;
     if (res.error) {
@@ -69,7 +73,7 @@ function turn(method: string, args: QuickJSHandle[] = [], budget = limits.turnMs
       if (why) return stop(why);
       report(typeof e === "object" && e && "message" in e ? String((e as { message: unknown }).message) : String(e));
     } else {
-      value = vm.dump(res.value);
+      if (typeof method === "string") value = vm.dump(res.value);
       res.value.dispose();
     }
     const jobs = rt.executePendingJobs(-1);
@@ -278,6 +282,14 @@ async function start(m: Extract<ToWorker, { type: "start" }>) {
   rt.setMemoryLimit(limits.heapBytes);
   rt.setMaxStackSize(limits.stackBytes);
   rt.setInterruptHandler(() => performance.now() > deadline);
+  if (info.profile === "extension_web" && m.resources) {
+    const { scripts = {}, json = {} } = m.resources;
+    rt.setModuleLoader(name => {
+      if (Object.hasOwn(scripts, name)) return scripts[name];
+      if (Object.hasOwn(json, name)) return `export default JSON.parse(${JSON.stringify(json[name])});`;
+      return { error: new Error("Missing sealed module") };
+    }, (base, requested) => resolveBundlePath(base, requested) ?? { error: new Error("Invalid sealed module path") });
+  }
   vm = rt.newContext();
   const c = vm;
   const str = (h: QuickJSHandle) => (c.typeof(h) === "string" ? c.getString(h) : "");
@@ -343,9 +355,13 @@ async function start(m: Extract<ToWorker, { type: "start" }>) {
   made.value.dispose();
 
   const args = [c.newString(m.html)];
-  if (m.resources) args.push(c.newString(JSON.stringify(m.resources)));
-  const scripts = Number(turn("load", args, 1000)) || 0;
-  for (let i = 0; i < scripts && !stopped; i++) turn("run", [c.newNumber(i)]);
+  if (m.resources) args.push(c.newString(JSON.stringify({ scripts: m.resources.scripts, styles: m.resources.styles, imports: m.resources.imports })));
+  const scripts = turn("load", args, 1000) as (BundleModule | null)[] | undefined;
+  for (const [index, script] of (scripts ?? []).entries()) {
+    if (stopped) break;
+    if (script) turn(script);
+    else turn("run", [c.newNumber(index)]);
+  }
   turn("loaded");
   if (!stopped) post({ type: "ready" });
 }
