@@ -13,6 +13,7 @@
   "publisher_official": "公式の署名",
   "publisher_third_party": "第三者の署名",
   "revoke_button": "無効化 / 承認を取り消す",
+  "disable_button": "無効化",
   "revoking": "取り消し中…",
   "standard_view": "標準ビュー",
   "open_standard_view": "標準ビューを開く",

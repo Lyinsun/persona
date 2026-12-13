@@ -1,8 +1,11 @@
-// Unforgeable native host chrome and QuickJS sandbox for extension Web bundles (#22675):
+// Unforgeable native host chrome and QuickJS sandbox for extension Web bundles (#22675, #31301):
 //
-// - Renders an unforgeable Persona identity header strip OUTSIDE the sandbox display frame showing the extension's
-//   icon & name, verified market publisher badge (or prominent amber "Unsigned / Local" badge),
-//   "Sandboxed Web View · Offline" indicator, optional fallback switch, and one-click "Disable / Revoke" control;
+// - Renders an unforgeable Persona identity header strip OUTSIDE the sandbox display frame with a restrained three-tier
+//   trust hierarchy (low-noise inline verification + icon disable for official signed bundles, distinct publisher badge
+//   for third-party signed bundles, and prominent amber "Unsigned / Local" badge for unverified/local bundles),
+//   subtle sandbox indicator, optional fallback switch, and one-click disable/revoke control;
+// - Injects all 25 semantic `--p-*` Design Tokens on startup and observes live light/dark, tone, accent, extension
+//   theme, and text-size changes via `observePageThemeTokens` -> `card.updateTheme` without reloading the worker or frame;
 // - Runs the extension bundle strictly inside Persona's verified QuickJS Worker + fixed nonce srcdoc display frame
 //   (lib/html-runtime/, sandbox="allow-scripts", zero external egress, zero cookies/tokens);
 // - Clicking "Disable / Revoke" (or receiving an external state/digest change) immediately terminates the QuickJS
@@ -27,10 +30,11 @@ import {
 import { runCard } from "../../lib/html-runtime/host";
 import type { ActionPayload, ActionResult, StopReason } from "../../lib/html-runtime/protocol";
 import { FRAME_SANDBOX } from "../../lib/html-runtime/sanitize";
+import { observePageThemeTokens, readPageThemeTokens } from "../../lib/html-runtime/theme-tokens";
 import { defaultManager, messageManager } from "../../lib/manager-choice";
 import { isResumed } from "../../lib/reconnect";
 import { onHubEvent } from "../../lib/store";
-import { Button, cx, Dialog, Loading, Pill, Spinner, toast } from "../../ui/atoms";
+import { Button, cx, Dialog, IconButton, Loading, Pill, Spinner, toast } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { nameBesideTitle, navIcon } from "./ExtensionSlots";
 import { ExtensionWebRiskCard } from "./ExtensionWebRiskCard";
@@ -40,6 +44,15 @@ type SandboxPhase =
   | { kind: "loading" }
   | { kind: "running" }
   | { kind: "stopped"; reason: StopReason | "user" | "revoked" | "digest_mismatch" };
+
+type ChromeTrustTier = "official" | "third_party" | "unsigned";
+
+function resolveChromeTrustTier(status: WebBundlePageStatus): ChromeTrustTier {
+  if (status.provenance === "official_signed") return "official";
+  if (status.provenance === "third_party_signed") return "third_party";
+  if (status.provenance === "unsigned" || !status.publisher.verified) return "unsigned";
+  return "official";
+}
 
 const STOP_REASON_KEY: Record<StopReason | "user" | "revoked" | "digest_mismatch", string> = {
   user: "extensions-webbundle.runtime_stopped_user",
@@ -98,6 +111,7 @@ export function ExtensionWebBundleHost({
   });
   const [hasScriptError, setHasScriptError] = useState(false);
   const [runEpoch, setRunEpoch] = useState(0);
+  const [dark, setDark] = useState(() => readPageThemeTokens().dark);
   const [confirmation, setConfirmation] = useState<{ action: string; destructive: boolean; finish: (accepted: boolean) => void }>();
   const confirmationDetails = useId();
 
@@ -179,6 +193,8 @@ export function ExtensionWebBundleHost({
     const disarm = () => {
       effectActive = false;
     };
+    const initialTheme = readPageThemeTokens();
+    setDark(initialTheme.dark);
     const card = runCard({
       frame: frameEl,
       html: payload.html,
@@ -191,10 +207,11 @@ export function ExtensionWebBundleHost({
         height: Math.round(frameEl.clientHeight) || 520,
         dpr: typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1,
         lang: currentLanguage(),
-        dark: typeof document !== "undefined" && document.documentElement.classList.contains("dark"),
+        dark: initialTheme.dark,
         profile: "extension_web",
         bridge: bridgeAction ? "extension_action" : "none",
       },
+      themeVars: initialTheme.vars,
       onBridge: async () => false,
       onAction: bridgeAction,
       onState: (s) => {
@@ -210,10 +227,21 @@ export function ExtensionWebBundleHost({
       },
       ...(worker ? { worker } : {}),
     });
+    let initialEmit = true;
+    const stopTheme = observePageThemeTokens((snap) => {
+      if (!effectActive) return;
+      if (initialEmit) {
+        initialEmit = false;
+        return;
+      }
+      setDark(snap.dark);
+      card.updateTheme?.(snap.dark, snap.vars);
+    });
     let stopped = false;
     const stopOnce = () => {
       if (stopped) return;
       stopped = true;
+      stopTheme();
       card.stop();
     };
     if (effectActive) {
@@ -234,9 +262,15 @@ export function ExtensionWebBundleHost({
     void onRevoke();
   }, [teardown, onRevoke]);
 
-  const dark = typeof document !== "undefined" && document.documentElement.classList.contains("dark");
   const subtitle = nameBesideTitle(status.extension_name, status.page_title);
   const publisherLabel = webBundlePublisherLabel(status);
+  const trustTier = resolveChromeTrustTier(status);
+  const isOfficial = trustTier === "official";
+  const isUnsigned = trustTier === "unsigned";
+  const sandboxBadgeLabel = t(status.tier === "static" ? "extensions-webbundle.sandbox_badge" : "extensions-webbundle.sandbox_badge_privileged");
+  const revokeLabel = revoking ? t("extensions-webbundle.revoking") : t("extensions-webbundle.revoke_button");
+  const disableShortLabel = revoking ? t("extensions-webbundle.revoking") : t("extensions-webbundle.disable_button");
+  const revokeDisabled = revoking || (phase.kind === "stopped" && phase.reason === "revoked");
   const frameTitle = t("extensions-webbundle.frame_title", {
     extension: status.extension_name || status.extension_id,
     page: status.page_title || status.page_id,
@@ -253,71 +287,136 @@ export function ExtensionWebBundleHost({
     >
       {/* Unforgeable native Persona identity bar strictly outside the sandbox frame */}
       <div
-        className="relative z-10 flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1.5 border-b border-line bg-surface px-3 py-1.5 sm:px-3.5"
+        className={cx(
+          "relative z-10 flex min-h-10 shrink-0 items-center gap-2 border-b border-line px-3 py-1.5 sm:px-3.5",
+          isUnsigned ? "bg-inset" : "bg-surface",
+        )}
         data-extension-web-chrome=""
+        data-chrome-trust={trustTier}
       >
-        <span className="flex size-6 shrink-0 items-center justify-center rounded-chip bg-field text-ink-2">
-          <NavPageIcon
-            icon={navIcon(status.icon)}
-            navIconUrl={status.nav_icon_url}
-            manager={manager}
-            size={13}
-            templateSize={14}
-          />
-        </span>
-
-        <div className="flex min-w-0 items-center gap-1.5">
-          <span className="truncate text-meta font-semibold text-ink" data-chrome-extension-name="">
-            {status.extension_name}
+        <div className="flex min-w-0 flex-1 items-center gap-2">
+          <span className="flex size-6 shrink-0 items-center justify-center rounded-chip bg-field text-ink-2">
+            <NavPageIcon
+              icon={navIcon(status.icon)}
+              navIconUrl={status.nav_icon_url}
+              manager={manager}
+              size={13}
+              templateSize={14}
+            />
           </span>
-          {subtitle && (
-            <span className="hidden truncate text-label text-ink-3 sm:inline">
-              · {status.page_title}
+
+          <div className="flex min-w-0 max-w-36 shrink-0 items-baseline gap-1.5 sm:max-w-none sm:shrink">
+            <span className="truncate text-tree-row font-semibold text-ink" data-chrome-extension-name="">
+              {status.extension_name}
             </span>
+            {subtitle && (
+              <span className="hidden truncate text-label text-ink-3 md:inline">
+                · {status.page_title}
+              </span>
+            )}
+          </div>
+
+          {isOfficial ? (
+            <span
+              className="inline-flex min-w-0 items-center gap-1 text-submeta text-ink-3"
+              title={publisherLabel}
+              data-chrome-publisher-verified="true"
+            >
+              <Icon name="check" size={11.5} stroke={2.4} className="shrink-0 text-green" />
+              <span className="truncate">{publisherLabel}</span>
+            </span>
+          ) : isUnsigned ? (
+            <Pill tone="orange" className="min-w-0 max-w-full" title={publisherLabel}>
+              <span className="inline-flex min-w-0 items-center gap-1" data-chrome-publisher-verified="false">
+                <Icon name="warning" size={10.5} stroke={2.2} className="shrink-0" />
+                <span className="truncate">{publisherLabel}</span>
+              </span>
+            </Pill>
+          ) : (
+            <Pill tone="outline" className="min-w-0 max-w-full bg-inset text-ink-2" title={publisherLabel}>
+              <span className="inline-flex min-w-0 items-center gap-1" data-chrome-publisher-verified="true">
+                <Icon name="shield" size={10.5} stroke={2.1} className="shrink-0 text-ink-3" />
+                <span className="truncate">{publisherLabel}</span>
+              </span>
+            </Pill>
           )}
+
+          <span
+            className="sr-only shrink-0 items-center gap-1 text-submeta text-ink-3 sm:not-sr-only sm:inline-flex"
+            title={sandboxBadgeLabel}
+            data-chrome-sandbox-badge=""
+          >
+            <span aria-hidden="true" className="hidden text-line-strong lg:inline">|</span>
+            <Icon name="lock" size={11} stroke={2.1} className="shrink-0" />
+            <span className="sr-only lg:not-sr-only">{sandboxBadgeLabel}</span>
+          </span>
         </div>
 
-        <Pill tone={status.publisher.verified ? "green" : "orange"}>
-          <span className="inline-flex items-center gap-1" data-chrome-publisher-verified={status.publisher.verified ? "true" : "false"}>
-            <Icon name={status.publisher.verified ? "check" : "warning"} size={10.5} stroke={2.2} className="shrink-0" />
-            <span>{publisherLabel}</span>
-          </span>
-        </Pill>
+        <div className="flex shrink-0 items-center gap-1">
+          {status.fallback_ui && onSwitchToFallback && (
+            <Button
+              tone="quiet"
+              size="sm"
+              icon="arrowRight"
+              testId="ext-web-chrome-fallback-btn"
+              aria-label={t("extensions-webbundle.standard_view")}
+              title={t("extensions-webbundle.standard_view")}
+              className="touch-hit px-2 text-ink-2 sm:px-2.5"
+              onClick={onSwitchToFallback}
+            >
+              <span className="sr-only sm:not-sr-only sm:truncate">{t("extensions-webbundle.standard_view")}</span>
+            </Button>
+          )}
 
-        <Pill>
-          <span className="inline-flex items-center gap-1" data-chrome-sandbox-badge="">
-            <Icon name="lock" size={10.5} stroke={2.1} className="shrink-0" />
-            <span>{t(status.tier === "static" ? "extensions-webbundle.sandbox_badge" : "extensions-webbundle.sandbox_badge_privileged")}</span>
-          </span>
-        </Pill>
-
-        <span className="flex-1" />
-
-        {status.fallback_ui && onSwitchToFallback && (
-          <Button
-            tone="quiet"
-            size="sm"
-            icon="arrowRight"
-            testId="ext-web-chrome-fallback-btn"
-            onClick={onSwitchToFallback}
-          >
-            <span className="truncate">{t("extensions-webbundle.standard_view")}</span>
-          </Button>
-        )}
-
-        <Button
-          tone="danger"
-          size="sm"
-          icon="shieldAlert"
-          busy={revoking}
-          disabled={revoking || (phase.kind === "stopped" && phase.reason === "revoked")}
-          testId="ext-web-revoke-btn"
-          onClick={handleRevoke}
-        >
-          <span className="truncate">
-            {revoking ? t("extensions-webbundle.revoking") : t("extensions-webbundle.revoke_button")}
-          </span>
-        </Button>
+          {isOfficial ? (
+            revoking ? (
+              <Button
+                tone="quiet"
+                size="sm"
+                busy
+                disabled
+                testId="ext-web-revoke-btn"
+                aria-label={revokeLabel}
+                title={revokeLabel}
+                className="touch-hit w-7 px-0"
+              >
+                <span className="sr-only">{revokeLabel}</span>
+              </Button>
+            ) : (
+              <IconButton
+                icon="power"
+                label={revokeLabel}
+                title={revokeLabel}
+                size={28}
+                iconSize={14}
+                disabled={revokeDisabled}
+                testId="ext-web-revoke-btn"
+                className="enabled:hover:bg-danger-wash enabled:hover:text-red"
+                onClick={handleRevoke}
+              />
+            )
+          ) : (
+            <Button
+              tone={isUnsigned ? "secondary" : "quiet"}
+              size="sm"
+              icon="power"
+              busy={revoking}
+              disabled={revokeDisabled}
+              testId="ext-web-revoke-btn"
+              aria-label={revokeLabel}
+              title={revokeLabel}
+              className={cx(
+                "touch-hit px-2 sm:px-2.5",
+                isUnsigned
+                  ? "text-red enabled:hover:bg-danger-wash"
+                  : "text-ink-2 enabled:hover:bg-danger-wash enabled:hover:text-red",
+              )}
+              onClick={handleRevoke}
+            >
+              <span className="truncate">{disableShortLabel}</span>
+            </Button>
+          )}
+        </div>
       </div>
 
       {/* Strictly isolated sandbox viewport: cannot escape or stack above Persona chrome/dialogs */}

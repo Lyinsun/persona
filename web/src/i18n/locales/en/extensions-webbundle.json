@@ -13,6 +13,7 @@
   "publisher_official": "Official signature",
   "publisher_third_party": "Third-party signature",
   "revoke_button": "Disable / Revoke",
+  "disable_button": "Disable",
   "revoking": "Revoking…",
   "standard_view": "Standard view",
   "open_standard_view": "Open standard view",

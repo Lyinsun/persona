@@ -13,6 +13,7 @@
   "publisher_official": "官方签名",
   "publisher_third_party": "第三方签名",
   "revoke_button": "停用 / 撤销授权",
+  "disable_button": "停用",
   "revoking": "正在撤销…",
   "standard_view": "标准视图",
   "open_standard_view": "切换至标准视图",

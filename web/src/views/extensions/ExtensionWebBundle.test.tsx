@@ -10,6 +10,7 @@ import {
   type WebBundlePayload,
 } from "../../lib/extension-web-bundle";
 import { FRAME_SANDBOX } from "../../lib/html-runtime/sanitize";
+import { P_TOKEN_MAP, P_TOKEN_NAMES } from "../../lib/html-runtime/theme-tokens";
 import { loadPages } from "../../lib/lazy-page";
 
 vi.hoisted(() => {
@@ -169,6 +170,12 @@ afterEach(() => {
     root = null;
   }
   container.remove();
+  document.documentElement.className = "";
+  document.documentElement.removeAttribute("style");
+  document.documentElement.removeAttribute("data-light-theme");
+  document.documentElement.removeAttribute("data-dark-theme");
+  document.documentElement.removeAttribute("data-accent");
+  document.documentElement.removeAttribute("data-text-size");
   vi.restoreAllMocks();
 });
 
@@ -530,5 +537,187 @@ describe("ExtensionWebBundleHost and ExtensionWebBundleView", () => {
       root = null;
     });
     expect(unmountSignal).toHaveBeenLastCalledWith(false);
+  });
+
+  it("injects all 25 --p-* themeVars on mount and hot-updates running frames without restarting QuickJS or reloading the iframe", async () => {
+    P_TOKEN_NAMES.forEach((pName, index) => {
+      document.documentElement.style.setProperty(P_TOKEN_MAP[pName], `rgb(${index} 20 40)`);
+    });
+    const stop = vi.fn();
+    const updateTheme = vi.fn();
+    vi.mocked(runCard).mockImplementation((opts: RunOptions) => {
+      opts.onState({ kind: "loading" });
+      opts.onState({ kind: "running" });
+      return { stop, updateTheme };
+    });
+
+    const payload = makePayload();
+    mount(
+      <ExtensionWebBundleHost
+        status={enabledStatus({ provenance: "official_signed" })}
+        payload={payload}
+        onRevoke={vi.fn()}
+      />,
+    );
+
+    expect(vi.mocked(runCard)).toHaveBeenCalledTimes(1);
+    const initialCall = vi.mocked(runCard).mock.calls[0][0];
+    expect(initialCall.profile).toBe("extension_web");
+    expect(initialCall.info.dark).toBe(false);
+    expect(Object.keys(initialCall.themeVars ?? {})).toHaveLength(25);
+    P_TOKEN_NAMES.forEach((pName, index) => {
+      expect(initialCall.themeVars?.[pName], pName).toBe(`rgb(${index} 20 40)`);
+    });
+    expect(updateTheme).not.toHaveBeenCalled();
+
+    const initialFrame = container.querySelector("iframe")!;
+    expect(initialFrame.style.colorScheme).toBe("light");
+
+    // Toggle dark mode + neutral tone + accent: hot-updates in place without restarting runCard or replacing the iframe.
+    await act(async () => {
+      document.documentElement.classList.add("dark");
+      document.documentElement.setAttribute("data-dark-theme", "warm");
+      document.documentElement.setAttribute("data-accent", "amber");
+      document.documentElement.style.setProperty("--page", "rgb(37 36 34)");
+      document.documentElement.style.setProperty("--ink", "rgb(244 242 238)");
+      document.documentElement.style.setProperty("--accent", "rgb(217 119 6)");
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(vi.mocked(runCard)).toHaveBeenCalledTimes(1);
+    expect(stop).not.toHaveBeenCalled();
+    expect(container.querySelector("iframe")).toBe(initialFrame);
+    expect(initialFrame.style.colorScheme).toBe("dark");
+    expect(updateTheme).toHaveBeenCalledTimes(1);
+    expect(updateTheme).toHaveBeenLastCalledWith(
+      true,
+      expect.objectContaining({
+        "--p-page": "rgb(37 36 34)",
+        "--p-ink": "rgb(244 242 238)",
+        "--p-accent": "rgb(217 119 6)",
+      }),
+    );
+
+    // Switch tone/accent again while staying dark: triggers a second hot-update only.
+    await act(async () => {
+      document.documentElement.setAttribute("data-dark-theme", "midnight");
+      document.documentElement.style.setProperty("--page", "rgb(18 22 38)");
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(vi.mocked(runCard)).toHaveBeenCalledTimes(1);
+    expect(stop).not.toHaveBeenCalled();
+    expect(container.querySelector("iframe")).toBe(initialFrame);
+    expect(updateTheme).toHaveBeenCalledTimes(2);
+    expect(updateTheme).toHaveBeenLastCalledWith(
+      true,
+      expect.objectContaining({ "--p-page": "rgb(18 22 38)" }),
+    );
+
+    // Unmount disconnects the theme observer so subsequent page theme changes do not fire updateTheme.
+    act(() => {
+      root!.unmount();
+      root = null;
+    });
+    expect(stop).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      document.documentElement.classList.remove("dark");
+      document.documentElement.style.setProperty("--page", "rgb(247 247 249)");
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(updateTheme).toHaveBeenCalledTimes(2);
+  });
+
+  it("renders distinct restrained host chrome tiers for official, third-party, and unsigned bundles with immediate revoke teardown", () => {
+    const cases: Array<{
+      label: string;
+      status: WebBundlePageStatus;
+      trust: "official" | "third_party" | "unsigned";
+      verified: "true" | "false";
+      expectedPublisher: string;
+      expectIconOnlyRevoke: boolean;
+    }> = [
+      {
+        label: "official_signed",
+        status: enabledStatus({ provenance: "official_signed", publisher: { verified: true, name: "Persona Official" } }),
+        trust: "official",
+        verified: "true",
+        expectedPublisher: "Official signature · Persona Official",
+        expectIconOnlyRevoke: true,
+      },
+      {
+        label: "third_party_signed",
+        status: enabledStatus({ provenance: "third_party_signed", publisher: { verified: true, name: "Studio Example" } }),
+        trust: "third_party",
+        verified: "true",
+        expectedPublisher: "Third-party signature · Studio Example",
+        expectIconOnlyRevoke: false,
+      },
+      {
+        label: "unsigned",
+        status: enabledStatus({ provenance: "unsigned", publisher: { verified: false } }),
+        trust: "unsigned",
+        verified: "false",
+        expectedPublisher: "Unsigned / Local",
+        expectIconOnlyRevoke: false,
+      },
+    ];
+
+    for (const tc of cases) {
+      const terminate = vi.fn();
+      const onRevoke = vi.fn();
+      const onSwitchToFallback = vi.fn();
+      mount(
+        <ExtensionWebBundleHost
+          status={tc.status}
+          payload={makePayload()}
+          onRevoke={onRevoke}
+          onSwitchToFallback={onSwitchToFallback}
+          worker={() => ({ terminate, postMessage: vi.fn() }) as unknown as Worker}
+        />,
+      );
+
+      const chrome = container.querySelector<HTMLElement>("[data-extension-web-chrome]")!;
+      const sandbox = container.querySelector<HTMLElement>("[data-extension-web-sandbox]")!;
+      const iframe = sandbox.querySelector("iframe")!;
+      expect(chrome.getAttribute("data-chrome-trust"), tc.label).toBe(tc.trust);
+      expect(chrome.contains(iframe), tc.label).toBe(false);
+      expect(sandbox.className, tc.label).toContain("isolate");
+      expect(sandbox.className, tc.label).toContain("overflow-hidden");
+      expect(sandbox.className, tc.label).toContain("z-0");
+
+      const publisherEl = chrome.querySelector<HTMLElement>(`[data-chrome-publisher-verified="${tc.verified}"]`)!;
+      expect(publisherEl, tc.label).toBeTruthy();
+      expect(publisherEl.textContent, tc.label).toContain(tc.expectedPublisher);
+      expect(chrome.querySelector("[data-chrome-sandbox-badge]"), tc.label).toBeTruthy();
+
+      const fallbackBtn = byTestId<HTMLButtonElement>("ext-web-chrome-fallback-btn");
+      click(fallbackBtn);
+      expect(onSwitchToFallback).toHaveBeenCalledTimes(1);
+
+      const revokeBtn = byTestId<HTMLButtonElement>("ext-web-revoke-btn");
+      expect(revokeBtn.getAttribute("aria-label"), tc.label).toBe("Disable / Revoke");
+      if (tc.expectIconOnlyRevoke) {
+        expect(revokeBtn.textContent?.trim(), tc.label).toBe("");
+      } else {
+        expect(revokeBtn.textContent, tc.label).toContain("Disable");
+      }
+
+      // Clicking revoke immediately terminates the worker and clears the sandbox iframe.
+      iframe.srcdoc = "<p>Running</p>";
+      click(revokeBtn);
+      expect(terminate, tc.label).toHaveBeenCalledTimes(1);
+      expect(onRevoke, tc.label).toHaveBeenCalledTimes(1);
+      expect(iframe.srcdoc, tc.label).toBe("");
+      expect(container.querySelector("iframe"), tc.label).toBeNull();
+      expect(container.querySelector("[data-extension-web-host]")?.getAttribute("data-sandbox-reason"), tc.label).toBe("revoked");
+
+      act(() => {
+        root!.unmount();
+        root = null;
+      });
+    }
   });
 });

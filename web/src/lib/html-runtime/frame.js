@@ -117,14 +117,17 @@
   function applyTheme(t) {
     if (!t || typeof t !== "object") return;
     if (typeof t.dark === "boolean") {
-      D.documentElement.style.colorScheme = t.dark ? "dark" : "light";
+      var scheme = t.dark ? "dark" : "light";
+      D.documentElement.style.colorScheme = scheme;
+      var meta = D.querySelector('meta[name="color-scheme"]');
+      if (meta) meta.setAttribute("content", scheme);
     }
     var vars = t.vars;
     if (vars && typeof vars === "object") {
       for (var k in vars) {
         if (Object.prototype.hasOwnProperty.call(vars, k) && /^--p-[a-z0-9-]+$/.test(k)) {
           var val = String(vars[k]);
-          if (val.length <= 256 && !/[;{}<>\\]|url\s*\(|@import|javascript:/i.test(val)) {
+          if (val.length <= 256 && !/[;{}<>\\]|url\s*\(|@import|expression\s*\(|javascript:/i.test(val)) {
             D.documentElement.style.setProperty(k, val);
           }
         }
