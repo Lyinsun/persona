@@ -162,6 +162,7 @@ type hubExtension struct {
 	invalid          invalidations
 	modelChannel     modelChannelDebouncer
 	webBundleActions checkLimiter
+	webBundleQueries checkLimiter
 
 	id     string
 	kind   string
@@ -1016,6 +1017,8 @@ func (ps *extensions) applyRuntime(ctx context.Context, id string, rollbackFrom 
 	hp := &hubExtension{id: id, kind: p.Manifest.Kind(), stats: ps.stats.of(id), recordUpdatedAt: p.Record.UpdatedAt, settingsEpoch: &epoch}
 	hp.webBundleActions.most = 8
 	hp.webBundleActions.window = webBundleActionWindow
+	hp.webBundleQueries.most = 32
+	hp.webBundleQueries.window = webBundleQueryWindow
 	if p.Manifest.Exports != nil {
 		hp.contributions = ps.reg.ContributionsToContext(ctx, id)
 	}

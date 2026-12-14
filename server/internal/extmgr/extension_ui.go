@@ -91,7 +91,7 @@ func (ps *extensions) localizeUI(l i18n.Lang, places []UIPlace) []UIPlace {
 
 func (hp *hubExtension) hasUI() bool { return hp != nil && (hp.proc != nil || hp.builtinUI != nil) }
 
-func (ps *extensions) uiPlaces(placement, base, platform string) []UIPlace {
+func (ps *extensions) uiPlaces(placement, base, platform string, caps extwire.UICapabilities) []UIPlace {
 	out := []UIPlace{}
 	if ps == nil {
 		return out
@@ -132,7 +132,7 @@ func (ps *extensions) uiPlaces(placement, base, platform string) []UIPlace {
 			case u.Placement == "inbox_item" && (hp == nil || !ps.servesConnector(hp, u.Connector)):
 				continue
 			}
-			selected, available := p.Manifest.UIFor(items, u, platform)
+			selected, available := p.Manifest.UIForCapabilities(items, u, platform, caps)
 			if !available {
 				continue
 			}
@@ -984,7 +984,8 @@ func (h *Manager) extensionUIRoutes(api *http.ServeMux) {
 				base = gw.base
 			}
 		}
-		places := h.extensions.localizeUI(h.requestLang(r), h.extensions.uiPlaces(placement, base, discoveryUIPlatform(r)))
+		caps := principalOf(r.Context()).UICapabilities
+		places := h.extensions.localizeUI(h.requestLang(r), h.extensions.uiPlaces(placement, base, discoveryUIPlatform(r), caps))
 		pagesOverview := r.URL.Query().Get("pages_overview") == "1"
 		places = append(places, h.pagesPlaces(r, placement, pagesOverview)...) // the assistant's pages, after the extensions' own (pages_hook.go)
 		writeJSON(w, map[string]any{"ui": uiPlacesOut(r, places)})
@@ -1154,7 +1155,7 @@ func (ps *extensions) tellInvalid(hp *hubExtension, p *extension.Extension) {
 			continue
 		}
 		for _, platform := range wire.Platforms {
-			if page, ok := p.Manifest.UIFor(items, item, platform); ok && ids[page.ID] {
+			if page, ok := p.Manifest.DeclarativeUIFor(items, item, platform); ok && ids[page.ID] {
 				aliases = append(aliases, item.ID)
 				break
 			}

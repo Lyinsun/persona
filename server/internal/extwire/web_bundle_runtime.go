@@ -53,10 +53,18 @@ const (
 
 type WebBundleActionRequest struct {
 	WebBundleInstance
-	UserGesture bool              `json:"user_gesture"`
-	Confirmed   bool              `json:"confirmed,omitempty"`
-	Payload     map[string]string `json:"payload,omitempty"`
+	UserGesture bool                `json:"user_gesture"`
+	Confirmed   bool                `json:"confirmed,omitempty"`
+	Payload     map[string]string   `json:"payload,omitempty"`
+	Params      wire.WebBundleValue `json:"params,omitempty"`
 }
+
+type WebBundleDataQueryRequest struct {
+	WebBundleInstance
+	Params wire.WebBundleValue `json:"params,omitempty"`
+}
+
+type WebBundleDataQueryResponse = wire.UIQueryResult
 
 // WebBundlePageState is opaque state supplied by the extension for the guest page.
 type WebBundlePageState string
@@ -64,8 +72,9 @@ type WebBundlePageState string
 // WebBundleActionResponse projects data from the existing ui.action result.
 // It carries text for the guest and never opens URLs or pages in Persona.
 type WebBundleActionResponse struct {
-	Toast string             `json:"toast,omitempty"`
-	State WebBundlePageState `json:"state,omitempty"`
+	Toast string              `json:"toast,omitempty"`
+	State WebBundlePageState  `json:"state,omitempty"`
+	Data  wire.WebBundleValue `json:"data,omitempty"`
 }
 
 // WebBundleEventType identifies a Web bundle event sent by the hub.

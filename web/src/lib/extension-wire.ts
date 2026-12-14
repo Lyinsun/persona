@@ -1537,7 +1537,7 @@ export interface UIItem {
 }
 
 /**
- * Static pages have no action bridge. Privileged pages may declare named extension actions.
+ * Static pages have no data or action bridge. Privileged pages may declare named queries and actions.
  */
 export type WebBundleTier = "static" | "privileged";
 export const WEB_BUNDLE_TIERS: readonly WebBundleTier[] = ["static", "privileged"];
@@ -1571,6 +1571,8 @@ export interface WebBundle {
   files: WebBundleFile[];
   /** Privileged only. Exact extension action names that the page may request. */
   allowed_actions?: string[];
+  /** Privileged only. Exact read-only queries the page may run without a user gesture. */
+  allowed_queries?: string[];
   /** Privileged only. Optional confirmation requirements keyed by allowed action name. */
   action_metadata?: Record<string, WebBundleActionMetadata>;
 }
@@ -1893,6 +1895,11 @@ export function viewerDeviceID(raw: string): ViewerDeviceID {
 }
 
 /**
+ * One JSON value whose shape belongs to the extension's named query or action.
+ */
+export type WebBundleValue = null | boolean | number | string | unknown[] | Record<string, unknown>;
+
+/**
  * ui.render's and ui.action's parameters: what to draw, where, for whom.
  */
 export interface UIParams {
@@ -1900,6 +1907,8 @@ export interface UIParams {
   state: string;
   action?: string;
   values?: Record<string, string>;
+  /** Structured Web page action input, independent of the legacy string values. */
+  params?: WebBundleValue;
   /**
    * ui.action only, to an extension granted assistant.entries.write: a one-use token, good for 30 seconds, that lets
    * the write this action makes (assistant.entries.write / withdraw) be stored as the owner's own.
@@ -1915,6 +1924,35 @@ export interface UIParams {
   machine?: UIMachine;
   launcher?: UILauncher;
   item?: UIInboxItem;
+}
+
+/**
+ * A custom page's ui.action reply. Only toast, view.state and optional JSON data reach the page.
+ */
+export interface UIBundleActionResult {
+  toast?: string;
+  view?: View;
+  data?: WebBundleValue;
+}
+
+/**
+ * A read-only ui.query from an authorized custom page. May run on load or after ui.invalidate, without a user
+ * gesture.
+ */
+export interface UIQueryParams {
+  contribution: string;
+  query: string;
+  params?: WebBundleValue;
+  placement: Placement;
+  size: Size;
+  ui_version: number;
+  platform?: Platform;
+  viewer_device_id?: ViewerDeviceID;
+  locale?: string;
+}
+
+export interface UIQueryResult {
+  data: WebBundleValue;
 }
 
 /**

@@ -60,6 +60,22 @@ test("the protocol", async () => {
   expect((await call("manifest")).error.code).toBe("unknown_method");
 });
 
+test("Web bundle queries and data-only actions never fall through to render", async () => {
+  const { call } = harness({ ...prog(), ui: { ...prog().ui, page: {
+    render: () => { throw new Error("unexpected render"); },
+    query: ({ query, params, platform }) => ({ data: { query, params, platform } }),
+    action: ({ params, values }) => ({ data: values ? [params, values] : params ?? null }),
+  } } });
+  await call("initialize", { protocol: 1, extension: { id: "example", version: "1.0.0" } });
+  const params = { ids: [1, 2], enabled: false };
+  const request = { contribution: "page", params, platform: "ios" };
+  expect((await call("ui.query", { ...request, query: "list" })).result).toEqual({ data: { query: "list", params, platform: "ios" } });
+  expect((await call("ui.query", { ...request, contribution: "home" })).error.code).toBe("unknown_method");
+  expect((await call("ui.query", { ...request, contribution: "missing" })).error.code).toBe("no_contribution");
+  expect((await call("ui.action", { ...request, action: "update", values: { name: "ok" } })).result).toEqual({ data: [params, { name: "ok" }] });
+  expect((await call("ui.action", { ...request, action: "update", params: false })).result).toEqual({ data: false });
+});
+
 test("manifest goes out without tags or source-only artwork", async () => {
   const { call } = harness({ ...prog(), manifest: { id: "example", version: "1.0.0", tags: ["示例"], icon: "assets/icon.png" } });
   expect((await call("manifest")).result).toEqual({ id: "example", version: "1.0.0" });

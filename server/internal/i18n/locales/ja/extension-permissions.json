@@ -169,6 +169,7 @@
   "web_bundle_static": "{page}（閲覧のみ）",
   "web_bundle_privileged": "{page}（拡張機能を使用可能）",
   "web_bundle_action": "{action}（確認なし）",
+  "web_bundle_query": "{query}（読み取り専用）",
   "web_bundle_confirm": "{action}（実行前に確認）",
   "web_bundle_destructive": "{action}（破壊的な操作であることを警告してから確認）",
   "web_shells_title": "カスタム Web・デスクトップ UI を提供",

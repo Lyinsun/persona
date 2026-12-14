@@ -13,9 +13,11 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/extension"
@@ -30,6 +32,28 @@ func TestWebBundlePrivilegedBackendProcess(t *testing.T) {
 	err := serve.Serve(context.Background(), os.Stdin, os.Stdout, serve.Program{ID: "fixture-privileged", Version: "1.0.0",
 		Namespaces: map[string]serve.Handler{
 			"ui": func(_ context.Context, method string, raw json.RawMessage) (any, error) {
+				if method == "query" {
+					var request wire.UIQueryParams
+					if err := json.Unmarshal(raw, &request); err != nil {
+						return nil, err
+					}
+					switch request.Query {
+					case "profile":
+						return wire.UIQueryResult{Data: raw}, nil
+					case "read":
+						return wire.UIQueryResult{Data: request.Params}, nil
+					case "limit", "overflow":
+						size := extwire.WebBundleQueryResponseBytesMost - len(`{"data":""}`)
+						if request.Query == "overflow" {
+							size++
+						}
+						data, _ := json.Marshal(strings.Repeat("x", size))
+						return wire.UIQueryResult{Data: data}, nil
+					case "missing":
+						return struct{}{}, nil
+					}
+					return nil, errors.New("unknown query")
+				}
 				var p extension.UIParams
 				if err := json.Unmarshal(raw, &p); err != nil {
 					return nil, err
@@ -44,6 +68,12 @@ func TestWebBundlePrivilegedBackendProcess(t *testing.T) {
 				}
 				if p.Values["question"] == "viewer" {
 					return extension.ActionResult{Toast: p.Platform, View: &extension.View{State: string(p.ViewerDeviceID)}}, nil
+				}
+				if len(p.Params) > 0 {
+					if p.Values["question"] == "overflow" {
+						p.Params, _ = json.Marshal(strings.Repeat("<", extwire.WebBundleActionBytesMost/6))
+					}
+					return wire.UIBundleActionResult{Toast: p.Action, View: &wire.View{State: p.Values["question"]}, Data: p.Params}, nil
 				}
 				return extension.ActionResult{Toast: p.Action, View: &extension.View{State: p.Values["question"]}}, nil
 			},
@@ -96,6 +126,7 @@ func testWebBundlePrivilegedActionRoutes(t *testing.T, personal bool) {
 	const base = "/api/v1/extensions/fixture-privileged"
 	const ownerPath = base + "/-/web-bundles/page"
 	const actionPath = base + "/web-bundles/page/actions/"
+	const queryPath = base + "/web-bundles/page/queries/"
 	const entry = `<button id="solve">Solve</button><script src="local.js"></script><link rel="stylesheet" href="local.css">`
 	const script = `document.getElementById("solve").addEventListener("click", () => persona.invokeAction("solve", {}))`
 	const style = `button { font-weight: bold }`
@@ -122,7 +153,7 @@ func testWebBundlePrivilegedActionRoutes(t *testing.T, personal bool) {
 	manifest := fmt.Sprintf(`{"manifest_version":1,"id":"fixture-privileged","name":"Fixture extension","version":"1.0.0",
 		"engines":{"plugin_protocol":1},"runtime":{"command":{%q:"bin/backend"}},"activation_events":["on_startup"],"clients":["web","ios"],
 		"contributes":{"ui":[{"id":"page","title":"Custom page","placement":"extension_page","clients":["web"],"fallback_ui":"standard",
-		"web_bundle":{"tier":"privileged","entry":"index.html","allowed_actions":["solve","reset"],"action_metadata":{"reset":{"destructive":true}},"files":[
+		"web_bundle":{"tier":"privileged","entry":"index.html","allowed_actions":["solve","reset"],"allowed_queries":["read","profile","limit","overflow","missing"],"action_metadata":{"reset":{"destructive":true}},"files":[
 		{"path":"index.html","sha256":"%x","bytes":%d},{"path":"local.css","sha256":"%x","bytes":%d},{"path":"local.js","sha256":"%x","bytes":%d}]}},
 		{"id":"standard","title":"Standard page","placement":"nav_page"}]}}`, runtime.GOOS+"-"+runtime.GOARCH,
 		sha256.Sum256([]byte(entry)), len(entry), sha256.Sum256([]byte(style)), len(style), sha256.Sum256([]byte(script)), len(script))
@@ -162,6 +193,9 @@ func testWebBundlePrivilegedActionRoutes(t *testing.T, personal bool) {
 			t.Fatal(err)
 		}
 		defer resp.Body.Close()
+		if strings.HasPrefix(path, queryPath) && !strings.Contains(resp.Header.Get("Cache-Control"), "no-store") {
+			t.Fatalf("cacheable query response: %v", resp.Header)
+		}
 		out, err := io.ReadAll(resp.Body)
 		if err != nil {
 			t.Fatal(err)
@@ -215,6 +249,43 @@ func testWebBundlePrivilegedActionRoutes(t *testing.T, personal bool) {
 	}
 
 	initial := enable()
+	if !slices.Equal(initial.AllowedQueries, []string{"limit", "missing", "overflow", "profile", "read"}) {
+		t.Fatalf("query contract lost from owner status: %+v", initial)
+	}
+	structured := json.RawMessage(`{"ids":[1,2],"enabled":false}`)
+	query := extwire.WebBundleDataQueryRequest{WebBundleInstance: initial.Instance(), Params: structured}
+	code, body := request(http.MethodPost, queryPath+"profile?platform=ios", query)
+	var response extwire.WebBundleDataQueryResponse
+	var received wire.UIQueryParams
+	if code != http.StatusOK || json.Unmarshal([]byte(body), &response) != nil || json.Unmarshal(response.Data, &received) != nil ||
+		received.Contribution != "page" || received.Query != "profile" || received.Platform != "ios" || string(received.ViewerDeviceID) != device ||
+		received.Locale != "en" || received.Placement != "extension_page" || received.Size != "full" || received.UIVersion != extension.UIVersion || !bytes.Equal(received.Params, structured) {
+		t.Fatalf("gesture-free query with host context: %d %s", code, body)
+	}
+	if code, body := request(http.MethodPost, queryPath+"solve", query); code != http.StatusForbidden || !strings.Contains(body, "web_bundle_query_forbidden") {
+		t.Fatalf("action used as a query: %d %s", code, body)
+	}
+	if !personal {
+		bounded := query
+		bounded.Params = json.RawMessage(`""`)
+		empty, _ := json.Marshal(bounded)
+		bounded.Params, _ = json.Marshal(strings.Repeat("x", extwire.WebBundleQueryRequestBytesMost-len(empty)))
+		if code, body := request(http.MethodPost, queryPath+"read", bounded); code != http.StatusOK || body != `{"data":`+string(bounded.Params)+`}` {
+			t.Fatalf("exact query request limit: %d (%d bytes)", code, len(body))
+		}
+		bounded.Params, _ = json.Marshal(strings.Repeat("x", extwire.WebBundleQueryRequestBytesMost-len(empty)+1))
+		if code, body := request(http.MethodPost, queryPath+"read", bounded); code != http.StatusBadRequest {
+			t.Fatalf("oversized query: %d (%d bytes)", code, len(body))
+		}
+		if code, body := request(http.MethodPost, queryPath+"limit", query); code != http.StatusOK || len(body) != extwire.WebBundleQueryResponseBytesMost {
+			t.Fatalf("exact query response limit: %d (%d bytes)", code, len(body))
+		}
+		for _, name := range []string{"overflow", "missing"} {
+			if code, body := request(http.MethodPost, queryPath+name, query); code != http.StatusBadGateway || !strings.Contains(body, "web_bundle_query_failed") {
+				t.Fatalf("invalid %s response: %d (%d bytes)", name, code, len(body))
+			}
+		}
+	}
 	if code, body := request(http.MethodGet, base+"/web-bundles/page/payload?digest="+string(initial.Digest), nil); code != http.StatusOK {
 		t.Fatalf("privileged payload: %d %s", code, body)
 	} else {
@@ -254,11 +325,15 @@ func testWebBundlePrivilegedActionRoutes(t *testing.T, personal bool) {
 	} {
 		bad := valid
 		tc.alter(&bad)
+		if code, body := request(http.MethodPost, queryPath+"read", extwire.WebBundleDataQueryRequest{WebBundleInstance: bad.WebBundleInstance}); code != http.StatusConflict {
+			t.Fatalf("stale query %s: %d %s", tc.name, code, body)
+		}
 		if code, body := request(http.MethodPost, actionPath+"solve", bad); code != http.StatusConflict {
 			t.Fatalf("stale %s: %d %s", tc.name, code, body)
 		}
 	}
 	missingGesture := valid
+	missingGesture.Params = structured
 	missingGesture.UserGesture = false
 	if code, body := request(http.MethodPost, actionPath+"solve", missingGesture); code != http.StatusForbidden || !strings.Contains(body, "web_bundle_gesture_required") {
 		t.Fatalf("missing gesture: %d %s", code, body)
@@ -279,6 +354,21 @@ func testWebBundlePrivilegedActionRoutes(t *testing.T, personal bool) {
 	if code, body := request(http.MethodPost, actionPath+"reset", approved); code != http.StatusOK ||
 		!strings.Contains(body, `"toast":"reset"`) || !strings.Contains(body, `"state":"example input"`) {
 		t.Fatalf("RPC action dispatch: %d %s", code, body)
+	}
+	if !personal {
+		input := valid
+		input.Params = structured
+		if code, body := request(http.MethodPost, actionPath+"solve", input); code != http.StatusOK || body != `{"toast":"solve","state":"example input","data":`+string(structured)+`}` {
+			t.Fatalf("combined action input: %d %s", code, body)
+		}
+		input.Payload = nil
+		if code, body := request(http.MethodPost, actionPath+"solve", input); code != http.StatusOK || body != `{"toast":"solve","data":`+string(structured)+`}` {
+			t.Fatalf("params-only action: %d %s", code, body)
+		}
+		input.Payload = map[string]string{"question": "overflow"}
+		if code, body := request(http.MethodPost, actionPath+"solve", input); code != http.StatusBadGateway || !strings.Contains(body, "web_bundle_action_failed") {
+			t.Fatalf("oversized action response: %d (%d bytes)", code, len(body))
+		}
 	}
 	if personal {
 		browser := ownerToken
@@ -303,6 +393,10 @@ func testWebBundlePrivilegedActionRoutes(t *testing.T, personal bool) {
 	}
 	valid.WebBundleInstance = enabledPolicy.Instance()
 	write("bin/backend", launcher+"# changed artifact\n", 0o700)
+	query.WebBundleInstance = enabledPolicy.Instance()
+	if code, body := request(http.MethodPost, queryPath+"read", query); code != http.StatusConflict {
+		t.Fatalf("query against modified backend: %d %s", code, body)
+	}
 	if code, body := request(http.MethodPost, actionPath+"solve", valid); code != http.StatusConflict {
 		t.Fatalf("changed on-disk backend: %d %s", code, body)
 	}
@@ -316,6 +410,15 @@ func testWebBundlePrivilegedActionRoutes(t *testing.T, personal bool) {
 		t.Fatalf("stale action after fresh authorization: %d %s", code, body)
 	}
 	valid.WebBundleInstance = upgraded.Instance()
+	query.WebBundleInstance = upgraded.Instance()
+	for range 32 {
+		if code, body := request(http.MethodPost, queryPath+"read", query); code != http.StatusOK {
+			t.Fatalf("within query rate: %d %s", code, body)
+		}
+	}
+	if code, body := request(http.MethodPost, queryPath+"read", query); code != http.StatusTooManyRequests || !strings.Contains(body, "web_bundle_query_rate_limited") {
+		t.Fatalf("query rate limit: %d %s", code, body)
+	}
 	for range 8 {
 		if code, body := request(http.MethodPost, actionPath+"solve", valid); code != http.StatusOK {
 			t.Fatalf("action within the page rate: %d %s", code, body)
@@ -329,5 +432,8 @@ func testWebBundlePrivilegedActionRoutes(t *testing.T, personal bool) {
 	}
 	if code, body := request(http.MethodPost, actionPath+"solve", valid); code != http.StatusConflict {
 		t.Fatalf("revoked action: %d %s", code, body)
+	}
+	if code, body := request(http.MethodPost, queryPath+"read", query); code != http.StatusConflict {
+		t.Fatalf("revoked query: %d %s", code, body)
 	}
 }

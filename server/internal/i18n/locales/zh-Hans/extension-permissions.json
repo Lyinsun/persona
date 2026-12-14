@@ -169,6 +169,7 @@
   "web_bundle_static": "{page}（仅供查看）",
   "web_bundle_privileged": "{page}（可调用扩展）",
   "web_bundle_action": "{action}（无需确认）",
+  "web_bundle_query": "{query}（只读）",
   "web_bundle_confirm": "{action}（先询问你）",
   "web_bundle_destructive": "{action}（先提示操作具有破坏性并请你确认）",
   "web_shells_title": "提供自定义 Web 与桌面端界面",

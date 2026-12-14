@@ -136,6 +136,7 @@ func TestWebBundleSingleOwnerAPI(t *testing.T) {
 		for name, token := range refused {
 			for _, route := range []struct{ method, path string }{
 				{http.MethodGet, ownerPath}, {http.MethodGet, payloadPath}, {http.MethodPost, api + "/web-bundles/master/actions/solve"},
+				{http.MethodPost, api + "/web-bundles/master/queries/read"},
 			} {
 				code, got := call(t, srv.Config.Handler, route.method, route.path, token, "")
 				if code != http.StatusForbidden || got["code"] != extwire.CodeWebBundleOwner {

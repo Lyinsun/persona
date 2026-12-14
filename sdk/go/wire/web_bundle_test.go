@@ -7,6 +7,25 @@ import (
 	"testing"
 )
 
+func TestWebBundleValuesPreserveExplicitNull(t *testing.T) {
+	for _, input := range []string{`null`, `false`, `0`, `""`, `[1,{"a":true}]`, `{"ids":[1,2]}`} {
+		var request UIQueryParams
+		if err := json.Unmarshal([]byte(`{"params":`+input+`}`), &request); err != nil || string(request.Params) != input {
+			t.Fatalf("input %s: %s, %v", input, request.Params, err)
+		}
+		encoded, err := json.Marshal(UIBundleActionResult{Data: request.Params})
+		if err != nil || string(encoded) != `{"data":`+input+`}` {
+			t.Fatalf("output %s: %s, %v", input, encoded, err)
+		}
+		if err := ValidateJSON("UIQueryResult", encoded); err != nil {
+			t.Fatalf("schema rejected %s: %v", encoded, err)
+		}
+	}
+	if encoded, err := json.Marshal(UIBundleActionResult{}); err != nil || string(encoded) != `{}` {
+		t.Fatalf("omitted data: %s, %v", encoded, err)
+	}
+}
+
 func TestWebBundleFileLimits(t *testing.T) {
 	page := WebBundle{Tier: WebBundleTierStatic, Entry: "index.html"}
 	file := WebBundleFile{Path: page.Entry, Bytes: WebBundleFileBytesMost, Sha256: strings.Repeat("a", 64)}

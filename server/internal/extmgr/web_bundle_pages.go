@@ -21,10 +21,9 @@ func (h *Manager) webBundleRoutes(api *http.ServeMux) {
 	for _, pattern := range extwire.Routes {
 		if op := extwire.WebBundleRoute(pattern); op != "" {
 			api.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
-				switch op {
-				case extwire.WebBundleServe, extwire.WebBundleInvoke:
+				if op.Runtime() {
 					h.webBundleRuntime(w, r, op)
-				default:
+				} else {
 					h.webBundleOwner(w, r)
 				}
 			})

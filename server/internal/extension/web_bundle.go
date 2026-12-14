@@ -109,6 +109,7 @@ type webBundleCapability struct {
 	Page           extwire.WebBundlePageID                 `json:"page"`
 	Tier           wire.WebBundleTier                      `json:"tier"`
 	AllowedActions []string                                `json:"allowed_actions,omitempty"`
+	AllowedQueries []string                                `json:"allowed_queries,omitempty"`
 	ActionMetadata map[string]wire.WebBundleActionMetadata `json:"action_metadata,omitempty"`
 }
 
@@ -116,9 +117,11 @@ func (item UIItem) webBundleCapability() webBundleCapability {
 	page := webBundleCapability{
 		Page: extwire.WebBundlePageID(item.ID), Tier: item.WebBundle.Tier,
 		AllowedActions: slices.Clone(item.WebBundle.AllowedActions),
+		AllowedQueries: slices.Clone(item.WebBundle.AllowedQueries),
 		ActionMetadata: maps.Clone(item.WebBundle.ActionMetadata),
 	}
 	slices.Sort(page.AllowedActions)
+	slices.Sort(page.AllowedQueries)
 	maps.DeleteFunc(page.ActionMetadata, func(_ string, metadata wire.WebBundleActionMetadata) bool {
 		return metadata == (wire.WebBundleActionMetadata{})
 	})
@@ -156,7 +159,8 @@ func expandedWebBundles(old, next *Manifest) []webBundleCapability {
 				}
 				return !was.Confirm || now.Confirm || now.Destructive
 			})
-			if len(page.AllowedActions) == 0 {
+			page.AllowedQueries = addedWebBundleNames(prior.AllowedQueries, page.AllowedQueries)
+			if len(page.AllowedActions) == 0 && len(page.AllowedQueries) == 0 {
 				continue
 			}
 		}
@@ -207,6 +211,15 @@ func (s *WebBundleSnapshot) AllowedActions() []string {
 	return slices.Clone(s.contract.AllowedActions)
 }
 
+func (s *WebBundleSnapshot) AllowedQueries() []string {
+	return slices.Clone(s.contract.AllowedQueries)
+}
+
+func (s *WebBundleSnapshot) AllowsQuery(name string) bool {
+	_, found := slices.BinarySearch(s.contract.AllowedQueries, name)
+	return found
+}
+
 func (s *WebBundleSnapshot) staticScan() staticScanReport {
 	return staticScanReport{Findings: slices.Clone(s.scan.Findings)}
 }
@@ -240,9 +253,10 @@ func digestWebBundle(contract wire.WebBundle, backend string) string {
 		Entry          string                                  `json:"entry"`
 		Files          []wire.WebBundleFile                    `json:"files"`
 		Actions        []string                                `json:"allowed_actions,omitempty"`
+		Queries        []string                                `json:"allowed_queries,omitempty"`
 		Backend        string                                  `json:"backend_artifact_digest,omitempty"`
 		ActionMetadata map[string]wire.WebBundleActionMetadata `json:"action_metadata,omitempty"`
-	}{contract.Tier, contract.Entry, contract.Files, contract.AllowedActions, backend, contract.ActionMetadata})
+	}{contract.Tier, contract.Entry, contract.Files, contract.AllowedActions, contract.AllowedQueries, backend, contract.ActionMetadata})
 	return fmt.Sprintf("%x", sha256.Sum256(append([]byte("persona:web_bundle:v1\n"), data...)))
 }
 
@@ -258,6 +272,18 @@ type webBundleDiff struct {
 	Removed        []wire.WebBundleFile  `json:"removed,omitempty"`
 	AddedActions   []string              `json:"added_actions,omitempty"`
 	RemovedActions []string              `json:"removed_actions,omitempty"`
+	AddedQueries   []string              `json:"added_queries,omitempty"`
+	RemovedQueries []string              `json:"removed_queries,omitempty"`
+}
+
+func addedWebBundleNames(before, after []string) []string {
+	var added []string
+	for _, name := range after {
+		if _, exists := slices.BinarySearch(before, name); !exists {
+			added = append(added, name)
+		}
+	}
+	return added
 }
 
 // diffWebBundles compares verified snapshots of the same page. Nil represents an absent page.
@@ -288,16 +314,10 @@ func diffWebBundles(prior, next *WebBundleSnapshot) webBundleDiff {
 			diff.Removed = append(diff.Removed, f)
 		}
 	}
-	for _, action := range after.AllowedActions {
-		if _, exists := slices.BinarySearch(before.AllowedActions, action); !exists {
-			diff.AddedActions = append(diff.AddedActions, action)
-		}
-	}
-	for _, action := range before.AllowedActions {
-		if _, exists := slices.BinarySearch(after.AllowedActions, action); !exists {
-			diff.RemovedActions = append(diff.RemovedActions, action)
-		}
-	}
+	diff.AddedActions = addedWebBundleNames(before.AllowedActions, after.AllowedActions)
+	diff.RemovedActions = addedWebBundleNames(after.AllowedActions, before.AllowedActions)
+	diff.AddedQueries = addedWebBundleNames(before.AllowedQueries, after.AllowedQueries)
+	diff.RemovedQueries = addedWebBundleNames(after.AllowedQueries, before.AllowedQueries)
 	return diff
 }
 
@@ -424,6 +444,7 @@ func sealWebBundle(ctx context.Context, root string, item UIItem) (*WebBundleSna
 	contract.Files = slices.Clone(contract.Files)
 	page := item.webBundleCapability()
 	contract.AllowedActions, contract.ActionMetadata = page.AllowedActions, page.ActionMetadata
+	contract.AllowedQueries = page.AllowedQueries
 	s := &WebBundleSnapshot{contract: contract, data: make([]sealedWebFile, len(contract.Files))}
 	pos := make(map[string]int, len(contract.Files))
 	for i, f := range contract.Files {

@@ -14,7 +14,9 @@ type Page struct {
 	// Action answers a tap on something with an action (r.Action is its id, r.Values the page's fields when it
 	// submits). Nil, or an empty result, draws the page again. UI version 5: a result with Lines, or with Items (an
 	// empty but non-nil Items says done, nothing to draw: a viewed mark), is the answer as it is.
-	Action func(ctx context.Context, r *UIRequest) (*wire.ActionResult, error)
+	Action       func(ctx context.Context, r *UIRequest) (*wire.ActionResult, error)
+	BundleAction func(ctx context.Context, r *UIRequest) (*wire.UIBundleActionResult, error)
+	Query        func(ctx context.Context, r *QueryRequest) (*wire.UIQueryResult, error)
 	// Image serves a picture the page drew by ref (UI version 6: an image's src, a row's thumbnail or avatar, a
 	// tile's image), fetched by the hub for the apps: Image and ImageFile make the answer. Nil answers unknown_method.
 	Image func(ctx context.Context, r *ImageRequest) (*wire.UIImage, error)
@@ -30,6 +32,11 @@ type ImageRequest struct {
 // UIRequest is a ui.render or ui.action: wire.UIParams, and the hub to call while drawing (gateway.http …).
 type UIRequest struct {
 	wire.UIParams
+	Hub *Hub
+}
+
+type QueryRequest struct {
+	wire.UIQueryParams
 	Hub *Hub
 }
 
@@ -54,6 +61,20 @@ func (s *server) ui(ctx context.Context, method string, raw json.RawMessage) (an
 	if method == "image" {
 		return s.image(ctx, raw)
 	}
+	if method == "query" {
+		request := &QueryRequest{Hub: s.hub}
+		if err := json.Unmarshal(raw, &request.UIQueryParams); err != nil {
+			return nil, &Error{Code: "invalid", Message: err.Error()}
+		}
+		page, ok := s.prog.UI[request.Contribution]
+		if !ok {
+			return nil, NoContribution(request.Contribution)
+		}
+		if page.Query == nil {
+			return nil, UnknownMethod("ui.query")
+		}
+		return page.Query(ctx, request)
+	}
 	r := &UIRequest{Hub: s.hub}
 	if err := json.Unmarshal(raw, &r.UIParams); err != nil {
 		return nil, &Error{Code: "invalid", Message: err.Error()}
@@ -76,6 +97,9 @@ func (s *server) ui(ctx context.Context, method string, raw json.RawMessage) (an
 		}
 		return v, err
 	case "action":
+		if page.BundleAction != nil {
+			return page.BundleAction(ctx, r)
+		}
 		if older(r) {
 			if res, ok, err := s.olderAction(ctx, r); ok {
 				return res, err

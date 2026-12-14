@@ -3788,29 +3788,35 @@ and actions, with the link or page state as supplied.
 kept lists by platform. HTTP page requests accept `context.platform` between those hints. Stream opens use `context.platform`.
 The desktop Web shell (`desktop`) negotiates as `web`. The manager excludes unavailable entries during discovery and answers a
 direct HTTP request with `404` and code `unsupported_client` when no supported fallback exists. When no recognized platform
-is sent, the manager keeps the original declarative contribution and negotiates the fallback of a custom Web page.
+is sent, the manager keeps the original declarative contribution and, by default, negotiates the fallback of a custom Web page.
 Component fitting still uses `ui_version` and `unsupported`.
 The widget list and render routes use the same platform rules.
+
+Clients can send `X-Persona-UI-Capabilities` on UI lists, extension details and task discovery. Include the exact
+`web_bundle` token in the comma-separated list only when the client can isolate custom pages. An explicit list
+without that token selects the declarative fallback or omits the page. `none` takes precedence over other tokens.
+If the header is absent, only Web and its desktop shell support custom pages. The Hub keeps these three cases
+separate in its offline cache. Renderer support never overrides a `clients` restriction or grants page access.
 
 Hubs that predate these manifest fields read manifests strictly. Set an appropriate minimum in `engines.persona` when
 publishing either field and offer older releases through the marketplace's signed `releases` when needed.
 
 ### Custom Web pages
 
-An extension can declare `web_bundle` on a full page. Persona Web discovers its tier, entry and available
+An extension can declare `web_bundle` on a full page. A supported client discovers its tier, entry and available
 `fallback_ui` through the ordinary UI list. Other clients open the negotiated declarative fallback through the
 original contribution ID. An extension with only static custom pages can declare them without a backend process.
 On Web, a declarative extension page can push its own discovered custom subpage by setting `push.ui` to that
 page's ID. An `extension_page` stays out of the sidebar. Browser Back returns to the previous page, and the
 standard-view button follows the manifest's `fallback_ui`.
 
-Before installation, the owner sees each page's ID, whether it can call the extension, and which actions
-ask for confirmation. The permission digest binds those declarations, not the files. A new privileged page,
-an added action or a weaker confirmation requirement needs approval. Removing actions or requiring stronger
-confirmation does not. Automatic upgrades compare all other permissions against the saved digest, using the
+Before installation, the owner sees each page's ID, its allowed queries and actions, and which actions ask for
+confirmation. The permission digest binds those declarations, not the files. A new privileged page, an added
+action or query, or a weaker confirmation requirement needs approval. Removing actions or queries or requiring
+stronger confirmation does not. Automatic upgrades compare all other permissions against the saved digest, using the
 installed page contracts (or the older format without pages) after checking for expansion.
 
-The sealed page's `ConsentDigest()` covers its ID, tier, allowed actions and effective metadata. Its execution
+The sealed page's `ConsentDigest()` covers its ID, tier, allowed actions, allowed queries and effective metadata. Its execution
 `Digest()` still binds the entry, files and privileged backend artifact. Styling and backend fixes can therefore
 rotate a running page without expanding install permissions. Neither digest is itself a grant or revives a revoked one.
 
@@ -3845,6 +3851,20 @@ client platform (Web for older requests) and the authenticated viewing device ID
 from the guest payload. The guest promise resolves with the optional
 `toast` and `state` strings from the result, or `false` on refusal. A change to the verified backend retires
 the dependent privileged grants. With unchanged consent, the next open gets a fresh grant for the new artifact.
+
+The v2 host contract also accepts an optional JSON `params` value on an action. If both inputs are present,
+`payload` still becomes `values` and `params` travels separately, without merging. The reply can include JSON
+`data` alongside `toast` and `state`. The same 16 KiB limit covers each entire encoded request or reply.
+Go extensions can use `Page.BundleAction` instead of `Page.Action` to return a `wire.UIBundleActionResult`;
+TypeScript pages return `data` from `action`. Neither input format skips the gesture or confirmation checks.
+
+For reads, declare exact `allowed_queries` names on a privileged page and implement `Page.Query` (Go) or
+`query` (TypeScript). Adding a name requires upgrade consent. The host can post the same instance fields and
+optional JSON `params` to `/api/v1/extensions/{id}/web-bundles/{page}/queries/{query}` on load or after the
+existing `ui.invalidate` event. There is no gesture, action token or confirmation. The extension must keep
+`ui.query` read-only and return `{"data": ...}`; mutations belong in actions. The manager checks the active
+grant and backend and allows 32 reads per page in five seconds, independently of actions. The encoded request
+may be at most 64 KiB and the encoded reply at most 512 KiB. The host must not cache either response.
 
 ### Slot table
 
@@ -3897,14 +3917,14 @@ In the manifest:
 
 Extension authors can declare a `web_bundle` on a `nav_page`, `extension_page` or its legacy name `plugin_page`. The Web host serves only sealed snapshots with a live grant. [#22675](https://github.com/nwverse/persona/issues/22675)
 
-- Put every asset under `web/static/<page_id>/` for `tier: "static"`, or `web/privileged/<page_id>/` for `tier: "privileged"`. A manifest whose UI consists solely of static pages can omit the backend RPC runtime. Privileged pages can include `allowed_actions`, an array of distinct action names. Its order has no effect.
+- Put every asset under `web/static/<page_id>/` for `tier: "static"`, or `web/privileged/<page_id>/` for `tier: "privileged"`. A manifest whose UI consists solely of static pages can omit the backend RPC runtime. Only privileged pages can include `allowed_actions` and `allowed_queries`, arrays of distinct names. Their order has no effect.
 - Set `entry` to a listed `.html` or `.htm` path relative to the page directory. List every regular file in `files` by ascending `path`, with its lowercase `sha256` and integer `bytes`. Use URL-unreserved characters and slash separators. Segments ending in a dot, case aliases, links and unlisted files are rejected. The scanner rejects recognizable cross-page references in HTML, CSS and JavaScript. `personad extension pack` includes the listed files.
 - Persona scans the extracted package on install and when switching an installed package on. Executable HTML, JavaScript, WebAssembly and scripted SVG outside a declared scope cause verification to fail. This includes scripted SVG supplied as artwork. A package that runs a process program, the default `process` runtime on the hub or a `node` program on computers, may carry JavaScript (`.js`, `.mjs`, `.cjs`, or a file whose content is JavaScript) outside `web/` as that program's code: the program already runs arbitrary code under the install consent, and a browser can reach a script only through an HTML or SVG document. HTML, WebAssembly and scripted SVG stay refused there, as does every script under `web/`. Packages with only static pages or a Deno backend keep the whole-package scan, so their only script outside declared pages is the verified Deno bundle. The separately verified Deno backend artifact and the files within a declared Web Shell retain their existing host contracts. A Web Shell cannot overlap a custom page directory.
 - Build for a relative base. Link `.js` / `.mjs` chunks with `<script type="module">` and `.css` sheets with `<link rel="stylesheet">`. Imports and CSS `url()` resolve from the referring file, not from the package root. Use paths such as `./assets/index-42.js` and `./ui.woff2`, never absolute paths, `..` or external URLs. File references must match a listed path after removing `.` segments. Do not add query strings, fragments or percent escapes. Same-document references such as `href="#chart"` on an anchor and `url(#gradient)` in CSS do not load files. Web resolves only sealed files, without a network fallback.
 - Images (`.png`, `.jpg` / `.jpeg`, `.webp`, `.gif`, `.avif`, `.svg`), fonts (`.woff2`, `.woff`) and UTF-8 `.json` data must match their file types. SVG is an image only: use static shapes and local fragment references, without scripts, event handlers, external links or embedded documents. Import JSON as a default export, for example `import chart from "./chart.json"`. WebAssembly and other unrecognized files are refused.
-- **Seal:** at most 256 files and 2 MiB of original bytes per page, including the entry. One file can use up to 2 MiB. **Load:** the encoded JSON response allows 13 MiB for base64 or worst-case six-byte JSON escapes plus framing. **Bridge:** the existing action request and response each allow 16 KiB. The reserved read-only query limits are 64 KiB per request and 512 KiB per response; they do not enable a query endpoint.
+- **Seal:** at most 256 files and 2 MiB of original bytes per page, including the entry. One file can use up to 2 MiB. **Load:** the encoded JSON response allows 13 MiB for base64 or worst-case six-byte JSON escapes plus framing. **Bridge:** action requests and responses each allow 16 KiB. Read-only queries allow 64 KiB per request and 512 KiB per response.
 - The scanner rejects external references and reports scripts, dynamic code, forms, credential fields and, as a heuristic, dense high-entropy script. A privileged bridge marker such as `persona.callAction` or `personaBridge` blocks a static page. The owner can inspect the findings before enabling the page.
-- The manager seals verified bytes in a snapshot with exact-path lookup. Its SHA-256 page digest binds the tier, entry, ordered file records and sorted action names. Extension metadata and files outside the page do not enter the digest. A privileged page can additionally bind a verified backend artifact digest. Upgrade previews use the verified snapshots to report added, modified and removed files and added and removed action names.
+- The manager seals verified bytes in a snapshot with exact-path lookup. Its SHA-256 page digest binds the tier, entry, ordered file records, sorted query and action names, and action confirmation rules. Extension metadata and files outside the page do not enter the digest. A privileged page also binds a verified backend artifact digest. Upgrade previews compare the verified snapshots to report file changes and added or removed actions and queries.
 
 For a Vite, esbuild or Rollup build, emit the final files directly into a clean page directory with relative URLs and no source maps. Run the TypeScript SDK adapter in your build script, not in the page:
 
@@ -6391,7 +6411,7 @@ binding identifies the owner. When the administrator creates the first subject f
 admissions and active leases are rejected. Enrolled owners authorize under their own subjects.
 
 The owner can query `GET /api/v1/extensions/{id}/-/web-bundles/{page}` on the manager that owns the installation.
-The response includes the verified provenance and publisher, action contract, file manifest, upgrade diff and
+The response includes the verified provenance and publisher, allowed queries, action contract, file manifest, upgrade diff and
 static scan findings. A disabled page has `revoked: true`. To enable or disable the page, `POST` to `/authorize`
 or `/revoke` below that path with the opaque `page_revision` and `digest` from the status. Each operation returns
 the current status. The Hub gives the selected manager a one-use proof for that exact request and rechecks the
@@ -6413,4 +6433,4 @@ The development path supplies the same sealed snapshot and uses the same gates.
 
 A renderer uses the sealed bytes for its activation and binds the instance and its confirmations to
 `OpenWebBundleUse`. A lost Hub connection closes active uses. Privileged dispatch checks the lease and the dependent
-backend artifact before using the action contract.
+backend artifact before dispatching an allowed query or action.

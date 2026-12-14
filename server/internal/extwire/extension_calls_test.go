@@ -26,6 +26,9 @@ func TestExtensionCallsWire(t *testing.T) {
 	checkMethodWire[wire.UIImageParams, wire.UIImage](t, extwire.UIImageMethod, "ui.image",
 		`{"contribution":"camera","ref":"snapshot","width":640,"placement":"nav_page"}`,
 		`{"mime":"image/png","data":"AAE=","max_age":10}`)
+	checkMethodWire[wire.UIQueryParams, wire.UIQueryResult](t, extwire.UIQueryMethod, "ui.query",
+		`{"contribution":"page","query":"list","params":{"ids":[1,2]},"placement":"nav_page","size":"full","ui_version":7,"platform":"ios","viewer_device_id":"dev_001122334455","locale":"en"}`,
+		`{"data":[{"id":1,"selected":false}]}`)
 	checkMethodWire[wire.SettingsCheckParams, wire.SettingsCheckResult](t, extwire.SettingsCheckMethod, "settings.check",
 		`{"config":{"endpoint":"https://example.com"},"secrets":{"example":"EXAMPLE_VALUE"},"proxy":"http://example.com:8080"}`,
 		`{"ok":false,"error":"Please check the endpoint"}`)

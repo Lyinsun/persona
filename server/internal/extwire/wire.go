@@ -28,6 +28,7 @@ var Routes = []string{
 	"POST " + webBundlePath + "/revoke",
 	"GET " + webBundleRuntimePath + "/payload",
 	"POST " + webBundleRuntimePath + "/actions/{action}",
+	"POST " + webBundleRuntimePath + "/queries/{query}",
 	"/api/v1/extensions/-/web-shells",
 	RouteThemeTokens,
 	RouteWebSurfaces,
@@ -107,8 +108,9 @@ var KeptRoutes = []string{
 // Headers the hub sets on a relayed request: who asked, as its auth found it. Any the client sent are dropped.
 const (
 	HeaderHub            = "X-Persona-Hub"
-	HeaderClient         = "X-Persona-Client"          // sanitized client platform/version ("web/1", "ios-app/3.0+400", …)
-	HeaderUIPlatform     = "X-Persona-UI-Platform"     // the platform in the hub's kept UI list key
+	HeaderClient         = "X-Persona-Client"      // sanitized client platform/version ("web/1", "ios-app/3.0+400", …)
+	HeaderUIPlatform     = "X-Persona-UI-Platform" // the platform in the hub's kept UI list key
+	HeaderUICapabilities = "X-Persona-UI-Capabilities"
 	HeaderDevice         = "X-Persona-Device"          // the device token's id ("" for the master token)
 	HeaderDeviceName     = "X-Persona-Device-Name"     // its name
 	HeaderRole           = wire.HeaderRole             // full | answer | extension | … (the Go SDK has it too)

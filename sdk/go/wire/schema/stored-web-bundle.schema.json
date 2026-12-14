@@ -52,6 +52,16 @@
           },
           "description": "Privileged only. Exact extension action names that the page may request."
         },
+        "allowed_queries": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "maxLength": 128,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$"
+          },
+          "description": "Privileged only. Exact read-only queries the page may run without a user gesture."
+        },
         "action_metadata": {
           "type": "object",
           "additionalProperties": {
@@ -77,6 +87,11 @@
               {
                 "required": [
                   "allowed_actions"
+                ]
+              },
+              {
+                "required": [
+                  "allowed_queries"
                 ]
               },
               {

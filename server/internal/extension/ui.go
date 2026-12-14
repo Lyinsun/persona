@@ -194,10 +194,11 @@ type UILauncher struct {
 
 // UIParams are ui.render's and ui.action's parameters: what to draw and where, for whom.
 type UIParams struct {
-	Contribution string            `json:"contribution"`
-	State        string            `json:"state"`
-	Action       string            `json:"action,omitempty"`
-	Values       map[string]string `json:"values,omitempty"`
+	Contribution string              `json:"contribution"`
+	State        string              `json:"state"`
+	Action       string              `json:"action,omitempty"`
+	Values       map[string]string   `json:"values,omitempty"`
+	Params       wire.WebBundleValue `json:"params,omitempty"`
 	// OwnerUIToken is set on a ui.action to an extension granted assistant.entries.write: one use, 30 seconds, it
 	// lets the managed rulebook write this action makes be stored as the owner's (extmgr/rulebook_tokens.go).
 	OwnerUIToken string `json:"owner_ui_token,omitempty"`

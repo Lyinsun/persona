@@ -275,6 +275,10 @@ func TestWebBundleOwnerAPIRequiresAuthenticDeviceNotReview(t *testing.T) {
 	if code, body := api(http.MethodPost, runtimePath+"/actions/open", ownerToken, assistantwire.AssistantID, action); code != http.StatusForbidden {
 		t.Fatalf("static action: %d %s", code, body)
 	}
+	queryBody, _ := json.Marshal(extwire.WebBundleDataQueryRequest{WebBundleInstance: enabled.Instance()})
+	if code, body := api(http.MethodPost, runtimePath+"/queries/read", ownerToken, assistantwire.AssistantID, queryBody); code != http.StatusForbidden {
+		t.Fatalf("static query: %d %s", code, body)
+	}
 	app := appClient(h)
 	lease, err := manager.OpenWebBundleUse(ctx, extwire.WebBundleUse{Identity: enabled.Identity, WebBundleInstance: enabled.Instance()})
 	if err != nil {

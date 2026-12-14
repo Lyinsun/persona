@@ -2168,8 +2168,8 @@ data class ExtensionUIItem(
 )
 
 /**
- * Static pages have no action bridge. Privileged pages may declare named extension actions. A value this app does not
- * know decodes to Unknown with the raw value, and encodes back as it came.
+ * Static pages have no data or action bridge. Privileged pages may declare named queries and actions. A value this
+ * app does not know decodes to Unknown with the raw value, and encodes back as it came.
  */
 @Serializable(with = ExtensionWebBundleTierSerializer::class)
 sealed interface ExtensionWebBundleTier {
@@ -2225,6 +2225,10 @@ data class ExtensionWebBundle(
      * Privileged only. Exact extension action names that the page may request.
      */
     @SerialName("allowed_actions") val allowedActions: List<String>? = null,
+    /**
+     * Privileged only. Exact read-only queries the page may run without a user gesture.
+     */
+    @SerialName("allowed_queries") val allowedQueries: List<String>? = null,
     /**
      * Privileged only. Optional confirmation requirements keyed by allowed action name.
      */
@@ -2684,6 +2688,11 @@ value class ExtensionViewerDeviceID(val raw: String) {
 }
 
 /**
+ * One JSON value whose shape belongs to the extension's named query or action.
+ */
+typealias ExtensionWebBundleValue = JsonElement
+
+/**
  * ui.render's and ui.action's parameters: what to draw, where, for whom.
  */
 @Serializable
@@ -2692,6 +2701,10 @@ data class ExtensionUIParams(
     val state: String = "",
     val action: String? = null,
     val values: Map<String, String>? = null,
+    /**
+     * Structured Web page action input, independent of the legacy string values.
+     */
+    val params: ExtensionWebBundleValue? = null,
     /**
      * ui.action only, to an extension granted assistant.entries.write: a one-use token, good for 30 seconds, that
      * lets the write this action makes (assistant.entries.write / withdraw) be stored as the owner's own.
@@ -2707,6 +2720,38 @@ data class ExtensionUIParams(
     val machine: ExtensionUIMachine? = null,
     val launcher: ExtensionUILauncher? = null,
     val item: ExtensionUIInboxItem? = null,
+)
+
+/**
+ * A custom page's ui.action reply. Only toast, view.state and optional JSON data reach the page.
+ */
+@Serializable
+data class ExtensionUIBundleActionResult(
+    val toast: String? = null,
+    val view: ExtensionView? = null,
+    val data: ExtensionWebBundleValue? = null,
+)
+
+/**
+ * A read-only ui.query from an authorized custom page. May run on load or after ui.invalidate, without a user
+ * gesture.
+ */
+@Serializable
+data class ExtensionUIQueryParams(
+    val contribution: String = "",
+    val query: String = "",
+    val params: ExtensionWebBundleValue? = null,
+    val placement: String = "",
+    val size: String = "",
+    @SerialName("ui_version") val uiVersion: Int = 0,
+    val platform: String? = null,
+    @SerialName("viewer_device_id") val viewerDeviceId: ExtensionViewerDeviceID? = null,
+    val locale: String? = null,
+)
+
+@Serializable
+data class ExtensionUIQueryResult(
+    val data: ExtensionWebBundleValue = JsonNull,
 )
 
 /**

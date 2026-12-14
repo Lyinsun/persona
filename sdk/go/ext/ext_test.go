@@ -120,6 +120,43 @@ func TestServe(t *testing.T) {
 	}
 }
 
+func TestWebBundleCalls(t *testing.T) {
+	client := start(t, Program{ID: "example", Version: "1.0.0", UI: map[string]Page{
+		"legacy": {Action: func(_ context.Context, request *UIRequest) (*wire.ActionResult, error) {
+			return &wire.ActionResult{Toast: request.Values["name"]}, nil
+		}},
+		"page": {
+			Query: func(_ context.Context, request *QueryRequest) (*wire.UIQueryResult, error) {
+				if request.Hub == nil || request.Query != "list" || request.ViewerDeviceID != "dev_001122334455" {
+					return nil, errors.New("missing query context")
+				}
+				return &wire.UIQueryResult{Data: request.Params}, nil
+			},
+			BundleAction: func(_ context.Context, request *UIRequest) (*wire.UIBundleActionResult, error) {
+				return &wire.UIBundleActionResult{Toast: request.Values["name"], Data: request.Params}, nil
+			},
+		},
+	}})
+	client.call("initialize", json.RawMessage(`{"protocol":1,"extension":{"id":"example","version":"1.0.0"}}`))
+	params := json.RawMessage(`{"ids":[1,2],"enabled":false}`)
+	query := wire.UIQueryParams{Contribution: "page", Query: "list", Params: params, ViewerDeviceID: "dev_001122334455"}
+	if reply := client.call("ui.query", query); reply.Error != nil || string(reply.Result) != `{"data":`+string(params)+`}` {
+		t.Fatalf("query: %s, %v", reply.Result, reply.Error)
+	}
+	query.Contribution = "legacy"
+	if reply := client.call("ui.query", query); reply.Error == nil || reply.Error.Code != "unknown_method" {
+		t.Fatalf("query reached a legacy page: %+v", reply)
+	}
+	action := wire.UIParams{Contribution: "page", Action: "update", Values: map[string]string{"name": "ok"}, Params: params}
+	if reply := client.call("ui.action", action); reply.Error != nil || string(reply.Result) != `{"toast":"ok","data":`+string(params)+`}` {
+		t.Fatalf("action: %s, %v", reply.Result, reply.Error)
+	}
+	action.Contribution = "legacy"
+	if reply := client.call("ui.action", action); reply.Error != nil || string(reply.Result) != `{"toast":"ok"}` {
+		t.Fatalf("legacy action: %s, %v", reply.Result, reply.Error)
+	}
+}
+
 // An app before UI version 3 does not know push and pop: it calls ui.action with the action's id, and gets the pushed
 // page in place of this one; a newer app gets the push as written.
 func TestPushForOlderApps(t *testing.T) {

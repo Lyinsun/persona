@@ -346,7 +346,7 @@ func webBundlesLine(lang i18n.Lang, title string, pages []webBundleCapability) P
 			tier = "web_bundle_privileged"
 		}
 		detail := permissionText(lang, tier, i18n.Args{"page": page.Page})
-		var actions []string
+		var operations []string
 		for _, action := range page.AllowedActions {
 			policy := page.ActionMetadata[action]
 			key := "web_bundle_action"
@@ -355,10 +355,13 @@ func webBundlesLine(lang i18n.Lang, title string, pages []webBundleCapability) P
 			} else if policy.Confirm {
 				key = "web_bundle_confirm"
 			}
-			actions = append(actions, permissionText(lang, key, i18n.Args{"action": action}))
+			operations = append(operations, permissionText(lang, key, i18n.Args{"action": action}))
 		}
-		if len(actions) > 0 {
-			detail += permissionText(lang, "label_separator") + strings.Join(actions, permissionText(lang, "list_separator"))
+		for _, query := range page.AllowedQueries {
+			operations = append(operations, permissionText(lang, "web_bundle_query", i18n.Args{"query": query}))
+		}
+		if len(operations) > 0 {
+			detail += permissionText(lang, "label_separator") + strings.Join(operations, permissionText(lang, "list_separator"))
 		}
 		details = append(details, detail)
 	}

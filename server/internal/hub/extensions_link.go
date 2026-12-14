@@ -616,7 +616,8 @@ func (h *Hub) relayTo(w http.ResponseWriter, r *http.Request, admin bool, id str
 	}
 	keep := r.Method == http.MethodGet && slices.Contains(extwire.KeptRoutes, r.URL.Path)
 	platform := relayedUIPlatform(r)
-	key := keptAnswerKey(r, id, platform)
+	caps := extwire.ParseUICapabilities(r.Header.Values(extwire.HeaderUICapabilities))
+	key := keptAnswerKey(r, id, platform, caps)
 	if h.busConnOf(id) == nil && (id != devicesOwner || !h.awaitManager(r.Context(), linkManagerWait)) {
 		if keep && h.writeKept(w, key) {
 			return
@@ -639,6 +640,7 @@ func (h *Hub) relayTo(w http.ResponseWriter, r *http.Request, admin bool, id str
 	}
 	set(extwire.HeaderHub, h.hubID())
 	set(extwire.HeaderUIPlatform, platform)
+	set(extwire.HeaderUICapabilities, string(caps))
 	set(extwire.HeaderWebBundleOwnerProof, webBundleOwnerProofOf(r.Context()))
 	if rc := requestClientOf(r.Context()); rc.Platform != "" {
 		v := rc.Platform
@@ -766,13 +768,16 @@ func (h *Hub) relayTo(w http.ResponseWriter, r *http.Request, admin bool, id str
 	}
 }
 
-func keptAnswerKey(r *http.Request, manager, platform string) string {
+func keptAnswerKey(r *http.Request, manager, platform string, caps extwire.UICapabilities) string {
 	key := r.URL.Path + "?" + r.URL.RawQuery
 	if manager != devicesOwner {
 		key = manager + " " + key
 	}
 	if platform != "" {
 		key = platform + " " + key
+	}
+	if caps != "" {
+		key = string(caps) + "\x00" + key
 	}
 	return key
 }

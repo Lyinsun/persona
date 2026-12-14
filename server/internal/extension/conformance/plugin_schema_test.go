@@ -38,6 +38,9 @@ const schemaDir = "../../../../schema/extension"
 var goTypes = map[string]any{
 	"Empty": struct{}{},
 
+	"UIQueryParams": wire.UIQueryParams{},
+	"UIQueryResult": wire.UIQueryResult{},
+
 	"ConnectorParams":                extension.Target{},
 	"ConnectorStatus":                connector.Status{},
 	"ConnectorManifest":              serve.Manifest{},

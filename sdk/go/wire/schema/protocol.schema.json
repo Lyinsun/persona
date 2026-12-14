@@ -3,6 +3,9 @@
   "$id": "protocol.schema.json",
   "title": "Extension process protocol",
   "description": "The process protocol (version 1) between the hub and an extension's program: one JSON object a line on stdin / stdout (or a unix socket), keys in snake_case. Also what the apps send the hub to draw a slot.",
+  "x-methods": {
+    "ui.query": {"from": "hub", "params": "UIQueryParams", "result": "UIQueryResult"}
+  },
   "$defs": {
     "Frame": {
       "description": "One line: a request {id, method, params}, an answer {id, result} or {id, error}, or an event {event, params}.",
@@ -184,6 +187,15 @@
       "x-id": "ViewerDeviceID",
       "description": "The authenticated viewing device's credential id (dev_<12hex>) when known; omitted for non-device or unidentified callers."
     },
+    "WebBundleValue": {
+      "description": "One JSON value whose shape belongs to the extension's named query or action.",
+      "x-untagged": true,
+      "x-json-value": true,
+      "oneOf": [
+        {"type": "null"}, {"type": "boolean"}, {"type": "number"}, {"type": "string"},
+        {"type": "array", "items": {}}, {"type": "object", "additionalProperties": {}}
+      ]
+    },
     "UIParams": {
       "description": "ui.render's and ui.action's parameters: what to draw, where, for whom.",
       "type": "object",
@@ -192,6 +204,7 @@
         "state": {"type": "string"},
         "action": {"type": "string"},
         "values": {"type": "object", "additionalProperties": {"type": "string"}},
+        "params": {"$ref": "#/$defs/WebBundleValue", "description": "Structured Web page action input, independent of the legacy string values."},
         "owner_ui_token": {"type": "string", "description": "ui.action only, to an extension granted assistant.entries.write: a one-use token, good for 30 seconds, that lets the write this action makes (assistant.entries.write / withdraw) be stored as the owner's own."},
         "placement": {"$ref": "view.schema.json#/$defs/Placement"},
         "size": {"$ref": "view.schema.json#/$defs/Size"},
@@ -205,6 +218,37 @@
         "item": {"$ref": "#/$defs/UIInboxItem"}
       },
       "required": ["contribution", "state", "placement", "size", "ui_version"]
+    },
+    "UIBundleActionResult": {
+      "description": "A custom page's ui.action reply. Only toast, view.state and optional JSON data reach the page.",
+      "type": "object",
+      "properties": {
+        "toast": {"type": "string"},
+        "view": {"$ref": "view.schema.json#/$defs/View"},
+        "data": {"$ref": "#/$defs/WebBundleValue"}
+      }
+    },
+    "UIQueryParams": {
+      "description": "A read-only ui.query from an authorized custom page. May run on load or after ui.invalidate, without a user gesture.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "contribution": {"type": "string"},
+        "query": {"type": "string", "maxLength": 128, "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$"},
+        "params": {"$ref": "#/$defs/WebBundleValue"},
+        "placement": {"$ref": "view.schema.json#/$defs/Placement"},
+        "size": {"$ref": "view.schema.json#/$defs/Size"},
+        "ui_version": {"type": "integer"},
+        "platform": {"$ref": "view.schema.json#/$defs/Platform"},
+        "viewer_device_id": {"$ref": "#/$defs/ViewerDeviceID"},
+        "locale": {"type": "string"}
+      },
+      "required": ["contribution", "query", "placement", "size", "ui_version"]
+    },
+    "UIQueryResult": {
+      "type": "object",
+      "properties": {"data": {"$ref": "#/$defs/WebBundleValue"}},
+      "required": ["data"]
     },
     "UIImageParams": {
       "description": "ui.image's parameters (UI version 6): the hub asks the extension for a picture it drew as a ref, for the ui contribution that drew it. width is the pixel width the app wants (320, 640, 1280 or 2048; 0 when it says nothing); the extension may ignore it.",

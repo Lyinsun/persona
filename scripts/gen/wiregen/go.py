@@ -75,7 +75,7 @@ def gen_go(defs: dict[str, Def], calls: list[Call] | None = None, *, header: lis
             qualified = f"{packages[d.external][1]}.{t.ref}"
         if d.kind in ("enum", "id", "text"):
             return ("*" if pointer else "") + qualified
-        if d.kind == "opaque":
+        if d.kind == "opaque" or (d.kind == "any" and any(member.kind == "null" for member in d.json_types)):
             return t.ref
         return ("*" if optional else "") + qualified
 

@@ -182,7 +182,8 @@ type principal struct {
 	Remote netip.Addr
 	Lang   i18n.Lang
 	// Client is the caller's platform/version hint, independent of authorization.
-	Client string
+	Client         string
+	UICapabilities extwire.UICapabilities
 }
 
 type principalKey struct{}
@@ -204,7 +205,7 @@ func principalFrom(r *http.Request) principal {
 	p := principal{Hub: h.Get(extwire.HeaderHub), ID: h.Get(extwire.HeaderDevice), Name: h.Get(extwire.HeaderDeviceName), Role: h.Get(extwire.HeaderRole),
 		Paired: h.Get(extwire.HeaderPaired) == "1", Extension: h.Get(extwire.HeaderExtension),
 		Owner: h.Get(extwire.HeaderOwner) == "1", Admin: h.Get(extwire.HeaderAdmin) == "1", Lang: i18n.Lang(h.Get(extwire.HeaderLang)),
-		Client: h.Get(extwire.HeaderClient)}
+		Client: h.Get(extwire.HeaderClient), UICapabilities: extwire.ParseUICapabilities(h.Values(extwire.HeaderUICapabilities))}
 	if s := h.Get(extwire.HeaderScopes); s != "" {
 		p.Scopes = strings.Split(s, ",")
 	}

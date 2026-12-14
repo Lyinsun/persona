@@ -63,6 +63,8 @@ type WebBundleStatus struct {
 	UpgradeActions        PageActionDiff        `json:"upgrade_actions,omitzero"`
 	StaticScanSummary     StaticScanSummary     `json:"static_scan_summary"`
 	ActionContract        PageActionContract    `json:"action_contract"`
+	AllowedQueries        []string              `json:"allowed_queries,omitempty"`
+	UpgradeQueries        PageActionDiff        `json:"upgrade_queries,omitzero"`
 	BackendArtifactDigest PageDigest            `json:"backend_artifact_digest,omitempty"`
 	Revoked               bool                  `json:"revoked,omitempty"`
 	Grant                 *WebBundleGrant       `json:"grant,omitempty"`
@@ -76,7 +78,12 @@ const (
 	WebBundleRevoke    WebBundleOperation = "revoke"
 	WebBundleServe     WebBundleOperation = "serve"
 	WebBundleInvoke    WebBundleOperation = "invoke"
+	WebBundleDataQuery WebBundleOperation = "data_query"
 )
+
+func (op WebBundleOperation) Runtime() bool {
+	return op == WebBundleServe || op == WebBundleInvoke || op == WebBundleDataQuery
+}
 
 const webBundlePath = "/api/v1/extensions/{id}/-/web-bundles/{page}"
 
@@ -92,6 +99,8 @@ func WebBundleRoute(pattern string) WebBundleOperation {
 		return WebBundleServe
 	case "POST " + webBundleRuntimePath + "/actions/{action}":
 		return WebBundleInvoke
+	case "POST " + webBundleRuntimePath + "/queries/{query}":
+		return WebBundleDataQuery
 	default:
 		return ""
 	}
