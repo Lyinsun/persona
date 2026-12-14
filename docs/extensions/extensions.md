@@ -3830,11 +3830,23 @@ out actions that require confirmation or can change or delete data. Opening or e
 require a configured model, an Agent or a connected computer.
 
 The trusted Web host gets the entry HTML and local resources from
-`GET /api/v1/extensions/{id}/web-bundles/{page}/payload?digest=…`. It passes the HTML, linked classic scripts,
-modules, JSON imports and styles from the seal to QuickJS as data. The display sanitizer resolves local images
-and fonts from the same snapshot. The worker and its display frame have no network access. The sandbox shows the extension's identity,
+`GET /api/v1/extensions/{id}/web-bundles/{page}/payload?digest=…`. On Web and Desktop the page runs in a real
+DOM with an opaque origin and only `allow-scripts`. Linked styles, images, fonts, scripts and JSON imports
+resolve from the sealed files, with no network fallback. Use literal paths for module imports. The browser
+enforces a restrictive content security policy; an outer frame on Web or the verified Electron guard on
+Desktop blocks navigation away from the page. A signature never relaxes these restrictions. Persona shows the extension's identity,
 publisher, standard view when available, and revoke control in Persona's own chrome. The WebSocket revocation event
-closes the affected sandbox and pending confirmation immediately.
+closes the affected sandbox and pending confirmation immediately and aborts outstanding requests.
+
+The frozen `window.persona` API belongs to this page. It has no Assistant card or MCP methods. Read
+`persona.theme.dark` and `persona.theme.vars` or use the 25 `--p-*` variables in CSS. A theme change updates
+the variables in place before calling `persona.theme.subscribe(callback)` listeners with `{dark, vars}`.
+`persona.events.subscribe("ui.invalidate", callback)` signals that this page should refresh, without passing
+the Hub event through. Both subscriptions return an unsubscribe function.
+
+`persona.clipboard.copy(text, {clearAfterSeconds: 30})` uses the same single-click gesture as actions. Text
+is limited to 4,096 characters. The delay is optional (5–300 seconds). Clearing is best effort: the host must
+be able to read the clipboard and find the original text still there. The extension cannot read the clipboard.
 
 Static pages run offline. Privileged pages may call `persona.invokeAction(name, payload)` synchronously in a
 trusted click handler, including a button activated with the keyboard. The payload is an object of string values.
@@ -3852,13 +3864,15 @@ from the guest payload. The guest promise resolves with the optional
 `toast` and `state` strings from the result, or `false` on refusal. A change to the verified backend retires
 the dependent privileged grants. With unchanged consent, the next open gets a fresh grant for the new artifact.
 
-The v2 host contract also accepts an optional JSON `params` value on an action. If both inputs are present,
+Use `persona.actions.invoke(name, params?)` for structured actions. It rejects on refusal. The HTTP contract
+also accepts an optional JSON `params` value on an action. If both inputs are present,
 `payload` still becomes `values` and `params` travels separately, without merging. The reply can include JSON
 `data` alongside `toast` and `state`. The same 16 KiB limit covers each entire encoded request or reply.
 Go extensions can use `Page.BundleAction` instead of `Page.Action` to return a `wire.UIBundleActionResult`;
 TypeScript pages return `data` from `action`. Neither input format skips the gesture or confirmation checks.
 
-For reads, declare exact `allowed_queries` names on a privileged page and implement `Page.Query` (Go) or
+For reads, `await persona.data.query(name, params?)` returns the JSON value in `data` or rejects on failure.
+Declare exact `allowed_queries` names on a privileged page and implement `Page.Query` (Go) or
 `query` (TypeScript). Adding a name requires upgrade consent. The host can post the same instance fields and
 optional JSON `params` to `/api/v1/extensions/{id}/web-bundles/{page}/queries/{query}` on load or after the
 existing `ui.invalidate` event. There is no gesture, action token or confirmation. The extension must keep

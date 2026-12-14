@@ -1,5 +1,14 @@
 # Lessons: extension settings lifecycle
 
+- A sandboxed frame can still navigate itself. Its own `connect-src` does not cover that navigation. On Web,
+  put the guest `srcdoc` inside a second opaque document with `frame-src 'none'` so the embedding policy blocks
+  the request. Verified Electron already blocks the navigation and refuses nested sandbox launches. Bind the
+  private bridge port to the actual guest window, not just the `null` origin shared by opaque frames.
+
+- Keep a custom page's declarative alias on the declarative renderer and action route. Dispatch its privileged
+  actions only with the running instance's exact grant. A browser-trusted click can authorize one call during
+  event dispatch. Startup, hover and timers cannot borrow it.
+
 - Installed page declarations outlive admission budgets (#31301). Keep their structure and permissions readable;
   reject an over-budget page before reading its files, not the extension or its other pages. Test a registry restart
   and re-enable using the same package that a fresh preview refuses.
@@ -92,9 +101,6 @@
 - Send the Hub status's opaque revision and digest with every decision. Retiring a runtime grant on upgrade is
   different from disabling a page. Persist the owner's revocation separately so even a signed official page stays
   off until explicitly enabled. Never infer consent from the absence of a grant or a historical review receipt.
-- Keep a custom page's declarative alias on the declarative renderer and action route. Dispatch its privileged
-  actions only with the running instance's exact grant. A frame's browser-trusted click can authorize one
-  synchronous worker callback. Startup, hover, timers and promise continuations cannot borrow it.
 - Use the manager's full discovery list to resolve a pushed Web bundle by extension and page ID. The sidebar
   projection only has `nav_page` places. Handle the push in both Web renderers so a custom subpage opens with the
   same authorization gate.

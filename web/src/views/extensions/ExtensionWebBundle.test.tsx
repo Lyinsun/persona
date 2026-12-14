@@ -24,14 +24,6 @@ vi.hoisted(() => {
   Element.prototype.scrollIntoView ??= () => {};
 });
 
-// Stub runCard so tests exercise host chrome, digest checks, and worker teardown synchronously in jsdom without WASM.
-vi.mock("../../lib/html-runtime/host", async (orig) => {
-  const actual = await orig<typeof import("../../lib/html-runtime/host")>();
-  return {
-    ...actual,
-    runCard: vi.fn(),
-  };
-});
 const hubEvents = vi.hoisted(() => new Map<string, Set<(msg: Record<string, unknown>) => void>>());
 vi.mock("../../lib/store", async (orig) => ({
   ...await orig<typeof import("../../lib/store")>(),
@@ -42,7 +34,8 @@ vi.mock("../../lib/store", async (orig) => ({
   },
 }));
 
-import { runCard, type RunOptions } from "../../lib/html-runtime/host";
+import { ApiError } from "../../lib/api";
+import * as tierRouter from "../../lib/html-runtime/tier-router";
 import { ExtensionWebBundleHost, ExtensionWebBundleView } from "./ExtensionWebBundleHost";
 import { ExtensionWebRiskCard } from "./ExtensionWebRiskCard";
 
@@ -68,7 +61,7 @@ function baseStatus(overrides: Partial<WebBundlePageStatus> = {}): WebBundlePage
       { path: "assets/tiles/5m.png", sha256: "cccc3333dddd4444", bytes: 2048, diff: "added" },
     ],
     static_findings: [
-      { id: "f1", code: "INLINE_SCRIPT", severity: "info", path: "index.html", line: 12, summary: "Local script runs inside offline QuickJS sandbox." },
+      { id: "f1", code: "INLINE_SCRIPT", severity: "info", path: "index.html", line: 12, summary: "Local script runs in the sandbox." },
     ],
     ...overrides,
   };
@@ -100,6 +93,7 @@ function clientFor(status: WebBundlePageStatus): ExtensionWebBundleClient {
     getStatus: vi.fn(async () => status),
     authorize: vi.fn(async () => status), revoke: vi.fn(async () => status),
     loadBundle: vi.fn(async () => makePayload()),
+    queryData: vi.fn(async () => ({ data: {} })),
     invokeAction: vi.fn(async () => ({ state: "complete" })),
   };
 }
@@ -148,17 +142,8 @@ beforeAll(async () => {
 beforeEach(() => {
   vi.clearAllMocks();
   localStorage.clear();
-  vi.mocked(runCard).mockImplementation((opts: RunOptions) => {
-    const worker = opts.worker?.();
-    opts.onState({ kind: "loading" });
-    opts.onState({ kind: "running" });
-    return {
-      stop: () => {
-        worker?.terminate();
-        opts.onState({ kind: "stopped", reason: "user" });
-      },
-    };
-  });
+  vi.spyOn(tierRouter, "isVerifiedDesktopTier1").mockReturnValue(true);
+  vi.stubGlobal("navigator", { userActivation: { isActive: true } });
   container = document.createElement("div");
   document.body.appendChild(container);
   root = null;
@@ -176,6 +161,7 @@ afterEach(() => {
   document.documentElement.removeAttribute("data-dark-theme");
   document.documentElement.removeAttribute("data-accent");
   document.documentElement.removeAttribute("data-text-size");
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
@@ -198,40 +184,130 @@ describe("ExtensionWebRiskCard", () => {
   });
 });
 
+function connectFrame() {
+  const frame = container.querySelector("iframe")!;
+  const nonce = /"nonce":"([\w-]+)"/.exec(frame.srcdoc)![1];
+  const port = { postMessage: vi.fn(), close: vi.fn(), onmessage: null } as unknown as MessagePort;
+  const connect = (token: string, source: Window) => window.dispatchEvent(new MessageEvent("message", {
+    data: { type: "persona.web-bundle", nonce: token }, source, origin: "null", ports: [port],
+  }));
+  connect("wrong", frame.contentWindow!);
+  connect(nonce, window);
+  expect(port.onmessage).toBeNull();
+  connect(nonce, frame.contentWindow!);
+  frame.focus();
+  let id = 0;
+  const send = (kind: string, fields: Record<string, unknown> = {}) => port.onmessage!.call(port, {
+    data: { kind, nonce, id: ++id, ...fields },
+  } as MessageEvent);
+  act(() => { void send("ready"); });
+  return { port, send, nonce, frame };
+}
+
+const privileged = () => enabledStatus({ tier: "privileged", backend_artifact_digest: "backend",
+  allowed_actions: ["solve", "reset"], destructive_actions: ["reset"], allowed_queries: ["read"] });
+
 describe("ExtensionWebBundleHost and ExtensionWebBundleView", () => {
-  it("opens a Persona confirmation outside the iframe and forwards only allowlisted, confirmed actions", async () => {
-    const status = enabledStatus({ tier: "privileged", backend_artifact_digest: "backend",
-      allowed_actions: ["solve", "reset"], destructive_actions: ["reset"] });
+  it("checks the nonce, gesture and action list before opening a host confirmation", async () => {
+    const status = privileged();
     const client = clientFor(status);
-    const signal = new AbortController().signal;
     mount(<ExtensionWebBundleHost status={status} payload={makePayload()} client={client} onRevoke={vi.fn()} />);
-    const options = vi.mocked(runCard).mock.lastCall![0];
-    expect(options.info.bridge).toBe("extension_action");
-    expect(await options.onAction!("unlisted", {}, signal)).toBe(false);
+    const { send, port } = connectFrame();
+    await send("action", { name: "solve", gesture: true, nonce: "incorrect" });
+    await send("action", { name: "unlisted", gesture: true });
+    await send("action", { name: "solve", gesture: false });
     expect(client.invokeAction).not.toHaveBeenCalled();
-    expect(await options.onAction!("solve", { input: "example" }, signal)).toEqual({ state: "complete" });
+    await send("legacy", { name: "solve", gesture: true, input: JSON.stringify({ input: "example" }) });
     expect(client.invokeAction).toHaveBeenLastCalledWith("steam", "mahjong-table", "solve", expect.objectContaining({
-      grant_id: status.grant_id, activation_id: status.activation_id, backend_artifact_digest: "backend", confirmed: false,
+      grant_id: status.grant_id, activation_id: status.activation_id, backend_artifact_digest: "backend", confirmed: false, payload: { input: "example" },
     }));
-    let result: ReturnType<NonNullable<RunOptions["onAction"]>>;
-    act(() => { result = options.onAction!("reset", {}, signal); });
+    act(() => { void send("action", { name: "reset", gesture: true, input: "[1,2]" }); });
     const dialog = document.querySelector('[role="dialog"]')!;
     expect(dialog.textContent).toContain("This action can change or remove data.");
     expect(container.querySelector("iframe")!.contains(dialog)).toBe(false);
     expect(client.invokeAction).toHaveBeenCalledTimes(1);
-    await act(async () => {
-      (dialog.querySelector('[data-testid="ext-web-confirm-action"]') as HTMLButtonElement).click();
-      expect(await result).toEqual({ state: "complete" });
-    });
-    expect(client.invokeAction).toHaveBeenLastCalledWith("steam", "mahjong-table", "reset", expect.objectContaining({ confirmed: true }));
+    await clickAsync(dialog.querySelector('[data-testid="ext-web-confirm-action"]')!);
+    expect(client.invokeAction).toHaveBeenLastCalledWith("steam", "mahjong-table", "reset", expect.objectContaining({ confirmed: true, params: [1, 2] }));
+    expect(port.postMessage).toHaveBeenLastCalledWith(expect.objectContaining({ ok: true, value: { state: "complete" } }));
+  });
+
+  it("never grants backend access to a static page, including an official one", async () => {
+    const status = { ...privileged(), tier: "static" as const, provenance: "official_signed" as const };
+    const client = clientFor(status);
+    mount(<ExtensionWebBundleHost status={status} payload={makePayload()} client={client} onRevoke={vi.fn()} />);
+    const { send, port } = connectFrame();
+    await send("query", { name: "read" });
+    await send("action", { name: "solve", gesture: true });
+    expect(client.queryData).not.toHaveBeenCalled();
+    expect(client.invokeAction).not.toHaveBeenCalled();
+    expect(port.postMessage).toHaveBeenLastCalledWith(expect.objectContaining({ ok: false }));
+  });
+
+  it("requires a current host gesture and clears only an unchanged clipboard", async () => {
+    vi.useFakeTimers();
+    try {
+      const clipboard = { writeText: vi.fn(async () => {}), readText: vi.fn(async () => "replacement") };
+      const userActivation = { isActive: false };
+      vi.stubGlobal("navigator", { userActivation, clipboard });
+      mount(<ExtensionWebBundleHost status={enabledStatus()} payload={makePayload()} onRevoke={vi.fn()} />);
+      const { send } = connectFrame();
+      const copy = (text: string) => send("copy", { gesture: true, name: "", input: JSON.stringify({ text, clearAfterSeconds: 5 }) });
+      await copy("example");
+      userActivation.isActive = true;
+      await copy("x".repeat(4097));
+      expect(clipboard.writeText).not.toHaveBeenCalled();
+      await copy("example");
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(clipboard.writeText).toHaveBeenCalledExactlyOnceWith("example");
+      clipboard.readText.mockResolvedValueOnce("example");
+      await copy("example");
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(clipboard.writeText).toHaveBeenLastCalledWith("");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("rejects resources outside the live file list before starting the guest", () => {
+    const payload = makePayload({ resources: { scripts: { "other.js": "" } } });
+    mount(<ExtensionWebBundleHost status={enabledStatus()} payload={payload} onRevoke={vi.fn()} />);
+    expect(container.querySelector("iframe")).toBeNull();
+    expect(container.querySelector("[data-sandbox-reason=crash]")).toBeTruthy();
+  });
+
+  it.each(["revoke", "digest", "stale query"])("aborts all live requests and closes the port on %s", async cause => {
+    const status = privileged();
+    const client = clientFor(status);
+    const onUseRejected = vi.fn();
+    const props = { status, client, onRevoke: vi.fn(), onUseRejected };
+    vi.mocked(client.invokeAction).mockReturnValue(new Promise(() => {}));
+    vi.mocked(client.queryData).mockReturnValue(new Promise(() => {}));
+    mount(<ExtensionWebBundleHost {...props} payload={makePayload()} />);
+    const { send, frame, port } = connectFrame();
+    void send("action", { gesture: true, name: "solve" });
+    void send("query", { name: "read" });
+    const action = vi.mocked(client.invokeAction).mock.calls[0][3];
+    const query = vi.mocked(client.queryData).mock.calls[0][3];
+    expect(query.signal.aborted).toBe(false);
+    if (cause === "revoke") click(byTestId("ext-web-revoke-btn"));
+    if (cause === "digest") mount(<ExtensionWebBundleHost {...props} payload={makePayload({ digest: DIGEST_V2 })} />);
+    if (cause === "stale query") {
+      vi.mocked(client.queryData).mockRejectedValueOnce(new ApiError(409, "", { code: "web_bundle_stale" }));
+      await act(async () => { await send("query", { name: "read" }); });
+      expect(onUseRejected).toHaveBeenCalledWith(status.grant_id);
+    }
+    expect(query.signal.aborted && action.signal.aborted).toBe(true);
+    expect(frame.srcdoc).toBe("");
+    expect(port.close).toHaveBeenCalledOnce();
+    expect(container.querySelector("iframe")).toBeNull();
+    expect(hubEvents.get("extension_ui")?.size).toBe(0);
   });
 
   it("synchronously clears the live frame on its Hub grant revocation and rejects a stale enabled status", async () => {
     const status = enabledStatus({ provenance: "official_signed" });
     const client = clientFor(status);
-    const terminate = vi.fn();
     mount(<ExtensionWebBundleView extensionId="steam" pageId="mahjong-table" manager="manager-example"
-      initialStatus={status} client={client} worker={() => ({ terminate }) as unknown as Worker} />);
+      initialStatus={status} client={client} />);
     await act(async () => {});
     const frame = container.querySelector("iframe")!;
     expect(frame).toBeTruthy();
@@ -241,10 +317,9 @@ describe("ExtensionWebBundleHost and ExtensionWebBundleView", () => {
       (receive) => receive({ manager, grant_id: grant }),
     );
     act(() => { emit("manager-other", "active-grant"); emit("manager-example", "old-grant"); });
-    expect(terminate).not.toHaveBeenCalled();
+    expect(frame.isConnected).toBe(true);
     await act(async () => {
       emit("manager-example", "active-grant");
-      expect(terminate).toHaveBeenCalledTimes(1);
       expect(frame.srcdoc).toBe("");
       expect(container.querySelector("iframe")).toBeNull();
       expect(container.querySelector("[data-extension-web-risk-card]")).toBeTruthy();
@@ -271,9 +346,7 @@ describe("ExtensionWebBundleHost and ExtensionWebBundleView", () => {
     expect(client.loadBundle).not.toHaveBeenCalled();
   });
 
-  it("renders unforgeable host chrome outside sandbox iframe and terminates worker immediately on revoke", () => {
-    const terminate = vi.fn();
-    const fakeWorker = () => ({ terminate, postMessage: vi.fn() }) as unknown as Worker;
+  it("renders unforgeable host chrome outside the sandbox and clears it immediately on revoke", () => {
     const onRevoke = vi.fn();
 
     mount(
@@ -281,7 +354,6 @@ describe("ExtensionWebBundleHost and ExtensionWebBundleView", () => {
         status={enabledStatus()}
         payload={makePayload()}
         onRevoke={onRevoke}
-        worker={fakeWorker}
       />,
     );
 
@@ -298,9 +370,9 @@ describe("ExtensionWebBundleHost and ExtensionWebBundleView", () => {
     expect(chrome?.textContent).toContain("Verified · Persona Official");
     expect(chrome?.textContent).toContain("Sandboxed Web View · Offline");
 
-    // Clicking Disable / Revoke immediately terminates worker and tears down the iframe
+    expect(iframe?.name).toMatch(/^persona-html-sandbox:/);
     click(byTestId("ext-web-revoke-btn"));
-    expect(terminate).toHaveBeenCalledTimes(1);
+    expect(iframe?.srcdoc).toBe("");
     expect(onRevoke).toHaveBeenCalledTimes(1);
     expect(container.querySelector("iframe")).toBeNull();
     expect(container.querySelector("[data-extension-web-host]")?.getAttribute("data-sandbox-reason")).toBe("revoked");
@@ -319,38 +391,15 @@ describe("ExtensionWebBundleHost and ExtensionWebBundleView", () => {
   });
 
   it("restarts the sandbox cleanly when Run again is clicked after a runtime stop", () => {
-    const mockedRunCard = vi.mocked(runCard);
-    let capturedOnState: RunOptions["onState"] | null = null;
-    mockedRunCard.mockImplementation((opts) => {
-      capturedOnState = opts.onState;
-      opts.onState({ kind: "loading" });
-      opts.onState({ kind: "running" });
-      return { stop: vi.fn() };
-    });
-
-    mount(
-      <ExtensionWebBundleHost
-        status={enabledStatus()}
-        payload={makePayload()}
-        onRevoke={vi.fn()}
-      />,
-    );
-    expect(mockedRunCard).toHaveBeenCalledTimes(1);
-    expect(container.querySelector("iframe")).toBeTruthy();
+    mount(<ExtensionWebBundleHost status={enabledStatus()} payload={makePayload()} onRevoke={vi.fn()} />);
+    const first = connectFrame();
     expect(container.querySelector("[data-extension-web-host]")?.getAttribute("data-sandbox-state")).toBe("running");
-
-    // Simulate runtime self-stop (e.g. QuickJS time limit).
-    act(() => {
-      capturedOnState?.({ kind: "stopped", reason: "time" });
-    });
+    act(() => { void first.send("closed"); });
     expect(container.querySelector("iframe")).toBeNull();
-    expect(container.querySelector("[data-extension-web-host]")?.getAttribute("data-sandbox-state")).toBe("stopped");
-    expect(container.querySelector("[data-extension-web-host]")?.getAttribute("data-sandbox-reason")).toBe("time");
-
-    // Clicking Run again remounts the iframe and starts a new sandbox run.
+    expect(container.querySelector("[data-extension-web-host]")?.getAttribute("data-sandbox-reason")).toBe("crash");
     click(byTestId("ext-web-retry-btn"));
-    expect(mockedRunCard).toHaveBeenCalledTimes(2);
-    expect(container.querySelector("iframe")).toBeTruthy();
+    const next = connectFrame();
+    expect(next.nonce).not.toBe(first.nonce);
     expect(container.querySelector("[data-extension-web-host]")?.getAttribute("data-sandbox-state")).toBe("running");
   });
 
@@ -363,12 +412,6 @@ describe("ExtensionWebBundleHost and ExtensionWebBundleView", () => {
       digest: DIGEST_V2,
       revision: "fixture-revision-2",
     });
-    const mockedRunCard = vi.mocked(runCard);
-    mockedRunCard.mockImplementation((opts) => {
-      opts.onState({ kind: "loading" });
-      opts.onState({ kind: "running" });
-      return { stop: vi.fn() };
-    });
 
     // 1. Mount running with matching v1 payload
     mount(
@@ -378,7 +421,7 @@ describe("ExtensionWebBundleHost and ExtensionWebBundleView", () => {
         onRevoke={vi.fn()}
       />,
     );
-    expect(mockedRunCard).toHaveBeenCalledTimes(1);
+    const first = connectFrame();
     expect(container.querySelector("iframe")).toBeTruthy();
 
     // 2. Status upgrades to v2 while payload is still v1 -> immediate teardown
@@ -400,7 +443,7 @@ describe("ExtensionWebBundleHost and ExtensionWebBundleView", () => {
         onRevoke={vi.fn()}
       />,
     );
-    expect(mockedRunCard).toHaveBeenCalledTimes(2);
+    expect(connectFrame().nonce).not.toBe(first.nonce);
     expect(container.querySelector("iframe")).toBeTruthy();
     expect(container.querySelector("[data-extension-web-host]")?.getAttribute("data-sandbox-state")).toBe("running");
   });
@@ -450,6 +493,7 @@ describe("ExtensionWebBundleHost and ExtensionWebBundleView", () => {
       }),
       revoke: vi.fn(async () => pending),
       loadBundle: vi.fn(() => new Promise<WebBundlePayload>((resolve) => { resolvePayload = resolve; })),
+      queryData: vi.fn(async () => ({ data: {} })),
       invokeAction: vi.fn(async () => ({ state: "complete" })),
     };
 
@@ -539,95 +583,33 @@ describe("ExtensionWebBundleHost and ExtensionWebBundleView", () => {
     expect(unmountSignal).toHaveBeenLastCalledWith(false);
   });
 
-  it("injects all 25 --p-* themeVars on mount and hot-updates running frames without restarting QuickJS or reloading the iframe", async () => {
-    P_TOKEN_NAMES.forEach((pName, index) => {
-      document.documentElement.style.setProperty(P_TOKEN_MAP[pName], `rgb(${index} 20 40)`);
-    });
-    const stop = vi.fn();
-    const updateTheme = vi.fn();
-    vi.mocked(runCard).mockImplementation((opts: RunOptions) => {
-      opts.onState({ kind: "loading" });
-      opts.onState({ kind: "running" });
-      return { stop, updateTheme };
-    });
-
-    const payload = makePayload();
-    mount(
-      <ExtensionWebBundleHost
-        status={enabledStatus({ provenance: "official_signed" })}
-        payload={payload}
-        onRevoke={vi.fn()}
-      />,
-    );
-
-    expect(vi.mocked(runCard)).toHaveBeenCalledTimes(1);
-    const initialCall = vi.mocked(runCard).mock.calls[0][0];
-    expect(initialCall.profile).toBe("extension_web");
-    expect(initialCall.info.dark).toBe(false);
-    expect(Object.keys(initialCall.themeVars ?? {})).toHaveLength(25);
-    P_TOKEN_NAMES.forEach((pName, index) => {
-      expect(initialCall.themeVars?.[pName], pName).toBe(`rgb(${index} 20 40)`);
-    });
-    expect(updateTheme).not.toHaveBeenCalled();
-
-    const initialFrame = container.querySelector("iframe")!;
-    expect(initialFrame.style.colorScheme).toBe("light");
-
-    // Toggle dark mode + neutral tone + accent: hot-updates in place without restarting runCard or replacing the iframe.
+  it("hot-updates all 25 tokens over one private port and disconnects on unmount", async () => {
+    P_TOKEN_NAMES.forEach((name, index) => document.documentElement.style.setProperty(P_TOKEN_MAP[name], `rgb(${index} 20 40)`));
+    mount(<ExtensionWebBundleHost status={enabledStatus({ provenance: "official_signed" })} payload={makePayload()} onRevoke={vi.fn()} />);
+    const { frame, port } = connectFrame();
+    const initial = frame.srcdoc;
+    const posted = vi.mocked(port.postMessage);
+    const vars = posted.mock.calls[0][0].vars;
+    expect(Object.keys(vars)).toHaveLength(25);
+    P_TOKEN_NAMES.forEach((name, index) => expect(vars[name]).toBe(`rgb(${index} 20 40)`));
+    expect(frame.style.colorScheme).toBe("light");
     await act(async () => {
       document.documentElement.classList.add("dark");
-      document.documentElement.setAttribute("data-dark-theme", "warm");
-      document.documentElement.setAttribute("data-accent", "amber");
-      document.documentElement.style.setProperty("--page", "rgb(37 36 34)");
-      document.documentElement.style.setProperty("--ink", "rgb(244 242 238)");
       document.documentElement.style.setProperty("--accent", "rgb(217 119 6)");
-      await Promise.resolve();
-      await Promise.resolve();
     });
-
-    expect(vi.mocked(runCard)).toHaveBeenCalledTimes(1);
-    expect(stop).not.toHaveBeenCalled();
-    expect(container.querySelector("iframe")).toBe(initialFrame);
-    expect(initialFrame.style.colorScheme).toBe("dark");
-    expect(updateTheme).toHaveBeenCalledTimes(1);
-    expect(updateTheme).toHaveBeenLastCalledWith(
-      true,
-      expect.objectContaining({
-        "--p-page": "rgb(37 36 34)",
-        "--p-ink": "rgb(244 242 238)",
-        "--p-accent": "rgb(217 119 6)",
-      }),
-    );
-
-    // Switch tone/accent again while staying dark: triggers a second hot-update only.
-    await act(async () => {
-      document.documentElement.setAttribute("data-dark-theme", "midnight");
-      document.documentElement.style.setProperty("--page", "rgb(18 22 38)");
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-    expect(vi.mocked(runCard)).toHaveBeenCalledTimes(1);
-    expect(stop).not.toHaveBeenCalled();
-    expect(container.querySelector("iframe")).toBe(initialFrame);
-    expect(updateTheme).toHaveBeenCalledTimes(2);
-    expect(updateTheme).toHaveBeenLastCalledWith(
-      true,
-      expect.objectContaining({ "--p-page": "rgb(18 22 38)" }),
-    );
-
-    // Unmount disconnects the theme observer so subsequent page theme changes do not fire updateTheme.
-    act(() => {
-      root!.unmount();
-      root = null;
-    });
-    expect(stop).toHaveBeenCalledTimes(1);
-    await act(async () => {
-      document.documentElement.classList.remove("dark");
-      document.documentElement.style.setProperty("--page", "rgb(247 247 249)");
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-    expect(updateTheme).toHaveBeenCalledTimes(2);
+    expect(frame.style.colorScheme).toBe("dark");
+    expect(posted).toHaveBeenLastCalledWith(expect.objectContaining({
+      kind: "theme", dark: true, vars: expect.objectContaining({ "--p-accent": "rgb(217 119 6)" }),
+    }));
+    await act(async () => { document.documentElement.style.setProperty("--page", "rgb(18 22 38)"); });
+    expect(posted).toHaveBeenCalledTimes(3);
+    expect(posted.mock.lastCall![0].vars["--p-page"]).toBe("rgb(18 22 38)");
+    expect(container.querySelector("iframe")).toBe(frame);
+    expect(frame.srcdoc).toBe(initial);
+    act(() => { root!.unmount(); root = null; });
+    expect(port.close).toHaveBeenCalledOnce();
+    await act(async () => { document.documentElement.classList.remove("dark"); });
+    expect(posted).toHaveBeenCalledTimes(3);
   });
 
   it("renders distinct restrained host chrome tiers for official, third-party, and unsigned bundles with immediate revoke teardown", () => {
@@ -666,7 +648,6 @@ describe("ExtensionWebBundleHost and ExtensionWebBundleView", () => {
     ];
 
     for (const tc of cases) {
-      const terminate = vi.fn();
       const onRevoke = vi.fn();
       const onSwitchToFallback = vi.fn();
       mount(
@@ -675,7 +656,6 @@ describe("ExtensionWebBundleHost and ExtensionWebBundleView", () => {
           payload={makePayload()}
           onRevoke={onRevoke}
           onSwitchToFallback={onSwitchToFallback}
-          worker={() => ({ terminate, postMessage: vi.fn() }) as unknown as Worker}
         />,
       );
 
@@ -705,10 +685,8 @@ describe("ExtensionWebBundleHost and ExtensionWebBundleView", () => {
         expect(revokeBtn.textContent, tc.label).toContain("Disable");
       }
 
-      // Clicking revoke immediately terminates the worker and clears the sandbox iframe.
       iframe.srcdoc = "<p>Running</p>";
       click(revokeBtn);
-      expect(terminate, tc.label).toHaveBeenCalledTimes(1);
       expect(onRevoke, tc.label).toHaveBeenCalledTimes(1);
       expect(iframe.srcdoc, tc.label).toBe("");
       expect(container.querySelector("iframe"), tc.label).toBeNull();

@@ -294,6 +294,21 @@ test("pure inline frame classification identifies srcdoc, marker, opaque origin,
   assert.equal(isSandboxedFrame(normalSub), false);
 });
 
+test("an inline extension Web bundle is isolated from the first navigation through a frame rename", () => {
+  const main: FrameLike = { parent: null, url: "https://hub.example/" };
+  const frame = { parent: main, name: "persona-html-sandbox:web-bundle", url: "about:blank" };
+  assert.equal(isSandboxedFrame(frame), true);
+  assert.equal(shouldBlockFrameNavigation({ isMainFrame: false, frame, initiator: main, url: "about:srcdoc" }), false);
+  assert.equal(allowHubSessionRequest({ frame, resourceType: "subFrame", url: "about:srcdoc" }, undefined), true);
+  assert.equal(isSandboxedWindowOpen({ frameName: frame.name }), true);
+  frame.url = "about:srcdoc";
+  frame.name = "";
+  for (const url of ["https://example.com/", "file:///example", "wss://example.com/"]) {
+    assert.equal(allowHubSessionRequest({ frame, resourceType: "xhr", url }, undefined), false);
+    assert.equal(shouldBlockFrameNavigation({ isMainFrame: false, frame, initiator: frame, url }), true);
+  }
+});
+
 test("will-frame-navigate policy blocks location escape, meta refresh, nested iframes and top navigation from sandboxed frames", () => {
   const main: FrameLike = { parent: null, url: "https://hub.example/", origin: "https://hub.example", frameTreeNodeId: 1 };
   const sandboxed: FrameLike = { parent: main, url: "about:srcdoc", name: `${HTML_SANDBOX_FRAME_MARKER}1`, origin: "null", frameTreeNodeId: 2 };

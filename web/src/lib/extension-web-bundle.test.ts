@@ -1,9 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as hub from "./api";
-import { ACTION_BYTES_MOST, BUNDLE_PAYLOAD_BYTES_MOST } from "./html-runtime/limits";
+import { uiPlaces } from "./extension-ui-slots";
+import { stampedHeaders } from "./manager-choice";
+import { ACTION_BYTES_MOST, BUNDLE_PAYLOAD_BYTES_MOST, QUERY_REQUEST_BYTES_MOST, QUERY_RESPONSE_BYTES_MOST } from "./html-runtime/limits";
 import {
   createHubWebBundleClient,
   isWebBundleEnabled,
+  isWebBundleUseRejected,
   formatByteSize,
   highestFindingSeverity,
   summarizeBundleFiles,
@@ -13,6 +16,14 @@ import {
 afterEach(() => vi.restoreAllMocks());
 
 describe("extension Web bundle fail-closed authorization gate", () => {
+  it("advertises the Web bundle renderer without dropping the discovery manager", async () => {
+    const request = vi.spyOn(hub, "api").mockResolvedValue({ ui: [] });
+    await uiPlaces("nav_page", undefined, undefined, "work");
+    expect(request).toHaveBeenCalledWith(expect.stringContaining("/-/ui?"), expect.objectContaining({
+      headers: { ...stampedHeaders("work"), "X-Persona-UI-Capabilities": "web_bundle" },
+    }));
+  });
+
   it("summarizes bundle files, upgrade diffs, static scan severities, and Hub paths", () => {
     const summary = summarizeBundleFiles([
       { path: "index.html", sha256: "aaa", bytes: 1000, diff: "modified" },
@@ -51,9 +62,53 @@ describe("extension Web bundle Hub control endpoints", () => {
     upgrade_diff: [{ path: "index.html", before: "b".repeat(64), after: digest }],
     static_scan_summary: { findings: ["script_element (index.html)"] },
     action_contract: { allowed_actions: ["preview", "reset"], confirm_actions: ["preview"], destructive_actions: ["reset"] },
+    allowed_queries: ["read", 1],
     backend_artifact_digest: "c".repeat(64),
   };
   const grant = { id: "grant", digest, page_revision: pageRevision, granted_at: "2026-12-04T12:00:00Z" };
+  const binding = { digest, page_revision: pageRevision, activation_id: activation, grant_id: grant.id, backend_artifact_digest: initial.backend_artifact_digest };
+
+  it("pins read-only queries to the grant and bounds both encoded directions independently", async () => {
+    const client = createHubWebBundleClient();
+    const signal = new AbortController().signal;
+    const data = { rows: ["a".repeat(20000)] };
+    const body = JSON.stringify({ data }).padEnd(QUERY_RESPONSE_BYTES_MOST);
+    const read = (value: string) => new Response(value, { headers: { "Content-Type": "application/json" } });
+    const request = vi.spyOn(hub, "apiBlob").mockImplementation(async (_, init) => init!.readBlob!(read(body), init!.signal));
+    const params = { filter: "a".repeat(QUERY_REQUEST_BYTES_MOST - JSON.stringify({ ...binding, params: { filter: "" } }).length) };
+    await expect(client.queryData("fixture-web", "example", "read", { ...binding, params, signal })).resolves.toEqual({ data });
+    expect(request).toHaveBeenCalledWith("/extensions/fixture-web/web-bundles/example/queries/read", expect.objectContaining({
+      method: "POST", json: { ...binding, params }, signal,
+    }));
+    await expect(client.queryData("fixture-web", "example", "read", { ...binding, params: { filter: params.filter + "é" }, signal })).rejects.toThrow();
+    expect(request).toHaveBeenCalledTimes(1);
+    request.mockImplementationOnce(async (_, init) => init!.readBlob!(read(body + " ")));
+    await expect(client.queryData("fixture-web", "example", "read", { ...binding, signal })).rejects.toThrow("exceeds blob limit");
+  });
+
+  it("preserves legacy action values, structured params and the confirmed gesture within the action budget", async () => {
+    const client = createHubWebBundleClient();
+    const signal = new AbortController().signal;
+    const reply = { toast: "OK", state: "saved", data: { count: 2 } };
+    const request = vi.spyOn(hub, "apiBlob").mockResolvedValue(new Blob([JSON.stringify(reply)]));
+    for (const input of [{ payload: { key: "value" } }, { params: { rows: [1, 2] } }]) {
+      const intent = { ...binding, ...input, confirmed: true };
+      await expect(client.invokeAction("fixture-web", "example", "reset", { ...intent, signal })).resolves.toEqual(reply);
+      expect(request).toHaveBeenLastCalledWith("/extensions/fixture-web/web-bundles/example/actions/reset", expect.objectContaining({
+        method: "POST", json: { ...intent, user_gesture: true }, signal,
+      }));
+    }
+    await expect(client.invokeAction("fixture-web", "example", "reset", {
+      ...binding, params: "é".repeat(ACTION_BYTES_MOST / 2), confirmed: true, signal,
+    })).rejects.toThrow();
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  it("distinguishes lost authority from query failures", () => {
+    expect(isWebBundleUseRejected(new hub.ApiError(409, "", { code: "web_bundle_stale" }))).toBe(true);
+    expect(isWebBundleUseRejected(new hub.ApiError(403, "", { code: "web_bundle_grant_revoked" }))).toBe(true);
+    expect(isWebBundleUseRejected(new hub.ApiError(403, "", { code: "web_bundle_query_forbidden" }))).toBe(false);
+  });
 
   it("reads a large sealed page through the bounded JSON reader, not the action budget", async () => {
     const client = createHubWebBundleClient();
@@ -95,6 +150,7 @@ describe("extension Web bundle Hub control endpoints", () => {
     expect(status.static_findings).toMatchObject([{ summary: "script_element (index.html)" }]);
     expect(status.publisher.verified).toBe(false);
     expect(status.allowed_actions).toEqual(["preview", "reset"]);
+    expect(status.allowed_queries).toEqual(["read"]);
     expect(status.confirm_actions).toEqual(["preview"]);
     expect(status.destructive_actions).toEqual(["reset"]);
     expect(isWebBundleEnabled(await client.authorize("fixture-web", "example", opts))).toBe(true);

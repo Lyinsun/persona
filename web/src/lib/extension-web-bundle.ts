@@ -2,7 +2,8 @@ import { api, apiBlob, ApiError, enc } from "./api";
 import { boundedBlobReader } from "./bounded-blob";
 import { t } from "../i18n";
 import { stampedHeaders } from "./manager-choice";
-import { ACTION_BYTES_MOST, BUNDLE_PAYLOAD_BYTES_MOST } from "./html-runtime/limits";
+import type { UIQueryResult, WebBundleValue } from "./extension-wire";
+import { ACTION_BYTES_MOST, BUNDLE_PAYLOAD_BYTES_MOST, QUERY_REQUEST_BYTES_MOST, QUERY_RESPONSE_BYTES_MOST } from "./html-runtime/limits";
 import type { ActionPayload, ActionResult, BundleResources } from "./html-runtime/protocol";
 
 export const WEB_BUNDLE_GRANT_REVOKED = "extensions.web_bundle_grant_revoked";
@@ -10,7 +11,6 @@ export const WEB_BUNDLE_GRANT_REVOKED = "extensions.web_bundle_grant_revoked";
 export type WebBundleAuthState = "reviewed_pending_owner" | "enabled";
 export type WebBundleProvenance = "official_signed" | "third_party_signed" | "unsigned";
 
-/** Tier 1 static (offline QuickJS only, zero backend bridge) vs Tier 2 privileged (explicit allowed_actions allowlist). */
 export type WebBundleTier = "static" | "privileged";
 
 /** File change kind relative to the previously authorized snapshot on upgrade (PR 2). */
@@ -73,6 +73,7 @@ export interface WebBundlePageStatus {
   upgraded?: boolean;
   /** Explicit allowlisted backend action names (empty for Tier 1 static pages). */
   allowed_actions: string[];
+  allowed_queries?: string[];
   confirm_actions?: string[];
   destructive_actions?: string[];
   /** Declarative fallback UI page id in the same extension, when declared. */
@@ -90,7 +91,7 @@ export interface WebBundlePayload {
   html: string;
   /** Sealed images, fonts and JSON keyed by their exact page-relative paths. */
   assets: Record<string, string>;
-  /** Local executable and style text from the same seal, passed as data to QuickJS. */
+  /** Local executable and style text from the same seal. */
   resources?: BundleResources;
 }
 
@@ -104,7 +105,7 @@ export function webBundlePublisherLabel({ provenance, publisher }: WebBundlePage
 }
 
 export function isWebBundleEnabled(status: WebBundlePageStatus): boolean {
-  return status.state === "enabled" && Boolean(status.grant_id && status.authorized_at);
+  return status.state === "enabled" && !status.revoked && Boolean(status.grant_id && status.authorized_at);
 }
 
 /** Summarizes per-file upgrade diff counts and total byte size. */
@@ -149,7 +150,7 @@ export function formatByteSize(bytes: number): string {
 
 type OwnerDecision = Pick<WebBundlePageStatus, "digest" | "revision"> & { manager?: string };
 
-export interface WebBundleActionBinding {
+export interface WebBundleInstance {
   digest: string;
   page_revision: string;
   activation_id: string;
@@ -157,19 +158,24 @@ export interface WebBundleActionBinding {
   backend_artifact_digest: string;
 }
 
-type InvokeAction = WebBundleActionBinding & {
-  payload: ActionPayload;
-  confirmed: boolean;
+export type WebBundleActionBinding = WebBundleInstance;
+
+type QueryData = WebBundleInstance & {
+  params?: WebBundleValue;
   signal: AbortSignal;
   manager?: string;
 };
+
+type InvokeAction = QueryData & { payload?: ActionPayload; confirmed: boolean };
+export type WebBundleActionResult = ActionResult & { data?: WebBundleValue };
 
 export interface ExtensionWebBundleClient {
   getStatus(extensionId: string, pageId: string, manager?: string): Promise<WebBundlePageStatus>;
   authorize(extensionId: string, pageId: string, opts: OwnerDecision): Promise<WebBundlePageStatus>;
   revoke(extensionId: string, pageId: string, opts: OwnerDecision): Promise<WebBundlePageStatus>;
   loadBundle(extensionId: string, pageId: string, opts: { digest: string; manager?: string; signal?: AbortSignal }): Promise<WebBundlePayload>;
-  invokeAction(extensionId: string, pageId: string, action: string, opts: InvokeAction): Promise<ActionResult>;
+  queryData(extensionId: string, pageId: string, query: string, opts: QueryData): Promise<UIQueryResult>;
+  invokeAction(extensionId: string, pageId: string, action: string, opts: InvokeAction): Promise<WebBundleActionResult>;
 }
 
 export const webBundleRoot = (extensionId: string, pageId: string) =>
@@ -187,7 +193,7 @@ export function actionBinding(status: WebBundlePageStatus): WebBundleActionBindi
 
 export function isWebBundleUseRejected(error: unknown): boolean {
   return error instanceof ApiError && [403, 404, 409].includes(error.status) &&
-    ["web_bundle_stale", "web_bundle_needs_pass", "web_bundle_not_found", "web_bundle_owner_required"].includes(error.code ?? "");
+    ["web_bundle_stale", "web_bundle_grant_revoked", "web_bundle_needs_pass", "web_bundle_not_found", "web_bundle_owner_required"].includes(error.code ?? "");
 }
 
 function fields(value: unknown): Record<string, unknown> {
@@ -271,6 +277,7 @@ function projectHubStatus(value: unknown, extensionId: string, pageId: string): 
     grant_id: authorizedAt ? grantId : undefined,
     backend_artifact_digest: text(raw.backend_artifact_digest),
     allowed_actions: Array.isArray(raw.action_contract) ? names(raw.action_contract) : names(contract.allowed_actions),
+    allowed_queries: names(raw.allowed_queries),
     confirm_actions: names(contract.confirm_actions),
     destructive_actions: names(contract.destructive_actions),
     files,
@@ -279,6 +286,18 @@ function projectHubStatus(value: unknown, extensionId: string, pageId: string): 
       typeof finding === "string" ? [{ id: String(index), summary: finding }] : []),
     authorized_at: authorizedAt,
   };
+}
+
+async function runtimePost<Result>(path: string, json: object, manager: string | undefined, signal: AbortSignal,
+  requestLimit: number, responseLimit: number): Promise<Result> {
+  if (new TextEncoder().encode(JSON.stringify(json)).length > requestLimit) {
+    throw new Error(t("extensions-webbundle.action_too_large"));
+  }
+  const body = await apiBlob(path, {
+    method: "POST", json, headers: stampedHeaders(manager), signal,
+    readBlob: boundedBlobReader({ maxBytes: responseLimit, mimeTypes: ["application/json"] }),
+  });
+  return JSON.parse(await body.text()) as Result;
 }
 
 export function createHubWebBundleClient(): ExtensionWebBundleClient {
@@ -319,14 +338,13 @@ export function createHubWebBundleClient(): ExtensionWebBundleClient {
       });
       return JSON.parse(await body.text()) as WebBundlePayload;
     },
-    async invokeAction(extensionId, pageId, action, { manager, signal, ...intent }) {
-      const json = { ...intent, user_gesture: true };
-      if (new TextEncoder().encode(JSON.stringify(json)).length > ACTION_BYTES_MOST) {
-        throw new Error(t("extensions-webbundle.action_too_large"));
-      }
-      return api<ActionResult>(`${runtimeRoot(extensionId, pageId)}/actions/${enc(action)}`, {
-        method: "POST", json, headers: stampedHeaders(manager), signal,
-      });
+    queryData(extensionId, pageId, query, { manager, signal, ...intent }) {
+      return runtimePost<UIQueryResult>(`${runtimeRoot(extensionId, pageId)}/queries/${enc(query)}`,
+        intent, manager, signal, QUERY_REQUEST_BYTES_MOST, QUERY_RESPONSE_BYTES_MOST);
+    },
+    invokeAction(extensionId, pageId, action, { manager, signal, ...intent }) {
+      return runtimePost<WebBundleActionResult>(`${runtimeRoot(extensionId, pageId)}/actions/${enc(action)}`,
+        { ...intent, user_gesture: true }, manager, signal, ACTION_BYTES_MOST, ACTION_BYTES_MOST);
     },
   };
 }

@@ -57,7 +57,7 @@ export function uiPlaces(placement: string, launcher?: string, machine?: string,
   q.set("platform", CLIENT_PLATFORM);
   // A slot refresh must start a new read even while the previous list is in flight.
   return api<{ ui?: UIPlace[] }>(`${extRoot()}/-/ui?${q}`, {
-    headers: stampedHeaders(manager), dedupe: !!placement,
+    headers: { ...stampedHeaders(manager), "X-Persona-UI-Capabilities": "web_bundle" }, dedupe: !!placement,
   }).then((r) => (Array.isArray(r.ui) ? r.ui.map(placeOf) : []));
 }
 
