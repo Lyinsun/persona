@@ -50,6 +50,8 @@ export interface ExtensionWebBundleHostProps {
   payload: WebBundlePayload;
   manager?: string;
   revoking?: boolean;
+  /** When true (embedded card/section without a page header), keep boxed card framing and show extension identity. */
+  embedded?: boolean;
   onRevoke: () => void | Promise<void>;
   onSwitchToFallback?: () => void;
   onUseRejected?: (grantId: string) => void;
@@ -64,6 +66,7 @@ export function ExtensionWebBundleHost({
   payload,
   manager,
   revoking = false,
+  embedded = false,
   onRevoke,
   onSwitchToFallback,
   onUseRejected,
@@ -143,43 +146,52 @@ export function ExtensionWebBundleHost({
 
   return (
     <div
-      className={cx("flex min-h-0 flex-1 flex-col overflow-hidden rounded-card bg-surface shadow-card", className)}
+      className={cx(
+        "flex min-h-0 flex-1 flex-col overflow-hidden",
+        embedded ? "rounded-card bg-surface shadow-card" : "bg-page",
+        className,
+      )}
       data-extension-web-host=""
+      data-host-presentation={embedded ? "embedded" : "flush"}
       data-sandbox-state={phase.kind}
       data-sandbox-reason={phase.kind === "stopped" ? phase.reason : undefined}
       data-extension-id={status.extension_id}
       data-page-id={status.page_id}
     >
-      {/* Unforgeable native Persona identity bar strictly outside the sandbox frame */}
+      {/* Unforgeable native Persona utility bar strictly outside the sandbox frame */}
       <div
         className={cx(
-          "relative z-10 flex min-h-10 shrink-0 items-center gap-2 border-b border-line px-3 py-1.5 sm:px-3.5",
-          isUnsigned ? "bg-inset" : "bg-surface",
+          "relative z-10 flex min-h-8 shrink-0 items-center gap-2 border-b border-line px-3 py-0.5 sm:px-4",
+          embedded ? (isUnsigned ? "bg-inset" : "bg-surface") : "bg-page",
         )}
         data-extension-web-chrome=""
         data-chrome-trust={trustTier}
       >
         <div className="flex min-w-0 flex-1 items-center gap-2">
-          <span className="flex size-6 shrink-0 items-center justify-center rounded-chip bg-field text-ink-2">
-            <NavPageIcon
-              icon={navIcon(status.icon)}
-              navIconUrl={status.nav_icon_url}
-              manager={manager}
-              size={13}
-              templateSize={14}
-            />
-          </span>
-
-          <div className="flex min-w-0 max-w-36 items-baseline gap-1.5 sm:max-w-none">
-            <span className="truncate text-tree-row font-semibold text-ink" data-chrome-extension-name="">
-              {status.extension_name}
-            </span>
-            {subtitle && (
-              <span className="hidden truncate text-label text-ink-3 md:inline">
-                · {status.page_title}
+          {embedded && (
+            <>
+              <span className="flex size-5 shrink-0 items-center justify-center rounded-chip bg-field text-ink-2">
+                <NavPageIcon
+                  icon={navIcon(status.icon)}
+                  navIconUrl={status.nav_icon_url}
+                  manager={manager}
+                  size={12}
+                  templateSize={13}
+                />
               </span>
-            )}
-          </div>
+
+              <div className="flex min-w-0 max-w-36 items-baseline gap-1.5 sm:max-w-none">
+                <span className="truncate text-label font-semibold text-ink" data-chrome-extension-name="">
+                  {status.extension_name}
+                </span>
+                {subtitle && (
+                  <span className="hidden truncate text-submeta text-ink-3 md:inline">
+                    · {status.page_title}
+                  </span>
+                )}
+              </div>
+            </>
+          )}
 
           {isOfficial ? (
             <span
@@ -187,18 +199,18 @@ export function ExtensionWebBundleHost({
               title={publisherLabel}
               data-chrome-publisher-verified="true"
             >
-              <Icon name="check" size={11.5} stroke={2.4} className="shrink-0 text-green" />
+              <Icon name="check" size={11} stroke={2.4} className="shrink-0 text-green" />
               <span className="truncate">{publisherLabel}</span>
             </span>
           ) : isUnsigned ? (
-            <Pill tone="orange" className="min-w-0 max-w-full shrink!" title={publisherLabel}>
+            <Pill tone="orange" size="sm" className="min-w-0 max-w-full shrink!" title={publisherLabel}>
               <span className="inline-flex min-w-0 items-center gap-1" data-chrome-publisher-verified="false">
                 <Icon name="warning" size={10.5} stroke={2.2} className="shrink-0" />
                 <span className="truncate">{publisherLabel}</span>
               </span>
             </Pill>
           ) : (
-            <Pill tone="outline" className="min-w-0 max-w-full shrink! bg-inset text-ink-2" title={publisherLabel}>
+            <Pill tone="outline" size="sm" className="min-w-0 max-w-full shrink! bg-surface text-ink-2" title={publisherLabel}>
               <span className="inline-flex min-w-0 items-center gap-1" data-chrome-publisher-verified="true">
                 <Icon name="shield" size={10.5} stroke={2.1} className="shrink-0 text-ink-3" />
                 <span className="truncate">{publisherLabel}</span>
@@ -211,9 +223,8 @@ export function ExtensionWebBundleHost({
             title={sandboxBadgeLabel}
             data-chrome-sandbox-badge=""
           >
-            <span aria-hidden="true" className="hidden text-line-strong lg:inline">|</span>
-            <Icon name="lock" size={11} stroke={2.1} className="shrink-0" />
-            <span className="sr-only lg:not-sr-only">{sandboxBadgeLabel}</span>
+            <Icon name="lock" size={10.5} stroke={2.1} className="shrink-0" />
+            <span className="sr-only md:not-sr-only">{sandboxBadgeLabel}</span>
           </span>
         </div>
 
@@ -252,8 +263,8 @@ export function ExtensionWebBundleHost({
                 icon="power"
                 label={revokeLabel}
                 title={revokeLabel}
-                size={28}
-                iconSize={14}
+                size={26}
+                iconSize={13.5}
                 disabled={revokeDisabled}
                 testId="ext-web-revoke-btn"
                 className="enabled:hover:bg-danger-wash enabled:hover:text-red"
@@ -262,7 +273,7 @@ export function ExtensionWebBundleHost({
             )
           ) : (
             <Button
-              tone={isUnsigned ? "secondary" : "quiet"}
+              tone="quiet"
               size="sm"
               icon="power"
               busy={revoking}
@@ -363,6 +374,7 @@ export interface ExtensionWebBundleViewProps {
   fallbackUi?: string;
   icon?: string;
   navIconUrl?: string;
+  embedded?: boolean;
   onSwitchToFallback?: (fallbackUi: string) => void;
   /** Signals whether the authorized sandbox host is actively mounted and should fill the available viewport. */
   onFullViewport?: (active: boolean) => void;
@@ -383,6 +395,7 @@ export function ExtensionWebBundleView({
   fallbackUi,
   icon,
   navIconUrl,
+  embedded = false,
   onSwitchToFallback,
   onFullViewport,
   worker,
@@ -580,6 +593,7 @@ export function ExtensionWebBundleView({
         status={presentation}
         payload={payload}
         manager={manager}
+        embedded={embedded}
         client={client}
         onUseRejected={pause}
         onRevoke={handleRevoke}

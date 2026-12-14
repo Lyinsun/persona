@@ -35,6 +35,7 @@ vi.mock("../../lib/store", async (orig) => ({
 }));
 
 import { ApiError } from "../../lib/api";
+import * as newAgent from "../../lib/new-agent";
 import * as tierRouter from "../../lib/html-runtime/tier-router";
 import { ExtensionWebBundleHost, ExtensionWebBundleView } from "./ExtensionWebBundleHost";
 import { ExtensionWebRiskCard } from "./ExtensionWebRiskCard";
@@ -166,21 +167,85 @@ afterEach(() => {
 });
 
 describe("ExtensionWebRiskCard", () => {
-  it("shows source, allowed actions and their consequences before enabling", () => {
+  it("frames capabilities in plain language without duplicate destructive actions, collapses technical details, and launches Agent review", () => {
     const onAuthorize = vi.fn();
     const onSwitchToFallback = vi.fn();
-    const status = baseStatus({ provenance: "third_party_signed", publisher: { verified: true, name: "Fixture key" },
-      tier: "privileged", allowed_actions: ["preview", "reset"], confirm_actions: ["preview"], destructive_actions: ["reset"] });
+    const openNewAgentSpy = vi.spyOn(newAgent, "openNewAgent").mockImplementation(() => {});
+    const status = baseStatus({
+      extension_version: "1.2.0",
+      package_dir: "/var/lib/persona/extensions/installed/steam",
+      provenance: "third_party_signed",
+      publisher: { verified: true, name: "Fixture key" },
+      tier: "privileged",
+      allowed_actions: ["save_note", "preview", "reset", "export_all"],
+      allowed_queries: ["list_items"],
+      confirm_actions: ["reset", "preview", "export_all"],
+      destructive_actions: ["reset"],
+      biometric_actions: ["reset"],
+      biometric_or_confirm_actions: ["preview"],
+    });
     mount(<ExtensionWebRiskCard status={status} onAuthorize={onAuthorize} onSwitchToFallback={onSwitchToFallback} />);
+
+    // Plain-language first-open framing & identity metadata
     expect(container.textContent).toContain("Third-party signature · Fixture key");
-    expect(container.textContent).toContain("Tier 2");
-    expect(container.querySelector("[data-allowed-actions]")?.textContent).toBe("preview, reset");
-    expect(container.textContent).toContain("Requires confirmationpreview");
-    expect(container.textContent).toContain("Can change or delete datareset");
+    expect(container.querySelector("[data-extension-version]")?.textContent).toBe("v1.2.0");
+    expect(container.querySelector('[data-risk-intro="first_open"]')).toBeTruthy();
+    expect(container.querySelector("[data-anti-phishing-notice]")).toBeTruthy();
+
+    // Deduplicated risk hierarchy: reset appears in destructive, NOT duplicated in otherConfirm; preview appears in sensitive, NOT duplicated in otherConfirm
+    expect(container.querySelector("[data-risk-destructive]")?.textContent).toBe("reset");
+    expect(container.querySelector("[data-risk-sensitive]")?.textContent).toBe("reset, preview");
+    expect(container.querySelector("[data-risk-confirm]")?.textContent).toBe("export_all");
+    expect(container.querySelector('[data-risk-tier="routine"]')).toBeTruthy();
+
+    // Technical details start collapsed for routine info findings with a neutral trait badge
+    const techToggle = byTestId("ext-web-tech-toggle");
+    expect(techToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(techToggle.textContent).toContain("1 routine trait");
+
+    click(techToggle);
+    expect(techToggle.getAttribute("aria-expanded")).toBe("true");
+    expect(container.querySelector("[data-bundle-tier='privileged']")?.textContent).toContain("Tier 2");
+    expect(container.querySelector("[data-allowed-actions]")?.textContent).toBe("save_note, preview, reset, export_all");
+    expect(container.querySelector("[data-allowed-queries]")?.textContent).toBe("list_items");
+    expect(container.querySelector("[data-package-dir]")?.textContent).toBe("/var/lib/persona/extensions/installed/steam");
+
+    // Review with Agent pre-fills cwd and read-only prompt
+    click(byTestId("ext-web-review-agent-btn"));
+    expect(openNewAgentSpy).toHaveBeenCalledTimes(1);
+    const preset = openNewAgentSpy.mock.calls[0]?.[0];
+    expect(preset).toBeDefined();
+    expect(preset?.cwd).toBe("/var/lib/persona/extensions/installed/steam");
+    expect(preset?.prompt).toContain("Steam (steam, v1.2.0)");
+    expect(preset?.prompt).toContain("Do not modify any files");
+
     click(byTestId("ext-web-fallback-btn"));
     expect(onSwitchToFallback).toHaveBeenCalledOnce();
     click(byTestId("ext-web-authorize-btn"));
     expect(onAuthorize).toHaveBeenCalledOnce();
+  });
+
+  it("omits cwd when package_dir is unavailable on older servers and auto-expands technical details on high-severity findings", () => {
+    const openNewAgentSpy = vi.spyOn(newAgent, "openNewAgent").mockImplementation(() => {});
+    const status = baseStatus({
+      upgraded: true,
+      static_findings: [
+        { id: "f-high", code: "EVAL_CALL", severity: "high", path: "app.js", line: 42, summary: "Dynamic code execution detected." },
+      ],
+    });
+    mount(<ExtensionWebRiskCard status={status} onAuthorize={vi.fn()} />);
+
+    expect(container.querySelector("[data-upgrade-banner]")).toBeTruthy();
+    const techToggle = byTestId("ext-web-tech-toggle");
+    expect(techToggle.getAttribute("aria-expanded")).toBe("true");
+    expect(techToggle.textContent).toContain("1 warning");
+
+    click(byTestId("ext-web-review-agent-btn"));
+    expect(openNewAgentSpy).toHaveBeenCalledTimes(1);
+    const preset = openNewAgentSpy.mock.calls[0]?.[0];
+    expect(preset).toBeDefined();
+    expect(preset && "cwd" in preset).toBe(false);
+    expect(preset?.prompt).toContain("~/.persona/extensions/installed/steam/");
   });
 });
 
@@ -346,7 +411,7 @@ describe("ExtensionWebBundleHost and ExtensionWebBundleView", () => {
     expect(client.loadBundle).not.toHaveBeenCalled();
   });
 
-  it("renders unforgeable host chrome outside the sandbox and clears it immediately on revoke", () => {
+  it("renders unforgeable flush host chrome without repeating the extension title and clears immediately on revoke", () => {
     const onRevoke = vi.fn();
 
     mount(
@@ -357,16 +422,20 @@ describe("ExtensionWebBundleHost and ExtensionWebBundleView", () => {
       />,
     );
 
-    // Unforgeable chrome sits OUTSIDE the sandbox viewport
+    // Full-page mode renders flush without nested card borders or duplicate extension title
+    const host = container.querySelector<HTMLElement>("[data-extension-web-host]")!;
     const chrome = container.querySelector("[data-extension-web-chrome]");
     const sandbox = container.querySelector("[data-extension-web-sandbox]");
     const iframe = sandbox?.querySelector("iframe");
+    expect(host.getAttribute("data-host-presentation")).toBe("flush");
+    expect(host.className).not.toContain("rounded-card");
+    expect(host.className).not.toContain("shadow-card");
     expect(chrome).toBeTruthy();
     expect(sandbox).toBeTruthy();
     expect(iframe).toBeTruthy();
     expect(chrome?.contains(iframe!)).toBe(false);
     expect(iframe?.getAttribute("sandbox")).toBe(FRAME_SANDBOX);
-    expect(chrome?.textContent).toContain("Steam");
+    expect(chrome?.querySelector("[data-chrome-extension-name]")).toBeNull();
     expect(chrome?.textContent).toContain("Verified · Persona Official");
     expect(chrome?.textContent).toContain("Sandboxed Web View · Offline");
 
@@ -376,6 +445,23 @@ describe("ExtensionWebBundleHost and ExtensionWebBundleView", () => {
     expect(onRevoke).toHaveBeenCalledTimes(1);
     expect(container.querySelector("iframe")).toBeNull();
     expect(container.querySelector("[data-extension-web-host]")?.getAttribute("data-sandbox-reason")).toBe("revoked");
+  });
+
+  it("keeps boxed framing and extension identity when rendered in embedded mode", () => {
+    mount(
+      <ExtensionWebBundleHost
+        status={enabledStatus()}
+        payload={makePayload()}
+        embedded
+        onRevoke={vi.fn()}
+      />,
+    );
+    const host = container.querySelector<HTMLElement>("[data-extension-web-host]")!;
+    const chrome = container.querySelector("[data-extension-web-chrome]")!;
+    expect(host.getAttribute("data-host-presentation")).toBe("embedded");
+    expect(host.className).toContain("rounded-card");
+    expect(host.className).toContain("shadow-card");
+    expect(chrome.querySelector("[data-chrome-extension-name]")?.textContent).toBe("Steam");
   });
 
   it("refuses to mount sandbox when payload digest mismatches status digest", () => {
@@ -530,7 +616,10 @@ describe("ExtensionWebBundleHost and ExtensionWebBundleView", () => {
     const iframeEl = sandboxEl.querySelector("iframe")!;
     expect(hostEl.className).toContain("flex-1");
     expect(hostEl.className).toContain("min-h-0");
-    expect(chromeEl.className).toContain("py-1.5");
+    expect(hostEl.className).not.toContain("rounded-card");
+    expect(hostEl.className).not.toContain("shadow-card");
+    expect(chromeEl.className).toContain("min-h-8");
+    expect(chromeEl.querySelector("[data-chrome-extension-name]")).toBeNull();
     expect(chromeEl.contains(iframeEl)).toBe(false);
     expect(sandboxEl.className).toContain("isolate");
     expect(sandboxEl.className).toContain("z-0");

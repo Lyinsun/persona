@@ -175,6 +175,8 @@ describe("a Dashboards page's top bar (#15017)", () => {
     expect(container().className).toContain("flex-1");
     expect(container().className).toContain("min-h-0");
     expect(container().className).toContain("w-full");
+    expect(container().className).not.toContain("p-2");
+    expect(container().className).not.toContain("p-3");
     expect(container().className).not.toContain("max-w-[880px]");
     expect(container().className).not.toContain("max-w-[1680px]");
     expect(viewport().getAttribute("data-extension-page-viewport")).toBe("full");

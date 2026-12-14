@@ -183,8 +183,8 @@ async function verify(browser, width, theme, textSize, provenance) {
       assert.equal(bundleReads.length, 0);
       await shot("risk");
       await risk.getByText(provenance === "unsigned" ? "Unsigned / Local" : "Third-party signature · fixture-key").waitFor();
-      await risk.getByText("Requires confirmation").waitFor();
-      await risk.getByText("Can change or delete data").waitFor();
+      await risk.getByText("Can modify or delete data").waitFor();
+      await risk.getByText("Sensitive actions").waitFor();
       await view.getByTestId("ext-web-authorize-btn").click();
     }
     await frame.getByText("Offline content", { exact: true }).waitFor();

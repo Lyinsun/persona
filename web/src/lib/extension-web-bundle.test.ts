@@ -1,16 +1,20 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { initI18n } from "../i18n";
 import * as hub from "./api";
 import { uiPlaces } from "./extension-ui-slots";
 import { stampedHeaders } from "./manager-choice";
 import { ACTION_BYTES_MOST, BUNDLE_PAYLOAD_BYTES_MOST, QUERY_REQUEST_BYTES_MOST, QUERY_RESPONSE_BYTES_MOST } from "./html-runtime/limits";
 import {
+  buildWebBundleReviewPrompt,
   createHubWebBundleClient,
   isWebBundleEnabled,
   isWebBundleUseRejected,
   formatByteSize,
   highestFindingSeverity,
+  partitionWebBundleActions,
   summarizeBundleFiles,
   webBundleRoot,
+  type WebBundlePageStatus,
 } from "./extension-web-bundle";
 
 afterEach(() => vi.restoreAllMocks());
@@ -189,5 +193,98 @@ describe("extension Web bundle Hub control endpoints", () => {
     expect(status.publisher.verified).toBe(false);
     expect(status.grant_id).toBeUndefined();
     expect(isWebBundleEnabled(status)).toBe(false);
+  });
+
+  it("passes through optional extension_version and package_dir when present and leaves them undefined on older servers", async () => {
+    const client = createHubWebBundleClient();
+    vi.spyOn(hub, "api")
+      .mockResolvedValueOnce({ ...initial, extension_version: "1.4.2", package_dir: "/var/lib/persona/extensions/installed/fixture-web" })
+      .mockResolvedValueOnce(initial);
+
+    const modern = await client.getStatus("fixture-web", "example");
+    expect(modern.extension_version).toBe("1.4.2");
+    expect(modern.package_dir).toBe("/var/lib/persona/extensions/installed/fixture-web");
+
+    const legacy = await client.getStatus("fixture-web", "example");
+    expect(legacy.extension_version).toBeUndefined();
+    expect(legacy.package_dir).toBeUndefined();
+  });
+});
+
+describe("partitionWebBundleActions and buildWebBundleReviewPrompt", () => {
+  const sampleStatus = (overrides: Partial<WebBundlePageStatus> = {}): WebBundlePageStatus => ({
+    extension_id: "personal-vault",
+    extension_name: "Personal Archive",
+    extension_version: "0.9.1",
+    package_dir: "/home/user/.persona/extensions/installed/personal-vault",
+    page_id: "vault",
+    page_title: "Personal Archive",
+    provenance: "unsigned",
+    publisher: { verified: false },
+    tier: "privileged",
+    entry: "index.html",
+    state: "reviewed_pending_owner",
+    digest: "a".repeat(64),
+    revision: "rev-1",
+    allowed_actions: ["save_record", "copy_field", "delete_record", "delete_subject", "export_zip"],
+    allowed_queries: ["list_records", "get_record"],
+    confirm_actions: ["delete_record", "delete_subject", "copy_field", "export_zip"],
+    destructive_actions: ["delete_record", "delete_subject"],
+    biometric_actions: ["delete_subject"],
+    biometric_or_confirm_actions: ["copy_field"],
+    files: [
+      { path: "index.html", sha256: "1111", bytes: 2048, diff: "unchanged" },
+      { path: "app.js", sha256: "2222", bytes: 12288, diff: "modified", previous_sha256: "0000" },
+      { path: "old.js", sha256: "3333", bytes: 0, diff: "removed", previous_sha256: "3333" },
+    ],
+    static_findings: [],
+    ...overrides,
+  });
+
+  it("deduplicates destructive and sensitive actions out of otherConfirm", () => {
+    const groups = partitionWebBundleActions(sampleStatus());
+    expect(groups.destructive).toEqual(["delete_record", "delete_subject"]);
+    expect(groups.sensitive).toEqual(["delete_subject", "copy_field"]);
+    expect(groups.otherConfirm).toEqual(["export_zip"]);
+    expect(groups.routine).toEqual(["save_record"]);
+    expect(groups.queries).toEqual(["list_records", "get_record"]);
+  });
+
+  it("builds a localized read-only security review prompt in zh-Hans, en, and ja", async () => {
+    try {
+      await initI18n("zh-Hans");
+      const zh = buildWebBundleReviewPrompt(sampleStatus());
+      expect(zh).toContain("Personal Archive (personal-vault, v0.9.1)");
+      expect(zh).toContain("/home/user/.persona/extensions/installed/personal-vault");
+      expect(zh).toContain("index.html (2.0 KB)");
+      expect(zh).toContain("app.js (12 KB)");
+      expect(zh).not.toContain("old.js");
+      expect(zh).toContain("delete_record, delete_subject");
+      expect(zh).toContain("copy_field");
+      expect(zh).toContain("list_records, get_record");
+      expect(zh).toContain("严禁修改任何文件");
+
+      await initI18n("en");
+      const en = buildWebBundleReviewPrompt(sampleStatus({ package_dir: undefined, extension_version: undefined }));
+      expect(en).toContain("Personal Archive (personal-vault)");
+      expect(en).not.toContain("v0.9.1");
+      expect(en).toContain("~/.persona/extensions/installed/personal-vault/");
+      expect(en).toContain("Do not modify any files");
+
+      await initI18n("ja");
+      const ja = buildWebBundleReviewPrompt(sampleStatus({
+        tier: "static",
+        allowed_actions: [],
+        allowed_queries: [],
+        confirm_actions: [],
+        destructive_actions: [],
+        biometric_actions: [],
+        biometric_or_confirm_actions: [],
+      }));
+      expect(ja).toContain("オフライン静的ページ");
+      expect(ja).toContain("ファイルは一切変更しないでください");
+    } finally {
+      await initI18n("en");
+    }
   });
 });

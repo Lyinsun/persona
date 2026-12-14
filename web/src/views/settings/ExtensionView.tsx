@@ -224,6 +224,7 @@ export function ExtensionUI({ client, manager, webBundlePlace, onFullViewport, .
             fallbackUi={webBundlePlace.fallback_ui}
             icon={webBundlePlace.icon}
             navIconUrl={webBundlePlace.nav_icon_url}
+            embedded={Boolean(props.embedded || props.compact)}
             onFullViewport={onFullViewport}
             onSwitchToFallback={(page) => navigate(pageHref(props.extension, page))}
           />
