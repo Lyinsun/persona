@@ -53,6 +53,10 @@ func (h *Manager) webBundleOwner(w http.ResponseWriter, r *http.Request) {
 		out, err = buswire.Call(r.Context(), h.opts.Hub, extwire.WebBundleOwnerMethod, p)
 		if err == nil && p.Current != nil {
 			out.Status.ExtensionName = ext.L10n.Name(lang, ext.Full.Name)
+			out.Status.ExtensionVersion = ext.Record.Version
+			if ext.Dir != "" {
+				out.Status.PackageDir = ext.Dir
+			}
 			for _, item := range ext.Full.WebBundleItems() {
 				if item.ID == r.PathValue("page") {
 					out.Status.PageTitle = ext.L10n.UITitle(lang, item.ID, item.Title)

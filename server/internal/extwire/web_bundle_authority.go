@@ -53,6 +53,8 @@ type WebBundleStatus struct {
 	ActivationID          WebBundleActivationID `json:"activation_id"`
 	Entry                 string                `json:"entry"`
 	ExtensionName         string                `json:"extension_name,omitempty"`
+	ExtensionVersion      string                `json:"extension_version,omitempty"`
+	PackageDir            string                `json:"package_dir,omitempty"`
 	PageTitle             string                `json:"page_title,omitempty"`
 	Tier                  WebBundleTier         `json:"tier"`
 	State                 WebBundleAvailability `json:"state"`

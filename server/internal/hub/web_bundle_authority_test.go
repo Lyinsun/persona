@@ -168,22 +168,16 @@ func TestWebBundleOwnerAPIRequiresAuthenticDeviceNotReview(t *testing.T) {
 	api := func(method, path, token, manager string, body []byte) (int, string) {
 		t.Helper()
 		r, err := http.NewRequestWithContext(ctx, method, srv.URL+path, bytes.NewReader(body))
-		if err != nil {
-			t.Fatal(err)
-		}
+		requireNoError(t, err)
 		r.Header.Set("Authorization", "Bearer "+token)
 		r.Header.Set("Accept-Language", "en")
 		r.Header.Set(ManagerHeader, manager)
 		r.Header.Set(extwire.HeaderWebBundleOwnerProof, "caller-supplied-proof")
 		resp, err := srv.Client().Do(r)
-		if err != nil {
-			t.Fatal(err)
-		}
+		requireNoError(t, err)
 		defer resp.Body.Close()
 		data, err := io.ReadAll(resp.Body)
-		if err != nil {
-			t.Fatal(err)
-		}
+		requireNoError(t, err)
 		return resp.StatusCode, string(data)
 	}
 	request := func(method, sub, token, manager string, body []byte) (int, string) {
@@ -214,6 +208,10 @@ func TestWebBundleOwnerAPIRequiresAuthenticDeviceNotReview(t *testing.T) {
 		!strings.Contains(body, "script_element") || strings.Contains(body, `"contents"`) {
 		t.Fatalf("page status: %d %s", code, body)
 	}
+	var fields map[string]any
+	if err := json.Unmarshal([]byte(body), &fields); err != nil || fields["extension_version"] != "1.0.0" || fields["package_dir"] != dir {
+		t.Fatalf("owner package details: %s", body)
+	}
 	for _, field := range []string{"review_options", "review_job_id", "review_expires_at", "receipt", "risk_report"} {
 		if strings.Contains(body, `"`+field+`"`) {
 			t.Fatalf("unexpected %s in page status: %s", field, body)
@@ -225,10 +223,19 @@ func TestWebBundleOwnerAPIRequiresAuthenticDeviceNotReview(t *testing.T) {
 	if code, body := api(http.MethodGet, payloadPath, ownerToken, assistantwire.AssistantID, nil); code != http.StatusConflict {
 		t.Fatalf("unauthorized payload read: %d %s", code, body)
 	}
-	for _, token := range []string{h.cfg.Token, fullToken} {
-		if code, body := request(http.MethodPost, "/authorize", token, assistantwire.AssistantID, intent); code != http.StatusForbidden || !strings.Contains(body, extwire.CodeWebBundleOwner) {
-			t.Fatalf("broad full credential: %d %s", code, body)
+	assertOwnerRequired := func(code int, body string) {
+		t.Helper()
+		if code != http.StatusForbidden || !strings.Contains(body, extwire.CodeWebBundleOwner) ||
+			strings.Contains(body, `"package_dir"`) || strings.Contains(body, dir) {
+			t.Fatalf("expected owner rejection without package details: %d %s", code, body)
 		}
+	}
+	noProof := httptest.NewRecorder()
+	manager.ServeHTTP(noProof, httptest.NewRequest(http.MethodGet, root, nil))
+	assertOwnerRequired(noProof.Code, noProof.Body.String())
+	for _, token := range []string{h.cfg.Token, fullToken} {
+		assertOwnerRequired(request(http.MethodGet, "", token, assistantwire.AssistantID, nil))
+		assertOwnerRequired(request(http.MethodPost, "/authorize", token, assistantwire.AssistantID, intent))
 		if code, body := api(http.MethodGet, payloadPath, token, assistantwire.AssistantID, nil); code != http.StatusForbidden {
 			t.Fatalf("non-owner payload read: %d %s", code, body)
 		}
@@ -236,12 +243,7 @@ func TestWebBundleOwnerAPIRequiresAuthenticDeviceNotReview(t *testing.T) {
 	if code, body := request(http.MethodGet, "", ownerToken, otherManager, nil); code != http.StatusNotFound {
 		t.Fatalf("cross-manager routing: %d %s", code, body)
 	}
-	tier0 := httptest.NewRequest(http.MethodGet, "/api/v1/extensions/-/prompts", nil)
-	tier0.RemoteAddr = "127.0.0.1:12345"
-	tier0.Header.Set("Authorization", "Bearer "+h.cfg.Token)
-	tier0.Header.Set(ManagerHeader, assistantwire.AssistantID)
-	prompts := httptest.NewRecorder()
-	h.routes().ServeHTTP(prompts, tier0)
+	prompts := devRequest(http.MethodGet, "/api/v1/extensions/-/prompts", nil)
 	if prompts.Code != http.StatusOK || !strings.Contains(prompts.Body.String(), "Daily note") {
 		t.Fatalf("Tier 0 declarative contribution while the custom page is gated: %d %s", prompts.Code, prompts.Body.String())
 	}
