@@ -63,11 +63,16 @@ type fanoutWake struct {
 // receiptRecheck binds a delayed look to the exact task-agent association that needed it. A session later linked to
 // another task, or the same task reopened for another stretch, must not inherit the old look.
 type receiptRecheck struct {
-	MachineID  string     `json:"machine_id"`
-	SessionID  string     `json:"session_id"`
-	TodoID     string     `json:"todo_id"`
-	LinkedAt   time.Time  `json:"linked_at"`
-	ReopenedAt *time.Time `json:"reopened_at,omitempty"`
+	MachineID        string     `json:"machine_id"`
+	SessionID        string     `json:"session_id"`
+	TodoID           string     `json:"todo_id"`
+	LinkedAt         time.Time  `json:"linked_at"`
+	ReopenedAt       *time.Time `json:"reopened_at,omitempty"`
+	ReconnectConfirm bool       `json:"reconnect_confirm,omitempty"`
+	ConnAt           time.Time  `json:"conn_at,omitzero"`
+	RowStatus        string     `json:"row_status,omitempty"`
+	RowRev           int64      `json:"row_rev,omitempty"`
+	RowUpdatedAt     time.Time  `json:"row_updated_at,omitzero"`
 }
 
 // FanoutWakeFor is the payload of a fanout wake from sender to target on machine.
@@ -204,7 +209,8 @@ func sameReceiptAgent(a, b DelayedWait) bool {
 
 func sameReceiptBinding(a, b DelayedWait) bool {
 	return sameReceiptAgent(a, b) && a.Receipt.TodoID == b.Receipt.TodoID &&
-		a.Receipt.LinkedAt.Equal(b.Receipt.LinkedAt) && sameOptionalTime(a.Receipt.ReopenedAt, b.Receipt.ReopenedAt)
+		a.Receipt.LinkedAt.Equal(b.Receipt.LinkedAt) && sameOptionalTime(a.Receipt.ReopenedAt, b.Receipt.ReopenedAt) &&
+		a.Receipt.ReconnectConfirm == b.Receipt.ReconnectConfirm && a.Receipt.ConnAt.Equal(b.Receipt.ConnAt)
 }
 
 func (s *Component) ClaimDelayedWait(ctx context.Context, id, token string, now time.Time) (claimed DelayedWait, ok bool, err error) {

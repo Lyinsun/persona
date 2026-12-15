@@ -171,7 +171,7 @@ func (s *Service) setSessions(machine string, list []proto.Session) {
 		go s.recheckMissingReplies(context.Background(), machine, list, ownerTurnMax)
 	}
 	if len(list) > 0 && reconnected {
-		s.clearOpenRowsForMachine(machine)
+		s.invalidateMachineProofs(machine)
 		go s.recheckReconnectedTaskTurns(machine, unsure)
 	}
 	for _, ref := range inlineUpdates {
@@ -180,8 +180,24 @@ func (s *Service) setSessions(machine string, list []proto.Session) {
 	for _, u := range workingInlineUpdates {
 		s.inOrder(func() { s.viewsComp().ReconcileWorkingInlineTurn(s.runCtx(), u.Ref, u.Agy, u.TurnBoundary) })
 	}
+	byTask := map[string][]proto.Session{}
+	var standalone []proto.Session
 	for _, sess := range unsure {
+		if t, ok := s.taskOf(context.Background(), machine, sess.SessionID); ok {
+			byTask[t.ID] = append(byTask[t.ID], sess)
+		} else {
+			standalone = append(standalone, sess)
+		}
+	}
+	for _, sess := range standalone {
 		go s.reconnectedTurnEnd(machine, sess, now)
+	}
+	for todoID, group := range byTask {
+		if len(group) == 1 {
+			go s.reconnectedTurnEnd(machine, group[0], now)
+			continue
+		}
+		go s.reconnectedTaskEnd(machine, connected, todoID, group, now)
 	}
 	s.roundsSeen(list)      // whose round each conversation is on (owner_preempt.go)
 	s.ownerRoundsSeen(list) // the owner-turn gates end with their rounds (relay_drain.go, #6394)
@@ -223,18 +239,21 @@ func (s *Service) turnEndSeen(machine string, sess proto.Session, now time.Time)
 
 // reconnectedTurnEnd is sess's stop in the first list of its node's new connection, taken as the end of its turn only once its transcript shows that turn closed (turnEndOf): a node that started again may not know yet that a turn still runs. Not closed or not read: no end. The next working → stopped edge is its end then, or the supervision sweep takes up one that ended unheard (task_turns.go).
 func (s *Service) reconnectedTurnEnd(machine string, sess proto.Session, observedAt time.Time) {
-	items, read := s.lastTurnItems(context.Background(), machine, sess.SessionID)
-	if _, closed := turnEndForSession(sess, items); !read || !closed {
+	ctx := context.Background()
+	gen, conn := s.machineProofEpoch(machine)
+	items, read := s.lastTurnItems(ctx, machine, sess.SessionID)
+	_, closed := turnEndForSession(sess, items)
+	if !read || !closed || taskapp.TurnEndInterrupted(items) {
 		if !read {
-			if _, ok := s.taskOf(context.Background(), machine, sess.SessionID); ok {
-				s.taskTurnEndedAfter(context.Background(), machine, sess.SessionID, time.Now().Add(receiptRetryAfter))
+			if _, ok := s.taskOf(ctx, machine, sess.SessionID); ok {
+				s.scheduleReconnectEndRecheck(ctx, machine, sess, conn, time.Now().Add(receiptRetryAfter))
 			}
 		}
 		s.logf("agent %s/%s listed stopped as its node connected again, with no turn end in its transcript: not taken as one", machine, short(sess.SessionID))
 		return
 	}
 	if taskapp.ProvenStoppedRow(sess) || sess.Status == proto.StatusUnknown {
-		s.noteClosedRow(sess)
+		s.noteClosedRowAt(sess, conn, gen)
 	}
 	if p, ok := s.fleetPrevious(machine)[sess.SessionID]; !ok || p.Status == proto.StatusWorking {
 		return // no longer listed, or working again: that is its turn now
@@ -242,6 +261,50 @@ func (s *Service) reconnectedTurnEnd(machine string, sess proto.Session, observe
 	s.turnEndSeen(machine, sess, time.Now())
 	s.noteAgentSendReplyObserved(machine, sess, observedAt)
 	s.justMeEnded(machine, sess.SessionID, backgroundRunning(sess))
+}
+
+// reconnectedTaskEnd aggregates all unsure reconnect stops for one open task on one machine connection batch so a
+// closed child cannot trigger settlement while its parent (or sibling) on the same reconnect batch is open, unreadable,
+// or interrupted.
+func (s *Service) reconnectedTaskEnd(machine string, conn time.Time, todoID string, group []proto.Session, observedAt time.Time) {
+	ctx := context.Background()
+	gen, curConn := s.machineProofEpoch(machine)
+	if !conn.IsZero() && !curConn.Equal(conn) {
+		return
+	}
+	prev := s.fleetPrevious(machine)
+	for _, sess := range group {
+		if taskapp.SessionSettleVeto(sess, time.Now()) {
+			return
+		}
+		items, read := s.lastTurnItems(ctx, machine, sess.SessionID)
+		_, closed := turnEndForSession(sess, items)
+		if !read || !closed || taskapp.TurnEndInterrupted(items) || taskTurnAwaitingAnswer(items) {
+			if !read {
+				s.scheduleReconnectEndRecheck(ctx, machine, sess, curConn, time.Now().Add(receiptRetryAfter))
+			}
+			s.logf("agent %s/%s listed stopped as its node connected again, with no turn end in its transcript: not taken as one", machine, short(sess.SessionID))
+			return
+		}
+		if taskapp.ProvenStoppedRow(sess) || sess.Status == proto.StatusUnknown {
+			s.noteClosedRowAt(sess, curConn, gen)
+		}
+		if p, ok := prev[sess.SessionID]; !ok || p.Status == proto.StatusWorking {
+			return
+		}
+	}
+	rep, ok := taskapp.SelectRepresentativeSession(group, func(c proto.Session) bool { return !taskapp.ProvenStoppedRow(c) })
+	if !ok {
+		return
+	}
+	if p, ok := s.fleetPrevious(machine)[rep.SessionID]; !ok || p.Status == proto.StatusWorking {
+		return
+	}
+	s.turnEndSeen(machine, rep, time.Now())
+	for _, sess := range group {
+		s.noteAgentSendReplyObserved(machine, sess, observedAt)
+		s.justMeEnded(machine, sess.SessionID, backgroundRunning(sess))
+	}
 }
 
 func (s *Service) recheckReconnectedTaskTurns(machine string, unsure []proto.Session) {

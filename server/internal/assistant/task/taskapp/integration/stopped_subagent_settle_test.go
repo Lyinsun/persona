@@ -249,6 +249,17 @@ func openCodexItems(now time.Time, answer string) []proto.Item {
 	}
 }
 
+func safeTestLogf(t *testing.T) func(string, ...any) {
+	t.Helper()
+	var done atomic.Bool
+	t.Cleanup(func() { done.Store(true) })
+	return func(format string, args ...any) {
+		if !done.Load() {
+			t.Logf(format, args...)
+		}
+	}
+}
+
 func setupRealStoreSupervisedTask(t *testing.T, withFleet bool) (*assistant.Service, *settleIntegrationHub, *db.DB, string, string) {
 	t.Helper()
 	database := openIsolatedManagerDB(t)
@@ -277,7 +288,7 @@ func setupRealStoreSupervisedTask(t *testing.T, withFleet bool) (*assistant.Serv
 	opts := assistant.Options{
 		Hub:   hub,
 		Store: func() assistant.Store { return database },
-		Logf:  t.Logf,
+		Logf:  safeTestLogf(t),
 	}
 	if withFleet {
 		opts.Devices = &settleIntegrationDevices{Devices: devices.New(devices.Options{}), hub: hub}
@@ -331,7 +342,7 @@ func TestStuckAndAllStoppedSupervisionMessagesNameSettleHolder(t *testing.T) {
 	hub.setItems(parentID, closedCodexItems(old, "turn-vis", "Parent finished.")...)
 	hub.setItems(childID, openCodexItems(old, "Child left open.")...)
 
-	s1 := assistant.New(assistant.Options{Hub: hub, Store: func() assistant.Store { return database }, Logf: t.Logf})
+	s1 := assistant.New(assistant.Options{Hub: hub, Store: func() assistant.Store { return database }, Logf: safeTestLogf(t)})
 	if _, err := runToolOn(t, s1, "server", "main0001", "agent_send", map[string]any{
 		"machine": "box", "session_id": parentID, "text": "Fix the bug",
 		"task": map[string]any{"title": "Fix visibility bug", "done_when": []string{"tests pass"}},
@@ -383,7 +394,7 @@ func TestStuckAndAllStoppedSupervisionMessagesNameSettleHolder(t *testing.T) {
 	hub.resumeFakeHub.sends = nil
 	hub.resumeFakeHub.mu.Unlock()
 
-	s2 := assistant.New(assistant.Options{Hub: hub, Store: func() assistant.Store { return database }, Logf: t.Logf})
+	s2 := assistant.New(assistant.Options{Hub: hub, Store: func() assistant.Store { return database }, Logf: safeTestLogf(t)})
 	runCtx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() {
@@ -402,17 +413,20 @@ func TestStuckAndAllStoppedSupervisionMessagesNameSettleHolder(t *testing.T) {
 		_, _ = database.Setting(ctx, "assistant.relay", &relayDoc)
 		_, _ = database.Setting(ctx, "assistant.stuck_watch", &stuckDoc)
 		relayText, stuckText = string(relayDoc), string(stuckDoc)
-		if strings.Contains(relayText, "signal=all_stopped") &&
-			strings.Contains(relayText, "signal=stuck") &&
+		if strings.Contains(relayText, "signal=stuck") &&
 			strings.Contains(relayText, "settle held by: box / Half-done child (offline (codex_history))") &&
 			strings.Contains(stuckText, "settle held by: box / Half-done child (offline (codex_history))") {
 			break
 		}
 		time.Sleep(25 * time.Millisecond) // sleep-ok: polling Postgres relay and stuck settings until supervision digest lands
 	}
-	if !strings.Contains(relayText, "signal=all_stopped") || !strings.Contains(relayText, "signal=stuck") ||
+	if !strings.Contains(relayText, "signal=stuck") ||
 		!strings.Contains(relayText, "settle held by: box / Half-done child (offline (codex_history))") {
-		t.Fatalf("supervision relay did not include both all_stopped and stuck with settle holder:\nrelay=%s\nstuck=%s", relayText, stuckText)
+		t.Fatalf("stuck supervision relay did not name settle holder:\nrelay=%s\nstuck=%s", relayText, stuckText)
+	}
+	// An unproven open-turn codex_history child must not emit all_stopped (which would suppress orphan/stalled signals).
+	if strings.Contains(relayText, "signal=all_stopped") {
+		t.Fatalf("unproven open-turn codex_history child must not emit all_stopped:\nrelay=%s", relayText)
 	}
 	if !strings.Contains(stuckText, "settle held by: box / Half-done child (offline (codex_history))") {
 		t.Fatalf("stuck ledger did not record settle holder: %s", stuckText)

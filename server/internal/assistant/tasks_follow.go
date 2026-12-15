@@ -14,7 +14,6 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/codexgoal"
 	"github.com/nwverse/persona/server/internal/assistant/linkroles"
 	"github.com/nwverse/persona/server/internal/assistant/logicalrow"
-	taskprojection "github.com/nwverse/persona/server/internal/assistant/task/projection"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistant/turnread"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -41,24 +40,8 @@ type machineList struct {
 	err  error
 }
 
-// findListedSession finds the row in list with SessionID == id, else the unique row whose Aliases name id.
-// Returns false when no row matches or when more than one row claims the same alias.
 func findListedSession(list []proto.Session, id string) (proto.Session, bool) {
-	var aliasMatch proto.Session
-	aliases := 0
-	for _, c := range list {
-		if c.SessionID == id {
-			return c, true
-		}
-		if slices.Contains(c.Aliases(), id) {
-			aliasMatch = c
-			aliases++
-		}
-	}
-	if aliases == 1 {
-		return aliasMatch, true
-	}
-	return proto.Session{}, false
+	return taskapp.FindListedSession(list, id)
 }
 
 // resolveTaskSession resolves a todo agent's stored session id to the session currently listed on machine, following
@@ -123,7 +106,31 @@ func (s *Service) sessionsReached(ctx context.Context, machine string) ([]proto.
 	return list, reached
 }
 
+// machineFresh reports whether machine has a reachable, listed current connection when local fleet devices are
+// present, so retained session snapshots from a disconnected node are never treated as current evidence.
+func (s *Service) machineFresh(machine string) bool {
+	if s.devs == nil || machine == "" {
+		return true
+	}
+	sum, ok := s.devs.Summary(machine)
+	if !ok || !sum.Reachable {
+		return false
+	}
+	if shown, hasShown := s.devs.Shown(machine); hasShown && !shown.Listed {
+		return false
+	}
+	return true
+}
+
 func (s *Service) sessionsReachedState(ctx context.Context, machine string) (list []proto.Session, reached, gone bool) {
+	if s.devs != nil {
+		if _, ok := s.devs.Summary(machine); !ok {
+			return nil, true, true
+		}
+		if !s.machineFresh(machine) {
+			return nil, false, false
+		}
+	}
 	attempts, backoff, _ := s.reachBounds()
 	for attempt := 0; ; attempt++ {
 		list, err := s.sessions(ctx, machine)
@@ -224,25 +231,10 @@ type closedTurnLog struct {
 	format                 string
 }
 
-// Remember the most recent diagnostics for closed tasks in this manager. Eviction or a
-// restart can log an old closure again; the log history never participates in a turn decision.
 func (ts *tasksState) firstClosedTurnLog(t *Todo, machine, session string, format string) bool {
-	entry := closedTurnLog{todo: t.ID, machine: machine, session: session, doneAt: t.DoneAt.UTC(), format: format}
 	ts.mu.Lock()
 	defer ts.mu.Unlock()
-	logs := ts.closedTurnLogs
-	for i := len(logs) - 1; i >= 0; i-- {
-		if logs[i] == entry {
-			copy(logs[i:], logs[i+1:])
-			logs[len(logs)-1] = entry
-			return false
-		}
-	}
-	if len(logs) == maxClosedTurnLogs {
-		logs = slices.Delete(logs, 0, 1)
-	}
-	ts.closedTurnLogs = append(logs, entry)
-	return true
+	return taskapp.TrackClosedTurnLog(&ts.closedTurnLogs, closedTurnLog{todo: t.ID, machine: machine, session: session, doneAt: t.DoneAt.UTC(), format: format}, maxClosedTurnLogs)
 }
 
 // taskWorking: one of the task's agents started a turn. The agent of a task the hub closed meanwhile (judged done,
@@ -392,10 +384,6 @@ type closedTurnLogKey struct {
 	ended   bool
 }
 
-// shouldLogClosedTurn reports whether the ignored-turn diagnostic for closed task t and agent mid/sid has not yet been
-// logged at t's current DoneAt. Returning true only on the first occurrence per (task, DoneAt, agent, start/end) keeps
-// first-turn observability while stopping reused long-lived sessions from spamming identical log lines on every
-// unrelated turn (#16421). Reopening and later closing the task produces a new DoneAt and logs fresh.
 func (s *Service) shouldLogClosedTurn(t Todo, mid, sid string, ended bool) bool {
 	var doneAt int64
 	if t.DoneAt != nil {
@@ -518,20 +506,8 @@ type receiptReview struct {
 // interruptedSummary is an interrupted task's receipt: the error itself is no conclusion (#1516).
 const interruptedSummary = assistantwire.InterruptedSummary
 
-// quietTurnKind is what a turn, read as items, is when it had no output at all: proto.TurnErrorStopped when Persona's
-// Stop interrupted it (stopped: stopFor found that Stop), proto.TurnErrorNoOutput when nothing did (silentTurn). "" for
-// a turn with output, one the user stopped themselves (Esc: theirs to go on with), or one that could not be read.
 func quietTurnKind(items []proto.Item, stopped bool) string {
-	none, userStopped := turnread.WithoutOutput(items)
-	switch {
-	case !none:
-		return ""
-	case stopped:
-		return proto.TurnErrorStopped // Claude Code may write the interrupted notice for Persona's Esc, or nothing
-	case userStopped:
-		return ""
-	}
-	return proto.TurnErrorNoOutput
+	return taskapp.QuietTurnKind(items, stopped)
 }
 
 // silentTurnErrorIn is the interrupted receipt's detail for a turn with no output at all (silentTurn, #2349), in l.
@@ -641,8 +617,8 @@ func (s *Service) canFastSettleDoneReport(ctx context.Context, machine, sid stri
 
 	lists := machineSessions{canon: {list: list}}
 	rawAgents := s.withPersonWait(s.taskAgentsIn(ctx, t, lists))
-	for _, l := range lists {
-		if l.err != nil {
+	for m, l := range lists {
+		if l.err != nil || !s.machineFresh(m) {
 			return false
 		}
 	}
@@ -662,42 +638,10 @@ func (s *Service) canFastSettleDoneReport(ctx context.Context, machine, sid stri
 }
 
 func (s *Service) sessionReadyForFastDoneSettle(c proto.Session, reportAt, now time.Time) bool {
-	if c.Starting {
-		return false
-	}
-	if c.Status != proto.StatusDone && c.Status != proto.StatusIdle {
-		return false
-	}
-	if c.State == proto.StateNeedsYou || c.PendingInteractions > 0 {
-		return false
-	}
-	if c.State == proto.StateWorking && !c.BackgroundWorking {
-		return false
-	}
-	if len(c.Queued) > 0 || c.QueuedRelayed > 0 || logicalrow.HasPendingInput(&c) {
-		return false
-	}
-	if s.queuedFor(c.SessionID) > 0 {
-		return false
-	}
-	if c.PendingSwitch != nil || c.PendingEffort != nil || c.BypassPending || c.UltracodePending {
-		return false
-	}
-	if strings.TrimSpace(c.TurnError) != "" || c.TurnErrorKind != "" || c.TurnErrorResumes ||
-		transientRateLimited(c) || limitTakenUp(c, now) {
-		return false
-	}
-	if text, _ := turnError(c); text != "" {
-		return false
-	}
-	if w := c.Work; w != nil && w.Phase == proto.WorkBlocked &&
-		((w.On == proto.WaitUser && !w.Deferred) || (w.On == proto.WaitTransient && !w.WakeAt.IsZero())) {
-		return false
-	}
-	if taskprojection.AliveBackgroundWork(c, now) {
-		return false
-	}
-	return taskAgentSettledReported(c, true, reportAt, false)
+	text, _ := turnError(c)
+	return taskapp.FastDoneSessionReady(c, now, logicalrow.HasPendingInput(&c), s.queuedFor(c.SessionID) > 0,
+		text != "", transientRateLimited(c), limitTakenUp(c, now)) &&
+		taskAgentSettledReported(c, true, reportAt, false)
 }
 
 // scheduleTaskTurnSettle arms (or replaces) the per-session timer that settles machine/sid's ended
@@ -1043,6 +987,9 @@ func (s *Service) settleTurnReporting(ctx context.Context, machine, sid, unheard
 		if _, closed := turnEndForSession(last, items); !closed {
 			return settleLater // it went on since the sweep read it
 		}
+		if taskapp.TurnEndInterrupted(items) {
+			return settleRefused
+		}
 		_, stopped := s.stopFor(last.MachineID, last.SessionID, s.taskStretch(t))
 		if cut.SessionID == "" && taskTurnAwaitingAnswer(items) && quietTurnKind(items, stopped) == "" {
 			return settleHeld // stopped between its tools and its answer: held as below, with no start taken for it
@@ -1111,10 +1058,23 @@ func (s *Service) settleTurnReporting(ctx context.Context, machine, sid, unheard
 		}
 	}
 	end, named := turnEndForSession(last, items)
+	nativeInterrupted := read && taskapp.TurnEndInterrupted(items)
+	if unheard == "" && cut.SessionID == "" && (len(provenStopped) > 0 || last.SessionID != sid) && taskapp.RequiresNativeTurnEnd(last) {
+		if !read || !named {
+			s.releaseReceipt(ctx, t.ID, machine, sid, reserved)
+			return settleLater
+		}
+	}
 	quiet := "" // the turn had no output: proto.TurnErrorNoOutput, or proto.TurnErrorStopped (silent_turns.go)
 	// The Stop that interrupted this turn, if one did: read once, it classifies the turn and is the one its receipt
 	// spends, never a newer one (stopFor, forgetStop).
 	stop, stopped := s.stopFor(last.MachineID, last.SessionID, since)
+	if nativeInterrupted && cut.SessionID == "" {
+		s.forgetStop(last.MachineID, last.SessionID, stop)
+		s.takeTurn(cctx, t, last, items, end, named, since, turnInterrupted)
+		s.logf("task %s: interrupted: native turn abort on %s/%s", t.ID, last.MachineID, short(last.SessionID))
+		return settleTaken
+	}
 	if read {
 		quiet = quietTurnKind(items, stopped)
 	}

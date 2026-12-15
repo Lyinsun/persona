@@ -194,14 +194,25 @@ func TestFormatSettleHoldersAndResumedAcceptWait(t *testing.T) {
 		t.Fatalf("settled parent should not be listed as settle holder: %q", holders)
 	}
 
-	// All agents stopped with a settle holder: accept refusal names what holds it.
+	// All agents stopped with an unreachable machine: refusal must NOT claim all agents stopped.
 	wait := FormatResumedAcceptWait(len(items), func(i int) (string, string, string, bool, bool, bool, bool, proto.Session) {
 		it := items[i]
 		return it.machine, it.sid, it.title, it.listed, it.unreachable, it.settled, it.aw, it.row
 	})
 	err := StaleAcceptRefusalWithDetail("todo_1", "accepted", true, true, new(time.Now()), wait)
-	if err == nil || !strings.Contains(err.Error(), "all agents have stopped") || !strings.Contains(err.Error(), "box-a / Codex helper") {
-		t.Fatalf("unexpected refusal: %v", err)
+	if err == nil || !strings.Contains(err.Error(), "waiting to confirm agent status") || strings.Contains(err.Error(), "all agents have stopped") || !strings.Contains(err.Error(), "box-a / Codex helper") {
+		t.Fatalf("unexpected refusal with unreachable machine: %v", err)
+	}
+
+	// All agents listed and stopped with a settle holder: accept refusal says all agents stopped and names holder.
+	listedItems := items[:2]
+	waitListed := FormatResumedAcceptWait(len(listedItems), func(i int) (string, string, string, bool, bool, bool, bool, proto.Session) {
+		it := listedItems[i]
+		return it.machine, it.sid, it.title, it.listed, it.unreachable, it.settled, it.aw, it.row
+	})
+	errListed := StaleAcceptRefusalWithDetail("todo_1", "accepted", true, true, new(time.Now()), waitListed)
+	if errListed == nil || !strings.Contains(errListed.Error(), "all agents have stopped") || !strings.Contains(errListed.Error(), "box-a / Codex helper") {
+		t.Fatalf("unexpected refusal for listed stopped agents: %v", errListed)
 	}
 
 	// All agents stopped and settled: accept refusal explains it awaits completion judgment.
@@ -262,7 +273,48 @@ func TestAllStoppedSinceProvenStopped(t *testing.T) {
 		SessionID: "s2", SourceKind: "codex_history", Status: proto.StatusOffline, State: proto.StateOffline,
 		Capabilities: &proto.SessionCapabilities{Read: true}, ReadOnlyReason: "Agent stopped", UpdatedAt: old,
 	}
-	if since, ok := AllStoppedSince(codexStopped, now); !ok || !since.Equal(old) {
-		t.Fatalf("codex_history stopped = (%v, %v), want (%v, true)", since, ok, old)
+	// Unproven history row must NOT trigger all_stopped (prevents suppressing orphanSignal).
+	if _, ok := AllStoppedSince(codexStopped, now); ok {
+		t.Fatal("unproven codex_history must not count as all_stopped")
+	}
+	if _, ok := AllStoppedSinceProven(codexStopped, now, false); ok {
+		t.Fatal("unproven codex_history with provenClosed=false must not count as all_stopped")
+	}
+	if since, ok := AllStoppedSinceProven(codexStopped, now, true); !ok || !since.Equal(old) {
+		t.Fatalf("proven codex_history stopped = (%v, %v), want (%v, true)", since, ok, old)
+	}
+}
+
+func TestTurnEndInterruptedAndSettleVeto(t *testing.T) {
+	now := time.Date(2026, 12, 15, 16, 0, 0, 0, time.UTC)
+	if !TurnEndInterrupted([]proto.Item{
+		{Kind: proto.KindText, Role: "assistant", Text: "halfway"},
+		{ID: "n1", Kind: proto.KindNotice, Role: "system", Text: "已中断", TS: now},
+	}) {
+		t.Fatal("expected InterruptedNotice to be classified as interrupted")
+	}
+	if TurnEndInterrupted([]proto.Item{
+		{Kind: proto.KindText, Role: "assistant", Text: "done"},
+		{ID: "d1", Kind: "turn_duration", TS: now},
+	}) {
+		t.Fatal("turn_duration must not be classified as interrupted")
+	}
+	if !SessionSettleVeto(proto.Session{Status: proto.StatusIdle, Starting: true}, now) {
+		t.Fatal("Starting session must be vetoed")
+	}
+	if !SessionSettleVeto(proto.Session{Status: proto.StatusDone, Queued: []string{"next"}}, now) {
+		t.Fatal("queued input must be vetoed")
+	}
+	if !SessionSettleVeto(proto.Session{Status: proto.StatusDone, Work: &proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitAgent, WakeAt: now.Add(time.Hour)}}, now) {
+		t.Fatal("future WakeAt must be vetoed")
+	}
+	if ProvenStoppedRow(proto.Session{Status: proto.StatusOffline, SourceKind: "codex_history", Capabilities: &proto.SessionCapabilities{Read: true, StopCause: proto.StopUsageLimit}}) {
+		t.Fatal("codex_history with StopUsageLimit must not be proven stopped")
+	}
+	if ProvenStoppedRow(proto.Session{Status: proto.StatusOffline, Capabilities: &proto.SessionCapabilities{Read: true, Terminal: true, StopCause: proto.StopUsageLimit}}) {
+		t.Fatal("terminal read-only with StopUsageLimit must not be proven stopped")
+	}
+	if ProvenStoppedRow(proto.Session{Status: proto.StatusOffline, Archived: true, Capabilities: &proto.SessionCapabilities{Read: true, StopCause: proto.StopTransientError}}) {
+		t.Fatal("archived with StopTransientError must not be proven stopped")
 	}
 }

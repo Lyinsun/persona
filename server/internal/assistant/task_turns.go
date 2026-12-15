@@ -251,6 +251,37 @@ type turnLook struct {
 	UpdatedAt                time.Time
 }
 
+// proofLook binds transcript proof caches (closed / openRow / resumedLooked) to the exact node
+// connection generation and row timestamp even when Rev is non-zero (Rev can be a file byte size).
+type proofLook struct {
+	Machine, Session, Status string
+	Rev                      int64
+	UpdatedAt, Conn          time.Time
+	Gen                      uint64
+}
+
+type openProof struct {
+	look proofLook
+	at   time.Time
+}
+
+type resumedLook struct {
+	resumedAt time.Time
+	target    proofLook
+}
+
+const (
+	openRowWeakTTL   = 2 * time.Minute
+	openRowStrongTTL = 10 * time.Minute
+)
+
+func proofLookOf(c proto.Session, conn time.Time, gen uint64) proofLook {
+	return proofLook{
+		Machine: c.MachineID, Session: c.SessionID, Status: c.Status,
+		Rev: c.Rev, UpdatedAt: c.UpdatedAt, Conn: conn, Gen: gen,
+	}
+}
+
 type turnRecoveryKey struct {
 	Todo, Machine, Session string
 }
@@ -294,11 +325,11 @@ type turnsState struct {
 	// without landing (turnAgain, #13711). The mark is gone once the judgment lands, fails or times out, so a turn is
 	// never left marked as being judged, and no look waits on it.
 	out map[string]*judgmentOut
-	// closed: the sessions whose transcript showed their turn closed, at the row it was read at: an unknown status
-	// there is a stopped agent (rowsProven). openRow negative-caches proven-stopped rows whose transcript was read open
-	// at that exact look so the supervision sweep does not re-read unchanged open transcripts every tick.
-	closed  map[SessionRef]turnLook
-	openRow map[SessionRef]turnLook
+	// closed / openRow / resumedLooked bind transcript proofs to the node connection generation (connGen).
+	closed        map[SessionRef]proofLook
+	openRow       map[SessionRef]openProof
+	resumedLooked map[string]resumedLook
+	connGen       map[string]uint64
 	// placeholderFails counts consecutive transient send failures for one placeholder turn (supervise_placeholder_resume.go).
 	placeholderFails map[placeholderFailKey]int
 }
@@ -546,6 +577,7 @@ func (s *Service) pruneTurns(ctx context.Context) {
 		delete(b.doc.Turns, id)
 		delete(b.doc.CloseDeclines, id)
 		delete(b.doc.ResumedRecovered, id)
+		delete(b.resumedLooked, id)
 		delete(b.tries, id)
 		for key := range b.placeholderFails {
 			if key.Todo == id {
@@ -1016,8 +1048,39 @@ func (s *Service) judgmentRunCurrent(ctx context.Context, id string, expected *d
 	return current != nil && *current == *expected
 }
 
-// rowsProven promotes unknown or node-proven stopped/history/archived rows to idle once their transcript showed a closed
-// turn at that exact row. Any other unknown or offline row stays untouched.
+func (s *Service) machineProofEpochLocked(machine string) (uint64, time.Time) {
+	var conn time.Time
+	if s.devs != nil && machine != "" {
+		conn = s.devs.ConnectedAt(machine)
+	}
+	return s.tasks.turns.connGen[machine], conn
+}
+
+func (s *Service) machineProofEpoch(machine string) (uint64, time.Time) {
+	b := &s.tasks.turns
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return s.machineProofEpochLocked(machine)
+}
+
+func (s *Service) openRowCachedLocked(ref SessionRef, look proofLook, now time.Time) bool {
+	op, ok := s.tasks.turns.openRow[ref]
+	if !ok || op.look != look {
+		return false
+	}
+	ttl := openRowStrongTTL
+	if look.Rev == 0 && look.UpdatedAt.IsZero() {
+		ttl = openRowWeakTTL
+	}
+	if !op.at.IsZero() && !now.Before(op.at.Add(ttl)) {
+		delete(s.tasks.turns.openRow, ref)
+		return false
+	}
+	return true
+}
+
+// rowsProven promotes unknown or node-proven stopped/history/archived rows to idle once their transcript showed a clean
+// closed turn at that exact row on the current reachable connection.
 func (s *Service) rowsProven(agents []proto.Session) []proto.Session {
 	b := &s.tasks.turns
 	b.mu.Lock()
@@ -1027,10 +1090,11 @@ func (s *Service) rowsProven(agents []proto.Session) []proto.Session {
 	}
 	var out []proto.Session
 	for i, c := range agents {
-		if c.Status != proto.StatusUnknown && !taskapp.ProvenStoppedRow(c) {
+		if c.Status != proto.StatusUnknown && !taskapp.ProvenStoppedRow(c) || !s.machineFresh(c.MachineID) {
 			continue
 		}
-		if b.closed[SessionRef{MachineID: c.MachineID, SessionID: c.SessionID}] != lookOf(c) {
+		gen, conn := s.machineProofEpochLocked(c.MachineID)
+		if b.closed[SessionRef{MachineID: c.MachineID, SessionID: c.SessionID}] != proofLookOf(c, conn, gen) {
 			continue
 		}
 		if out == nil {
@@ -1044,30 +1108,48 @@ func (s *Service) rowsProven(agents []proto.Session) []proto.Session {
 	return out
 }
 
-func (s *Service) noteClosedRow(c proto.Session) {
+func (s *Service) noteClosedRowAt(c proto.Session, conn time.Time, gen uint64) {
 	if c.MachineID == "" || c.SessionID == "" {
 		return
 	}
 	ref := SessionRef{MachineID: c.MachineID, SessionID: c.SessionID}
 	b := &s.tasks.turns
 	b.mu.Lock()
-	if b.closed == nil {
-		b.closed = map[SessionRef]turnLook{}
+	defer b.mu.Unlock()
+	curGen, curConn := s.machineProofEpochLocked(c.MachineID)
+	if curGen != gen || !curConn.Equal(conn) {
+		return // stale read from an older connection must not backfill the new connection's cache
 	}
-	b.closed[ref] = lookOf(c)
+	if b.closed == nil {
+		b.closed = map[SessionRef]proofLook{}
+	}
+	b.closed[ref] = proofLookOf(c, conn, gen)
 	delete(b.openRow, ref)
-	b.mu.Unlock()
 }
 
-func (s *Service) clearOpenRowsForMachine(machine string) {
+func (s *Service) invalidateMachineProofs(machine string) {
 	if machine == "" {
 		return
 	}
 	b := &s.tasks.turns
 	b.mu.Lock()
+	if b.connGen == nil {
+		b.connGen = map[string]uint64{}
+	}
+	b.connGen[machine]++
+	for ref := range b.closed {
+		if ref.MachineID == machine {
+			delete(b.closed, ref)
+		}
+	}
 	for ref := range b.openRow {
 		if ref.MachineID == machine {
 			delete(b.openRow, ref)
+		}
+	}
+	for id, rl := range b.resumedLooked {
+		if rl.target.Machine == machine {
+			delete(b.resumedLooked, id)
 		}
 	}
 	b.mu.Unlock()
@@ -1082,7 +1164,11 @@ func (s *Service) provenClosedSet(agents []proto.Session) map[[2]string]bool {
 	}
 	var out map[[2]string]bool
 	for _, c := range agents {
-		if b.closed[SessionRef{MachineID: c.MachineID, SessionID: c.SessionID}] == lookOf(c) {
+		if !s.machineFresh(c.MachineID) {
+			continue
+		}
+		gen, conn := s.machineProofEpochLocked(c.MachineID)
+		if b.closed[SessionRef{MachineID: c.MachineID, SessionID: c.SessionID}] == proofLookOf(c, conn, gen) {
 			if out == nil {
 				out = map[[2]string]bool{}
 			}
@@ -1093,19 +1179,21 @@ func (s *Service) provenClosedSet(agents []proto.Session) map[[2]string]bool {
 }
 
 // proveStoppedAgents applies rowsProven and verifies any uncached node-proven stopped, history-only, or archived row
-// against its transcript (requiring a native turn end without forging StatusDone). Missing, unreachable, unknown,
-// bare-offline, or open-turn rows remain unsettled; read-verified open rows are negative-cached per lookOf(c).
+// against its transcript (requiring a native, non-interrupted turn end on the current reachable connection).
 func (s *Service) proveStoppedAgents(ctx context.Context, agents []proto.Session) []proto.Session {
 	agents = s.rowsProven(agents)
 	var out []proto.Session
 	b := &s.tasks.turns
+	now := s.taskActivityNow()
 	for i, c := range agents {
-		if !taskapp.ProvenStoppedRow(c) {
+		if !taskapp.ProvenStoppedRow(c) || !s.machineFresh(c.MachineID) {
 			continue
 		}
-		ref, look := SessionRef{MachineID: c.MachineID, SessionID: c.SessionID}, lookOf(c)
+		ref := SessionRef{MachineID: c.MachineID, SessionID: c.SessionID}
+		gen, conn := s.machineProofEpoch(c.MachineID)
+		plook := proofLookOf(c, conn, gen)
 		b.mu.Lock()
-		cachedOpen := b.openRow[ref] == look
+		cachedOpen := s.openRowCachedLocked(ref, plook, now)
 		b.mu.Unlock()
 		if cachedOpen {
 			continue
@@ -1114,16 +1202,20 @@ func (s *Service) proveStoppedAgents(ctx context.Context, agents []proto.Session
 		if !read {
 			continue
 		}
-		if _, closed := turnEndForSession(c, items); !closed {
+		_, closed := turnEndForSession(c, items)
+		if !closed || taskapp.TurnEndInterrupted(items) {
 			b.mu.Lock()
-			if b.openRow == nil {
-				b.openRow = map[SessionRef]turnLook{}
+			curGen, curConn := s.machineProofEpochLocked(c.MachineID)
+			if curGen == gen && curConn.Equal(conn) {
+				if b.openRow == nil {
+					b.openRow = map[SessionRef]openProof{}
+				}
+				b.openRow[ref] = openProof{look: plook, at: s.taskActivityNow()}
 			}
-			b.openRow[ref] = look
 			b.mu.Unlock()
 			continue
 		}
-		s.noteClosedRow(c)
+		s.noteClosedRowAt(c, conn, gen)
 		if out == nil {
 			out = append([]proto.Session(nil), agents...)
 		}
@@ -1159,6 +1251,11 @@ func (s *Service) taskJudging(todo string, n int) {
 func (s *Service) watchTurn(ctx context.Context, t Todo, agents []proto.Session) {
 	gone := supersededAgents(t, agents)
 	agents = currentTaskAgents(agents, gone)
+	for _, c := range agents {
+		if !s.machineFresh(c.MachineID) {
+			return
+		}
+	}
 	// A deferred, already-receipted turn can outlive its inventory row.
 	// This is only a read address: recoverTurn must still verify the same closed turn.
 	pending, missing := s.missingPendingTurnAgent(ctx, t, agents)
@@ -1166,6 +1263,7 @@ func (s *Service) watchTurn(ctx context.Context, t Todo, agents []proto.Session)
 		agents = append(slices.Clone(agents), pending)
 	}
 	now := time.Now()
+	actNow := s.taskActivityNow()
 	b := &s.tasks.turns
 	b.mu.Lock()
 	if !s.turnsLocked(ctx) {
@@ -1177,7 +1275,9 @@ func (s *Service) watchTurn(ctx context.Context, t Todo, agents []proto.Session)
 	for i, c := range agents {
 		probe[i] = c
 		ref := SessionRef{MachineID: c.MachineID, SessionID: c.SessionID}
-		if c.Status == proto.StatusUnknown || taskapp.ProvenStoppedRow(c) && b.openRow[ref] != lookOf(c) {
+		gen, conn := s.machineProofEpochLocked(c.MachineID)
+		plook := proofLookOf(c, conn, gen)
+		if c.Status == proto.StatusUnknown || taskapp.ProvenStoppedRow(c) && !s.openRowCachedLocked(ref, plook, actNow) {
 			probe[i].Status = proto.StatusIdle // the transcript says whether it stopped
 		}
 		if limitTakenUp(c, now) {
@@ -1193,8 +1293,9 @@ func (s *Service) watchTurn(ctx context.Context, t Todo, agents []proto.Session)
 		ref := SessionRef{MachineID: c.MachineID, SessionID: c.SessionID}
 		key := turnRecoveryKey{Todo: t.ID, Machine: c.MachineID, Session: c.SessionID}
 		retry, retrying := b.retry[key]
+		gen, conn := s.machineProofEpochLocked(c.MachineID)
 		// A closed row can still need its settlement read retried.
-		if b.closed[ref] == lookOf(c) && (!retrying || retry.look != lookOf(c)) ||
+		if b.closed[ref] == proofLookOf(c, conn, gen) && (!retrying || retry.look != lookOf(c)) ||
 			!taskAgentSettledIn(t, probe, probe[i]) || limitTakenUp(c, now) {
 			continue
 		}
@@ -1227,7 +1328,49 @@ func (s *Service) watchTurn(ctx context.Context, t Todo, agents []proto.Session)
 		confirmed = confirmed || c.Status != proto.StatusOffline && c.CreationID() == t.ID
 	}
 	startUnknown := known && e.Signal != nil && e.Signal.Kind == sigUnjudged && e.Signal.Key == "start-unknown@"+t.ID && confirmed
-	busy := b.recovering[t.ID] || len(b.recovering) >= turnRecoverMost
+	needsWork := known && e.judgmentRetryDue(now) && taskAgentsSettledCurrent(t, probe, gone) || e.restoreUnlinked
+	if !needsWork {
+		for _, row := range candidates {
+			key := turnRecoveryKey{Todo: t.ID, Machine: row.MachineID, Session: row.SessionID}
+			look := lookOf(row)
+			_, conn := s.machineProofEpochLocked(row.MachineID)
+			same := known && e.Machine == row.MachineID && e.Session == row.SessionID && e.Rev == row.Rev
+			skip := b.looked[key] == look
+			if same && e.Signal == nil {
+				if d := e.deferredAction(); d != nil && !d.Released && actNow.Before(d.DeferUntil) {
+					skip = true
+				}
+			}
+			if !skip && same && row.Rev != 0 && e.settled() {
+				b.looked[key], skip = look, true
+			}
+			if r, waits := b.retry[key]; waits && r.look == look && r.conn.Equal(conn) && now.Before(r.at) {
+				skip = true
+			}
+			if !skip {
+				needsWork = true
+				break
+			}
+		}
+	}
+	if !needsWork && t.Supervision != nil && t.Supervision.ResumedAt != nil && last.SessionID != "" {
+		resumedAt := *t.Supervision.ResumedAt
+		st := t.Supervision.state(t)
+		gen, conn := s.machineProofEpochLocked(last.MachineID)
+		lastProof := proofLookOf(last, conn, gen)
+		lastKey := turnRecoveryKey{Todo: t.ID, Machine: last.MachineID, Session: last.SessionID}
+		retryHold := false
+		if r, waits := b.retry[lastKey]; waits && r.look == lookOf(last) && r.conn.Equal(conn) && now.Before(r.at) {
+			retryHold = true
+		}
+		if st != reviewPending && st != reviewTimedOut && st != reviewClosing &&
+			!b.doc.ResumedRecovered[t.ID].Equal(resumedAt) && !b.settling(t.ID) && !retryHold &&
+			b.resumedLooked[t.ID] != (resumedLook{resumedAt: resumedAt, target: lastProof}) &&
+			!(known && (e.JudgeFailures > 0 || e.deferredAction() != nil || e.State == turnDone && e.Judged != nil && !e.Judged.At.Before(resumedAt))) {
+			needsWork = true
+		}
+	}
+	busy := !needsWork || b.recovering[t.ID] || len(b.recovering) >= turnRecoverMost
 	if !busy {
 		b.recovering[t.ID] = true
 	}
@@ -1325,9 +1468,19 @@ func (s *Service) watchTurn(ctx context.Context, t Todo, agents []proto.Session)
 			b.mu.Unlock()
 		}
 		if !ranRecover && t.Supervision != nil && t.Supervision.ResumedAt != nil {
-			s.recoverUnjudgedResumed(recoveryCtx, t)
+			s.recoverUnjudgedResumed(recoveryCtx, t, agents, gone)
 		}
 	}()
+}
+
+func (s *Service) markResumedLooked(id string, resumedAt time.Time, target proofLook) {
+	b := &s.tasks.turns
+	b.mu.Lock()
+	if b.resumedLooked == nil {
+		b.resumedLooked = map[string]resumedLook{}
+	}
+	b.resumedLooked[id] = resumedLook{resumedAt: resumedAt, target: target}
+	b.mu.Unlock()
 }
 
 func (s *Service) markResumedRecovered(ctx context.Context, id string, resumedAt time.Time) {
@@ -1358,7 +1511,7 @@ func (s *Service) recordTurnRetryLocked(key turnRecoveryKey, look turnLook, conn
 // recoverUnjudgedResumed re-runs settleTurn once per unjudged supervision.resumed_at round when every linked agent is
 // reachable and settled or proven stopped, while respecting settleTurn outcomes, JudgeFailures backoff, deferredAction
 // holds, and durable dedup across restarts. It never bypasses settleTurn to call autoFinishTask on open/interrupted turns.
-func (s *Service) recoverUnjudgedResumed(ctx context.Context, t Todo) {
+func (s *Service) recoverUnjudgedResumed(ctx context.Context, t Todo, curRaw []proto.Session, gone map[[2]string]bool) {
 	cur, ok := s.todoNow(t.ID)
 	if !ok || cur.DoneAt != nil || cur.Cancelled() || cur.Supervision == nil || cur.Supervision.ResumedAt == nil {
 		return
@@ -1383,14 +1536,11 @@ func (s *Service) recoverUnjudgedResumed(ctx context.Context, t Todo) {
 	}
 	b.mu.Unlock()
 
-	rawAgents, reached := s.taskAgentsReached(ctx, cur)
-	if !reached {
-		return
-	}
-	gone := supersededAgents(cur, rawAgents)
-	curRaw := currentTaskAgents(rawAgents, gone)
 	provenStopped := map[[2]string]bool{}
 	for _, c := range curRaw {
+		if !s.machineFresh(c.MachineID) {
+			return
+		}
 		if taskapp.ProvenStoppedRow(c) {
 			provenStopped[[2]string{c.MachineID, c.SessionID}] = true
 		}
@@ -1412,12 +1562,13 @@ func (s *Service) recoverUnjudgedResumed(ctx context.Context, t Todo) {
 	if !ok {
 		return
 	}
-	key, look := turnRecoveryKey{Todo: cur.ID, Machine: target.MachineID, Session: target.SessionID}, lookOf(target)
-	var conn time.Time
-	if s.devs != nil {
-		conn = s.devs.ConnectedAt(target.MachineID)
-	}
+	gen, conn := s.machineProofEpoch(target.MachineID)
+	key, look, targetProof := turnRecoveryKey{Todo: cur.ID, Machine: target.MachineID, Session: target.SessionID}, lookOf(target), proofLookOf(target, conn, gen)
 	b.mu.Lock()
+	if b.resumedLooked[cur.ID] == (resumedLook{resumedAt: resumedAt, target: targetProof}) {
+		b.mu.Unlock()
+		return
+	}
 	if r, waits := b.retry[key]; waits && r.look == look && r.conn.Equal(conn) && time.Now().Before(r.at) {
 		b.mu.Unlock()
 		return
@@ -1432,7 +1583,8 @@ func (s *Service) recoverUnjudgedResumed(ctx context.Context, t Todo) {
 		return
 	}
 	end, closed := turnEndForSession(target, items)
-	if !closed || taskTurnAwaitingAnswer(items) {
+	if !closed || taskapp.TurnEndInterrupted(items) || taskTurnAwaitingAnswer(items) {
+		s.markResumedLooked(cur.ID, resumedAt, targetProof)
 		return
 	}
 	if e, known := s.turnOf(ctx, cur.ID); known && e.of(target, end) {
@@ -1441,6 +1593,7 @@ func (s *Service) recoverUnjudgedResumed(ctx context.Context, t Todo) {
 			return
 		}
 		if e.deferredAction() != nil || e.JudgeFailures > 0 || e.Judged != nil {
+			s.markResumedLooked(cur.ID, resumedAt, targetProof)
 			return
 		}
 		s.markResumedRecovered(ctx, cur.ID, resumedAt)
@@ -1457,6 +1610,7 @@ func (s *Service) recoverUnjudgedResumed(ctx context.Context, t Todo) {
 		b.mu.Unlock()
 		return
 	case settleHeld:
+		s.markResumedLooked(cur.ID, resumedAt, targetProof)
 		return
 	}
 	// settleTaken: settleTurn handled the closed turn (judged turnDone, or recorded turnInterrupted/turnPlaceholder/turnLoopNoop).
@@ -1535,28 +1689,43 @@ func (s *Service) missingPendingTurnAgent(ctx context.Context, t Todo, agents []
 // gets its name (sameUnnamed). looked: the row needs no second look while it stays as it is; false has the sweep try
 // again, later each time (the node did not answer, the task's agents did not all stop, the judgment did not land).
 func (s *Service) recoverTurn(ctx context.Context, t Todo, last proto.Session) (looked bool) {
+	gen, conn := s.machineProofEpoch(last.MachineID)
 	items, read := s.lastTurnItems(ctx, last.MachineID, last.SessionID)
 	if !read {
 		return false
 	}
 	end, closed := turnEndForSession(last, items)
+	interrupted := closed && taskapp.TurnEndInterrupted(items)
 	ref := SessionRef{MachineID: last.MachineID, SessionID: last.SessionID}
 	b := &s.tasks.turns
 	b.mu.Lock()
-	if !closed {
+	if !closed || interrupted {
 		delete(b.closed, ref)
+		if t.Supervision != nil && t.Supervision.ResumedAt != nil {
+			if b.resumedLooked == nil {
+				b.resumedLooked = map[string]resumedLook{}
+			}
+			b.resumedLooked[t.ID] = resumedLook{resumedAt: *t.Supervision.ResumedAt, target: proofLookOf(last, conn, gen)}
+		}
 		e, known := b.doc.Turns[t.ID]
 		b.mu.Unlock()
-		if known && e.State == turnDone && !e.settled() && e.Key == "" &&
+		if !interrupted && known && e.State == turnDone && !e.settled() && e.Key == "" &&
 			(e.JudgeFailures > 0 || last.Status == proto.StatusDone || last.Status == proto.StatusIdle) &&
 			e.Machine == last.MachineID && e.Session == last.SessionID && e.sameRow(last) {
 			// This unnamed turn's receipt already proved that its agents stopped. Its unfinished judgment is resumed here
 			// even when an older runtime never writes a native end; taskCompletionCurrent still rejects any newer work.
 			return s.resumeTurn(ctx, t, e)
 		}
-		return true // open, or nothing to go by: looked at again when its row moves
+		return true // open, interrupted, or nothing to go by: looked at again when its row moves
 	}
-	b.closed[ref] = lookOf(last)
+	curGen, curConn := s.machineProofEpochLocked(last.MachineID)
+	if curGen == gen && curConn.Equal(conn) {
+		if b.closed == nil {
+			b.closed = map[SessionRef]proofLook{}
+		}
+		b.closed[ref] = proofLookOf(last, conn, gen)
+		delete(b.openRow, ref)
+	}
 	e, known := b.doc.Turns[t.ID]
 	if known && e.sameUnnamed(last, items, end) {
 		// The end that was handled before the transcript named it (the read failed then, or the runtime wrote its end

@@ -98,15 +98,14 @@ func taskAgentSettled(c proto.Session) bool {
 // or stalled do not hold it (backgroundLeftOver). A turn that stopped on a person also settles with its background
 // work left running (#14899). A structured wait on a single-worker task serves the same purpose.
 func taskAgentSettledReported(c proto.Session, reportedDone bool, reportAt time.Time, reportedWait bool) bool {
-	if c.Compaction.Running() || c.Status != proto.StatusDone && c.Status != proto.StatusIdle || c.State == proto.StateNeedsYou || c.PendingInteractions > 0 {
+	if taskapp.SessionSettleVeto(c, time.Now()) || c.Status != proto.StatusDone && c.Status != proto.StatusIdle {
 		return false
 	}
 	if (c.State == proto.StateWorking || backgroundRunning(c)) &&
 		!backgroundLeftOver(c, reportedDone, reportAt) && !reportedWait && !stoppedOnPerson(c) {
 		return false
 	}
-	w := c.Work
-	return w == nil || w.Phase != proto.WorkBlocked || w.On != proto.WaitTransient || w.WakeAt.IsZero()
+	return true
 }
 
 // stoppedOnPerson: c's current turn, as its work state has it, ended with a closeout that says it stopped on a person.
@@ -143,23 +142,13 @@ func backgroundLeftOver(c proto.Session, reportedDone bool, reportAt time.Time) 
 	return taskapp.BackgroundLeftOver(c, reportedDone, reportAt)
 }
 
-// taskReportedDone: agent c reported task t done (report_to_supervisor kind done) in the round under way, after the
-// supervision last changed (a review, a rework, the task opened again), as freshTaskDoneReport counts a round.
 func taskReportedDone(t Todo, c proto.Session) (time.Time, bool) {
 	v := t.Supervision
-	if t.Phase == assistantwire.TaskPhaseWaiting && t.WaitState != nil {
+	if v == nil || v.Progress == nil {
 		return time.Time{}, false
 	}
-	if v == nil || v.Progress == nil || v.Progress.Kind != upReportDone || v.Progress.At.IsZero() || v.Progress.At.Before(v.UpdatedAt) {
-		return time.Time{}, false
-	}
-	if v.Progress.machine == "" || v.Progress.session == "" || v.Progress.machine != c.MachineID || v.Progress.session != c.SessionID {
-		return time.Time{}, false
-	}
-	if t.ReopenedAt != nil && v.Progress.At.Before(*t.ReopenedAt) {
-		return time.Time{}, false
-	}
-	return v.Progress.At, true
+	return taskapp.TaskReportedDone(t.Phase == assistantwire.TaskPhaseWaiting && t.WaitState != nil,
+		true, v.Progress.Kind, v.Progress.At, v.UpdatedAt, v.Progress.machine, v.Progress.session, t.ReopenedAt, c)
 }
 
 func staleUnknownSession(c proto.Session) bool { return taskapp.StaleUnknownSession(c) }
@@ -282,7 +271,7 @@ func (s *Service) resumedAcceptWaitDetail(ctx context.Context, t Todo) string {
 	now := time.Now()
 	return taskapp.FormatResumedAcceptWaitWithState(len(active), func(i int) (string, string, string, bool, bool, bool, bool, string, proto.Session) {
 		a := active[i]
-		if l := lists[a.MachineID]; l.err != nil {
+		if !s.machineFresh(a.MachineID) || lists[a.MachineID].err != nil {
 			return a.MachineID, a.SessionID, a.Title, false, true, false, false, "", proto.Session{}
 		}
 		c, ok := findListedMachineSession(cur, a.MachineID, a.SessionID)

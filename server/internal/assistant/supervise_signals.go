@@ -14,6 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/custody"
 	"github.com/nwverse/persona/server/internal/assistant/supervisequeue"
 	taskprojection "github.com/nwverse/persona/server/internal/assistant/task/projection"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	todoruntime "github.com/nwverse/persona/server/internal/assistant/todo/runtime"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -1638,15 +1639,7 @@ func watchSignals(t Todo, agents []proto.Session, now time.Time, groups ...super
 	return out
 }
 
-func cleanlyStoppedAgent(c proto.Session) bool {
-	w := c.Work
-	return (c.State == proto.StateIdle || c.State == proto.StateUnread) &&
-		(c.Status == proto.StatusIdle || c.Status == proto.StatusDone) &&
-		!c.Starting && c.PendingInteractions == 0 && !c.AwaitsReply &&
-		len(c.Queued) == 0 && c.Loop == nil && !c.TurnErrorResumes &&
-		!c.BackgroundWorking && !c.BackgroundWaiting && !backgroundRunning(c) &&
-		(w == nil || w.Phase != proto.WorkBlocked && w.InteractionID == "" && w.WakeAt.IsZero())
-}
+func cleanlyStoppedAgent(c proto.Session) bool { return taskapp.CleanlyStoppedAgent(c) }
 
 func stalledSignalKey(session string, moved time.Time) string {
 	return session + "@" + moved.UTC().Format(time.RFC3339)

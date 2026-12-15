@@ -16,6 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/textfmt"
+	"github.com/nwverse/persona/server/internal/transcript"
 )
 
 var loopInspectionRequest = lazyre.New(`^/loop(?:\s|$)`)
@@ -28,23 +29,77 @@ func isTerminalStopCause(cause proto.StopCause) bool {
 	return false
 }
 
+// RecoverableStopCause reports whether cause indicates a recoverable/interrupted stop rather than
+// terminal completion (usage limit, transient error, or restart).
+func RecoverableStopCause(cause proto.StopCause) bool {
+	switch cause {
+	case proto.StopUsageLimit, proto.StopTransientError, proto.StopRestart:
+		return true
+	}
+	return false
+}
+
+// SessionSettleVeto reports whether c has an active start, queued input, pending interaction,
+// compaction, future scheduled wake, transient wait, or recoverable stop cause that must veto
+// task settlement and stopped-session promotion.
+func SessionSettleVeto(c proto.Session, now time.Time) bool {
+	if c.Starting || c.Compaction.Running() || c.PendingInteractions > 0 || c.State == proto.StateNeedsYou ||
+		len(c.Queued) > 0 || c.QueuedRelayed > 0 || c.TurnErrorResumes {
+		return true
+	}
+	if c.Capabilities != nil && RecoverableStopCause(c.Capabilities.StopCause) {
+		return true
+	}
+	if w := c.Work; w != nil {
+		if w.InteractionID != "" {
+			return true
+		}
+		if w.Phase == proto.WorkBlocked && w.On == proto.WaitTransient && !w.WakeAt.IsZero() {
+			return true
+		}
+		if !w.WakeAt.IsZero() && (now.IsZero() || w.WakeAt.After(now)) {
+			return true
+		}
+	}
+	return false
+}
+
+// RequiresNativeTurnEnd reports whether c's runtime writes native turn-end markers (Claude Code or Codex).
+func RequiresNativeTurnEnd(c proto.Session) bool {
+	return c.Agent == "claude" || c.Agent == "codex" ||
+		c.Launcher == "claude" || c.Launcher == "codex" ||
+		c.SourceKind == "codex_app_server" || c.SourceKind == "codex_history"
+}
+
+// TurnEndInterrupted reports whether the latest turn boundary in items is a native interruption
+// notice (such as Codex turn_aborted) rather than a clean turn_duration completion.
+func TurnEndInterrupted(items []proto.Item) bool {
+	for i := len(items) - 1; i >= 0; i-- {
+		it := items[i]
+		switch {
+		case it.Kind == "turn_duration":
+			return false
+		case it.Kind == proto.KindNotice && it.Text == transcript.InterruptedNotice:
+			return true
+		case it.Kind == proto.KindText, it.Kind == proto.KindToolUse, it.Kind == proto.KindToolResult, it.Kind == proto.KindThinking,
+			it.Kind == proto.KindImage, it.Role == "user", it.Wake, it.Task != nil, it.Injected != nil:
+			return false
+		}
+	}
+	return false
+}
+
 // ProvenStoppedRow reports whether c carries positive node/runtime evidence that the session is
-// stopped, history-only, or archived and not running or waiting. Bare offline, unknown, working,
-// blocked, pane-attached, compacting, queued, or background-active rows return false so a missing
-// or indeterminate session is never mistaken for settled work. Callers still verify that its last
-// transcript turn is closed before counting it as settled.
+// stopped, history-only, or archived and not running, waiting, or stopped for a recoverable cause.
+// Bare offline, unknown, working, blocked, pane-attached, compacting, queued, or background-active
+// rows return false. Callers still verify that its last transcript turn closed cleanly.
 func ProvenStoppedRow(c proto.Session) bool {
-	if c.Status != proto.StatusOffline || c.Starting || c.Compaction.Running() ||
-		c.PendingInteractions > 0 || c.AwaitsReply || c.Loop != nil || c.PaneID != "" ||
-		len(c.Queued) > 0 || c.QueuedRelayed > 0 ||
-		c.BackgroundWorking || c.BackgroundWaiting || todoruntime.BackgroundRunning(c) || c.TurnErrorResumes {
+	if c.Status != proto.StatusOffline || SessionSettleVeto(c, time.Time{}) ||
+		c.AwaitsReply || c.Loop != nil || c.PaneID != "" ||
+		c.BackgroundWorking || c.BackgroundWaiting || todoruntime.BackgroundRunning(c) {
 		return false
 	}
-	if c.State == proto.StateWorking || c.State == proto.StateNeedsYou {
-		return false
-	}
-	if w := c.Work; w != nil && w.Phase == proto.WorkBlocked &&
-		(w.InteractionID != "" || w.On == proto.WaitTransient && !w.WakeAt.IsZero()) {
+	if c.State == proto.StateWorking {
 		return false
 	}
 	if c.SourceKind == "identity_conflict" {
@@ -172,10 +227,14 @@ func FormatResumedAcceptWaitWithState(
 	count int,
 	agentAt func(i int) (machine, sessionID, title string, listed, unreachable, settled, activeWork bool, stateOverride string, row proto.Session),
 ) string {
+	unconfirmed := false
 	for i := range count {
 		_, _, _, listed, unreachable, _, activeWork, _, _ := agentAt(i)
 		if listed && !unreachable && activeWork {
 			return ""
+		}
+		if unreachable || !listed {
+			unconfirmed = true
 		}
 	}
 	holders := FormatSettleHoldersWithState(count, func(i int) (string, string, string, bool, bool, bool, string, proto.Session) {
@@ -183,6 +242,9 @@ func FormatResumedAcceptWaitWithState(
 		return machine, sid, title, listed, unreachable, settled, override, row
 	})
 	if holders != "" {
+		if unconfirmed {
+			return "waiting to confirm agent status; settle held by " + holders
+		}
 		return "all agents have stopped; waiting on settle held by " + holders
 	}
 	return "all agents have stopped; waiting for completion judgment on the latest round"
@@ -229,11 +291,17 @@ func TaskTurnAwaitingAnswer(items []proto.Item) bool {
 }
 
 // AllStoppedSince reports when c stopped with no observed activity or scheduled resumption.
-// Bare offline rows remain excluded (orphanSignal owns those), while node-proven stopped,
-// history-only, or archived rows count as stopped.
+// Offline rows require separate transcript proof (AllStoppedSinceProven) so unproven history or
+// bare offline rows never suppress orphanSignal.
 func AllStoppedSince(c proto.Session, now time.Time) (time.Time, bool) {
+	return AllStoppedSinceProven(c, now, false)
+}
+
+// AllStoppedSinceProven is AllStoppedSince, allowing a ProvenStoppedRow when provenClosed confirms
+// its transcript closed cleanly.
+func AllStoppedSinceProven(c proto.Session, now time.Time, provenClosed bool) (time.Time, bool) {
 	background := c.BackgroundWorking || c.BackgroundWaiting || todoruntime.BackgroundRunning(c)
-	provenStopped := ProvenStoppedRow(c)
+	provenStopped := provenClosed && ProvenStoppedRow(c)
 	if !provenStopped && (c.State != proto.StateIdle && c.State != proto.StateUnread && !(c.State == proto.StateWorking && background) ||
 		c.Status != proto.StatusIdle && c.Status != proto.StatusDone) || c.Starting ||
 		c.PendingInteractions > 0 || c.AwaitsReply || len(c.Queued) > 0 || c.Loop != nil ||
@@ -617,11 +685,12 @@ func AllStoppedSummary(
 	now time.Time,
 	after time.Duration,
 	extraLine string,
+	proven map[[2]string]bool,
 ) (key, detail string, minutes int, ok bool) {
 	var keys, lines []string
 	var latest time.Time
 	for mkey, c := range members {
-		since, stopped := AllStoppedSince(c, now)
+		since, stopped := AllStoppedSinceProven(c, now, proven[mkey])
 		if !stopped {
 			return "", "", 0, false
 		}

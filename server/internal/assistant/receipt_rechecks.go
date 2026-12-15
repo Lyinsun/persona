@@ -6,7 +6,67 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistant/scheduledrun"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
+	"github.com/nwverse/persona/server/internal/proto"
 )
+
+func (s *Service) scheduleReconnectEndRecheck(ctx context.Context, machine string, row proto.Session, connAt, at time.Time) {
+	w := s.newReceiptRecheck(ctx, machine, row.SessionID, at)
+	w.Receipt.ReconnectConfirm = true
+	w.Receipt.ConnAt = connAt
+	w.Receipt.RowStatus, w.Receipt.RowRev, w.Receipt.RowUpdatedAt = row.Status, row.Rev, row.UpdatedAt
+	persisted := false
+	if w.Receipt.TodoID != "" && s.store() != nil {
+		pctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		selected, arm, err := s.schedule().PersistReceiptRecheck(pctx, w)
+		cancel()
+		if err != nil {
+			s.logf("persist reconnect end recheck %s/%s: %v", machine, row.SessionID, err)
+		} else {
+			if !arm {
+				return
+			}
+			w, persisted = selected, true
+		}
+	}
+	s.armReceiptRecheck(w, persisted)
+}
+
+func (s *Service) runReconnectEndRecheck(ctx context.Context, machine, sid string, connAt time.Time, rowRev int64, rowUpdatedAt time.Time) (retry bool) {
+	if !s.machineFresh(machine) {
+		return true
+	}
+	if s.devs != nil && !connAt.IsZero() && !s.devs.ConnectedAt(machine).Equal(connAt) {
+		return false
+	}
+	row, ok := s.session(ctx, machine, sid)
+	if !ok || row.Status == proto.StatusWorking || taskapp.SessionSettleVeto(row, time.Now()) {
+		return false
+	}
+	if rowRev != 0 && row.Rev != rowRev || rowRev == 0 && !rowUpdatedAt.IsZero() && !row.UpdatedAt.Equal(rowUpdatedAt) {
+		return false
+	}
+	gen, curConn := s.machineProofEpoch(machine)
+	items, read := s.lastTurnItems(ctx, machine, sid)
+	if !read {
+		return true
+	}
+	if s.devs != nil && !connAt.IsZero() && !s.devs.ConnectedAt(machine).Equal(connAt) {
+		return false
+	}
+	_, closed := turnEndForSession(row, items)
+	if !closed || taskapp.TurnEndInterrupted(items) || taskTurnAwaitingAnswer(items) {
+		return false
+	}
+	if taskapp.ProvenStoppedRow(row) || row.Status == proto.StatusUnknown {
+		s.noteClosedRowAt(row, curConn, gen)
+	}
+	if p, ok := s.fleetPrevious(machine)[sid]; ok && p.Status == proto.StatusWorking {
+		return false
+	}
+	s.turnEndSeen(machine, row, time.Now())
+	return false
+}
 
 func (s *Service) newReceiptRecheck(ctx context.Context, machine, sid string, at time.Time) schedule.DelayedWait {
 	r := schedule.ReceiptRecheckFor(machine, sid)
@@ -109,6 +169,14 @@ func (s *Service) runReceiptRecheck(ctx context.Context, w schedule.DelayedWait,
 		return
 	}
 	if !persisted {
+		if w.Receipt.ReconnectConfirm {
+			if s.runReconnectEndRecheck(ctx, w.Receipt.MachineID, w.Receipt.SessionID, w.Receipt.ConnAt, w.Receipt.RowRev, w.Receipt.RowUpdatedAt) {
+				s.scheduleReconnectEndRecheck(ctx, w.Receipt.MachineID, proto.Session{
+					SessionID: w.Receipt.SessionID, Status: w.Receipt.RowStatus, Rev: w.Receipt.RowRev, UpdatedAt: w.Receipt.RowUpdatedAt,
+				}, w.Receipt.ConnAt, time.Now().Add(receiptRetryAfter))
+			}
+			return
+		}
 		s.taskTurnEnded(ctx, w.Receipt.MachineID, w.Receipt.SessionID)
 		return
 	}
@@ -127,6 +195,18 @@ func (s *Service) runReceiptRecheck(ctx context.Context, w schedule.DelayedWait,
 		return
 	}
 	if !current {
+		s.completeReceiptRecheck(claimed, token)
+		return
+	}
+	if claimed.Receipt.ReconnectConfirm {
+		retry := s.runReconnectEndRecheck(ctx, claimed.Receipt.MachineID, claimed.Receipt.SessionID, claimed.Receipt.ConnAt, claimed.Receipt.RowRev, claimed.Receipt.RowUpdatedAt)
+		if ctx.Err() != nil {
+			return
+		}
+		if retry {
+			s.retryClaimedReceiptRecheck(ctx, claimed, token)
+			return
+		}
 		s.completeReceiptRecheck(claimed, token)
 		return
 	}

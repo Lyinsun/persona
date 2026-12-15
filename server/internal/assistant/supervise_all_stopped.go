@@ -50,10 +50,18 @@ func allStoppedTaskGroups(tasks []Todo) map[string][]Todo {
 		}
 	})
 	groups := make(map[string][]Todo, len(comps))
+	built := make(map[*string][]Todo)
 	for id, ids := range comps {
-		group := make([]Todo, 0, len(ids))
-		for _, memberID := range ids {
-			group = append(group, byID[memberID])
+		if len(ids) == 0 {
+			continue
+		}
+		group, ok := built[&ids[0]]
+		if !ok {
+			group = make([]Todo, 0, len(ids))
+			for _, memberID := range ids {
+				group = append(group, byID[memberID])
+			}
+			built[&ids[0]] = group
 		}
 		groups[id] = group
 	}
@@ -110,7 +118,7 @@ func allStoppedSignal(t Todo, tasks []Todo, sessions []proto.Session, now time.T
 	} else if t.Supervision != nil && t.Supervision.ResumedAt != nil {
 		extra = "awaiting completion judgment for latest round"
 	}
-	key, detail, minutes, ok := taskapp.AllStoppedSummary(members, sessions, now, superviseAllStoppedAfter, extra)
+	key, detail, minutes, ok := taskapp.AllStoppedSummary(members, sessions, now, superviseAllStoppedAfter, extra, closedProven)
 	if !ok {
 		return superviseSignal{}, false
 	}
@@ -218,6 +226,10 @@ func (s *Service) allStoppedGroup(ctx context.Context, t Todo, tasks []Todo, lis
 		}
 	}
 	for machine := range machines {
+		if !s.machineFresh(machine) {
+			group.unknown = true
+			continue
+		}
 		list := lists[machine]
 		if list.err != nil {
 			group.unknown = true
