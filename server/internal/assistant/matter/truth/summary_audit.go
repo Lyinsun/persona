@@ -1,13 +1,14 @@
 package truth
 
 import (
-	"regexp"
 	"sync/atomic"
+
+	"github.com/nwverse/persona/server/internal/lazyre"
 )
 
 var unsupported atomic.Uint64
-var ownerClaim = regexp.MustCompile(`(?i)(waiting (?:on|for) (?:the )?(?:user|owner)|等(?:待)?用户|用户待确认|ユーザー待ち)\s*[:：]?\s*([^\n]*)`) // i18n-ignore: Match multilingual summary input verbatim.
-var empty = regexp.MustCompile(`(?i)^(none|无|なし|0)[.。 ]*$`)                                                                       // i18n-ignore: Match multilingual summary input verbatim.
+var ownerClaim = lazyre.New(`(?i)(waiting (?:on|for) (?:the )?(?:user|owner)|等(?:待)?用户|用户待确认|ユーザー待ち)\s*[:：]?\s*([^\n]*)`) // i18n-ignore: Match multilingual summary input verbatim.
+var empty = lazyre.New(`(?i)^(none|无|なし|0)[.。 ]*$`)                                                                       // i18n-ignore: Match multilingual summary input verbatim.
 
 // AuditSummary counts suspect segment summaries without logging their contents.
 func (p Projection) AuditSummary(summary string, logf func(string, ...any)) {
