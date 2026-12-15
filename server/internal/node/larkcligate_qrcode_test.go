@@ -99,6 +99,7 @@ func TestLarkCLIAuthQRCode(t *testing.T) {
 func TestLarkCLIAuthQRCodeOutputPolicy(t *testing.T) {
 	needsLarkGate(t)
 	home := t.TempDir()
+	_ = os.Chmod(home, 0o700)
 	work := filepath.Join(home, "work")
 	if err := os.MkdirAll(work, 0o700); err != nil {
 		t.Fatal(err)

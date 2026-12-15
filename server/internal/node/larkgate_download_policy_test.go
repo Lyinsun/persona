@@ -16,6 +16,9 @@ func newDownloadPolicyTestNode(t *testing.T, policy proto.CommandGatePolicy, mod
 	t.Helper()
 	home := t.TempDir()
 	work := filepath.Join(home, "work")
+	if err := os.Chmod(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.MkdirAll(work, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -75,6 +78,7 @@ func TestLarkDownloadPolicyMatrix(t *testing.T) {
 		for _, mode := range []string{proto.ModeDefault, proto.ModeBypass} {
 			n, fh, home, work := newDownloadPolicyTestNode(t, proto.CommandGatePolicy{AllowLocalDownloadPaths: true}, mode)
 			tmpSubdir := t.TempDir()
+			_ = os.Chmod(tmpSubdir, 0o700)
 			existingRegular := filepath.Join(tmpSubdir, "existing.png")
 			if err := os.WriteFile(existingRegular, []byte("ok"), 0o600); err != nil {
 				t.Fatal(err)

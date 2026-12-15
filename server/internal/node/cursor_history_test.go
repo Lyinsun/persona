@@ -63,6 +63,7 @@ func cursorFixture(t *testing.T, home string) (root, cli string) {
 	wrapped := "<timestamp>Wednesday, Dec 2, 2026, 5:47 PM (UTC+8)</timestamp>\n<user_query>\nCLI prompt\n</user_query>"
 	cli = writeCursorChat(t, root, cursorTestCLI, map[string]any{"cwd": "/src/app", "hasConversation": true, "createdAtMs": 1000, "title": "Project Review"},
 		cursorLine("user", wrapped), cursorLine("assistant", "first answer"))
+	_ = os.Chtimes(cli, time.Now().Add(-time.Second), time.Now().Add(-time.Second))
 	editor := filepath.Join(root, "projects", "src-app", "agent-transcripts", cursorTestEditor+".jsonl")
 	if err := os.WriteFile(editor, []byte(cursorLine("user", "editor only")+"\n"), 0o600); err != nil {
 		t.Fatal(err)

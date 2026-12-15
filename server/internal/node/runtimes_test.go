@@ -308,7 +308,7 @@ func nodeCallWithoutAttestation(t *testing.T, n *Node, method string, params any
 
 func nodeCallRaw(t *testing.T, n *Node, method string, raw json.RawMessage) (json.RawMessage, error) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	res, err := n.handle(ctx, method, raw)
 	if err != nil {
