@@ -31,6 +31,7 @@ type settleIntegrationHub struct {
 	itemsBySess map[string][]proto.Item
 	errMachines map[string]error
 	judgeReply  string
+	judgeStatus int
 	judgeCalls  atomic.Int32
 	connected   map[string]time.Time
 }
@@ -50,12 +51,17 @@ func newSettleIntegrationHub(t *testing.T, judgeReply string) *settleIntegration
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
-		if strings.Contains(string(body), "verdict") {
+		isJudge := strings.Contains(string(body), "verdict")
+		if isJudge {
 			h.judgeCalls.Add(1)
 		}
 		h.mu.Lock()
-		reply := h.judgeReply
+		reply, status := h.judgeReply, h.judgeStatus
 		h.mu.Unlock()
+		if isJudge && status >= 400 {
+			http.Error(w, `{"error":{"message":"transient judge outage"}}`, status)
+			return
+		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"content":     []any{map[string]any{"type": "text", "text": reply}},
 			"stop_reason": "end_turn",
@@ -89,6 +95,12 @@ func (h *settleIntegrationHub) setMachineErr(machine string, err error) {
 func (h *settleIntegrationHub) setConnectedAt(machine string, at time.Time) {
 	h.mu.Lock()
 	h.connected[machine] = at
+	h.mu.Unlock()
+}
+
+func (h *settleIntegrationHub) setJudgeStatus(code int) {
+	h.mu.Lock()
+	h.judgeStatus = code
 	h.mu.Unlock()
 }
 
@@ -867,5 +879,269 @@ func TestCodexDoneWhileOfflineThenReconnectReachesSettle(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestAdversarialOpenTurnAfterReconnectMustNotSettleOnSupervisionTick(t *testing.T) {
+	restore := assistant.SetSuperviseTimings(10*time.Millisecond, 50*time.Millisecond, 50*time.Millisecond)
+	t.Cleanup(restore)
+
+	s, hub, _, todoID, parentID := setupRealStoreSupervisedTask(t, true)
+	ctx := t.Context()
+
+	runDoneCheck(t, s, todoID)
+	waitSettleUntil(t, "round 1 pending_review", 3*time.Second, func() bool {
+		return readStaleTodo(t, s, todoID).Supervision.State == "pending_review"
+	})
+	callsBefore := hub.judgeCalls.Load()
+
+	conn1 := time.Now().Add(-10 * time.Minute)
+	hub.setConnectedAt("box", conn1)
+	working := proto.Session{
+		SessionID: parentID, MachineID: "box", Agent: "codex", SourceKind: "codex_app_server",
+		Title: "Codex parent", Status: proto.StatusWorking, State: proto.StateWorking,
+		Cwd: "/code/app", UpdatedAt: conn1, Rev: 40,
+	}
+	hub.setSessions("box", working)
+	rawWorking, _ := json.Marshal(map[string]any{"sessions": []proto.Session{working}})
+	s.NodeEvent("box", "sessions.changed", rawWorking)
+	waitSettleUntil(t, "round 2 resumed_at set", 3*time.Second, func() bool {
+		got := readStaleTodo(t, s, todoID)
+		return got.Supervision != nil && got.Supervision.ResumedAt != nil
+	})
+
+	conn2 := time.Now().UTC()
+	hub.setItems(parentID, openCodexItems(conn2, "Partial answer without turn end")...)
+	hub.setConnectedAt("box", conn2)
+	repub := proto.Session{
+		SessionID: parentID, MachineID: "box", Agent: "codex", SourceKind: "codex_app_server",
+		Title: "Codex parent", Status: proto.StatusDone, State: proto.StateUnread,
+		Cwd: "/code/app", LastText: "Partial answer without turn end", UpdatedAt: conn2, Rev: 41,
+	}
+	hub.setSessions("box", repub)
+	rawRepub, _ := json.Marshal(map[string]any{"sessions": []proto.Session{repub}})
+	s.NodeEvent("box", "sessions.changed", rawRepub)
+
+	runCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.Run(runCtx)
+	}()
+	time.Sleep(250 * time.Millisecond) // sleep-ok: negative assertion confirming supervision tick does not judge open turn
+	cancel()
+	<-done
+
+	if got := hub.judgeCalls.Load(); got != callsBefore {
+		t.Fatalf("open turn after reconnect was falsely judged on supervision tick: calls=%d want %d", got, callsBefore)
+	}
+	if cur := readStaleTodo(t, s, todoID); cur.Supervision == nil || cur.Supervision.ResumedAt == nil || cur.Supervision.State == "pending_review" {
+		t.Fatalf("open turn after reconnect mutated supervision: %+v", cur.Supervision)
+	}
+}
+
+func TestAdversarialInterruptedTurnMustNotBeJudgedByRecoveryTick(t *testing.T) {
+	restore := assistant.SetSuperviseTimings(10*time.Millisecond, 50*time.Millisecond, 50*time.Millisecond)
+	t.Cleanup(restore)
+
+	s, hub, _, todoID, parentID := setupRealStoreSupervisedTask(t, false)
+	ctx := t.Context()
+
+	runDoneCheck(t, s, todoID)
+	waitSettleUntil(t, "round 1 pending_review", 3*time.Second, func() bool {
+		return readStaleTodo(t, s, todoID).Supervision.State == "pending_review"
+	})
+	callsBefore := hub.judgeCalls.Load()
+
+	s.TurnStarted(ctx, assistant.SessionRef{MachineID: "box", SessionID: parentID})
+	t2 := time.Now().UTC()
+	hub.setItems(parentID, closedCodexItems(t2, "turn-err-2", "API Error: 500 internal server error")...)
+	hub.setSessions("box", proto.Session{
+		SessionID: parentID, MachineID: "box", Agent: "codex", SourceKind: "codex_app_server",
+		Title: "Codex parent", Status: proto.StatusDone, State: proto.StateUnread,
+		Cwd: "/code/app", TurnError: "API Error: 500 internal server error",
+		LastText: "API Error: 500 internal server error", UpdatedAt: t2, Rev: 51,
+	})
+	s.TurnEnded(ctx, assistant.SessionRef{MachineID: "box", SessionID: parentID})
+
+	runCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.Run(runCtx)
+	}()
+	time.Sleep(250 * time.Millisecond) // sleep-ok: negative assertion confirming interrupted turn is not judged by recovery tick
+	cancel()
+	<-done
+
+	if got := hub.judgeCalls.Load(); got != callsBefore {
+		t.Fatalf("interrupted turn was falsely judged by recovery tick: calls=%d want %d", got, callsBefore)
+	}
+	if cur := readStaleTodo(t, s, todoID); cur.Supervision == nil || cur.Supervision.State == "pending_review" {
+		t.Fatalf("interrupted turn falsely entered pending_review: %+v", cur.Supervision)
+	}
+}
+
+func TestAdversarialStoppedChildMustNotSupersedeMissingParent(t *testing.T) {
+	for _, parentMissing := range []bool{false, true} {
+		name := "bare offline parent"
+		if parentMissing {
+			name = "missing parent"
+		}
+		t.Run(name, func(t *testing.T) {
+			restore := assistant.SetSuperviseTimings(10*time.Millisecond, 50*time.Millisecond, 50*time.Millisecond)
+			t.Cleanup(restore)
+
+			s, hub, _, todoID, parentID := setupRealStoreSupervisedTask(t, false)
+			ctx := t.Context()
+			childID := "01a27901-raw-child"
+
+			runDoneCheck(t, s, todoID)
+			waitSettleUntil(t, "round 1 pending_review", 3*time.Second, func() bool {
+				return readStaleTodo(t, s, todoID).Supervision.State == "pending_review"
+			})
+			linkSpawnedChild(t, s, todoID, "box", childID, "Stopped child", "box/"+parentID)
+			s.TurnStarted(ctx, assistant.SessionRef{MachineID: "box", SessionID: parentID})
+			callsBefore := hub.judgeCalls.Load()
+
+			t2 := time.Now().UTC()
+			hub.setItems(childID, closedCodexItems(t2, "child-closed", "Child finished.")...)
+			// Raw undecorated codex_history child row (State == "") linked AFTER the parent.
+			childRaw := proto.Session{
+				SessionID: childID, MachineID: "box", Agent: "codex", SourceKind: "codex_history",
+				Title: "Stopped child", Cwd: "/code/app", IsSubagent: true, ParentSessionID: parentID,
+				Status: proto.StatusOffline, State: "",
+				Capabilities: &proto.SessionCapabilities{Read: true}, ReadOnlyReason: "Agent stopped",
+				UpdatedAt: t2, Rev: 9,
+			}
+			if parentMissing {
+				hub.setSessions("box", childRaw)
+			} else {
+				// Bare offline parent with no stop provenance and empty State.
+				parentBare := proto.Session{
+					SessionID: parentID, MachineID: "box", Agent: "codex",
+					Title: "Codex parent", Cwd: "/code/app",
+					Status: proto.StatusOffline, State: "", UpdatedAt: t2, Rev: 15,
+				}
+				hub.setSessions("box", parentBare, childRaw)
+			}
+			s.TurnEnded(ctx, assistant.SessionRef{MachineID: "box", SessionID: childID})
+
+			runCtx, cancel := context.WithCancel(ctx)
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				s.Run(runCtx)
+			}()
+			time.Sleep(250 * time.Millisecond) // sleep-ok: negative assertion confirming stopped child does not supersede offline/missing parent
+			cancel()
+			<-done
+
+			if got := hub.judgeCalls.Load(); got != callsBefore {
+				t.Fatalf("%s: stopped child superseded parent and triggered judge: calls=%d want %d", name, got, callsBefore)
+			}
+			if cur := readStaleTodo(t, s, todoID); cur.Supervision == nil || cur.Supervision.ResumedAt == nil || cur.Supervision.State == "pending_review" {
+				t.Fatalf("%s: task falsely settled: %+v", name, cur.Supervision)
+			}
+		})
+	}
+}
+
+func TestAdversarialTransientJudgeFailureDoesNotBurstRejudgeInSingleTick(t *testing.T) {
+	restore := assistant.SetSuperviseTimings(10*time.Millisecond, 50*time.Millisecond, 50*time.Millisecond)
+	t.Cleanup(restore)
+
+	s, hub, _, todoID, parentID := setupRealStoreSupervisedTask(t, false)
+	ctx := t.Context()
+
+	runDoneCheck(t, s, todoID)
+	waitSettleUntil(t, "round 1 pending_review", 3*time.Second, func() bool {
+		return readStaleTodo(t, s, todoID).Supervision.State == "pending_review"
+	})
+	s.TurnStarted(ctx, assistant.SessionRef{MachineID: "box", SessionID: parentID})
+	callsBefore := hub.judgeCalls.Load()
+
+	t2 := time.Now().UTC()
+	hub.setJudgeStatus(http.StatusInternalServerError)
+	hub.setItems(parentID, closedCodexItems(t2, "turn-500", "Round 2 done.")...)
+	hub.setSessions("box", proto.Session{
+		SessionID: parentID, MachineID: "box", Agent: "codex", SourceKind: "codex_app_server",
+		Title: "Codex parent", Status: proto.StatusDone, State: proto.StateIdle,
+		Cwd: "/code/app", LastText: "Round 2 done.", UpdatedAt: t2, Rev: 60,
+	})
+
+	runCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.Run(runCtx)
+	}()
+	// Wait for the initial attempt + 3s immediateRetry in autoFinishTask, then verify no burst re-judge.
+	waitSettleUntil(t, "initial judge attempt", 5*time.Second, func() bool {
+		return hub.judgeCalls.Load() >= callsBefore+2
+	})
+	time.Sleep(500 * time.Millisecond) // sleep-ok: negative assertion confirming backoff holds without burst re-judging in same tick
+	cancel()
+	<-done
+
+	if delta := hub.judgeCalls.Load() - callsBefore; delta > 2 {
+		t.Fatalf("transient HTTP 500 judge failure burst %d judge requests in one tick, want <= 2", delta)
+	}
+}
+
+func TestAdversarialReconnectRaceWithStoppedChildJudgesOpenParentTurn(t *testing.T) {
+	s, hub, _, todoID, parentID := setupRealStoreSupervisedTask(t, true)
+	childID := "01a27901-race-child"
+
+	runDoneCheck(t, s, todoID)
+	waitSettleUntil(t, "round 1 pending_review", 3*time.Second, func() bool {
+		return readStaleTodo(t, s, todoID).Supervision.State == "pending_review"
+	})
+	linkSpawnedChild(t, s, todoID, "box", childID, "Stopped child", "box/"+parentID)
+	callsBefore := hub.judgeCalls.Load()
+
+	conn1 := time.Now().Add(-10 * time.Minute)
+	hub.setConnectedAt("box", conn1)
+	childStopped := proto.Session{
+		SessionID: childID, MachineID: "box", Agent: "codex", SourceKind: "codex_history",
+		Title: "Stopped child", Cwd: "/code/app", IsSubagent: true, ParentSessionID: parentID,
+		Status: proto.StatusOffline, State: proto.StateOffline,
+		Capabilities: &proto.SessionCapabilities{Read: true}, ReadOnlyReason: "Agent stopped",
+		UpdatedAt: conn1, Rev: 5,
+	}
+	hub.setItems(childID, closedCodexItems(conn1, "child-race", "Child done.")...)
+	parentWorking := proto.Session{
+		SessionID: parentID, MachineID: "box", Agent: "codex", SourceKind: "codex_app_server",
+		Title: "Codex parent", Status: proto.StatusWorking, State: proto.StateWorking,
+		Cwd: "/code/app", UpdatedAt: conn1, Rev: 70,
+	}
+	hub.setSessions("box", parentWorking, childStopped)
+	rawWorking, _ := json.Marshal(map[string]any{"sessions": []proto.Session{parentWorking, childStopped}})
+	s.NodeEvent("box", "sessions.changed", rawWorking)
+	waitSettleUntil(t, "round 2 resumed_at set", 3*time.Second, func() bool {
+		got := readStaleTodo(t, s, todoID)
+		return got.Supervision != nil && got.Supervision.ResumedAt != nil
+	})
+
+	// Reconnect without starting s.Run(): parent has StatusDone + openCodexItems alongside stopped child.
+	conn2 := time.Now().UTC()
+	hub.setItems(parentID, openCodexItems(conn2, "Still working after reconnect")...)
+	hub.setConnectedAt("box", conn2)
+	parentOpen := proto.Session{
+		SessionID: parentID, MachineID: "box", Agent: "codex", SourceKind: "codex_app_server",
+		Title: "Codex parent", Status: proto.StatusDone, State: proto.StateUnread,
+		Cwd: "/code/app", LastText: "Still working after reconnect", UpdatedAt: conn2, Rev: 71,
+	}
+	hub.setSessions("box", parentOpen, childStopped)
+	rawRepub, _ := json.Marshal(map[string]any{"sessions": []proto.Session{parentOpen, childStopped}})
+	s.NodeEvent("box", "sessions.changed", rawRepub)
+
+	time.Sleep(300 * time.Millisecond) // sleep-ok: negative assertion confirming multi-agent reconnect does not race and judge open parent turn
+
+	if got := hub.judgeCalls.Load(); got != callsBefore {
+		t.Fatalf("multi-agent reconnect raced and judged open parent turn: calls=%d want %d", got, callsBefore)
+	}
+	if cur := readStaleTodo(t, s, todoID); cur.Supervision == nil || cur.Supervision.ResumedAt == nil || cur.Supervision.State == "pending_review" {
+		t.Fatalf("multi-agent reconnect mutated supervision for open parent turn: %+v", cur.Supervision)
 	}
 }

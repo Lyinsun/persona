@@ -1591,7 +1591,7 @@ func watchSignals(t Todo, agents []proto.Session, now time.Time, groups ...super
 	if len(groups) > 0 {
 		group = groups[0]
 	}
-	if g, ok := allStoppedSignal(t, group.tasks, group.sessions, now); ok && !group.unknown {
+	if g, ok := allStoppedSignal(t, group.tasks, group.sessions, now, group.proven); ok && !group.unknown {
 		return []superviseSignal{g} // one group diagnosis, not another silent signal for each member
 	}
 	if v.state(t) == reviewNeedsUser {

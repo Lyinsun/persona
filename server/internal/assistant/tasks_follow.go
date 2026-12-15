@@ -640,16 +640,17 @@ func (s *Service) canFastSettleDoneReport(ctx context.Context, machine, sid stri
 	}
 
 	lists := machineSessions{canon: {list: list}}
-	agents := s.withPersonWait(s.proveStoppedAgents(ctx, s.taskAgentsIn(ctx, t, lists)))
+	rawAgents := s.withPersonWait(s.taskAgentsIn(ctx, t, lists))
 	for _, l := range lists {
 		if l.err != nil {
 			return false
 		}
 	}
-	if !taskAgentsSettled(t, agents) {
+	gone := supersededAgents(t, rawAgents)
+	agents := s.proveStoppedAgents(ctx, currentTaskAgents(rawAgents, gone))
+	if !taskAgentsSettledCurrent(t, agents, gone) {
 		return false
 	}
-	agents = currentTaskAgents(agents, supersededAgents(t, agents))
 	for _, a := range agents {
 		if a.Starting || len(a.Queued) > 0 || a.QueuedRelayed > 0 ||
 			logicalrow.HasPendingInput(&a) ||
@@ -941,14 +942,16 @@ func (s *Service) settleTurnReporting(ctx context.Context, machine, sid, unheard
 		s.logf("task %s: cancelled or agent %s/%s aborted: skipping turn end", t.ID, machine, sid)
 		return settleRefused
 	}
-	agents, reached := s.taskAgentsReached(ctx, t)
+	rawAgents, reached := s.taskAgentsReached(ctx, t)
+	gone := supersededAgents(t, rawAgents)
+	curRaw := currentTaskAgents(rawAgents, gone)
 	provenStopped := map[[2]string]bool{}
-	for _, c := range agents {
+	for _, c := range curRaw {
 		if taskapp.ProvenStoppedRow(c) {
 			provenStopped[[2]string{c.MachineID, c.SessionID}] = true
 		}
 	}
-	agents = s.proveStoppedAgents(ctx, agents) // unknown or node-proven stopped rows whose transcript showed the turn closed settle (task_turns.go)
+	agents := s.proveStoppedAgents(ctx, curRaw) // unknown or node-proven stopped rows whose transcript showed the turn closed settle (task_turns.go)
 	var inboxRecipient proto.Session
 	if s.taskInboxRecipient(ctx, t.ID, machine, sid) {
 		for _, c := range agents {
@@ -958,7 +961,7 @@ func (s *Service) settleTurnReporting(ctx context.Context, machine, sid, unheard
 			}
 		}
 	}
-	if !reached || !taskAgentsSettled(t, agents) {
+	if !reached || !taskAgentsSettledCurrent(t, agents, gone) {
 		if unreachable != nil {
 			*unreachable = !reached
 		}
@@ -975,7 +978,6 @@ func (s *Service) settleTurnReporting(ctx context.Context, machine, sid, unheard
 		}
 		return settleLater
 	}
-	agents = currentTaskAgents(agents, supersededAgents(t, agents)) // not an agent it was handed over from (#6483)
 	var last, cut proto.Session
 	for _, c := range agents {
 		if !taskAgentSettledIn(t, agents, c) { // as taskAgentsSettled read it: a done report's left-over shells do not hold it

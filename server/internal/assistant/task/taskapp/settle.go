@@ -2,6 +2,8 @@ package taskapp
 
 import (
 	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -18,6 +20,14 @@ import (
 
 var loopInspectionRequest = lazyre.New(`^/loop(?:\s|$)`)
 
+func isTerminalStopCause(cause proto.StopCause) bool {
+	switch cause {
+	case proto.StopExit, proto.StopIdle, proto.StopTaskCompleted, proto.StopUser, proto.StopTimeout:
+		return true
+	}
+	return false
+}
+
 // ProvenStoppedRow reports whether c carries positive node/runtime evidence that the session is
 // stopped, history-only, or archived and not running or waiting. Bare offline, unknown, working,
 // blocked, pane-attached, compacting, queued, or background-active rows return false so a missing
@@ -25,7 +35,8 @@ var loopInspectionRequest = lazyre.New(`^/loop(?:\s|$)`)
 // transcript turn is closed before counting it as settled.
 func ProvenStoppedRow(c proto.Session) bool {
 	if c.Status != proto.StatusOffline || c.Starting || c.Compaction.Running() ||
-		c.PendingInteractions > 0 || c.PaneID != "" || len(c.Queued) > 0 || c.QueuedRelayed > 0 ||
+		c.PendingInteractions > 0 || c.AwaitsReply || c.Loop != nil || c.PaneID != "" ||
+		len(c.Queued) > 0 || c.QueuedRelayed > 0 ||
 		c.BackgroundWorking || c.BackgroundWaiting || todoruntime.BackgroundRunning(c) || c.TurnErrorResumes {
 		return false
 	}
@@ -36,14 +47,17 @@ func ProvenStoppedRow(c proto.Session) bool {
 		(w.InteractionID != "" || w.On == proto.WaitTransient && !w.WakeAt.IsZero()) {
 		return false
 	}
+	if c.SourceKind == "identity_conflict" {
+		return false
+	}
 	if c.SourceKind == "codex_history" && (c.Capabilities == nil || !c.Capabilities.Send) {
-		return true
+		return !strings.Contains(c.ReadOnlyReason, "多个 app-server") // i18n-ignore: matches errCodexMultipleOwners
 	}
 	if c.Archived {
 		return true
 	}
 	return c.Capabilities != nil && c.Capabilities.Read && !c.Capabilities.Send &&
-		(c.Capabilities.Terminal || c.Capabilities.StopCause != "" || strings.TrimSpace(c.ReadOnlyReason) != "")
+		(c.Capabilities.Terminal || isTerminalStopCause(c.Capabilities.StopCause))
 }
 
 // SessionActiveWork reports whether c is actively running a turn, starting, compacting, or running
@@ -97,14 +111,26 @@ func shortSessionID(id string) string {
 }
 
 // FormatSettleHolders returns a deterministic comma-separated list of active linked agents that
-// hold task settlement, each naming machine, title, and state.
+// hold task settlement, each naming machine, title, and state. stateOverride, when non-empty,
+// replaces the derived SessionSettleState (for example "usage_limit" or "rate_limited").
 func FormatSettleHolders(
 	count int,
 	agentAt func(i int) (machine, sessionID, title string, listed, unreachable, settled bool, row proto.Session),
 ) string {
+	return FormatSettleHoldersWithState(count, func(i int) (string, string, string, bool, bool, bool, string, proto.Session) {
+		machine, sid, title, listed, unreachable, settled, row := agentAt(i)
+		return machine, sid, title, listed, unreachable, settled, "", row
+	})
+}
+
+// FormatSettleHoldersWithState is FormatSettleHolders with an optional per-agent state override.
+func FormatSettleHoldersWithState(
+	count int,
+	agentAt func(i int) (machine, sessionID, title string, listed, unreachable, settled bool, stateOverride string, row proto.Session),
+) string {
 	var holders []string
 	for i := range count {
-		machine, sid, fallbackTitle, listed, unreachable, settled, row := agentAt(i)
+		machine, sid, fallbackTitle, listed, unreachable, settled, override, row := agentAt(i)
 		if settled && listed && !unreachable {
 			continue
 		}
@@ -114,6 +140,8 @@ func FormatSettleHolders(
 		switch {
 		case unreachable:
 			state = "machine unreachable"
+		case override != "":
+			state = override
 		case listed:
 			state = SessionSettleState(row)
 		}
@@ -133,15 +161,26 @@ func FormatResumedAcceptWait(
 	count int,
 	agentAt func(i int) (machine, sessionID, title string, listed, unreachable, settled, activeWork bool, row proto.Session),
 ) string {
+	return FormatResumedAcceptWaitWithState(count, func(i int) (string, string, string, bool, bool, bool, bool, string, proto.Session) {
+		machine, sid, title, listed, unreachable, settled, activeWork, row := agentAt(i)
+		return machine, sid, title, listed, unreachable, settled, activeWork, "", row
+	})
+}
+
+// FormatResumedAcceptWaitWithState is FormatResumedAcceptWait with an optional per-agent state override.
+func FormatResumedAcceptWaitWithState(
+	count int,
+	agentAt func(i int) (machine, sessionID, title string, listed, unreachable, settled, activeWork bool, stateOverride string, row proto.Session),
+) string {
 	for i := range count {
-		_, _, _, listed, unreachable, _, activeWork, _ := agentAt(i)
+		_, _, _, listed, unreachable, _, activeWork, _, _ := agentAt(i)
 		if listed && !unreachable && activeWork {
 			return ""
 		}
 	}
-	holders := FormatSettleHolders(count, func(i int) (string, string, string, bool, bool, bool, proto.Session) {
-		machine, sid, title, listed, unreachable, settled, _, row := agentAt(i)
-		return machine, sid, title, listed, unreachable, settled, row
+	holders := FormatSettleHoldersWithState(count, func(i int) (string, string, string, bool, bool, bool, string, proto.Session) {
+		machine, sid, title, listed, unreachable, settled, _, override, row := agentAt(i)
+		return machine, sid, title, listed, unreachable, settled, override, row
 	})
 	if holders != "" {
 		return "all agents have stopped; waiting on settle held by " + holders
@@ -567,4 +606,154 @@ func FreshTaskDoneReport(
 		}
 	}
 	return "", nil, false
+}
+
+// AllStoppedSummary evaluates whether all members in members (and any runtime child sessions in
+// sessions) have been stopped for at least after at now, returning sorted dedup key, detail lines,
+// and elapsed minutes.
+func AllStoppedSummary(
+	members map[[2]string]proto.Session,
+	sessions []proto.Session,
+	now time.Time,
+	after time.Duration,
+	extraLine string,
+) (key, detail string, minutes int, ok bool) {
+	var keys, lines []string
+	var latest time.Time
+	for mkey, c := range members {
+		since, stopped := AllStoppedSince(c, now)
+		if !stopped {
+			return "", "", 0, false
+		}
+		for _, child := range sessions {
+			if child.MachineID != mkey[0] || child.ParentSessionID != mkey[1] && child.RootSessionID != mkey[1] {
+				continue
+			}
+			if child.Starting || len(child.Queued) > 0 ||
+				child.PendingInteractions > 0 || child.State == proto.StateNeedsYou || child.AwaitsReply ||
+				child.Loop != nil || child.TurnErrorResumes || child.Work != nil &&
+				(child.Work.InteractionID != "" || !child.Work.WakeAt.IsZero() && child.Work.WakeAt.After(now)) {
+				return "", "", 0, false
+			}
+			if child.State == proto.StateWorking || child.Status == proto.StatusWorking ||
+				child.BackgroundWorking || child.BackgroundWaiting || todoruntime.BackgroundRunning(child) {
+				at, waiting := AllStoppedBackground(child, now)
+				if waiting || at.IsZero() || now.Sub(at) < after {
+					return "", "", 0, false
+				}
+				if at.After(since) {
+					since = at
+				}
+			}
+		}
+		if since.After(latest) {
+			latest = since
+		}
+		ref := mkey[0] + "/" + mkey[1]
+		keys = append(keys, ref+"@"+since.UTC().Format(time.RFC3339Nano))
+		last := cmp.Or(strings.TrimSpace(c.Activity), strings.TrimSpace(c.LastText), "No last statement recorded")
+		if w := c.Work; w != nil && (w.Wait != "" || w.Line != "") {
+			last = cmp.Or(strings.TrimSpace(w.Wait), strings.TrimSpace(w.Line))
+			if w.On != "" {
+				last = w.On + ": " + last
+			}
+		}
+		lines = append(lines, ref+": "+textfmt.Clip(textfmt.OneLine(last), 600))
+	}
+	if len(keys) == 0 || now.Sub(latest) < after {
+		return "", "", 0, false
+	}
+	slices.Sort(keys)
+	slices.Sort(lines)
+	if extraLine != "" {
+		lines = append(lines, extraLine)
+	}
+	return strings.Join(keys, "|"), strings.Join(lines, "\n"), int(now.Sub(latest).Minutes()), true
+}
+
+// TurnOpenItemID returns the opening user item ID of a paged turn, or "" if absent.
+func TurnOpenItemID(items []proto.Item) string {
+	if len(items) == 0 || items[0].Role != "user" {
+		return ""
+	}
+	return items[0].ID
+}
+
+// SameUnnamedTurn reports whether a newly named closed turn matches a prior unnamed ledger entry.
+func SameUnnamedTurn(
+	entryKey, entryState, entryMachine, entrySession, entryOpen string,
+	entryRev int64,
+	entrySeen time.Time,
+	c proto.Session,
+	items []proto.Item,
+	endKey string,
+	endAt time.Time,
+) bool {
+	if entryKey != "" || endKey == "" || entryState == "before" || entryMachine != c.MachineID || entrySession != c.SessionID {
+		return false
+	}
+	if open := TurnOpenItemID(items); entryOpen != "" && open != "" {
+		return entryOpen == open
+	}
+	if entryRev != 0 && entryRev == c.Rev {
+		return true
+	}
+	began := endAt
+	if len(items) > 0 && !items[0].TS.IsZero() {
+		began = items[0].TS
+	}
+	return !began.IsZero() && !entrySeen.IsZero() && !began.After(entrySeen)
+}
+
+// TurnReceiptID computes the deterministic feed ID for a named turn receipt.
+func TurnReceiptID(todo, machine, session, key string) string {
+	if key == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(todo + "\x00" + machine + "\x00" + session + "\x00" + key))
+	return "feed_turn_" + hex.EncodeToString(sum[:10])
+}
+
+// TurnRetryBackoff returns the exponential backoff for the n-th failed recovery attempt.
+func TurnRetryBackoff(n int, base, maxDelay time.Duration) time.Duration {
+	if n <= 1 {
+		return 0
+	}
+	d := base
+	for i := 2; i < n && d < maxDelay; i++ {
+		d *= 2
+	}
+	return min(d, maxDelay)
+}
+
+// JudgmentRetryDue reports whether a failed/outage turn judgment is due for retry at now.
+func JudgmentRetryDue(retryAt, judgedAt time.Time, judgedErr string, judgeDown bool, recoveryInterval time.Duration, now time.Time) bool {
+	if !retryAt.IsZero() {
+		return !now.Before(retryAt)
+	}
+	return judgedErr != "" && judgeDown && !now.Before(judgedAt.Add(recoveryInterval))
+}
+
+// TurnSignalMatches reports whether a stored turn signal matches an incoming supervision signal,
+// including legacy nanosecond-precision ordinary review keys.
+func TurnSignalMatches(sigKind, sigKey, sigRecipient, gKind, gKey, gRecipient, gTo string) bool {
+	if sigKind != gKind || sigRecipient != gRecipient {
+		return false
+	}
+	if sigKey == gKey {
+		return true
+	}
+	if gKind != "review" || gRecipient != "" || gTo != "" {
+		return false
+	}
+	old, stored := sigKey, gKey
+	if len(old) < len(stored) {
+		old, stored = stored, old
+	}
+	raw, ok := strings.CutPrefix(old, "review@")
+	if !ok {
+		return false
+	}
+	at, err := time.Parse(time.RFC3339Nano, raw)
+	return err == nil && "review@"+at.UTC().Truncate(time.Microsecond).Format(time.RFC3339Nano) == stored
 }

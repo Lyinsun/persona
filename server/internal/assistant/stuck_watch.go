@@ -313,10 +313,10 @@ func stuckOf(t Todo, agents []proto.Session, starting bool, progressAt, now time
 		key: cause + "@" + clock.UTC().Truncate(time.Microsecond).Format(time.RFC3339Nano)}, true
 }
 
-func stuckDetail(t Todo, c stuckCase, retries *startAutoRetries, agents []proto.Session) string {
+func stuckDetail(t Todo, c stuckCase, retries *startAutoRetries, agents []proto.Session, proven map[[2]string]bool) string {
 	detail := supervisequeue.StuckTaskDetail(c.cause, c.minutes, clip(oneLine(t.StartError), proto.CodedStartErrorMax), autoRetrySummary(retries))
-	if c.cause == stuckStopped || c.cause == stuckNoProgress {
-		if holders := taskSettleHolders(t, agents, nil); holders != "" {
+	if c.cause == stuckStopped {
+		if holders := taskSettleHolders(t, agents, proven, nil); holders != "" {
 			detail += "; settle held by: " + holders
 		} else if t.Supervision != nil && t.Supervision.ResumedAt != nil {
 			detail += "; all agents stopped, awaiting completion judgment for latest round"
@@ -490,7 +490,7 @@ func (s *Service) stuckWatch(ctx context.Context, now time.Time, reads *stuckWat
 				}
 				woke++
 				inc = &stuckIncident{Key: c.key, Cause: c.cause, Supervisor: f.sup, WokeAt: now.UTC(),
-					Detail: stuckDetail(t, c, retries[t.ID], f.agents)}
+					Detail: stuckDetail(t, c, retries[t.ID], f.agents, s.provenClosedSet(f.agents))}
 				if doc.Incidents == nil {
 					doc.Incidents = map[string]*stuckIncident{}
 				}
@@ -548,7 +548,7 @@ func (s *Service) noteFailedStartWake(ctx context.Context, t Todo, now time.Time
 		return true
 	}
 	sup := s.effectiveSupervisor(ctx, s.settings(ctx), t)
-	detail := stuckDetail(t, c, s.startAutoRetriesOf(ctx, t.ID), nil)
+	detail := stuckDetail(t, c, s.startAutoRetriesOf(ctx, t.ID), nil, nil)
 	fresh := true
 	s.updateStuckLedger(ctx, func(doc *stuckLedger) bool {
 		if inc := doc.Incidents[t.ID]; inc != nil && inc.Key == c.key {

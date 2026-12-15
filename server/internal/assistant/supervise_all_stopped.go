@@ -1,10 +1,8 @@
 package assistant
 
 import (
-	"cmp"
 	"context"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
@@ -18,6 +16,7 @@ const superviseAllStoppedAfter = 30 * time.Minute
 type superviseGroup struct {
 	tasks    []Todo
 	sessions []proto.Session
+	proven   map[[2]string]bool
 	unknown  bool // a failed read, not evidence that the signal no longer holds
 }
 
@@ -64,7 +63,7 @@ func allStoppedTaskGroups(tasks []Todo) map[string][]Todo {
 // allStoppedSignal is pure so historical snapshots exercise the production rule.
 // Missing/offline current members are not evidence of a stop (orphanSignal owns
 // those). A completed or intentionally parked task never raises this signal.
-func allStoppedSignal(t Todo, tasks []Todo, sessions []proto.Session, now time.Time) (superviseSignal, bool) {
+func allStoppedSignal(t Todo, tasks []Todo, sessions []proto.Session, now time.Time, proven ...map[[2]string]bool) (superviseSignal, bool) {
 	if t.Supervision == nil || t.DoneAt != nil {
 		return superviseSignal{}, false
 	}
@@ -101,61 +100,21 @@ func allStoppedSignal(t Todo, tasks []Todo, sessions []proto.Session, now time.T
 			return superviseSignal{}, false
 		}
 	}
-	var keys, lines []string
-	var latest time.Time
-	for key, c := range members {
-		since, ok := allStoppedSince(c, now)
-		if !ok {
-			return superviseSignal{}, false
-		}
-		// Some runtimes report children as separate sessions, not Subagents.
-		for _, child := range sessions {
-			if child.MachineID != key[0] || child.ParentSessionID != key[1] && child.RootSessionID != key[1] {
-				continue
-			}
-			if child.Starting || len(child.Queued) > 0 ||
-				child.PendingInteractions > 0 || child.State == proto.StateNeedsYou || child.AwaitsReply ||
-				child.Loop != nil || child.TurnErrorResumes || child.Work != nil &&
-				(child.Work.InteractionID != "" || !child.Work.WakeAt.IsZero() && child.Work.WakeAt.After(now)) {
-				return superviseSignal{}, false
-			}
-			if child.State == proto.StateWorking || child.Status == proto.StatusWorking ||
-				child.BackgroundWorking || child.BackgroundWaiting || backgroundRunning(child) {
-				at, waiting := allStoppedBackground(child, now)
-				if waiting || at.IsZero() || now.Sub(at) < superviseAllStoppedAfter {
-					return superviseSignal{}, false
-				}
-				if at.After(since) {
-					since = at
-				}
-			}
-		}
-		if since.After(latest) {
-			latest = since
-		}
-		ref := leaderRef(key[0], key[1])
-		keys = append(keys, ref+"@"+since.UTC().Format(time.RFC3339Nano))
-		last := cmp.Or(strings.TrimSpace(c.Activity), strings.TrimSpace(c.LastText), "No last statement recorded")
-		if w := c.Work; w != nil && (w.Wait != "" || w.Line != "") {
-			last = cmp.Or(strings.TrimSpace(w.Wait), strings.TrimSpace(w.Line))
-			if w.On != "" {
-				last = w.On + ": " + last
-			}
-		}
-		lines = append(lines, ref+": "+clip(oneLine(last), 600))
+	var closedProven map[[2]string]bool
+	if len(proven) > 0 {
+		closedProven = proven[0]
 	}
-	if len(keys) == 0 || now.Sub(latest) < superviseAllStoppedAfter {
+	extra := ""
+	if holders := taskSettleHolders(t, sessions, closedProven, nil); holders != "" {
+		extra = "settle held by: " + holders
+	} else if t.Supervision != nil && t.Supervision.ResumedAt != nil {
+		extra = "awaiting completion judgment for latest round"
+	}
+	key, detail, minutes, ok := taskapp.AllStoppedSummary(members, sessions, now, superviseAllStoppedAfter, extra)
+	if !ok {
 		return superviseSignal{}, false
 	}
-	slices.Sort(keys)
-	slices.Sort(lines)
-	if holders := taskSettleHolders(t, sessions, nil); holders != "" {
-		lines = append(lines, "settle held by: "+holders)
-	} else if t.Supervision != nil && t.Supervision.ResumedAt != nil {
-		lines = append(lines, "awaiting completion judgment for latest round")
-	}
-	return superviseSignal{Todo: t.ID, Kind: sigAllStopped, Key: strings.Join(keys, "|"),
-		Detail: strings.Join(lines, "\n"), Minutes: int(now.Sub(latest).Minutes())}, true
+	return superviseSignal{Todo: t.ID, Kind: sigAllStopped, Key: key, Detail: detail, Minutes: minutes}, true
 }
 
 func allStoppedSince(c proto.Session, now time.Time) (time.Time, bool) {
@@ -199,7 +158,7 @@ func (s *Service) allStoppedBatch(ctx context.Context, signals []superviseSignal
 				retry = append(retry, g)
 				continue
 			}
-			if fresh, holds := allStoppedSignal(t, group.tasks, group.sessions, now); holds && fresh.Key == g.Key {
+			if fresh, holds := allStoppedSignal(t, group.tasks, group.sessions, now, group.proven); holds && fresh.Key == g.Key {
 				checks[g.id()] = fresh
 			}
 		}
@@ -216,7 +175,7 @@ func (s *Service) checkedAllStopped(ctx context.Context, t Todo, g superviseSign
 	}
 	tasks := s.todosWhere(ctx, "*", func(t *Todo) bool { return t.DoneAt == nil })
 	group := s.allStoppedGroup(ctx, t, tasks, machineSessions{})
-	fresh, holds := allStoppedSignal(t, group.tasks, group.sessions, time.Now())
+	fresh, holds := allStoppedSignal(t, group.tasks, group.sessions, time.Now(), group.proven)
 	return fresh, !group.unknown && holds && fresh.Key == g.Key
 }
 
@@ -288,5 +247,6 @@ func (s *Service) allStoppedGroup(ctx context.Context, t Todo, tasks []Todo, lis
 			group.sessions = append(group.sessions, c)
 		}
 	}
+	group.proven = s.provenClosedSet(group.sessions)
 	return group
 }

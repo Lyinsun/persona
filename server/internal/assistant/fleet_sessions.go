@@ -171,7 +171,8 @@ func (s *Service) setSessions(machine string, list []proto.Session) {
 		go s.recheckMissingReplies(context.Background(), machine, list, ownerTurnMax)
 	}
 	if len(list) > 0 && reconnected {
-		go s.recheckReconnectedTaskTurns(machine, list, unsure)
+		s.clearOpenRowsForMachine(machine)
+		go s.recheckReconnectedTaskTurns(machine, unsure)
 	}
 	for _, ref := range inlineUpdates {
 		s.inOrder(func() { go s.viewsComp().RegisterInlineTurn(context.Background(), ref) })
@@ -223,11 +224,7 @@ func (s *Service) turnEndSeen(machine string, sess proto.Session, now time.Time)
 // reconnectedTurnEnd is sess's stop in the first list of its node's new connection, taken as the end of its turn only once its transcript shows that turn closed (turnEndOf): a node that started again may not know yet that a turn still runs. Not closed or not read: no end. The next working → stopped edge is its end then, or the supervision sweep takes up one that ended unheard (task_turns.go).
 func (s *Service) reconnectedTurnEnd(machine string, sess proto.Session, observedAt time.Time) {
 	items, read := s.lastTurnItems(context.Background(), machine, sess.SessionID)
-	probe := sess
-	if taskapp.ProvenStoppedRow(probe) {
-		probe.Status = proto.StatusDone
-	}
-	if _, closed := turnEndForSession(probe, items); !read || !closed {
+	if _, closed := turnEndForSession(sess, items); !read || !closed {
 		if !read {
 			if _, ok := s.taskOf(context.Background(), machine, sess.SessionID); ok {
 				s.taskTurnEndedAfter(context.Background(), machine, sess.SessionID, time.Now().Add(receiptRetryAfter))
@@ -247,7 +244,7 @@ func (s *Service) reconnectedTurnEnd(machine string, sess proto.Session, observe
 	s.justMeEnded(machine, sess.SessionID, backgroundRunning(sess))
 }
 
-func (s *Service) recheckReconnectedTaskTurns(machine string, list, unsure []proto.Session) {
+func (s *Service) recheckReconnectedTaskTurns(machine string, unsure []proto.Session) {
 	if !s.todosLoaded() {
 		return
 	}
@@ -256,11 +253,19 @@ func (s *Service) recheckReconnectedTaskTurns(machine string, list, unsure []pro
 		handled[u.SessionID] = true
 	}
 	ctx := context.Background()
-	lists := machineSessions{machine: {list: list}}
+	lists := machineSessions{}
 	for _, t := range s.todosWhere(ctx, "*", func(t *Todo) bool { return t.DoneAt == nil && t.Supervision != nil }) {
-		if !slices.ContainsFunc(t.Agents, func(a TodoAgent) bool {
-			return a.active() && a.MachineID == machine && !handled[a.SessionID]
-		}) {
+		hasOnMachine, hasHandled := false, false
+		for _, a := range t.Agents {
+			if a.active() && a.MachineID == machine {
+				hasOnMachine = true
+				if handled[a.SessionID] {
+					hasHandled = true
+					break
+				}
+			}
+		}
+		if !hasOnMachine || hasHandled {
 			continue
 		}
 		s.watchTurn(ctx, t, s.taskAgentsIn(ctx, t, lists))

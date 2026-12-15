@@ -214,17 +214,19 @@ func (s *Service) taskCompletionCurrent(ctx context.Context, t Todo, work time.T
 
 func (s *Service) taskRuntimeSettled(ctx context.Context, t Todo) bool {
 	agents, reached := s.taskAgentsReached(ctx, t)
+	gone := supersededAgents(t, agents)
+	cur := currentTaskAgents(agents, gone)
 	if reached {
-		if c, missing := s.missingPendingTurnAgent(ctx, t, agents); missing {
+		if c, missing := s.missingPendingTurnAgent(ctx, t, cur); missing {
 			items, read := s.lastTurnItems(ctx, c.MachineID, c.SessionID)
 			end, closed := turnEndOf(items)
 			e, known := s.turnOf(ctx, t.ID)
 			if read && closed && known && e.of(c, end) {
-				agents = append(agents, c) // fresh transcript proof, never absence alone
+				cur = append(cur, c) // fresh transcript proof, never absence alone
 			}
 		}
 	}
-	return reached && taskAgentsSettled(t, s.proveStoppedAgents(ctx, agents))
+	return reached && taskAgentsSettledCurrent(t, s.proveStoppedAgents(ctx, cur), gone)
 }
 
 func findListedMachineSession(list []proto.Session, machine, id string) (proto.Session, bool) {
@@ -237,7 +239,7 @@ func findListedMachineSession(list []proto.Session, machine, id string) (proto.S
 	return findListedSession(machineRows, id)
 }
 
-func taskSettleHolders(t Todo, agents []proto.Session, unreachable map[string]bool) string {
+func taskSettleHolders(t Todo, agents []proto.Session, proven map[[2]string]bool, unreachable map[string]bool) string {
 	gone := supersededAgents(t, agents)
 	active := make([]TodoAgent, 0, len(t.Agents))
 	for _, a := range t.Agents {
@@ -255,7 +257,11 @@ func taskSettleHolders(t Todo, agents []proto.Session, unreachable map[string]bo
 		if !ok {
 			return a.MachineID, a.SessionID, a.Title, false, false, false, proto.Session{}
 		}
-		return a.MachineID, a.SessionID, a.Title, true, false, taskAgentSettledIn(t, cur, c), c
+		check := c
+		if proven[[2]string{c.MachineID, c.SessionID}] && (check.Status == proto.StatusUnknown || taskapp.ProvenStoppedRow(check)) {
+			check.Status = proto.StatusIdle
+		}
+		return a.MachineID, a.SessionID, a.Title, true, false, taskAgentSettledIn(t, cur, check), c
 	})
 }
 
@@ -264,26 +270,36 @@ func (s *Service) resumedAcceptWaitDetail(ctx context.Context, t Todo) string {
 		return ""
 	}
 	lists := machineSessions{}
-	agents := s.proveStoppedAgents(ctx, s.withPersonWait(s.taskAgentsIn(ctx, t, lists)))
-	gone := supersededAgents(t, agents)
-	cur := currentTaskAgents(agents, gone)
+	rawAgents := s.withPersonWait(s.taskAgentsIn(ctx, t, lists))
+	gone := supersededAgents(t, rawAgents)
+	cur := s.proveStoppedAgents(ctx, currentTaskAgents(rawAgents, gone))
 	active := make([]TodoAgent, 0, len(t.Agents))
 	for _, a := range t.Agents {
 		if a.active() && !gone[[2]string{a.MachineID, a.SessionID}] {
 			active = append(active, a)
 		}
 	}
-	return taskapp.FormatResumedAcceptWait(len(active), func(i int) (string, string, string, bool, bool, bool, bool, proto.Session) {
+	now := time.Now()
+	return taskapp.FormatResumedAcceptWaitWithState(len(active), func(i int) (string, string, string, bool, bool, bool, bool, string, proto.Session) {
 		a := active[i]
 		if l := lists[a.MachineID]; l.err != nil {
-			return a.MachineID, a.SessionID, a.Title, false, true, false, false, proto.Session{}
+			return a.MachineID, a.SessionID, a.Title, false, true, false, false, "", proto.Session{}
 		}
 		c, ok := findListedMachineSession(cur, a.MachineID, a.SessionID)
 		if !ok {
-			return a.MachineID, a.SessionID, a.Title, false, false, false, false, proto.Session{}
+			return a.MachineID, a.SessionID, a.Title, false, false, false, false, "", proto.Session{}
 		}
-		settled := taskAgentSettledIn(t, cur, c) && !limitTakenUp(c, time.Now()) && !transientRateLimited(c)
-		return a.MachineID, a.SessionID, a.Title, true, false, settled, taskapp.SessionActiveWork(c), c
+		limitWait := limitTakenUp(c, now)
+		rateWait := transientRateLimited(c)
+		override := ""
+		switch {
+		case limitWait:
+			override = "usage_limit"
+		case rateWait:
+			override = "rate_limited"
+		}
+		settled := taskAgentSettledIn(t, cur, c) && !limitWait && !rateWait
+		return a.MachineID, a.SessionID, a.Title, true, false, settled, taskapp.SessionActiveWork(c), override, c
 	})
 }
 

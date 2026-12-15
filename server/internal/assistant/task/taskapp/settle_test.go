@@ -116,6 +116,40 @@ func TestProvenStoppedRow(t *testing.T) {
 			},
 			want: false,
 		},
+		{
+			name: "usage limit stop cause is not proven terminal stop",
+			row: proto.Session{
+				SessionID: "ul1", Status: proto.StatusOffline, State: proto.StateOffline,
+				Capabilities: &proto.SessionCapabilities{Read: true, StopCause: proto.StopUsageLimit},
+			},
+			want: false,
+		},
+		{
+			name: "codex multiple owners conflict is not proven stopped",
+			row: proto.Session{
+				SessionID: "mo1", SourceKind: "codex_history", Status: proto.StatusOffline,
+				Capabilities:   &proto.SessionCapabilities{Read: true},
+				ReadOnlyReason: "仅查看：多个 app-server 声称运行这个会话，不能确定发送目标", // i18n-ignore: matches errCodexMultipleOwners
+			},
+			want: false,
+		},
+		{
+			name: "identity conflict is not proven stopped",
+			row: proto.Session{
+				SessionID: "ic1", SourceKind: "identity_conflict", Status: proto.StatusOffline,
+				Capabilities: &proto.SessionCapabilities{Read: true},
+			},
+			want: false,
+		},
+		{
+			name: "awaits reply is not proven stopped",
+			row: proto.Session{
+				SessionID: "ar1", SourceKind: "codex_history", Status: proto.StatusOffline,
+				AwaitsReply:  true,
+				Capabilities: &proto.SessionCapabilities{Read: true},
+			},
+			want: false,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := ProvenStoppedRow(tc.row); got != tc.want {
