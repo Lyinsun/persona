@@ -86,7 +86,7 @@ func DeliverWake(ctx context.Context, e db.SessionWork, kind string, now time.Ti
 }
 
 func sameActiveTurn(latest db.SessionWork, ok bool, turnAt time.Time) bool {
-	return ok && latest.TurnAt.Equal(turnAt) && latest.Work.RetiredAt.IsZero() && !latest.Work.Deferred
+	return ok && latest.TurnAt.Equal(turnAt) && latest.WakeAt != nil && latest.Work.RetiredAt.IsZero() && !latest.Work.Deferred
 }
 
 // ReanswerKey identifies one changed answer independently of delivery language.
