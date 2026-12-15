@@ -169,6 +169,8 @@ func (s *Service) setSessions(machine string, list []proto.Session) {
 	}
 	if len(list) > 0 && (len(before) == 0 || reconnected) {
 		go s.recheckMissingReplies(context.Background(), machine, list, ownerTurnMax)
+	}
+	if len(list) > 0 && reconnected {
 		go s.recheckReconnectedTaskTurns(machine, list, unsure)
 	}
 	for _, ref := range inlineUpdates {

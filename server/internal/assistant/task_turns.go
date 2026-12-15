@@ -1340,7 +1340,8 @@ func (s *Service) recoverUnjudgedResumed(ctx context.Context, t Todo) {
 	b.mu.Lock()
 	already := b.resumedRecovered[cur.ID].Equal(resumedAt) || b.settling(cur.ID)
 	if !already {
-		if e, known := b.doc.Turns[cur.ID]; known && e.State == turnDone && e.Judged != nil && !e.Judged.At.Before(resumedAt) {
+		if e, known := b.doc.Turns[cur.ID]; known && e.State == turnDone &&
+			(e.deferredAction() != nil || e.Judged != nil && !e.Judged.At.Before(resumedAt)) {
 			already = true
 		}
 	}

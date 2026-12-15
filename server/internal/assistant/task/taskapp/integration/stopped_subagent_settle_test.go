@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -48,7 +49,10 @@ func newSettleIntegrationHub(t *testing.T, judgeReply string) *settleIntegration
 		},
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		h.judgeCalls.Add(1)
+		body, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(body), "verdict") {
+			h.judgeCalls.Add(1)
+		}
 		h.mu.Lock()
 		reply := h.judgeReply
 		h.mu.Unlock()
