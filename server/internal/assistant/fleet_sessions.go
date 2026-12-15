@@ -23,6 +23,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/spaceorder/spaceorderadapt"
 	"github.com/nwverse/persona/server/internal/assistant/startfailure"
 	taskprojection "github.com/nwverse/persona/server/internal/assistant/task/projection"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistant/views"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/identity"
@@ -101,7 +102,7 @@ func (s *Service) setSessions(machine string, list []proto.Session) {
 				}
 				s.turnStartedObserved(context.Background(), ref, newTurn, row)
 			}) // after the items that came before it
-		case wasWorking && (sess.Status == proto.StatusDone || sess.Status == proto.StatusIdle) && reconnectStop:
+		case wasWorking && (sess.Status == proto.StatusDone || sess.Status == proto.StatusIdle || taskapp.ProvenStoppedRow(sess)) && (reconnectStop || taskapp.ProvenStoppedRow(sess)):
 			unsure = append(unsure, sess) // reconnectedTurnEnd, once the list is kept
 		case wasWorking && (sess.Status == proto.StatusDone || sess.Status == proto.StatusIdle):
 			// After its finished push is decided against the mark; held while its background work runs.
@@ -168,6 +169,7 @@ func (s *Service) setSessions(machine string, list []proto.Session) {
 	}
 	if len(list) > 0 && (len(before) == 0 || reconnected) {
 		go s.recheckMissingReplies(context.Background(), machine, list, ownerTurnMax)
+		go s.recheckReconnectedTaskTurns(machine, list, unsure)
 	}
 	for _, ref := range inlineUpdates {
 		s.inOrder(func() { go s.viewsComp().RegisterInlineTurn(context.Background(), ref) })
@@ -219,9 +221,21 @@ func (s *Service) turnEndSeen(machine string, sess proto.Session, now time.Time)
 // reconnectedTurnEnd is sess's stop in the first list of its node's new connection, taken as the end of its turn only once its transcript shows that turn closed (turnEndOf): a node that started again may not know yet that a turn still runs. Not closed or not read: no end. The next working → stopped edge is its end then, or the supervision sweep takes up one that ended unheard (task_turns.go).
 func (s *Service) reconnectedTurnEnd(machine string, sess proto.Session, observedAt time.Time) {
 	items, read := s.lastTurnItems(context.Background(), machine, sess.SessionID)
-	if _, closed := turnEndOf(items); !read || !closed {
+	probe := sess
+	if taskapp.ProvenStoppedRow(probe) {
+		probe.Status = proto.StatusDone
+	}
+	if _, closed := turnEndForSession(probe, items); !read || !closed {
+		if !read {
+			if _, ok := s.taskOf(context.Background(), machine, sess.SessionID); ok {
+				s.taskTurnEndedAfter(context.Background(), machine, sess.SessionID, time.Now().Add(receiptRetryAfter))
+			}
+		}
 		s.logf("agent %s/%s listed stopped as its node connected again, with no turn end in its transcript: not taken as one", machine, short(sess.SessionID))
 		return
+	}
+	if taskapp.ProvenStoppedRow(sess) || sess.Status == proto.StatusUnknown {
+		s.noteClosedRow(sess)
 	}
 	if p, ok := s.fleetPrevious(machine)[sess.SessionID]; !ok || p.Status == proto.StatusWorking {
 		return // no longer listed, or working again: that is its turn now
@@ -229,6 +243,26 @@ func (s *Service) reconnectedTurnEnd(machine string, sess proto.Session, observe
 	s.turnEndSeen(machine, sess, time.Now())
 	s.noteAgentSendReplyObserved(machine, sess, observedAt)
 	s.justMeEnded(machine, sess.SessionID, backgroundRunning(sess))
+}
+
+func (s *Service) recheckReconnectedTaskTurns(machine string, list, unsure []proto.Session) {
+	if !s.todosLoaded() {
+		return
+	}
+	handled := make(map[string]bool, len(unsure))
+	for _, u := range unsure {
+		handled[u.SessionID] = true
+	}
+	ctx := context.Background()
+	lists := machineSessions{machine: {list: list}}
+	for _, t := range s.todosWhere(ctx, "*", func(t *Todo) bool { return t.DoneAt == nil && t.Supervision != nil }) {
+		if !slices.ContainsFunc(t.Agents, func(a TodoAgent) bool {
+			return a.active() && a.MachineID == machine && !handled[a.SessionID]
+		}) {
+			continue
+		}
+		s.watchTurn(ctx, t, s.taskAgentsIn(ctx, t, lists))
+	}
 }
 
 // turnPrev is what setSessions reads of a session's previous row: the turn's starts and ends are against it. Only these fields, not the whole row: a session is about 1.5 KB, and the manager would keep a copy of every list.

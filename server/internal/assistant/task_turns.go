@@ -10,6 +10,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/logicalrow"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistant/turnread"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -357,6 +359,8 @@ type turnsState struct {
 	// closed: the sessions whose transcript showed their turn closed, at the row it was read at: an unknown status
 	// there is a stopped agent (rowsProven).
 	closed map[SessionRef]turnLook
+	// resumedRecovered records the latest supervision.resumed_at stamp already recovered per todo so each round is judged once.
+	resumedRecovered map[string]time.Time
 	// placeholderFails counts consecutive transient send failures for one placeholder turn (supervise_placeholder_resume.go).
 	placeholderFails map[placeholderFailKey]int
 }
@@ -580,6 +584,7 @@ func (s *Service) pruneTurns(ctx context.Context) {
 		delete(b.doc.Turns, id)
 		delete(b.doc.CloseDeclines, id)
 		delete(b.tries, id)
+		delete(b.resumedRecovered, id)
 		for key := range b.placeholderFails {
 			if key.Todo == id {
 				delete(b.placeholderFails, key)
@@ -1049,9 +1054,8 @@ func (s *Service) judgmentRunCurrent(ctx context.Context, id string, expected *d
 	return current != nil && *current == *expected
 }
 
-// rowsProven is agents with an unknown status read as idle where the session's transcript showed its turn closed at
-// that very row (recoverTurn): a node that cannot tell a runtime's status says unknown from the start of a turn to
-// long after its end, and the transcript is what says it stopped. Any other unknown row stays unknown: not stopped.
+// rowsProven promotes unknown or node-proven stopped/history/archived rows to idle once their transcript showed a closed
+// turn at that exact row. Any other unknown or offline row stays untouched.
 func (s *Service) rowsProven(agents []proto.Session) []proto.Session {
 	b := &s.tasks.turns
 	b.mu.Lock()
@@ -1061,9 +1065,55 @@ func (s *Service) rowsProven(agents []proto.Session) []proto.Session {
 	}
 	var out []proto.Session
 	for i, c := range agents {
-		if c.Status != proto.StatusUnknown || b.closed[SessionRef{MachineID: c.MachineID, SessionID: c.SessionID}] != lookOf(c) {
+		if c.Status != proto.StatusUnknown && !taskapp.ProvenStoppedRow(c) {
 			continue
 		}
+		if b.closed[SessionRef{MachineID: c.MachineID, SessionID: c.SessionID}] != lookOf(c) {
+			continue
+		}
+		if out == nil {
+			out = append([]proto.Session(nil), agents...)
+		}
+		out[i].Status = proto.StatusIdle
+	}
+	if out == nil {
+		return agents
+	}
+	return out
+}
+
+func (s *Service) noteClosedRow(c proto.Session) {
+	if c.MachineID == "" || c.SessionID == "" {
+		return
+	}
+	b := &s.tasks.turns
+	b.mu.Lock()
+	if b.closed == nil {
+		b.closed = map[SessionRef]turnLook{}
+	}
+	b.closed[SessionRef{MachineID: c.MachineID, SessionID: c.SessionID}] = lookOf(c)
+	b.mu.Unlock()
+}
+
+// proveStoppedAgents applies rowsProven and verifies any uncached node-proven stopped, history-only, or archived row
+// against its transcript. Missing, unreachable, unknown, bare-offline, or open-turn rows remain unsettled.
+func (s *Service) proveStoppedAgents(ctx context.Context, agents []proto.Session) []proto.Session {
+	agents = s.rowsProven(agents)
+	var out []proto.Session
+	for i, c := range agents {
+		if !taskapp.ProvenStoppedRow(c) {
+			continue
+		}
+		items, read := s.lastTurnItems(ctx, c.MachineID, c.SessionID)
+		if !read {
+			continue
+		}
+		probe := c
+		probe.Status = proto.StatusDone
+		if _, closed := turnEndForSession(probe, items); !closed {
+			continue
+		}
+		s.noteClosedRow(c)
 		if out == nil {
 			out = append([]proto.Session(nil), agents...)
 		}
@@ -1109,16 +1159,14 @@ func (s *Service) watchTurn(ctx context.Context, t Todo, agents []proto.Session)
 	now := time.Now()
 	waiting := false
 	for i, c := range agents {
-		if probe[i] = c; c.Status == proto.StatusUnknown {
+		if probe[i] = c; c.Status == proto.StatusUnknown || taskapp.ProvenStoppedRow(c) {
 			probe[i].Status = proto.StatusIdle // the transcript says whether it stopped
 		}
 		if limitTakenUp(c, now) {
 			waiting = true // another Agent's wait must not hide a recorded event recipient
 		}
-		if last.SessionID == "" || c.UpdatedAt.After(last.UpdatedAt) {
-			last = c
-		}
 	}
+	last, _ = taskapp.SelectRepresentativeSession(agents, func(c proto.Session) bool { return !taskapp.ProvenStoppedRow(c) })
 	if missing {
 		last = pending
 	}
@@ -1268,7 +1316,105 @@ func (s *Service) watchTurn(ctx context.Context, t Todo, agents []proto.Session)
 			}
 			b.mu.Unlock()
 		}
+		if t.Supervision != nil && t.Supervision.ResumedAt != nil {
+			s.recoverUnjudgedResumed(recoveryCtx, t)
+		}
 	}()
+}
+
+// recoverUnjudgedResumed re-runs settle/judge once per unjudged supervision.resumed_at round once every linked agent is
+// reachable and settled or proven stopped, without interrupting genuinely running or waiting work.
+func (s *Service) recoverUnjudgedResumed(ctx context.Context, t Todo) {
+	cur, ok := s.todoNow(t.ID)
+	if !ok || cur.DoneAt != nil || cur.Cancelled() || cur.Supervision == nil || cur.Supervision.ResumedAt == nil {
+		return
+	}
+	if cur.Supervision.AutoReview != nil && cur.Supervision.AutoReview.State == autoRunning || s.taskStartOnWay(cur.ID) {
+		return
+	}
+	if st := cur.Supervision.state(cur); st == reviewTimedOut || st == reviewClosing {
+		return
+	}
+	resumedAt := *cur.Supervision.ResumedAt
+	b := &s.tasks.turns
+	b.mu.Lock()
+	already := b.resumedRecovered[cur.ID].Equal(resumedAt) || b.settling(cur.ID)
+	if !already {
+		if e, known := b.doc.Turns[cur.ID]; known && e.State == turnDone && e.Judged != nil && !e.Judged.At.Before(resumedAt) {
+			already = true
+		}
+	}
+	b.mu.Unlock()
+	if already {
+		return
+	}
+	agents, reached := s.taskAgentsReached(ctx, cur)
+	if !reached {
+		return
+	}
+	provenStopped := map[[2]string]bool{}
+	for _, c := range agents {
+		if taskapp.ProvenStoppedRow(c) {
+			provenStopped[[2]string{c.MachineID, c.SessionID}] = true
+		}
+	}
+	agents = s.proveStoppedAgents(ctx, agents)
+	gone := supersededAgents(cur, agents)
+	if !taskAgentsSettledCurrent(cur, agents, gone) {
+		return
+	}
+	current := currentTaskAgents(agents, gone)
+	now := time.Now()
+	for _, c := range current {
+		if taskapp.SessionBlocksResumedRecovery(c, logicalrow.HasPendingInput(&c) || s.queuedFor(c.SessionID) > 0,
+			limitTakenUp(c, now), transientRateLimited(c), s.endHeld(ctx, c.MachineID, c.SessionID)) {
+			return
+		}
+	}
+	target, ok := taskapp.SelectRepresentativeSession(current, func(c proto.Session) bool {
+		return !provenStopped[[2]string{c.MachineID, c.SessionID}]
+	})
+	if !ok {
+		return
+	}
+	if items, read := s.lastTurnItems(ctx, target.MachineID, target.SessionID); read && taskTurnAwaitingAnswer(items) {
+		return
+	}
+	b.mu.Lock()
+	if b.resumedRecovered[cur.ID].Equal(resumedAt) || b.settling(cur.ID) {
+		b.mu.Unlock()
+		return
+	}
+	if b.resumedRecovered == nil {
+		b.resumedRecovered = map[string]time.Time{}
+	}
+	b.resumedRecovered[cur.ID] = resumedAt
+	b.mu.Unlock()
+	s.settleTurn(ctx, target.MachineID, target.SessionID, cur.ID)
+	after, ok := s.todoNow(cur.ID)
+	if !ok || after.DoneAt != nil || after.Supervision == nil || after.Supervision.ResumedAt == nil || !after.Supervision.ResumedAt.Equal(resumedAt) {
+		return
+	}
+	if e, known := s.turnOf(ctx, cur.ID); (known && e.State == turnDone && e.Judged != nil && !e.Judged.At.Before(resumedAt)) || b.settling(cur.ID) {
+		return
+	}
+	work := resumedAt
+	s.tasks.mu.Lock()
+	if w := s.tasks.working[cur.ID]; w.After(work) {
+		work = w
+	}
+	s.tasks.mu.Unlock()
+	s.autoFinishTask(after, work, true)
+	if after2, ok := s.todoNow(cur.ID); ok && after2.Supervision != nil && after2.Supervision.ResumedAt != nil && after2.Supervision.ResumedAt.Equal(resumedAt) {
+		e, known := s.turnOf(ctx, cur.ID)
+		if !(known && (e.JudgeFailures > 0 || e.deferredAction() != nil || e.Judged != nil && !e.Judged.At.Before(resumedAt))) {
+			b.mu.Lock()
+			if b.resumedRecovered[cur.ID].Equal(resumedAt) {
+				delete(b.resumedRecovered, cur.ID)
+			}
+			b.mu.Unlock()
+		}
+	}
 }
 
 // A placeholder has no native turn end to rediscover. If the previous manager saved the

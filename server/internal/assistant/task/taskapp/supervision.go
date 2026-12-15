@@ -164,6 +164,15 @@ func ResumedWorkError(todoID string) error {
 	return fmt.Errorf("task %s cannot be accepted: its agent started a new round of work that has not been judged yet. Leave the task open and wait for the next supervision message", todoID)
 }
 
+// ResumedWorkErrorWithDetail returns ResumedWorkError, replacing the generic wait hint when waitDetail explains
+// specifically what acceptance is waiting for (for example when all agents have stopped).
+func ResumedWorkErrorWithDetail(todoID, waitDetail string) error {
+	if waitDetail == "" {
+		return ResumedWorkError(todoID)
+	}
+	return fmt.Errorf("task %s cannot be accepted: its agent started a new round of work that has not been judged yet (%s)", todoID, waitDetail)
+}
+
 // CloneTime returns a copy of p, or nil when p is nil.
 func CloneTime(p *time.Time) *time.Time {
 	if p == nil {
@@ -206,8 +215,13 @@ func FormatJudgeStopDetail(verdictWord, reason string, rawReasonOnly, deliveryHe
 
 // StaleAcceptRefusal refuses task_review accepted on an open task while resumed_at holds (#10839).
 func StaleAcceptRefusal(todoID, verdict string, openSnap, openNow bool, resumedAt *time.Time) error {
+	return StaleAcceptRefusalWithDetail(todoID, verdict, openSnap, openNow, resumedAt, "")
+}
+
+// StaleAcceptRefusalWithDetail is StaleAcceptRefusal with an optional specific wait explanation.
+func StaleAcceptRefusalWithDetail(todoID, verdict string, openSnap, openNow bool, resumedAt *time.Time, waitDetail string) error {
 	if verdict == "accepted" && (openSnap || openNow) && resumedAt != nil {
-		return ResumedWorkError(todoID)
+		return ResumedWorkErrorWithDetail(todoID, waitDetail)
 	}
 	return nil
 }

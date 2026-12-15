@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
@@ -32,69 +33,30 @@ func allStoppedTasks(t Todo, tasks []Todo) []Todo {
 
 // Build the topology once per watch, not once per To-do. No machine calls here.
 func allStoppedTaskGroups(tasks []Todo) map[string][]Todo {
-	byID := map[string]Todo{}
-	owners := map[string]string{}
-	owner := func(ref, id string) {
-		if previous, exists := owners[ref]; exists && previous != id {
-			owners[ref] = "" // an ambiguous unqualified session ID cannot prove a relationship
-		} else {
-			owners[ref] = id
-		}
-	}
+	byID := make(map[string]Todo, len(tasks))
 	for _, task := range tasks {
 		if task.DoneAt == nil {
 			byID[task.ID] = task
 		}
 	}
-	for id, task := range byID {
-		for _, a := range task.Agents {
-			if a.active() {
-				owner(leaderRef(a.MachineID, a.SessionID), id)
-				owner(a.SessionID, id) // assistant conversation supervisors have no machine prefix
-			}
-		}
-	}
-	edges := map[string][]string{}
-	link := func(child, parent string) {
-		if _, ok := byID[parent]; !ok || child == parent {
-			return
-		}
-		edges[child] = append(edges[child], parent)
-		edges[parent] = append(edges[parent], child)
-	}
-	for id, task := range byID {
-		for _, a := range task.Agents {
-			if a.active() && a.Source == sourceWorker && a.Via != "" {
-				link(id, a.Via)
-			}
-		}
+	comps := taskapp.ConnectedTaskComponents(len(tasks), func(i int) (string, bool, string, int, func(int) (string, string, string, string, bool)) {
+		task := tasks[i]
+		sup := ""
 		if task.Supervision != nil {
-			link(id, owners[task.Supervision.Supervisor])
+			sup = task.Supervision.Supervisor
 		}
-	}
-	groups := map[string][]Todo{}
-	seen := map[string]bool{}
-	for root := range byID {
-		if seen[root] {
-			continue
+		return task.ID, task.DoneAt == nil, sup, len(task.Agents), func(j int) (string, string, string, string, bool) {
+			a := task.Agents[j]
+			return a.MachineID, a.SessionID, a.Source, a.Via, a.active()
 		}
-		seen[root] = true
-		queue := []string{root}
-		var group []Todo
-		for len(queue) > 0 {
-			id := queue[0]
-			queue = queue[1:]
-			group = append(group, byID[id])
-			for _, next := range edges[id] {
-				if !seen[next] {
-					seen[next] = true
-					queue = append(queue, next)
-				}
-			}
+	})
+	groups := make(map[string][]Todo, len(comps))
+	for id, ids := range comps {
+		group := make([]Todo, 0, len(ids))
+		for _, memberID := range ids {
+			group = append(group, byID[memberID])
 		}
-		for _, task := range group {
-			groups[task.ID] = group
-		}
+		groups[id] = group
 	}
 	return groups
 }
@@ -187,94 +149,21 @@ func allStoppedSignal(t Todo, tasks []Todo, sessions []proto.Session, now time.T
 	}
 	slices.Sort(keys)
 	slices.Sort(lines)
+	if holders := taskSettleHolders(t, sessions, nil); holders != "" {
+		lines = append(lines, "settle held by: "+holders)
+	} else if t.Supervision != nil && t.Supervision.ResumedAt != nil {
+		lines = append(lines, "awaiting completion judgment for latest round")
+	}
 	return superviseSignal{Todo: t.ID, Kind: sigAllStopped, Key: strings.Join(keys, "|"),
 		Detail: strings.Join(lines, "\n"), Minutes: int(now.Sub(latest).Minutes())}, true
 }
 
 func allStoppedSince(c proto.Session, now time.Time) (time.Time, bool) {
-	background := c.BackgroundWorking || c.BackgroundWaiting || backgroundRunning(c)
-	if c.State != proto.StateIdle && c.State != proto.StateUnread && !(c.State == proto.StateWorking && background) ||
-		c.Status != proto.StatusIdle && c.Status != proto.StatusDone || c.Starting ||
-		c.PendingInteractions > 0 || c.AwaitsReply || len(c.Queued) > 0 || c.Loop != nil ||
-		c.TurnErrorResumes {
-		return time.Time{}, false
-	}
-	since, waiting := allStoppedBackground(c, now)
-	if waiting {
-		return time.Time{}, false
-	}
-	advance := func(at time.Time) {
-		if at.After(since) {
-			since = at
-		}
-	}
-	advance(c.StateSince)
-	if c.ActivityAt != nil {
-		advance(*c.ActivityAt)
-	}
-	if w := c.Work; w != nil {
-		if w.InteractionID != "" || !w.WakeAt.IsZero() && w.WakeAt.After(now) {
-			return time.Time{}, false
-		}
-		advance(w.TurnAt)
-		if !w.WakeAt.IsZero() {
-			advance(w.WakeAt) // a missed wake must also be overdue for the full interval
-		}
-	}
-	return since, !since.IsZero() && !since.After(now)
+	return taskapp.AllStoppedSince(c, now)
 }
 
-// Background labels alone do not prove progress. Use observed activity where it
-// exists, otherwise the start time. Without either, the parent's known stop bounds
-// the age: its background work started before it stopped. A monitor with a future
-// expiry is a timed wake. Activity timestamps also rearm deduplication.
-func allStoppedBackground(c proto.Session, now time.Time) (latest time.Time, waiting bool) {
-	latest = c.UpdatedAt
-	advance := func(at time.Time) {
-		if at.After(latest) {
-			latest = at
-		}
-	}
-	advance(c.StateSince)
-	if c.Work != nil {
-		advance(c.Work.TurnAt)
-	}
-	if c.ActivityAt != nil {
-		advance(*c.ActivityAt)
-	}
-	for b := range c.BlockingBackground() {
-		if b.Kind == "monitor" && b.ExpiresAt != nil && b.ExpiresAt.After(now) {
-			return latest, true
-		}
-		advance(b.StartedAt)
-	}
-	for _, a := range c.Subagents {
-		if a.Running {
-			advance(a.StartedAt)
-			advance(a.UpdatedAt)
-		}
-	}
-	for _, w := range c.Workflows {
-		if w.Running || w.Status == proto.WorkflowRunning {
-			at := w.StartedAt
-			if w.UpdatedAt.After(at) {
-				at = w.UpdatedAt
-			}
-			for _, a := range w.Agents {
-				if a.StartedAt.After(at) {
-					at = a.StartedAt
-				}
-				if a.UpdatedAt.After(at) {
-					at = a.UpdatedAt
-				}
-			}
-			advance(at)
-		}
-	}
-	if w := c.Work; w != nil && (w.InteractionID != "" || !w.WakeAt.IsZero() && w.WakeAt.After(now)) {
-		return latest, true
-	}
-	return latest, false
+func allStoppedBackground(c proto.Session, now time.Time) (time.Time, bool) {
+	return taskapp.AllStoppedBackground(c, now)
 }
 
 type allStoppedBatchKey struct{}

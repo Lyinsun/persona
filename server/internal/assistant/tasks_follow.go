@@ -15,6 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/linkroles"
 	"github.com/nwverse/persona/server/internal/assistant/logicalrow"
 	taskprojection "github.com/nwverse/persona/server/internal/assistant/task/projection"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistant/turnread"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -639,7 +640,7 @@ func (s *Service) canFastSettleDoneReport(ctx context.Context, machine, sid stri
 	}
 
 	lists := machineSessions{canon: {list: list}}
-	agents := s.withPersonWait(s.rowsProven(s.taskAgentsIn(ctx, t, lists)))
+	agents := s.withPersonWait(s.proveStoppedAgents(ctx, s.taskAgentsIn(ctx, t, lists)))
 	for _, l := range lists {
 		if l.err != nil {
 			return false
@@ -941,7 +942,13 @@ func (s *Service) settleTurnReporting(ctx context.Context, machine, sid, unheard
 		return settleRefused
 	}
 	agents, reached := s.taskAgentsReached(ctx, t)
-	agents = s.rowsProven(agents) // an unknown status whose transcript showed the turn closed is a stopped agent (task_turns.go)
+	provenStopped := map[[2]string]bool{}
+	for _, c := range agents {
+		if taskapp.ProvenStoppedRow(c) {
+			provenStopped[[2]string{c.MachineID, c.SessionID}] = true
+		}
+	}
+	agents = s.proveStoppedAgents(ctx, agents) // unknown or node-proven stopped rows whose transcript showed the turn closed settle (task_turns.go)
 	var inboxRecipient proto.Session
 	if s.taskInboxRecipient(ctx, t.ID, machine, sid) {
 		for _, c := range agents {
@@ -994,7 +1001,9 @@ func (s *Service) settleTurnReporting(ctx context.Context, machine, sid, unheard
 			s.taskTurnEndedAfter(ctx, machine, sid, limitLookAgain(c, now))
 			return settleLater
 		}
-		if c.UpdatedAt.After(last.UpdatedAt) {
+		cStopped := provenStopped[[2]string{c.MachineID, c.SessionID}]
+		lastStopped := last.SessionID != "" && provenStopped[[2]string{last.MachineID, last.SessionID}]
+		if last.SessionID == "" || (!cStopped && lastStopped) || (cStopped == lastStopped && c.UpdatedAt.After(last.UpdatedAt)) {
 			last = c
 		}
 		// The node's word, whatever the state now; or, once it stopped, Claude Code's last words when they are the

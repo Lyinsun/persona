@@ -548,7 +548,7 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 	if verdict == reviewAccepted { // delivery_gate: owner wait & criteria first, then PR/issue/deploy gate (supervise_review_delivery.go)
 		ctx = withFollowupWatchHints(ctx)
 		if t.Supervision != nil {
-			if err := taskapp.StaleAcceptRefusal(t.ID, verdict, t.DoneAt == nil, false, t.Supervision.ResumedAt); err != nil {
+			if err := taskapp.StaleAcceptRefusalWithDetail(t.ID, verdict, t.DoneAt == nil, false, t.Supervision.ResumedAt, s.resumedAcceptWaitDetail(ctx, t)); err != nil {
 				return "", err
 			}
 		}
@@ -1038,7 +1038,10 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 		return "", autoReviewErr
 	}
 	if resumedErr != nil {
-		return "", resumedErr
+		if cur, ok := s.todoNow(t.ID); ok {
+			t = cur
+		}
+		return "", taskapp.ResumedWorkErrorWithDetail(t.ID, s.resumedAcceptWaitDetail(ctx, t))
 	}
 	if unauthorized {
 		return "", fmt.Errorf("task %s was not handed out from this conversation", t.ID)
