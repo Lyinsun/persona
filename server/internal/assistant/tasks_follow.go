@@ -106,8 +106,6 @@ func (s *Service) sessionsReached(ctx context.Context, machine string) ([]proto.
 	return list, reached
 }
 
-// machineFresh reports whether machine has a reachable, listed current connection when local fleet devices are
-// present, so retained session snapshots from a disconnected node are never treated as current evidence.
 func (s *Service) machineFresh(machine string) bool {
 	if s.devs == nil || machine == "" {
 		return true
@@ -116,7 +114,7 @@ func (s *Service) machineFresh(machine string) bool {
 	if !ok || !sum.Reachable {
 		return false
 	}
-	if shown, hasShown := s.devs.Shown(machine); hasShown && !shown.Listed {
+	if shown, hasShown := s.devs.Shown(machine); hasShown && (!shown.Listed || !shown.Until.IsZero()) {
 		return false
 	}
 	return true

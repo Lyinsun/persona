@@ -3956,7 +3956,7 @@ func (d *boardDevs) List() []devices.Summary {
 	out := []devices.Summary{}
 	for _, id := range d.order {
 		if m := d.machines[id]; m != nil {
-			out = append(out, devices.Summary{ID: id, Name: id, Online: m.online, Home: m.home, HomeReal: m.homeReal})
+			out = append(out, devices.Summary{ID: id, Name: id, Online: m.online, Reachable: m.online, Home: m.home, HomeReal: m.homeReal})
 		}
 	}
 	return out
