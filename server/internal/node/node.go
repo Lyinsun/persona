@@ -1915,16 +1915,14 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 	case "node.info":
 		var q nodeproto.NodeInfoQuery
 		if json.Unmarshal(params, &q) == nil {
-			if len(q.ManagerFeatures) > 0 {
-				n.managerInfoOnce.Do(func() {
-					n.sourceSend.Store(slices.Contains(q.ManagerFeatures, nodeproto.SourcePermissions))
-					n.managerToolVisibility.Store(slices.Contains(q.ManagerFeatures, nodeproto.ToolVisibility))
-					n.managerNetTunnel.Store(slices.Contains(q.ManagerFeatures, nodeproto.NetTunnel))
-					n.managerRouteLeases.Store(slices.Contains(q.ManagerFeatures, nodeproto.SessionRouteLeases))
-					n.managerListPatch.Store(slices.Contains(q.ManagerFeatures, nodeproto.SessionListPatch))
-					n.managerGoalWait.Store(slices.Contains(q.ManagerFeatures, assistantwire.NodeGoalWait))
-				})
-			}
+			n.managerInfoOnce.Do(func() {
+				n.sourceSend.Store(slices.Contains(q.ManagerFeatures, nodeproto.SourcePermissions))
+				n.managerToolVisibility.Store(slices.Contains(q.ManagerFeatures, nodeproto.ToolVisibility))
+				n.managerNetTunnel.Store(slices.Contains(q.ManagerFeatures, nodeproto.NetTunnel))
+				n.managerRouteLeases.Store(slices.Contains(q.ManagerFeatures, nodeproto.SessionRouteLeases))
+				n.managerListPatch.Store(slices.Contains(q.ManagerFeatures, nodeproto.SessionListPatch))
+				n.managerGoalWait.Store(slices.Contains(q.ManagerFeatures, assistantwire.NodeGoalWait))
+			})
 			if q.RouteEpochPrefix != "" {
 				n.noteRouteEpochPrefix(q.RouteEpochPrefix)
 			}

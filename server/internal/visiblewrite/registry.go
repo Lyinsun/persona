@@ -144,7 +144,7 @@ func buildBuiltinPolicies() map[string]ToolPolicy {
 		// task-workspace, task, todo, voice
 		"workspace_attention_prefs", "workspace_fork", "workspace_profiles", "workspace_progress",
 		"workspace_progress_done", "workspace_progress_write",
-		"workspace_fork", "workspace_sorting_apply", "workspace_sorting_done",
+		"workspace_sorting_apply", "workspace_sorting_done",
 		"task_external_run", "task_gates", "task_links",
 		"todo_bind_thread", "todo_evidence_add", "todo_external_run",
 		"todo_repositories_set", "todo_repository_links_add",

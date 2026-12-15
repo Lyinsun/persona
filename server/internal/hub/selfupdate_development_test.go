@@ -959,7 +959,7 @@ func TestDevelopmentUsesSharedInstallAndPreservesRecovery(t *testing.T) {
 					if got := input["platforms"].([]string); !slices.Equal(got, wantPlatforms) {
 						t.Fatalf("unexpected build platforms: %v", got)
 					}
-					artifacts := t.TempDir()
+					artifacts, _ := os.MkdirTemp(h.cfg.dir, "artifacts-")
 					script := []byte(fmt.Sprintf("#!/bin/sh\necho %s\necho 'channel release, build %d'\n", input["version"], input["build"]))
 					if failure != "upgrade_policy" {
 						script = bytes.Replace(script, []byte("#!/bin/sh\n"), []byte(`#!/bin/sh

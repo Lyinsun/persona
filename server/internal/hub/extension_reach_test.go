@@ -1,8 +1,7 @@
 package hub
 
-// An extension's token acts as its manager and only as it (docs/assistant/managers.md "Ownership"): whatever names the target
-// (the path, the query, a header, the body), another manager's machines, sessions, cards and conversations, and
-// another manager itself, are out of its reach.
+// An extension's token acts only as its manager (docs/assistant/managers.md "Ownership"): whatever names the target
+// (path, query, header, body), another manager's machines, sessions, cards, conversations, or the manager itself are out of reach.
 
 import (
 	"context"
@@ -578,6 +577,7 @@ func TestEveryExtensionRouteIsBounded(t *testing.T) {
 		"DELETE /api/v1/todos/{id}/external-run":            "manager",
 		"PUT /api/v1/todos/{id}/spaces/{mid}/{space...}":    "path",
 		"DELETE /api/v1/todos/{id}/spaces/{mid}/{space...}": "path",
+		"GET /api/v1/assistant/extensions/aggregate-cursor": "manager",
 		"POST /api/v1/extensions/-/self/market/refresh":     "manager",
 		"/api/v1/extensions/{id}/":                          "manager",
 	}

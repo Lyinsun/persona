@@ -128,7 +128,7 @@ func TestConversationGroupsProfilePublication(t *testing.T) {
 	t.Run("equal reply does not renew an expired read", func(t *testing.T) {
 		s, observer, peer := publicationManager(t)
 		before := g.ObservedPair(t, observer)
-		first, late := holdProfileGET(t, s, false), holdProfileGET(t, s, false)
+		first, late := holdProfileGET(t, s, true), holdProfileGET(t, s, false)
 		first()
 		digestHTTP(t, t.Context(), peer, http.MethodPut, 120, http.StatusOK)
 		// Both snapshots predate the peer's commit. Let the first publication's five-second lease expire.
