@@ -1910,8 +1910,7 @@ def _compare_light_failures_on_base(
 
     compare_deadline = min(deadline, time.monotonic() + DEFAULT_BASE_COMPARE_TIMEOUT)
     merged_full = gfc.failed_go_full_tests(tree, merged_output, mod_dir=mod_dir, import_to_rel=import_to_rel)
-    merged_sigs = gfc.extract_test_failure_signatures(merged_output)
-    merged_lines, merged_samples = gfc.failure_line_counts(merged_output)
+    merged_sections = gfc.split_go_test_output_by_package(merged_output, mod_dir=mod_dir, import_to_rel=import_to_rel)
     mod_root = Path(tree) if mod_dir == "." else Path(tree) / mod_dir
 
     cache_dir = state_root_dir(root) / "base-failures"
@@ -1973,7 +1972,7 @@ def _compare_light_failures_on_base(
         return code, text, parsed
 
     def _recheck(rel_pkg, unconfirmed, new_subtests, reproduced, base_seen, base_lines, line_candidates,
-                 base_mod_root):
+                 base_mod_root, merged_samples):
         """Full-package `go test -json` recheck on merged with no -skip; returns (new {name: reason}, flaky, nameless,
         exit code, detail lines)."""
         code_r, text_r, run_r = _go_test(
@@ -2065,6 +2064,11 @@ def _compare_light_failures_on_base(
     full_rerun_satisfied = set()
 
     for rel_pkg, tests in sorted(grouped.items()):
+        # Signatures and failure lines come from this package's own output: another selected package can have a
+        # failing test with the same name. Unsplittable output falls back to all of it (over-, never under-counting).
+        pkg_output = merged_sections.get(rel_pkg, merged_output)
+        merged_sigs = gfc.extract_test_failure_signatures(pkg_output)
+        merged_lines, merged_samples = gfc.failure_line_counts(pkg_output)
         cache_key = f"{mod_dir}:{rel_pkg}"
         cached_pkg = dict(cached.get(cache_key) or {})
         reproduced = set()
@@ -2167,6 +2171,7 @@ def _compare_light_failures_on_base(
         if unconfirmed or new_subtests or line_candidates:
             pkg_new, pkg_flaky, nameless, code_r, details, recheck_text = _recheck(
                 rel_pkg, unconfirmed, new_subtests, reproduced, base_seen, base_lines, line_candidates, base_mod_root,
+                merged_samples,
             )
             if nameless:
                 result.unattributed_pkgs.append(rel_pkg)

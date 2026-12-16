@@ -266,6 +266,34 @@ class SelectionRuleTests(unittest.TestCase):
             gfc.normalize_failure_line(r"    a_test.go:5: open C:\T\merge-verify-pw8_ab\base-tree\server\y.txt"),
         )
 
+    def test_split_go_test_output_by_package_keeps_same_named_tests_apart(self):
+        """Signatures and failure lines of the multi-package merged run are per package: a same-named failing test in
+        another package neither adds lines nor changes the signature."""
+        out = (
+            "--- FAIL: TestGuard (0.00s)\n    guard_test.go:5: guard: violation\nFAIL\n"
+            "FAIL\texample.com/demo/server/internal/sa\t0.01s\n"
+            "ok  \texample.com/demo/server/internal/sc\t0.01s\n"
+            "?   \texample.com/demo/server/internal/sd\t[no test files]\n"
+            "--- FAIL: TestGuard (0.00s)\n    guard_test.go:9: guard: violation\n    guard_test.go:9: other\nFAIL\n"
+            "FAIL\texample.com/demo/server/internal/sb\t0.01s\n"
+            "FAIL\n"
+        )
+        import_to_rel = {
+            "example.com/demo/server/internal/sa": "./internal/sa",
+            "example.com/demo/server/internal/sb": "./internal/sb",
+        }
+        sections = gfc.split_go_test_output_by_package(out, mod_dir="server", import_to_rel=import_to_rel)
+        self.assertEqual(sorted(sections), ["./internal/sa", "./internal/sb", "./internal/sc", "./internal/sd"])
+        counts_a, _ = gfc.failure_line_counts(sections["./internal/sa"])
+        self.assertEqual(sum(counts_a["TestGuard"].values()), 1)
+        counts_b, _ = gfc.failure_line_counts(sections["./internal/sb"])
+        self.assertEqual(sum(counts_b["TestGuard"].values()), 2)
+        alone = "--- FAIL: TestGuard (0.00s)\n    guard_test.go:5: guard: violation\nFAIL\n"
+        self.assertEqual(
+            gfc.extract_test_failure_signatures(sections["./internal/sa"])["TestGuard"],
+            gfc.extract_test_failure_signatures(alone)["TestGuard"],
+        )
+
     def test_base_failure_cache_v3_round_trip_and_ignores_v2(self):
         """P3-a (F2c): cache entries keep the signature, base subtests and failure-line counts; v2 files are ignored."""
         with tempfile.TemporaryDirectory() as tmp:
@@ -1910,6 +1938,71 @@ class MergeVerifyRepoTests(unittest.TestCase):
         cache_path = self.repo / ".git/persona-merge-verify/base-failures" / f"{base}.json"
         entry = json.loads(cache_path.read_text(encoding="utf-8"))["failures"]["server:./internal/f2c"]["TestRed"]
         self.assertIn("TestRed/Flaky", entry["full"])
+        self.assert_cleaned_up()
+
+    @unittest.skipUnless(shutil.which("go"), "requires go on PATH")
+    def test_same_named_base_red_tests_in_two_packages_keep_their_own_failure_lines(self):
+        """Two changed packages both have a base-red TestGuard printing the same line. The merged run tests both in one
+        `go test` call; each package's signature and line counts must come from its own output. Mixed counts made
+        ./internal/sa look like it printed the line twice, so a recheck in which its own output varied refused a no-op
+        PR, and the mixed signature turned base-failure cache hits into misses."""
+        counter_a = self.root_tmp / "same-name-a.txt"
+        counter_b = self.root_tmp / "same-name-b.txt"
+        guard_a = (
+            "package sa\n\nimport \"testing\"\n\n"
+            "func TestGuard(t *testing.T) {\n"
+            "\tn := bump()\n"
+            "\tt.Error(\"guard: violation\")\n"
+            "\tif n == 4 {\n\t\tt.Error(\"guard: violation\")\n\t}\n"
+            "}\n"
+        )
+        guard_b = (
+            "package sb\n\nimport \"testing\"\n\n"
+            "func TestGuard(t *testing.T) {\n"
+            "\tbump()\n"
+            "\tt.Error(\"guard: violation\")\n"
+            "}\n"
+        )
+        self.git("checkout", "-q", "main")
+        self.write_files({
+            "server/internal/sa/sa.go": "package sa\n\nfunc V() int { return 1 }\n",
+            "server/internal/sa/counter.go": self._counter_go("sa", counter_a),
+            "server/internal/sa/guard_test.go": guard_a,
+            "server/internal/sb/sb.go": "package sb\n\nfunc V() int { return 1 }\n",
+            "server/internal/sb/counter.go": self._counter_go("sb", counter_b),
+            "server/internal/sb/guard_test.go": guard_b,
+        })
+        base = self.commit("Two packages with a base-red TestGuard printing the same line")
+        heads = []
+        for idx in (1, 2):
+            self.git("checkout", "-q", "-b", f"pr-same-name-{idx}", base)
+            self.write_files({
+                "server/internal/sa/sa.go": f"// noop {idx}\npackage sa\n\nfunc V() int {{ return 1 }}\n",
+                "server/internal/sb/sb.go": f"// noop {idx}\npackage sb\n\nfunc V() int {{ return 1 }}\n",
+            })
+            heads.append(self.commit(f"No-op change in both packages {idx}"))
+
+        counter_a.write_text("0", encoding="utf-8")
+        counter_b.write_text("0", encoding="utf-8")
+        res1 = self.run_verify(base, heads[0])
+        self.assertEqual(res1.returncode, 0, res1.stdout + res1.stderr)
+        self.assertNotIn("new failure output", res1.stdout + res1.stderr)
+        self.assertIn("BASE-EXISTING FAILURES", res1.stdout)
+        self.assertIn("./internal/sa: TestGuard", res1.stdout)
+        self.assertIn("./internal/sb: TestGuard", res1.stdout)
+        # ./internal/sa ran TestGuard in the merged run and the 2/2 base runs only: no recheck (whose run 4 prints the
+        # line twice) and no base full-package run.
+        self.assertEqual(counter_a.read_text(encoding="utf-8").strip(), "3")
+        self.assertEqual(counter_b.read_text(encoding="utf-8").strip(), "3")
+
+        # Second no-op PR: both packages take the cache-hit path (merged run plus one confirming base run each),
+        # because each package's merged signature matches the one recorded from its own base runs.
+        counter_a.write_text("10", encoding="utf-8")
+        res2 = self.run_verify(base, heads[1])
+        self.assertEqual(res2.returncode, 0, res2.stdout + res2.stderr)
+        self.assertIn("BASE-EXISTING FAILURES", res2.stdout)
+        self.assertEqual(counter_a.read_text(encoding="utf-8").strip(), "12")
+        self.assertEqual(counter_b.read_text(encoding="utf-8").strip(), "5")
         self.assert_cleaned_up()
 
     @unittest.skipUnless(shutil.which("go"), "requires go on PATH")

@@ -19,6 +19,8 @@ TOOLCHAIN_MISMATCH_RE = re.compile(
 FAIL_TEST_RE = re.compile(r"^\s*--- FAIL:\s+(\S+)", re.M)
 PARTITIONED_FAIL_RE = re.compile(r"^--- FAIL:\s+([^\s]+)\s+\(([^,]+),")
 FAIL_PKG_RE = re.compile(r"^FAIL\t(\S+)")
+# A package summary line of standard `go test` output: `ok  \t<pkg>\t...`, `FAIL\t<pkg>...` or `?   \t<pkg>\t...`.
+PKG_SUMMARY_RE = re.compile(r"^(?:ok|FAIL|\?) *\t(\S+)")
 PANIC_LINE_RE = re.compile(r"^panic:\s+", re.M)
 # Worktrees, the shared sandbox tmp/home, and merge_verify's per-run `t<N>`/`h<N>` TMPDIR/HOME directories.
 # Either separator (and the doubled backslash of a %q-quoted Windows path), so a path a test prints compares equal
@@ -129,6 +131,38 @@ def failed_go_tests(worktree, text, mod_dir="server", import_to_rel=None):
     return result
 
 
+def _package_key(imp, marker, import_to_rel):
+    """Key of import path imp as failed_go_full_tests reports it (`./rel` when import_to_rel is given), or None."""
+    if import_to_rel is not None and imp in import_to_rel:
+        return import_to_rel[imp]
+    if marker in ("/" + imp):
+        tail = ("/" + imp).split(marker, 1)[1]
+        return ("./" + tail) if import_to_rel is not None else tail
+    return None
+
+
+def split_go_test_output_by_package(text, mod_dir="server", import_to_rel=None):
+    """Split standard (non-JSON) multi-package `go test` output into {package key: that package's output}.
+
+    go test prints each package's buffered output as one block ending with its `ok`, `FAIL` or `?` summary line, so
+    the lines since the previous summary belong to the package that line names. Keys match failed_go_full_tests.
+    Per-package sections keep same-named tests of different packages from mixing their signatures and failure lines.
+    """
+    marker = f"/{mod_dir}/" if mod_dir != "." else "/"
+    sections = {}
+    pending = []
+    for line in (text or "").splitlines():
+        sm = PKG_SUMMARY_RE.match(line)
+        if sm:
+            pkg_key = _package_key(sm.group(1), marker, import_to_rel)
+            if pkg_key is not None:
+                sections.setdefault(pkg_key, []).extend(pending + [line])
+            pending = []
+            continue
+        pending.append(line)
+    return {pkg_key: "\n".join(lines) + "\n" for pkg_key, lines in sections.items()}
+
+
 def failed_go_full_tests(worktree, text, mod_dir="server", import_to_rel=None):
     """Map each failing package to {top_level_test: sorted full failure names (including subtests)}."""
     failures = {}
@@ -152,13 +186,7 @@ def failed_go_full_tests(worktree, text, mod_dir="server", import_to_rel=None):
 
         fm = FAIL_PKG_RE.match(line)
         if fm:
-            imp = fm.group(1)
-            pkg_key = None
-            if import_to_rel is not None and imp in import_to_rel:
-                pkg_key = import_to_rel[imp]
-            elif marker in ("/" + imp):
-                tail = ("/" + imp).split(marker, 1)[1]
-                pkg_key = ("./" + tail) if import_to_rel is not None else tail
+            pkg_key = _package_key(fm.group(1), marker, import_to_rel)
             if pkg_key is not None and pending_full:
                 failures.setdefault(pkg_key, set()).update(pending_full)
             pending_full.clear()
