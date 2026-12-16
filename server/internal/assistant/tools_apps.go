@@ -58,48 +58,26 @@ func (h kbToolsHost) OutwardReader(ctx context.Context) bool { return isOutwardR
 // CheckWrite runs the check withKBWriteCheck gave ctx (tools.go) on the words kb_update args write.
 func (h kbToolsHost) CheckWrite(ctx context.Context, args json.RawMessage) error {
 	if check := kbWriteCheckOf(ctx); check != nil {
-		if text := kbUpdateText(args); text != "" {
+		if text := kbtools.UpdateWriteText(args); text != "" {
 			return check(text)
 		}
 	}
 	return nil
 }
 
-// RetireMemoryScope forwards the caller-role decision to the Service (#33599).
-func (h kbToolsHost) RetireMemoryScope(ctx context.Context, slug string) (string, error) {
-	return h.s.retireMemoryScope(ctx, slug)
-}
-
-// errMemoryRetireForbidden says the tool caller may not retire a project's memory records. Retiring changes what a
-// direction lead and its workers see in snapshots and dispatches, so only the owner's main chat and the direction
-// lead bound to that exact project may do it; task workers report stale memory to their supervisor instead (#33599).
-var errMemoryRetireForbidden = errors.New(
-	"retire_memory is allowed only in the main conversation or by the direction lead bound to this project")
-
-// retireMemoryScope authorizes a kb_update retire_memory call for the canonical project slug and returns the writer
-// tag stored on the tombstone (kb.ProjectMemoryOwner or kb.ProjectMemoryLeader). It fails closed when the context
-// carries no conversation caller or the caller is another role/project.
-func (s *Service) retireMemoryScope(ctx context.Context, slug string) (string, error) {
+// RetireCallerFacts gathers the caller's role and bound project for the kbtools retire policy (#33599). The decision
+// itself lives in the kbtools component; this is the root's thin fact adapter over its supervision primitives.
+func (h kbToolsHost) RetireCallerFacts(ctx context.Context) (kbtools.CallerFacts, error) {
 	caller, ok := ctx.Value(toolCallerKey{}).(toolCaller)
 	if !ok || caller.conversation == "" {
-		return "", errMemoryRetireForbidden
+		return kbtools.CallerFacts{}, nil
 	}
-	if s.isMain(ctx, caller.conversation) {
-		return kb.ProjectMemoryOwner, nil
+	facts := kbtools.CallerFacts{Conversation: caller.conversation, IsMain: h.s.isMain(ctx, caller.conversation)}
+	if h.s.supervisionRoleOf(ctx, caller.conversation).IsLeader() {
+		facts.IsLeader = true
+		facts.BoundProject, _ = h.s.leaderBoundProject(ctx, caller.conversation)
 	}
-	if s.supervisionRoleOf(ctx, caller.conversation).IsLeader() {
-		bound, _ := s.leaderBoundProject(ctx, caller.conversation)
-		if bound == slug {
-			return kb.ProjectMemoryLeader, nil
-		}
-		// The direction record may name the project by display name rather than canonical slug.
-		if e, err := s.knowledge.Get(ctx); err == nil && e != nil {
-			if p := e.FindProject(bound); p != nil && p.Slug == slug {
-				return kb.ProjectMemoryLeader, nil
-			}
-		}
-	}
-	return "", errMemoryRetireForbidden
+	return facts, nil
 }
 
 func (h kbToolsHost) MinutesActionLines(ctx context.Context, id string, m *kb.Minutes) string {

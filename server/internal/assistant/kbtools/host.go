@@ -35,10 +35,6 @@ type Host interface {
 	// CheckWrite is the conversation's check of the words kb_update args write; nil when they may be written, or when
 	// the conversation has no check.
 	CheckWrite(ctx context.Context, args json.RawMessage) error
-	// RetireMemoryScope authorizes a retire_memory call for the resolved project slug and returns the writer tag to
-	// stamp on the tombstone (kb.ProjectMemoryOwner for the main chat, kb.ProjectMemoryLeader for a bound direction
-	// lead). It fails closed for workers, other leads and calls without a conversation caller.
-	RetireMemoryScope(ctx context.Context, slug string) (by string, err error)
 	// MinutesActionLines is what kb_get adds to minutes m of recording id: each action item with what became of it.
 	MinutesActionLines(ctx context.Context, id string, m *kb.Minutes) string
 	// RecapActionLines is what kb_get adds to recap rc of day recording id: each suggested to-do with what became of it.

@@ -49,7 +49,6 @@ import (
 	"github.com/nwverse/persona/server/internal/healthhost"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
-	"github.com/nwverse/persona/server/internal/kbwire"
 	"github.com/nwverse/persona/server/internal/knowledgeuihost"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -2980,53 +2979,6 @@ func agyTerminalSession(c proto.Session) bool {
 
 func unverifiedAgyTurn(c proto.Session) bool {
 	return agyTerminalSession(c) && !c.NativeTurnVerified && (c.State == proto.StateWorking || c.State == proto.StateUnread)
-}
-
-// kbUpdateText is the words a kb_update writes (names, notes, summaries, log lines, profile items, retire reasons),
-// not its ids, links or settings.
-func kbUpdateText(args json.RawMessage) string {
-	var u kbwire.Update
-	if json.Unmarshal(args, &u) != nil {
-		return ""
-	}
-	parts := []string{u.Name, u.Status, u.Goal, u.MyRole, u.Note, u.Summary, u.Log}
-	if u.Pinned != nil {
-		parts = append(parts, *u.Pinned)
-	}
-	if u.CommunicationStyle != nil {
-		parts = append(parts, *u.CommunicationStyle)
-	}
-	parts = append(parts, u.Aliases...)
-	parts = append(parts, u.Tags...)
-	// retire_memory reasons are user/model words written into the tombstone and must pass the same write check.
-	var retire struct {
-		RetireMemory []struct {
-			Reason string `json:"reason"`
-		} `json:"retire_memory"`
-	}
-	if json.Unmarshal(args, &retire) == nil {
-		for _, r := range retire.RetireMemory {
-			parts = append(parts, r.Reason)
-		}
-	}
-	if p := u.Profile; p != nil {
-		for _, items := range [][]kbwire.ProfileItem{p.Facts, p.Views, p.Inferences} {
-			for _, it := range items {
-				parts = append(parts, it.Text, it.Basis)
-			}
-		}
-		for _, c := range p.Commitments {
-			parts = append(parts, c.Text)
-		}
-	}
-	var b strings.Builder
-	for _, p := range parts {
-		if p = strings.TrimSpace(p); p != "" {
-			b.WriteString(p)
-			b.WriteByte('\n')
-		}
-	}
-	return strings.TrimSpace(b.String())
 }
 
 // kbWriteCheckKey carries what a knowledge-base write from a conversation is checked against (withKBWriteCheck).

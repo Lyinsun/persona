@@ -24,14 +24,12 @@ import (
 // fake base for the language and the time zone, and a record of everything else the tools asked of it, in order.
 type fakeHost struct {
 	*platformtest.FakeBase
-	e          *kb.Engine
-	kbErr      error
-	outward    bool
-	checkErr   error
-	retireBy   string
-	retireErr  error
-	retireSlug string
-	retireUsed string
+	e           *kb.Engine
+	kbErr       error
+	outward     bool
+	checkErr    error
+	retireFacts CallerFacts
+	retireErr   error
 
 	mu    sync.Mutex
 	asked []string
@@ -45,7 +43,8 @@ func newHost(t *testing.T) *fakeHost {
 	}
 	b := platformtest.NewBase(t)
 	b.SetLocation(time.FixedZone("UTC+8", 8*3600))
-	return &fakeHost{FakeBase: b, e: &kb.Engine{Store: st, EarlierMeetingsInAnswers: true}}
+	return &fakeHost{FakeBase: b, e: &kb.Engine{Store: st, EarlierMeetingsInAnswers: true},
+		retireFacts: CallerFacts{Conversation: "main", IsMain: true}}
 }
 
 func (h *fakeHost) note(s string) {
@@ -74,17 +73,11 @@ func (h *fakeHost) CheckWrite(_ context.Context, args json.RawMessage) error {
 	return h.checkErr
 }
 
-func (h *fakeHost) RetireMemoryScope(_ context.Context, slug string) (string, error) {
-	h.retireSlug = slug
+func (h *fakeHost) RetireCallerFacts(context.Context) (CallerFacts, error) {
 	if h.retireErr != nil {
-		return "", h.retireErr
+		return CallerFacts{}, h.retireErr
 	}
-	by := h.retireBy
-	if by == "" {
-		by = kb.ProjectMemoryOwner
-	}
-	h.retireUsed = by
-	return by, nil
+	return h.retireFacts, nil
 }
 
 func (h *fakeHost) MinutesActionLines(_ context.Context, id string, m *kb.Minutes) string {

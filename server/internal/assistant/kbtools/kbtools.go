@@ -230,7 +230,15 @@ func (c *Component) retireMemory(ctx context.Context, e *kb.Engine, kind, id str
 	if project == nil {
 		return "", fmt.Errorf("%s: %w", id, kb.ErrNotFound)
 	}
-	by, err := c.host.RetireMemoryScope(ctx, project.Slug)
+	authority, ok := c.host.(CallerAuthority)
+	if !ok {
+		return "", ErrRetireForbidden
+	}
+	facts, err := authority.RetireCallerFacts(ctx)
+	if err != nil {
+		return "", err
+	}
+	by, err := AuthorizeRetire(project.Slug, facts, e.FindProject)
 	if err != nil {
 		return "", err
 	}

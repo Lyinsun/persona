@@ -24,7 +24,7 @@ func retireHostWithMemory(t *testing.T) *fakeHost {
 	return h
 }
 
-// A retire_memory call writes the tombstone and reports it in the receipt; the host scope sees the canonical slug.
+// A retire_memory call writes the tombstone and reports it in the receipt.
 func TestKBUpdateRetireMemoryReceipt(t *testing.T) {
 	h := retireHostWithMemory(t)
 	out, err := New(h).Tool(context.Background(), "kb_update", json.RawMessage(
@@ -37,16 +37,27 @@ func TestKBUpdateRetireMemoryReceipt(t *testing.T) {
 		!strings.Contains(out, "they no longer reach snapshots or dispatches") {
 		t.Fatalf("receipt missing retire details:\n%s", out)
 	}
-	if h.retireSlug != "proj" || h.retireUsed != kb.ProjectMemoryOwner {
-		t.Fatalf("scope = %q by %q, want proj/owner", h.retireSlug, h.retireUsed)
-	}
 	mem, ok := h.e.ProjectMemoryForDispatch("proj", 5, 5, 5)
 	if !ok || len(mem.Pitfalls) != 0 {
 		t.Fatalf("pitfall still dispatched: %+v ok=%v", mem.Pitfalls, ok)
 	}
 }
 
-// Unknown ids are listed per item under "Not retired" without failing the whole batch; the existing id is retired.
+// A bound direction lead's tombstones are stamped leader.
+func TestKBUpdateRetireMemoryLeaderTag(t *testing.T) {
+	h := retireHostWithMemory(t)
+	h.retireFacts = CallerFacts{Conversation: "lead", IsLeader: true, BoundProject: "proj"}
+	if _, err := New(h).Tool(context.Background(), "kb_update", json.RawMessage(
+		`{"kind":"projects","id":"proj","retire_memory":[{"id":"pit-1"}]}`)); err != nil {
+		t.Fatal(err)
+	}
+	tomb := latestRetireTombstone(t, h.e, "proj")
+	if tomb.Verification != kb.ProjectMemoryLeader {
+		t.Fatalf("tombstone by = %q, want leader", tomb.Verification)
+	}
+}
+
+// Unknown ids are listed per item under "Not retired" without failing the whole batch.
 func TestKBUpdateRetireMemoryListsMissing(t *testing.T) {
 	h := retireHostWithMemory(t)
 	out, err := New(h).Tool(context.Background(), "kb_update", json.RawMessage(
@@ -60,13 +71,13 @@ func TestKBUpdateRetireMemoryListsMissing(t *testing.T) {
 	}
 }
 
-// A denied scope fails the call before any tombstone is written.
+// A denied caller fails before any tombstone is written.
 func TestKBUpdateRetireMemoryScopeDenied(t *testing.T) {
 	h := retireHostWithMemory(t)
-	h.retireErr = errors.New("only the main conversation or the bound lead may retire")
+	h.retireFacts = CallerFacts{Conversation: "worker"} // neither main nor leader
 	if _, err := New(h).Tool(context.Background(), "kb_update", json.RawMessage(
 		`{"kind":"projects","id":"proj","retire_memory":[{"id":"pit-1"}]}`)); err == nil ||
-		!strings.Contains(err.Error(), "bound lead") {
+		!errors.Is(err, ErrRetireForbidden) {
 		t.Fatalf("denied scope error = %v", err)
 	}
 	mem, _ := h.e.ProjectMemoryForDispatch("proj", 5, 5, 5)
@@ -109,4 +120,55 @@ func TestKBUpdateRetireMemoryMixedWithFields(t *testing.T) {
 	if !ok || p.Goal != "Ship it" {
 		t.Fatalf("ordinary field not applied: %+v ok=%v", p, ok)
 	}
+}
+
+// AuthorizeRetire is the role matrix the root adapter feeds: main any project, bound lead only its project,
+// another lead/worker/empty caller denied, with display-name canonicalization fallback.
+func TestAuthorizeRetireRoleMatrix(t *testing.T) {
+	find := func(name string) *kb.Project {
+		if name == "Proj Name" {
+			return &kb.Project{Slug: "proj"}
+		}
+		return nil
+	}
+	cases := []struct {
+		name    string
+		slug    string
+		facts   CallerFacts
+		wantBy  string
+		wantErr bool
+	}{
+		{"main any project", "anything", CallerFacts{Conversation: "m", IsMain: true}, kb.ProjectMemoryOwner, false},
+		{"bound lead slug", "proj", CallerFacts{Conversation: "l", IsLeader: true, BoundProject: "proj"}, kb.ProjectMemoryLeader, false},
+		{"bound lead display name", "proj", CallerFacts{Conversation: "l", IsLeader: true, BoundProject: "Proj Name"}, kb.ProjectMemoryLeader, false},
+		{"other lead", "proj", CallerFacts{Conversation: "l2", IsLeader: true, BoundProject: "other"}, "", true},
+		{"worker", "proj", CallerFacts{Conversation: "w"}, "", true},
+		{"no caller", "proj", CallerFacts{}, "", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			by, err := AuthorizeRetire(tc.slug, tc.facts, find)
+			if tc.wantErr {
+				if !errors.Is(err, ErrRetireForbidden) {
+					t.Fatalf("err = %v, want ErrRetireForbidden", err)
+				}
+				return
+			}
+			if err != nil || by != tc.wantBy {
+				t.Fatalf("AuthorizeRetire = %q, %v; want %q", by, err, tc.wantBy)
+			}
+		})
+	}
+}
+
+func latestRetireTombstone(t *testing.T, e *kb.Engine, slug string) kb.ProjectMemoryRecord {
+	t.Helper()
+	all := e.ProjectMemory(slug, 50)
+	for i := len(all) - 1; i >= 0; i-- {
+		if all[i].Type == kb.ProjectMemoryRetired {
+			return all[i]
+		}
+	}
+	t.Fatalf("no tombstone for %s", slug)
+	return kb.ProjectMemoryRecord{}
 }
