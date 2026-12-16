@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/repository"
+	"github.com/nwverse/persona/server/internal/assistant/repositorystore"
 	todoruntime "github.com/nwverse/persona/server/internal/assistant/todo/runtime"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -116,11 +117,7 @@ func TestPREventsRouteToAgentSetting(t *testing.T) {
 }
 
 func TestPREventsRouteSettingOffUnchanged(t *testing.T) {
-	idleAgent := proto.Session{
-		SessionID: "agent-1", MachineID: "box", Cwd: "/code/app", Agent: "claude", Title: "worker",
-		Status: proto.StatusIdle, State: proto.StateIdle, UpdatedAt: time.Now(),
-	}
-	s, f, task := newBoundPRTask(t, &memStore{}, idleAgent)
+	s, f, task := newBoundPRTask(t, &memStore{}, prWorker("agent-1"))
 	ctx := context.Background()
 	before := len(sentToAgent(f))
 	now := time.Now().UTC().Truncate(time.Second)
@@ -190,12 +187,7 @@ func TestParkedPREventsResumeBoundAgent(t *testing.T) {
 	for _, kind := range []string{prEventKindReview, prEventKindCIFailure, prEventKindConflict, "pr_merged", "pr_closed"} {
 		for _, reachable := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s/reachable=%v", kind, reachable), func(t *testing.T) {
-				stopped := proto.Session{
-					SessionID: "parked-agent", MachineID: "box", Cwd: "/code/app", Agent: "claude",
-					Status: proto.StatusOffline, State: proto.StateOffline, UpdatedAt: time.Now(),
-					Capabilities:   &proto.SessionCapabilities{Read: true, Terminal: true, StopCause: proto.StopIdle},
-					ReadOnlyReason: "stopped",
-				}
+				stopped := prWorker("parked-agent", proto.StopIdle)
 				if !reachable {
 					stopped.Capabilities.StopCause = proto.StopUser
 				}
@@ -296,10 +288,8 @@ func TestPREventsRouteIdleAgent(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			idleAgent := proto.Session{
-				SessionID: "agent-idle", MachineID: "box", Cwd: "/code/app", Agent: "claude", Title: "worker",
-				Status: proto.StatusIdle, State: proto.StateIdle, UpdatedAt: now,
-			}
+			idleAgent := prWorker("agent-idle")
+			idleAgent.UpdatedAt = now
 			s, f, task := newBoundPRTask(t, &memStore{}, idleAgent)
 			turnPREventsRouteOn(t, s)
 			ctx := context.Background()
@@ -344,10 +334,8 @@ func TestPREventsRouteIdleAgent(t *testing.T) {
 }
 
 func TestPREventsRouteWorkingAgentQueues(t *testing.T) {
-	workingAgent := proto.Session{
-		SessionID: "agent-busy", MachineID: "box", Cwd: "/code/app", Agent: "claude", Title: "worker",
-		Status: proto.StatusWorking, State: proto.StateWorking, UpdatedAt: time.Now(),
-	}
+	workingAgent := prWorker("agent-busy")
+	workingAgent.Status, workingAgent.State = proto.StatusWorking, proto.StateWorking
 	st := &memStore{}
 	s, f, task := newBoundPRTask(t, st, workingAgent)
 	turnPREventsRouteOn(t, s)
@@ -393,12 +381,7 @@ func TestPREventsRouteWorkingAgentQueues(t *testing.T) {
 func TestPREventsRouteStoppedAgentResumes(t *testing.T) {
 	for _, cause := range []proto.StopCause{proto.StopIdle, proto.StopRestart} {
 		t.Run(string(cause), func(t *testing.T) {
-			stopped := proto.Session{
-				SessionID: "agent-stopped", MachineID: "box", Cwd: "/code/app", Agent: "claude", Title: "worker",
-				Status: proto.StatusOffline, State: proto.StateOffline, UpdatedAt: time.Now(),
-				Capabilities:   &proto.SessionCapabilities{Read: true, Terminal: true, StopCause: cause},
-				ReadOnlyReason: "stopped",
-			}
+			stopped := prWorker("agent-stopped", cause)
 			st := &memStore{}
 			s, f, task := newBoundPRTask(t, st, stopped)
 			turnPREventsRouteOn(t, s)
@@ -443,12 +426,8 @@ func TestPREventsRouteStoppedAgentResumes(t *testing.T) {
 }
 
 func TestPREventsRouteDedupeAcrossSweeps(t *testing.T) {
-	idleAgent := proto.Session{
-		SessionID: "agent-dedupe", MachineID: "box", Cwd: "/code/app", Agent: "claude", Title: "worker",
-		Status: proto.StatusIdle, State: proto.StateIdle, UpdatedAt: time.Now(),
-	}
 	st := &memStore{}
-	s, f, task := newBoundPRTask(t, st, idleAgent)
+	s, f, task := newBoundPRTask(t, st, prWorker("agent-dedupe"))
 	turnPREventsRouteOn(t, s)
 	ctx := context.Background()
 	base := time.Now().UTC().Truncate(time.Second)
@@ -594,34 +573,19 @@ func TestPREventsRouteSupervisorFallback(t *testing.T) {
 		{
 			name: "user-stopped agent refuses resume",
 			setup: func(t *testing.T, _ *Service, f *fakeHub, _ Todo) {
-				f.setSessions("box", proto.Session{
-					SessionID: "agent-fb", MachineID: "box", Cwd: "/code/app", Agent: "claude", Title: "worker",
-					Status: proto.StatusOffline, State: proto.StateOffline, UpdatedAt: time.Now(),
-					Capabilities:   &proto.SessionCapabilities{Read: true, Terminal: true, StopCause: proto.StopUser},
-					ReadOnlyReason: "stopped",
-				})
+				f.setSessions("box", prWorker("agent-fb", proto.StopUser))
 			},
 		},
 		{
 			name: "unknown-stop agent refuses resume",
 			setup: func(t *testing.T, _ *Service, f *fakeHub, _ Todo) {
-				f.setSessions("box", proto.Session{
-					SessionID: "agent-fb", MachineID: "box", Cwd: "/code/app", Agent: "claude", Title: "worker",
-					Status: proto.StatusOffline, State: proto.StateOffline, UpdatedAt: time.Now(),
-					Capabilities:   &proto.SessionCapabilities{Read: true, Terminal: true, StopCause: proto.StopUnknown},
-					ReadOnlyReason: "stopped",
-				})
+				f.setSessions("box", prWorker("agent-fb", proto.StopUnknown))
 			},
 		},
 		{
 			name: "resume fails on node",
 			setup: func(t *testing.T, _ *Service, f *fakeHub, _ Todo) {
-				f.setSessions("box", proto.Session{
-					SessionID: "agent-fb", MachineID: "box", Cwd: "/code/app", Agent: "claude", Title: "worker",
-					Status: proto.StatusOffline, State: proto.StateOffline, UpdatedAt: time.Now(),
-					Capabilities:   &proto.SessionCapabilities{Read: true, Terminal: true, StopCause: proto.StopIdle},
-					ReadOnlyReason: "stopped",
-				})
+				f.setSessions("box", prWorker("agent-fb", proto.StopIdle))
 				f.answerNode(DeviceSessionStart, func(string, json.RawMessage) (any, error) {
 					return nil, errors.New("resume refused by node")
 				})
@@ -631,10 +595,7 @@ func TestPREventsRouteSupervisorFallback(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			agent := proto.Session{
-				SessionID: "agent-fb", MachineID: "box", Cwd: "/code/app", Agent: "claude", Title: "worker",
-				Status: proto.StatusIdle, State: proto.StateIdle, UpdatedAt: time.Now(),
-			}
+			agent := prWorker("agent-fb")
 			s, f, task := newBoundPRTask(t, &memStore{}, agent)
 			turnPREventsRouteOn(t, s)
 			tc.setup(t, s, f, task)
@@ -718,13 +679,7 @@ func TestPREventsRouteSupervisorFallback(t *testing.T) {
 }
 
 func TestPREventsRouteUnparkedReviewFallback(t *testing.T) {
-	stopped := proto.Session{
-		SessionID: "agent-user-stop", MachineID: "box", Cwd: "/code/app", Agent: "claude", Title: "worker",
-		Status: proto.StatusOffline, State: proto.StateOffline, UpdatedAt: time.Now(),
-		Capabilities:   &proto.SessionCapabilities{Read: true, Terminal: true, StopCause: proto.StopUser},
-		ReadOnlyReason: "stopped",
-	}
-	s, _, task := newBoundPRTask(t, &memStore{}, stopped)
+	s, _, task := newBoundPRTask(t, &memStore{}, prWorker("agent-user-stop", proto.StopUser))
 	turnPREventsRouteOn(t, s)
 	ctx := context.Background()
 	now := time.Now().UTC().Truncate(time.Second)
@@ -820,12 +775,8 @@ func TestPRStatusForgeCapturesActionableReviewAndFailingChecks(t *testing.T) {
 }
 
 func TestPREventsRouteUncertainDeliveryPreservesSupervisionWakes(t *testing.T) {
-	idleAgent := proto.Session{
-		SessionID: "agent-uncertain", MachineID: "box", Cwd: "/code/app", Agent: "claude", Title: "worker",
-		Status: proto.StatusIdle, State: proto.StateIdle, UpdatedAt: time.Now(),
-	}
 	st := &memStore{}
-	s, f, task := newBoundPRTask(t, st, idleAgent)
+	s, f, task := newBoundPRTask(t, st, prWorker("agent-uncertain"))
 	s.stopSuperviseTimers()
 	turnPREventsRouteOn(t, s)
 
@@ -979,11 +930,7 @@ func TestPRStatusFailingCheckDigestStableAcrossPaginationAndReruns(t *testing.T)
 		}
 
 		// End-to-end routing deduplicates both sweeps into a single Agent send.
-		idleAgent := proto.Session{
-			SessionID: "agent-ci-page", MachineID: "box", Cwd: "/code/app", Agent: "claude", Title: "worker",
-			Status: proto.StatusIdle, State: proto.StateIdle, UpdatedAt: time.Now(),
-		}
-		s, f, _ := newBoundPRTask(t, &memStore{}, idleAgent)
+		s, f, _ := newBoundPRTask(t, &memStore{}, prWorker("agent-ci-page"))
 		turnPREventsRouteOn(t, s)
 		s.deploy.forge = forge
 		base := time.Now().UTC().Truncate(time.Second)
@@ -1045,10 +992,7 @@ func TestPRStatusFailingCheckDigestStableAcrossPaginationAndReruns(t *testing.T)
 
 func TestPREventsRouteMultiPRAndParkedConflicts(t *testing.T) {
 	t.Run("earlier open PR conflict routes to bound Agent and deduplicates across sweeps and restart", func(t *testing.T) {
-		idleAgent := proto.Session{
-			SessionID: "agent-multi-pr", MachineID: "box", Cwd: "/code/app", Agent: "claude", Title: "worker",
-			Status: proto.StatusIdle, State: proto.StateIdle, UpdatedAt: time.Now(),
-		}
+		idleAgent := prWorker("agent-multi-pr")
 		st := &memStore{}
 		s, f, task := newBoundPRTask(t, st, idleAgent)
 		turnPREventsRouteOn(t, s)
@@ -1118,10 +1062,7 @@ func TestPREventsRouteMultiPRAndParkedConflicts(t *testing.T) {
 
 	t.Run("merge-parked fallback emits sigPRConflict for both current and earlier PR and passes digest revalidation", func(t *testing.T) {
 		st := &memStore{}
-		agent := proto.Session{
-			SessionID: "agent-offline", MachineID: "box", Cwd: "/code/app", Agent: "claude", Title: "worker",
-			Status: proto.StatusIdle, State: proto.StateIdle, UpdatedAt: time.Now(),
-		}
+		agent := prWorker("agent-offline")
 		s, f, task := newBoundPRTask(t, st, agent)
 		turnPREventsRouteOn(t, s)
 		f.devices = []Device{
@@ -1163,12 +1104,8 @@ func TestPREventsRouteMultiPRAndParkedConflicts(t *testing.T) {
 	})
 
 	t.Run("reference-role repository link PR does not trigger conflict route or sigPRConflict", func(t *testing.T) {
-		idleAgent := proto.Session{
-			SessionID: "agent-ref-pr", MachineID: "box", Cwd: "/code/app", Agent: "claude", Title: "worker",
-			Status: proto.StatusIdle, State: proto.StateIdle, UpdatedAt: time.Now(),
-		}
 		st := &todoReadyRepoStore{memStore: &memStore{}}
-		s, f, task := newBoundPRTask(t, st, idleAgent)
+		s, f, task := newBoundPRTask(t, st, prWorker("agent-ref-pr"))
 		turnPREventsRouteOn(t, s)
 		ctx := context.Background()
 		deliveryPR := task.PRURL                          // pull/12 (earlier PR)
@@ -1225,6 +1162,17 @@ func TestPREventsRouteMultiPRAndParkedConflicts(t *testing.T) {
 	})
 }
 
+// feedbackTestTask is a bound PR task with routing on, an Agent that takes each send, and the feedback test forge.
+func feedbackTestTask(t *testing.T, now time.Time) (*Service, *fakeHub, Todo, *feedbackTestForge) {
+	t.Helper()
+	s, f, task := newBoundPRTask(t, &memStore{}, feedbackTestAgent(now, false))
+	turnPREventsRouteOn(t, s)
+	feedbackTestSendReceipt(f, agentSendReply{OK: true})
+	source, forge := newFeedbackTestForge(t)
+	s.deploy.forge = forge
+	return s, f, task, source
+}
+
 func feedbackTestAgent(now time.Time, stopped bool) proto.Session {
 	agent := proto.Session{SessionID: "worker", MachineID: "box", Agent: "claude", Title: "Worker", Status: proto.StatusIdle, State: proto.StateIdle, UpdatedAt: now}
 	if stopped {
@@ -1244,13 +1192,91 @@ func storedFeedbackTestCursor(t *testing.T, st Store, task Todo) prFeedbackCurso
 	return c
 }
 
+// A PR belongs to the task that delivers it. Its CI failure, conflicts and draft state reach that task alone; a task
+// parked on it with pr_event terminal, with or without a reference link, gets none of them and wakes once at its merge.
+func TestPREventsRouteOnlyToTheDeliveringTask(t *testing.T) {
+	store := repositorystore.New(todoTestDB(t))
+	s, f := newQuietServiceTimed(t, store, heldSuperviseTimings()) // a wake stays pending for the test to read
+	holdDigest(s)
+	turnPREventsRouteOn(t, s)
+	ctx := t.Context()
+	roles, ids := []string{"delivery", "waiter", "reference"}, map[string]string{}
+	var sessions []proto.Session
+	for _, role := range roles {
+		task, err := s.createTodo(ctx, "The "+role+" task", "Work alongside the upstream PR.", "conv1", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.superviseTodo(ctx, task.ID, "conv1", []string{"The work is done."}, 0)
+		session := prWorker(role)
+		if role == "reference" { // its owner stopped it: an event for it would fall back to its park and supervisor
+			session = prWorker(role, proto.StopUser)
+		}
+		sessions = append(sessions, session)
+		f.setSessions("box", sessions...)
+		if err := s.linkTodoAgent(ctx, task.ID, "box", role, role, "/code/app", "claude"); err != nil {
+			t.Fatal(err)
+		}
+		if role == "delivery" {
+			s.setTaskStage(ctx, task.ID, "review", externalPRSource)
+		} else if role == "reference" {
+			reference := []repository.LinkInput{{URL: externalPRSource, Role: repository.LinkRoleReference}}
+			if _, _, err := store.ImportTodoRepositoryLinkDetails(ctx, task.ID, reference, "explicit"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := reviewErr(s, task.ID, externalPRParkArgs(externalPRSource)); err != nil {
+			t.Fatal(err)
+		}
+		ids[role] = task.ID
+	}
+	type seen struct {
+		sent, queued []string
+		state        string
+	}
+	observe := func(status TodoPRStatus, at time.Time) map[string]seen {
+		s.deploy.forge = &prsForge{byNumber: map[int]TodoPRStatus{12: status}}
+		s.sweepPRStatuses(ctx, at)
+		out := map[string]seen{}
+		f.mu.Lock()
+		for _, a := range f.agentSent {
+			role, _ := a["session_id"].(string)
+			out[role] = seen{sent: append(out[role].sent, agentWords(a))}
+		}
+		f.mu.Unlock()
+		for _, role := range roles {
+			out[role] = seen{out[role].sent, pendingKinds(s, ids[role]), todoNow(s, ids[role]).Supervision.State}
+		}
+		return out
+	}
+	now := time.Now().UTC() // after every park, so each sweep reads the PR again
+	open := observe(TodoPRStatus{State: "open", HeadOID: "head-red", Draft: true, Own: true, Conflicts: true, Checks: "failure"}, now)
+	merged := observe(TodoPRStatus{State: "merged", HeadOID: "head-red"}, now.Add(deployRecheck))
+	again := observe(TodoPRStatus{State: "merged", HeadOID: "head-red"}, now.Add(2*deployRecheck))
+	t.Run("delivery", func(t *testing.T) {
+		o, others := open["delivery"], len(open["waiter"].sent)+len(open["reference"].sent)
+		if sent := strings.Join(o.sent, "\n"); len(o.sent) != 2 || others != 0 || !strings.Contains(sent, "Event: ci_failure") ||
+			!strings.Contains(sent, "Event: pr_conflict") || !slices.Contains(o.queued, sigDraftPR+"@"+externalPRSource) {
+			t.Fatalf("the PR's own signals did not reach the delivering task alone: sent %q (%d elsewhere), queued %v", o.sent, others, o.queued)
+		}
+	})
+	for _, role := range roles[1:] {
+		t.Run(role, func(t *testing.T) {
+			if o := open[role]; len(o.sent) != 0 || len(o.queued) != 0 || o.state != reviewParked {
+				t.Fatalf("a PR the task only waits on gave it delivery work or ended its wait: sent %q, queued %v, %s", o.sent, o.queued, o.state)
+			}
+			for _, m := range []seen{merged[role], again[role]} {
+				if len(m.sent) != 0 || !slices.Equal(m.queued, []string{sigReview}) || m.state != reviewPending {
+					t.Fatalf("the merge did not wake the waiting task once: sent %q, queued %v, %s", m.sent, m.queued, m.state)
+				}
+			}
+		})
+	}
+}
+
 func TestPRFeedbackInlineReviewsAfterApproval(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
-	s, f, task := newBoundPRTask(t, &memStore{}, feedbackTestAgent(now, false))
-	turnPREventsRouteOn(t, s)
-	feedbackTestSendReceipt(f, agentSendReply{OK: true})
-	source, forge := newFeedbackTestForge(t)
-	s.deploy.forge = forge
+	s, f, task, source := feedbackTestTask(t, now)
 	approval := feedbackTestReview(1, now, "LGTM")
 	approval.State = "APPROVED"
 	history := feedbackTestReview(50, now, "Historical finding")
@@ -1317,11 +1343,7 @@ func TestPRFeedbackInlineReviewsAfterApproval(t *testing.T) {
 
 func TestPRFeedbackFilters(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
-	s, f, task := newBoundPRTask(t, &memStore{}, feedbackTestAgent(now, false))
-	turnPREventsRouteOn(t, s)
-	feedbackTestSendReceipt(f, agentSendReply{OK: true})
-	source, forge := newFeedbackTestForge(t)
-	s.deploy.forge = forge
+	s, f, task, source := feedbackTestTask(t, now)
 	s.sweepPRStatuses(t.Context(), now)
 	const finding = "Please validate the retry boundary."
 	var rows []githubPRReview
@@ -1462,11 +1484,7 @@ func TestPRFeedbackIssueCommentRoutesOnReadyAndDraft(t *testing.T) {
 
 func TestPRFeedbackIssueCommentFilters(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
-	s, f, task := newBoundPRTask(t, &memStore{}, feedbackTestAgent(now, false))
-	turnPREventsRouteOn(t, s)
-	feedbackTestSendReceipt(f, agentSendReply{OK: true})
-	source, forge := newFeedbackTestForge(t)
-	s.deploy.forge = forge
+	s, f, task, source := feedbackTestTask(t, now)
 	s.sweepPRStatuses(t.Context(), now)
 	before := len(sentToAgent(f))
 
@@ -1511,11 +1529,7 @@ func TestPRFeedbackPaginationRetry(t *testing.T) {
 	for _, failedPath := range []string{"/reviews?per_page=100&page=2", "/reviews/102/comments?per_page=100&page=2"} {
 		t.Run(failedPath, func(t *testing.T) {
 			now := time.Now().UTC().Truncate(time.Second)
-			s, f, task := newBoundPRTask(t, &memStore{}, feedbackTestAgent(now, false))
-			turnPREventsRouteOn(t, s)
-			feedbackTestSendReceipt(f, agentSendReply{OK: true})
-			source, forge := newFeedbackTestForge(t)
-			s.deploy.forge = forge
+			s, f, task, source := feedbackTestTask(t, now)
 			source.mu.Lock()
 			for i := range 100 {
 				source.reviews = append(source.reviews, feedbackTestReview(int64(i+1), now.Add(-time.Second), "Historical finding"))
@@ -1556,11 +1570,7 @@ func TestPRFeedbackPaginationRetry(t *testing.T) {
 
 func TestPRFeedbackHeadChange(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
-	s, f, task := newBoundPRTask(t, &memStore{}, feedbackTestAgent(now, false))
-	turnPREventsRouteOn(t, s)
-	feedbackTestSendReceipt(f, agentSendReply{OK: true})
-	source, forge := newFeedbackTestForge(t)
-	s.deploy.forge = forge
+	s, f, task, source := feedbackTestTask(t, now)
 	s.sweepPRStatuses(t.Context(), now)
 
 	old := feedbackTestReview(1, now, "Please revise the old implementation.")

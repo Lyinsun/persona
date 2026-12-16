@@ -89,6 +89,7 @@ type externalPRObservation struct {
 	HeadOID             string            `json:"head_oid,omitempty"`
 	Conflicts           bool              `json:"conflicts,omitempty"`
 	Review              prSubmittedReview `json:"review,omitzero"`
+	Delivers            bool              `json:"delivers,omitempty"` // the task delivers this PR: its conflicts are the task's own
 	ReadySince          time.Time         `json:"ready_since,omitzero"`
 	CurrentHeadReviewed *bool             `json:"current_head_reviewed,omitempty"`
 	PendingSince        time.Time         `json:"pending_since,omitzero"`
@@ -99,7 +100,7 @@ func (o externalPRObservation) terminalWakes(r *TaskReview) bool {
 }
 
 func (o externalPRObservation) conflictWakes() bool {
-	return o.State == "open" && o.Conflicts && o.HeadOID != ""
+	return o.State == "open" && o.Conflicts && o.HeadOID != "" && o.Delivers
 }
 
 func (o externalPRObservation) reviewWakes(r *TaskReview) bool {
@@ -134,7 +135,9 @@ func externalParkAcceptsStatus(cur Todo, held *TaskReview, status TodoPRStatus) 
 	return true
 }
 
-func (s *Service) applyExternalParkPRStatus(ctx context.Context, t Todo, held *TaskReview, status TodoPRStatus, conflictRouted, reviewRouted bool, wake func(superviseSignal)) (bool, error) {
+// applyExternalParkPRStatus records the park's observation. A PR the task only waits on (delivers false) wakes it only
+// on the event the park asked for; merge conflicts end the wait only on a PR the task delivers.
+func (s *Service) applyExternalParkPRStatus(ctx context.Context, t Todo, held *TaskReview, status TodoPRStatus, delivers, conflictRouted, reviewRouted bool, wake func(superviseSignal)) (bool, error) {
 	source := externalParkPRURL(held)
 	if source == "" || source != triageNormalizePRURL(status.URL) || held.At.IsZero() ||
 		status.CheckedAt.IsZero() || status.CheckedAt.Before(held.At) ||
@@ -142,7 +145,7 @@ func (s *Service) applyExternalParkPRStatus(ctx context.Context, t Todo, held *T
 		return false, nil
 	}
 	observation := externalPRObservation{URL: source, State: status.State, CheckedAt: status.CheckedAt,
-		HeadOID: status.HeadOID, Conflicts: status.Conflicts, Review: status.submittedReview}
+		HeadOID: status.HeadOID, Conflicts: status.Conflicts, Delivers: delivers, Review: status.submittedReview}
 	hint := ""
 	if status.State == "closed" { // closed unmerged: name the linked PRs that may continue it (#14049)
 		hint = s.closedPRSuccessors(ctx, t, status.URL)

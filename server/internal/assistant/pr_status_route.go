@@ -94,18 +94,17 @@ func prEventDedupeKey(ev prRoutedEvent) string {
 	return string(raw)
 }
 
-// extractPREvents returns actionable PR events observed on an open to-do for the current status pass.
+// extractPREvents returns actionable PR events observed on an open to-do for the current status pass. Only a PR the
+// task delivers (cur's current or earlier PR) has them: one it only waits on wakes its park on the requested event.
 func extractPREvents(t Todo, cur todoStage, held *TaskReview, status TodoPRStatus) []prRoutedEvent {
 	// A parked PR's merge or close wakes the supervisor to accept, not the Agent that already reported (the owner,
 	// 2026-12-08); pr_merged / pr_closed envelopes #25098 queued still deliver.
-	if !taskOpen(t) || status.State != "open" || status.HeadOID == "" {
+	if !taskOpen(t) || status.State != "open" || status.HeadOID == "" || status.URL != cur.PR && !slices.Contains(cur.PRs, status.URL) {
 		return nil
 	}
 	parked := parkedPREvent(held, status)
 	var events []prRoutedEvent
-	followed := status.URL == cur.PR || slices.Contains(cur.PRs, status.URL)
-	externalBound := externalParkPRURL(held) != "" && externalParkPRURL(held) == triageNormalizePRURL(status.URL)
-	if (followed || externalBound) && status.Conflicts {
+	if status.Conflicts {
 		events = append(events, prRoutedEvent{
 			TodoID:   t.ID,
 			PRURL:    status.URL,
@@ -347,13 +346,8 @@ func prEventFallbackSignal(todoID string, ev prRoutedEvent, cause error) supervi
 	return signal
 }
 
+// prEventSignalStillHolds holds a queued PR event only for a PR the task still delivers, never one it only waits on.
 func (s *Service) prEventSignalStillHolds(ctx context.Context, t Todo, g superviseSignal) bool {
-	if p := todoParking(t); p != nil && externalParkPRURL(p) == triageNormalizePRURL(g.PRURL) && p.ExternalPR != nil {
-		f := p.ExternalPR
-		if strings.HasPrefix(g.Key, g.PRURL+"@"+f.HeadOID+":") && f.State == "open" {
-			return g.Report == prEventKindCIFailure || g.Report == prEventKindReview
-		}
-	}
 	if !s.stagePRDelivers(ctx, t.ID, g.PRURL) {
 		return false
 	}
@@ -362,11 +356,14 @@ func (s *Service) prEventSignalStillHolds(ctx context.Context, t Todo, g supervi
 		return g.PREventID != "" && g.Key == ev.supervisorKey() && s.prFeedbackBinding(t, g.PRURL) != nil &&
 			!needsUserWakeEligible(t)
 	}
-	if t.PRURL != g.PRURL && !slices.Contains(t.PRs, g.PRURL) {
+	if t.PRURL != g.PRURL && !slices.Contains(t.PRs, g.PRURL) || !s.stageFollows(t.ID, g.PRURL) {
 		return false
 	}
-	if !s.stageFollows(t.ID, g.PRURL) {
-		return false
+	if p := todoParking(t); p != nil && externalParkPRURL(p) == triageNormalizePRURL(g.PRURL) && p.ExternalPR != nil {
+		f := p.ExternalPR
+		if strings.HasPrefix(g.Key, g.PRURL+"@"+f.HeadOID+":") && f.State == "open" {
+			return g.Report == prEventKindCIFailure || g.Report == prEventKindReview
+		}
 	}
 	p := prFacts(t, g.PRURL)
 	if p == nil {

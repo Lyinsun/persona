@@ -456,16 +456,16 @@ func TestQueuedExternalPRWakeStaysWithMainForLegacySideSupervisor(t *testing.T) 
 	}
 }
 
+// The bound PR is one the task delivers. On a PR it only waits on, conflicts are another task's to resolve
+// (TestPREventsRouteOnlyToTheDeliveringTask).
 func TestExternalPRParkWakesOnMergeConflict(t *testing.T) {
-	for _, association := range []string{"current", "earlier", "no association"} {
+	for _, association := range []string{"current", "earlier"} {
 		for _, event := range []string{"terminal", "terminal_or_review"} {
 			t.Run(association+"/"+event, func(t *testing.T) {
 				s, _, task := newSupervisedService(t)
 				holdDigest(s)
 				ctx := context.Background()
-				if association != "no association" {
-					s.setTaskStage(ctx, task.ID, "review", externalPRSource)
-				}
+				s.setTaskStage(ctx, task.ID, "review", externalPRSource)
 				if association == "earlier" {
 					s.setTaskStage(ctx, task.ID, "review", "https://github.com/example/app/pull/99")
 				}
@@ -529,71 +529,56 @@ func TestExternalPRParkWakesOnMergeConflict(t *testing.T) {
 	}
 }
 
+// The bound PR is the task's own delivery PR: TestPREventsRouteOnlyToTheDeliveringTask covers one it only waits on.
 func TestExternalPRParkConflictRespectsAgentRoutingAndFallback(t *testing.T) {
-	for _, association := range []string{"current", "no association"} {
-		for _, agentOnline := range []bool{true, false} {
-			name := fmt.Sprintf("%s/agent_online_%t", association, agentOnline)
-			t.Run(name, func(t *testing.T) {
-				agent := proto.Session{
-					SessionID: "agent-ext-park", MachineID: "box", Cwd: "/code/app", Agent: "claude", Title: "worker",
-					Status: proto.StatusIdle, State: proto.StateIdle, UpdatedAt: time.Now(),
+	for _, agentOnline := range []bool{true, false} {
+		t.Run(fmt.Sprintf("agent_online_%t", agentOnline), func(t *testing.T) {
+			s, f, task := newBoundPRTask(t, &memStore{}, prWorker("agent-ext-park"))
+			turnPREventsRouteOn(t, s)
+			ctx := context.Background()
+			if !agentOnline {
+				f.devices = []Device{
+					{ID: "server", Name: "server", Online: true, Reachable: true},
+					{ID: "box", Name: "box", Online: false, Reachable: false},
 				}
-				s, f, task := newBoundPRTask(t, &memStore{}, agent)
-				turnPREventsRouteOn(t, s)
-				ctx := context.Background()
-				if association == "no association" {
-					s.reports.mu.Lock()
-					delete(s.reports.stages, task.ID)
-					s.reports.mu.Unlock()
-					s.todos.mu.Lock()
-					row := s.todos.todos[task.ID]
-					row.PRURL, row.PRs, row.PRStatus, row.OtherPRs = "", nil, nil, nil
-					s.todos.mu.Unlock()
+			}
+			if _, err := reviewErr(s, task.ID, externalPRParkArgs(externalPRSource)); err != nil {
+				t.Fatal(err)
+			}
+			now := time.Now().UTC().Truncate(time.Second)
+			s.deploy.forge = &prsForge{byNumber: map[int]TodoPRStatus{
+				12: {State: "open", HeadOID: "head-ext-1", Conflicts: true},
+			}}
+			before := len(sentToAgent(f))
+			s.sweepPRStatuses(ctx, now)
+			got := todoNow(s, task.ID)
+			if agentOnline {
+				if sent := sentToAgent(f)[before:]; len(sent) != 1 || !strings.Contains(sent[0], "Event: pr_conflict") || !strings.Contains(sent[0], "head-ext-1") {
+					t.Fatalf("expected 1 routed conflict to Agent, got %q", sent)
 				}
-				if !agentOnline {
-					f.devices = []Device{
-						{ID: "server", Name: "server", Online: true, Reachable: true},
-						{ID: "box", Name: "box", Online: false, Reachable: false},
-					}
+				if got.Supervision.State != reviewParked || len(pendingKinds(s, task.ID)) != 0 {
+					t.Fatalf("routed conflict unexpectedly woke supervisor: state=%q pending=%v", got.Supervision.State, pendingKinds(s, task.ID))
 				}
-				if _, err := reviewErr(s, task.ID, externalPRParkArgs(externalPRSource)); err != nil {
-					t.Fatal(err)
-				}
-				now := time.Now().UTC().Truncate(time.Second)
-				s.deploy.forge = &prsForge{byNumber: map[int]TodoPRStatus{
-					12: {State: "open", HeadOID: "head-ext-1", Conflicts: true},
-				}}
-				before := len(sentToAgent(f))
-				s.sweepPRStatuses(ctx, now)
-				got := todoNow(s, task.ID)
-				if agentOnline {
-					if sent := sentToAgent(f)[before:]; len(sent) != 1 || !strings.Contains(sent[0], "Event: pr_conflict") || !strings.Contains(sent[0], "head-ext-1") {
-						t.Fatalf("expected 1 routed conflict to Agent, got %q", sent)
-					}
-					if got.Supervision.State != reviewParked || len(pendingKinds(s, task.ID)) != 0 {
-						t.Fatalf("routed conflict unexpectedly woke supervisor: state=%q pending=%v", got.Supervision.State, pendingKinds(s, task.ID))
-					}
-					// Repeated sweep on the same head must dedup without sending or waking supervisor.
-					s.sweepPRStatuses(ctx, now.Add(deployRecheck))
-					if len(sentToAgent(f))-before != 1 || todoNow(s, task.ID).Supervision.State != reviewParked || len(pendingKinds(s, task.ID)) != 0 {
-						t.Fatalf("repeated sweep leaked send or supervisor wake: sends=%d state=%q pending=%v", len(sentToAgent(f))-before, todoNow(s, task.ID).Supervision.State, pendingKinds(s, task.ID))
-					}
-					return
-				}
-				// Agent offline: fallback must wake external park once via sigReview, without duplicate sigPRConflict.
-				if len(sentToAgent(f))-before != 0 {
-					t.Fatalf("offline Agent unexpectedly received sends")
-				}
-				if got.Supervision.State != reviewPending || !slices.Equal(pendingKinds(s, task.ID), []string{sigReview}) {
-					t.Fatalf("fallback did not wake external park cleanly: state=%q pending=%v", got.Supervision.State, pendingKinds(s, task.ID))
-				}
-				// Repeated sweep on same head does not add a duplicate sigPRConflict.
+				// Repeated sweep on the same head must dedup without sending or waking supervisor.
 				s.sweepPRStatuses(ctx, now.Add(deployRecheck))
-				if !slices.Equal(pendingKinds(s, task.ID), []string{sigReview}) {
-					t.Fatalf("fallback repeated sweep added duplicate wake: %v", pendingKinds(s, task.ID))
+				if len(sentToAgent(f))-before != 1 || todoNow(s, task.ID).Supervision.State != reviewParked || len(pendingKinds(s, task.ID)) != 0 {
+					t.Fatalf("repeated sweep leaked send or supervisor wake: sends=%d state=%q pending=%v", len(sentToAgent(f))-before, todoNow(s, task.ID).Supervision.State, pendingKinds(s, task.ID))
 				}
-			})
-		}
+				return
+			}
+			// Agent offline: fallback must wake external park once via sigReview, without duplicate sigPRConflict.
+			if len(sentToAgent(f))-before != 0 {
+				t.Fatalf("offline Agent unexpectedly received sends")
+			}
+			if got.Supervision.State != reviewPending || !slices.Equal(pendingKinds(s, task.ID), []string{sigReview}) {
+				t.Fatalf("fallback did not wake external park cleanly: state=%q pending=%v", got.Supervision.State, pendingKinds(s, task.ID))
+			}
+			// Repeated sweep on same head does not add a duplicate sigPRConflict.
+			s.sweepPRStatuses(ctx, now.Add(deployRecheck))
+			if !slices.Equal(pendingKinds(s, task.ID), []string{sigReview}) {
+				t.Fatalf("fallback repeated sweep added duplicate wake: %v", pendingKinds(s, task.ID))
+			}
+		})
 	}
 }
 

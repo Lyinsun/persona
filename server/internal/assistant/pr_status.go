@@ -773,7 +773,7 @@ func (s *Service) applyPRStatusClaim(ctx context.Context, claim prStatusClaim) e
 	// status claim retries ingestion failures instead of losing the event.
 	parkedRoute := parkedPREvent(todoParking(t), status) && parkedPREvent(held, status) &&
 		todoParking(t).At.Equal(held.At)
-	if !parkedRoute {
+	if !parkedRoute && !claim.ExternalOnly {
 		if err := s.publishReviewConflict(ctx, t.ID, status); err != nil {
 			return err
 		}
@@ -812,15 +812,8 @@ func (s *Service) applyPRStatusClaim(ctx context.Context, claim prStatusClaim) e
 		}
 		wakeErr = errors.Join(wakeErr, s.enqueuePRStatusWake(ctx, g, fallback, covers...))
 	}
-	if claim.ExternalOnly {
-		if (externalParkAcceptsStatus(t, held, status) || t.Supervision.externalPRWakeFrom(held, status)) &&
-			!needsUserWakeEligible(t) && (parkedPREvent(held, status) || s.prEventsRouteToAgentOn(ctx)) {
-			routes, err = s.routePREvents(ctx, t, todoStage{}, held, eventStatus)
-			if err != nil {
-				return err
-			}
-		}
-		_, err := s.applyExternalParkPRStatus(ctx, t, held, status, routes.conflict || inboxConflict, routes.review, wake)
+	if claim.ExternalOnly { // a PR the task only waits on: nothing goes to its Agent, the requested event wakes the park
+		_, err := s.applyExternalParkPRStatus(ctx, t, held, status, false, false, false, wake)
 		return errors.Join(err, wakeErr)
 	}
 
@@ -843,7 +836,7 @@ func (s *Service) applyPRStatusClaim(ctx context.Context, claim prStatusClaim) e
 		externalParkWoke := false
 		if isExternalParkPR {
 			var err error
-			externalParkWoke, err = s.applyExternalParkPRStatus(ctx, t, held, status, routes.conflict || inboxConflict, routes.review, wake)
+			externalParkWoke, err = s.applyExternalParkPRStatus(ctx, t, held, status, true, routes.conflict || inboxConflict, routes.review, wake)
 			if err != nil {
 				return err
 			}

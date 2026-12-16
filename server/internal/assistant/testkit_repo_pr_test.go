@@ -293,6 +293,17 @@ func turnPREventsRouteOn(t *testing.T, s *Service) {
 	setSettings(t, s, func(v *Settings) { on := true; v.PREventsRouteToAgent = &on })
 }
 
+// prWorker is a PR task's Agent: a Claude worker on box in /code/app, idle, or stopped for the cause given.
+func prWorker(id string, stopped ...proto.StopCause) proto.Session {
+	c := proto.Session{SessionID: id, MachineID: "box", Cwd: "/code/app", Agent: "claude", Title: "worker",
+		Status: proto.StatusIdle, State: proto.StateIdle, UpdatedAt: time.Now()}
+	for _, cause := range stopped {
+		c.Status, c.State, c.ReadOnlyReason = proto.StatusOffline, proto.StateOffline, "stopped"
+		c.Capabilities = &proto.SessionCapabilities{Read: true, Terminal: true, StopCause: cause}
+	}
+	return c
+}
+
 func newBoundPRTask(t *testing.T, st Store, agentSession proto.Session) (*Service, *fakeHub, Todo) {
 	t.Helper()
 	s, f := newQuietServiceOn(t, st)

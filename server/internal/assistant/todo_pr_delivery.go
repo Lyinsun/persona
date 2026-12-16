@@ -195,6 +195,11 @@ func (s *Service) prEventTarget(ctx context.Context, d prEventDelivery) (Todo, b
 	if d.Round != "" && (!needsUserWakeEligible(t) || s.needsUserRoundKey(t) != d.Round) {
 		return t, false, nil
 	}
+	// Only a PR the task delivers takes an event to its Agent: a PR it only waits on wakes the park instead.
+	excluded, err := s.stagePRExclusions(ctx, t.ID)
+	if err != nil || excluded[normalizePRKey(ev.PRURL)] || !s.stageFollows(t.ID, ev.PRURL) {
+		return t, false, err
+	}
 	if !d.ParkAt.IsZero() {
 		p := todoParking(t)
 		if p != nil && p.At.Equal(d.ParkAt) && externalParkPRURL(p) == triageNormalizePRURL(ev.PRURL) {
@@ -202,13 +207,9 @@ func (s *Service) prEventTarget(ctx context.Context, d prEventDelivery) (Todo, b
 			return t, f == nil || ev.CheckedAt.After(f.CheckedAt) || f.State == "open" && f.HeadOID == ev.HeadSHA, nil
 		}
 	}
-	excluded, err := s.stagePRExclusions(ctx, t.ID)
-	if err != nil || excluded[normalizePRKey(ev.PRURL)] {
-		return t, false, err
-	}
 	if !ev.ParkAt.IsZero() {
 		p := prFacts(t, ev.PRURL)
-		if p == nil || !s.stageFollows(t.ID, ev.PRURL) || p.HeadOID != ev.HeadSHA {
+		if p == nil || p.HeadOID != ev.HeadSHA {
 			return t, false, nil
 		}
 		switch ev.Kind {
@@ -225,7 +226,7 @@ func (s *Service) prEventTarget(ctx context.Context, d prEventDelivery) (Todo, b
 		return t, p != nil && (ev.followsPRDiscussion() || p.HeadOID == ev.HeadSHA), nil
 	}
 	p := prFacts(t, ev.PRURL)
-	if p == nil || !s.stageFollows(t.ID, ev.PRURL) || p.State != "open" || p.HeadOID != ev.HeadSHA {
+	if p == nil || p.State != "open" || p.HeadOID != ev.HeadSHA {
 		return t, false, nil
 	}
 	switch ev.Kind {
