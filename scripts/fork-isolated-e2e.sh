@@ -853,56 +853,104 @@ else
 fi
 
 # ---------- 步骤 7：显式逐项业务契约 + 隔离 Go 环境 + 集合精确比对（R2-07 & R2-08） ----------
-# 参数：check_id display_name pkg pattern required_on_baseline(1|0) use_race(1|0)
+# 参数：check_id display_name pkg_list(空格分隔) pattern required_on_baseline(1|0) use_race(1|0)
 run_go_contract() {
-  local cid=$1 cname=$2 pkg=$3 pattern=$4 req_base=$5 use_race=$6
-  local list_file="$WORK/go-list-${cid}.txt"
+  local cid=$1 cname=$2 pkg_spec=$3 pattern=$4 req_base=$5 use_race=$6
+  local -a pkgs=()
+  read -r -a pkgs <<<"$pkg_spec"
+
   local expected_file="$WORK/go-exp-${cid}.txt"
   local json_file="$WORK/go-json-${cid}.jsonl"
+  : >"$expected_file"
+  : >"$json_file"
 
-  set +e
-  (
-    cd "$REPO_ROOT/server" || exit 1
-    run_isolated_go "$PG_GOTEST_DSN" go test -list "$pattern" "$pkg"
-  ) >"$list_file" 2>&1
-  local list_rc=$?
-  set -e
+  local p idx=0 total_matched=0
+  local -a missing_pkgs=()
+  for p in "${pkgs[@]}"; do
+    idx=$((idx + 1))
+    local list_file="$WORK/go-list-${cid}-${idx}.txt"
+    set +e
+    (
+      cd "$REPO_ROOT/server" || exit 1
+      run_isolated_go "$PG_GOTEST_DSN" go test -list "$pattern" "$p"
+    ) >"$list_file" 2>&1
+    local list_rc=$?
+    set -e
 
-  if [ "$list_rc" -ne 0 ]; then
-    record_check "$cid" "$cname" "FAIL" "go test -list 失败 ($pkg): $(tail -n 3 "$list_file" | tr '\n' ' ')"
-    return 0
-  fi
+    if [ "$list_rc" -ne 0 ]; then
+      record_check "$cid" "$cname" "FAIL" "go test -list 失败 ($p): $(tail -n 3 "$list_file" | tr '\n' ' ')"
+      return 0
+    fi
 
-  grep -E '^Test' "$list_file" | sort -u > "$expected_file" || true
-  local matched
-  matched=$(wc -l < "$expected_file" | tr -d '[:space:]')
-  if [ "$matched" -eq 0 ]; then
+    local pkg_matched=0
+    local tname
+    while IFS= read -r tname; do
+      [ -n "$tname" ] || continue
+      printf '%s\t%s\n' "$p" "$tname" >>"$expected_file"
+      pkg_matched=$((pkg_matched + 1))
+    done < <(grep -E '^Test' "$list_file" | sort -u || true)
+    total_matched=$((total_matched + pkg_matched))
+    if [ "$pkg_matched" -eq 0 ]; then
+      missing_pkgs+=("$p")
+    fi
+  done
+
+  if [ "$total_matched" -eq 0 ] || [ "${#missing_pkgs[@]}" -gt 0 ]; then
     if [ "$req_base" = 1 ] || [ "$STRICT_CONTRACTS" = 1 ]; then
-      record_check "$cid" "$cname" "FAIL" "包 $pkg 中未找到目标业务测试 ($pattern)"
+      record_check "$cid" "$cname" "FAIL" "包 ${missing_pkgs[*]:-$pkg_spec} 中未找到目标业务测试 ($pattern)"
     else
-      record_check "$cid" "$cname" "BASELINE-SKIP" "当前基线尚未合入对应测试 ($pkg / $pattern；合入后加 --strict-contracts 强验)"
+      record_check "$cid" "$cname" "BASELINE-SKIP" "当前基线尚未合入对应测试 ($pkg_spec / $pattern；合入后加 --strict-contracts 强验)"
     fi
     return 0
   fi
 
-  local args=(test -json -count=1 -timeout 180s)
-  [ "$use_race" = 1 ] && args+=(-race)
-  args+=("$pkg" -run "$pattern")
-
   local test_rc=0
-  set +e
-  (
-    cd "$REPO_ROOT/server" || exit 1
-    run_isolated_go "$PG_GOTEST_DSN" go "${args[@]}"
-  ) >"$json_file" 2>&1
-  test_rc=$?
-  set -e
+  idx=0
+  for p in "${pkgs[@]}"; do
+    idx=$((idx + 1))
+    local pkg_json="$WORK/go-json-${cid}-${idx}.jsonl"
+    local args=(test -json -count=1 -timeout 180s)
+    [ "$use_race" = 1 ] && args+=(-race)
+    args+=("$p" -run "$pattern")
 
-  # 严格核对：顶层通过集合 == 枚举集合，且所有顶层与子测试 fail=0 且 skip=0（R2-07）
+    local rc_one=0
+    set +e
+    (
+      cd "$REPO_ROOT/server" || exit 1
+      run_isolated_go "$PG_GOTEST_DSN" go "${args[@]}"
+    ) >"$pkg_json" 2>&1
+    rc_one=$?
+    set -e
+    [ "$rc_one" -ne 0 ] && test_rc=$rc_one
+
+    python3 - "$p" "$pkg_json" >>"$json_file" <<'PY'
+import json, sys
+pkg_label, path = sys.argv[1], sys.argv[2]
+for line in open(path, "r", encoding="utf-8", errors="replace"):
+    line = line.strip()
+    if not line.startswith("{"):
+        continue
+    try:
+        ev = json.loads(line)
+    except Exception:
+        continue
+    ev["_pkg_label"] = pkg_label
+    print(json.dumps(ev, ensure_ascii=False))
+PY
+  done
+
+  # 严格核对：每个包内顶层通过集合 == 枚举集合，且所有顶层与子测试 fail=0 且 skip=0（R2-07）
   local parsed
   parsed=$(python3 - "$expected_file" "$json_file" <<'PY'
 import json, sys
-expected = {x.strip() for x in open(sys.argv[1], "r", encoding="utf-8") if x.strip()}
+expected = set()
+for raw in open(sys.argv[1], "r", encoding="utf-8"):
+    raw = raw.strip()
+    if not raw or "\t" not in raw:
+        continue
+    pkg, name = raw.split("\t", 1)
+    expected.add(f"{pkg}::{name}")
+
 top_pass, top_fail, top_skip = set(), set(), set()
 sub_pass, sub_fail, sub_skip = set(), set(), set()
 
@@ -917,14 +965,16 @@ for line in open(sys.argv[2], "r", encoding="utf-8", errors="replace"):
     t = ev.get("Test")
     if not t:
         continue
+    pkg = ev.get("_pkg_label", "")
+    key = f"{pkg}::{t}"
     act = ev.get("Action")
     is_sub = "/" in t
     if act == "pass":
-        (sub_pass if is_sub else top_pass).add(t)
+        (sub_pass if is_sub else top_pass).add(key)
     elif act == "fail":
-        (sub_fail if is_sub else top_fail).add(t)
+        (sub_fail if is_sub else top_fail).add(key)
     elif act == "skip":
-        (sub_skip if is_sub else top_skip).add(t)
+        (sub_skip if is_sub else top_skip).add(key)
 
 missing = sorted(expected - top_pass)
 all_fail = sorted(top_fail | sub_fail)
@@ -943,9 +993,9 @@ PY
   if [ "$test_rc" -eq 0 ] && [ "$ok" = 1 ]; then
     local mode_tag="go-test"
     [ "$use_race" = 1 ] && mode_tag="go-test-race"
-    record_check "$cid" "$cname" "PASS" "$mode_tag pkg=$pkg top=$n_top/$n_exp sub=$n_sub fail=0 skip=0"
+    record_check "$cid" "$cname" "PASS" "$mode_tag pkg=$pkg_spec top=$n_top/$n_exp sub=$n_sub fail=0 skip=0"
   else
-    record_check "$cid" "$cname" "FAIL" "pkg=$pkg rc=$test_rc top=$n_top/$n_exp sub=$n_sub fail=$n_fail skip=$n_skip $extra"
+    record_check "$cid" "$cname" "FAIL" "pkg=$pkg_spec rc=$test_rc top=$n_top/$n_exp sub=$n_sub fail=$n_fail skip=$n_skip $extra"
   fi
 }
 
@@ -963,12 +1013,12 @@ else
   run_go_contract "stream_a_approval_card_preview" "审批卡剥离协议标签与正文平铺" "./internal/node" "^Test.*(MessagePreview|StripPersona|ApprovalPreview)" 0 1
   run_go_contract "stream_a_lark_self_dm" "验证通过的飞书私发本人免确认" "./internal/node" "^Test.*(LarkSelfDM|SelfDM)" 0 1
 
-  # Stream B 独立业务契约（拆分口头拍板与 ask_user 超时去重为独立项）
-  run_go_contract "stream_b_verbal_decided_30140" "口头拍板已拍板执行中(#30140)" "./internal/assistant" "^Test.*(OralOutside|VerbalDecided|DecidedExecuting|OralDecision|OutsideDecision.*Decided)" 0 1
+  # Stream B 独立业务契约（跨 assistant + askround + selfcheck + node 完整覆盖）
+  run_go_contract "stream_b_verbal_decided_30140" "口头拍板已拍板执行中(#30140)" "./internal/assistant ./internal/assistant/askround" "^Test.*(OralOutside|VerbalDecided|DecidedExecuting|OralDecision|OutsideDecision.*Decided)" 0 1
   run_go_contract "stream_b_ask_todo_expiry_dedup" "ask_user 超时过期与去重(#30140)" "./internal/assistant/askround" "^TestLifecycle" 0 1
-  run_go_contract "stream_b_question_guard" "卡片问句原地保活" "./internal/assistant" "^Test.*(QuestionGuard|ClassifyCardReply|PreserveQuestionReplies|PreservedQuestion)" 0 1
+  run_go_contract "stream_b_question_guard" "卡片问句原地保活与分类矩阵" "./internal/assistant ./internal/assistant/askround" "^Test.*(QuestionGuard|ClassifyCardReply|PreserveQuestionReplies|PreservedQuestion)" 0 1
   run_go_contract "stream_b_branch_ask_user" "分支 ask_user 防骚扰路由" "./internal/assistant" "^Test.*(BranchAskUser)" 0 1
-  run_go_contract "stream_b_memory_md_bloat" "MEMORY.md 24KiB 膨胀监控" "./internal/assistant/selfcheck" "^Test.*(Memory|Bloat.*Memory)" 0 1
+  run_go_contract "stream_b_memory_md_bloat" "MEMORY.md 24KiB 膨胀监控与只读审计" "./internal/assistant/selfcheck ./internal/node" "^Test(AuditMemory|ProbeLocalMemory|AssistantMemoryAudit)" 0 1
 fi
 
 # ---------- 步骤 8：显式停止隔离资源并核验零残留 + 复核生产服务零扰动 ----------

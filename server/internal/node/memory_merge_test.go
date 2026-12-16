@@ -888,6 +888,13 @@ func TestAssistantMemoryAuditIsStrictlyReadOnlyAndSkipsMerge(t *testing.T) {
 	if rpcRes["total_files"] != 2 || rpcRes["orphan_files"] != 1 {
 		t.Fatalf("unexpected RPC audit metrics: %+v", rpcRes)
 	}
+	// Empty or malformed raw params must fail closed identically to json.Unmarshal.
+	if _, err := n.handleMethod(context.Background(), "assistant.memory.audit", nil); err == nil {
+		t.Fatalf("expected error for empty assistant.memory.audit params")
+	}
+	if _, err := n.handleMethod(context.Background(), "assistant.memory.audit", json.RawMessage(`{bad`)); err == nil {
+		t.Fatalf("expected error for malformed assistant.memory.audit params")
+	}
 	// Strictly read-only: no merge runs created, other_profile.md not merged, MEMORY.md untouched.
 	if runs := mergeRunDirs(t, n); len(runs) != 0 {
 		t.Fatalf("audit must not run memory merge: runs=%v", runs)

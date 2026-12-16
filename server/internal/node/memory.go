@@ -2,6 +2,7 @@ package node
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"io/fs"
@@ -27,7 +28,11 @@ type memoryAuditParams struct {
 
 func init() { nodeRPC("assistant.memory.audit", (*Node).assistantMemoryAuditRPC) }
 
-func (n *Node) assistantMemoryAuditRPC(_ context.Context, a memoryAuditParams) (map[string]any, error) {
+func (n *Node) assistantMemoryAuditRPC(_ context.Context, raw json.RawMessage) (map[string]any, error) {
+	var a memoryAuditParams
+	if err := json.Unmarshal(raw, &a); err != nil {
+		return nil, err
+	}
 	return n.auditMemoryDir(a.Cwd)
 }
 
