@@ -193,9 +193,9 @@ func (s *Service) InboxCollected(ctx context.Context, r assistantwire.InboxRound
 		// Recovery must not wake or maintain any unrelated Inbox item.
 		return nil
 	}
-	// Provider details already fetched for these Inbox moves can refresh task-bound criterion evidence without a
-	// model turn, an Agent delivery or another GitHub request. Do this only for newly collected events, not replay.
-	s.observeCriterionInboxEvents(ctx, s.savedInboxItems(changed, failed))
+	saved := s.savedInboxItems(changed, failed)
+	s.observeCriterionInboxEvents(ctx, saved)
+	s.observeUrgentOncallInbox(ctx, saved, now)
 	s.ageOutInboxNoise(ctx, now)
 	s.handoffLarkMentions(ctx)
 	if st := s.inboxDB(); st != nil {
@@ -235,6 +235,37 @@ func (s *Service) savedInboxItems(items []*InboxItem, failed map[string]bool) []
 		}
 	}
 	return out
+}
+
+func (s *Service) inboxItemHandled(itemKey string) bool {
+	if itemKey == "" {
+		return false
+	}
+	s.inbox.mu.Lock()
+	it := s.inbox.items[itemKey]
+	s.inbox.mu.Unlock()
+	return it == nil || it.DoneAt != nil || it.Read || it.OwnerResponse != nil || it.SettledOf != ""
+}
+
+func (s *Service) observeUrgentOncallInbox(ctx context.Context, items []*InboxItem, now time.Time) {
+	var inputs []assistantwire.UrgentCallOncallInput
+	for _, it := range items {
+		if it == nil || it.Connector == nil || it.Connector.Oncall == nil {
+			continue
+		}
+		oc, summary := it.Connector.Oncall, it.Summary
+		if summary == "" {
+			summary = it.Preview
+		}
+		inputs = append(inputs, assistantwire.UrgentCallOncallInput{
+			ItemKey: it.ID, Source: it.Source, Title: it.Title, Summary: summary, ChatName: oc.ChatName, TicketRef: oc.TicketRef,
+			Severity: oc.Severity, Assigned: oc.Assigned || it.Connector.OwnerAssigned, Mentioned: oc.Mentioned || it.Kind == KindMention || (it.Lark != nil && it.Lark.AtMe),
+			Handled: it.DoneAt != nil || it.Read || it.OwnerResponse != nil || it.SettledOf != "",
+		})
+	}
+	if len(inputs) > 0 {
+		s.urgentcall().ObserveOncallInbox(ctx, inputs, now)
+	}
 }
 
 func (it *InboxItem) noiseCanAgeOut(cutoff time.Time) bool {

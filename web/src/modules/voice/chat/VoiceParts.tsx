@@ -8,7 +8,7 @@ import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { t } from "../../../i18n";
 import { BASE } from "../../../lib/base";
 import { lazyPage, type LazyPageComponent } from "../../../lib/lazy-page";
-import { onVoiceRequest, takeVoiceCall } from "../../../lib/voice-request";
+import { onVoiceRequest, takeVoiceCallRequest, type OutboundVoiceRequest } from "../../../lib/voice-request";
 import { browserVoice, entryMode, evaluate, httpsAddress, type VoiceAvailability } from "../availability";
 import { voiceCalls, type VoiceOwner } from "../calls";
 import { dial, hangUp, takeDialing, useDialing } from "../dialing";
@@ -125,7 +125,7 @@ export function useVoiceEntry(o: VoiceOwner & { session: Session | undefined; it
   }, [mode, starter, extensionID, manager, mid, sid, owner, label, availability]);
   // a call asked for from outside this page (an urgent call answered, a missed one called back: lib/voice-request.ts)
   // starts once the page can call; the click that asked was the gesture
-  const startHere = useRef<(() => void) | null>(null);
+  const startHere = useRef<((outbound?: OutboundVoiceRequest) => void) | null>(null);
   // a call pressed on the new-conversation page that this conversation cannot take after all (its voice needs setting
   // up, its session takes no messages…): it ends here and says why, rather than "Connecting…" fading after 30 s. Not
   // while the answer is still coming (the hub's voice being asked, the new conversation's row on its way).
@@ -140,14 +140,41 @@ export function useVoiceEntry(o: VoiceOwner & { session: Session | undefined; it
   // a call pressed on the new-conversation page brings the audio that press made (dialing.ts); one asked for from
   // elsewhere (an urgent call answered, a missed one called back) ends a call still on its way, as a new press does, so
   // that start neither moves the page away nor takes this call's place when it opens
-  startHere.current = mode === "start" && !starter ? () => {
+  startHere.current = mode === "start" && !starter ? (outbound?: OutboundVoiceRequest) => {
     const contexts = takeDialing(mid, sid);
     if (!contexts) hangUp();
-    void voiceCalls.start({ mid, sid, owner, extensionID, ...(manager ? { manager } : {}), label, recent: recentLines(items.current()), ui: preloadCall, contexts });
+    void voiceCalls.start({
+      mid, sid, owner, extensionID, ...(manager ? { manager } : {}), label, recent: recentLines(items.current()),
+      ui: preloadCall, contexts, callID: outbound?.callID, contextPacket: outbound?.contextPacket,
+    }).then((call) => {
+      if (!outbound?.onOutcome) return;
+      if (!call) {
+        outbound.onOutcome("fallback");
+        return;
+      }
+      let settled = false;
+      const finish = (outcome: "ready" | "fallback") => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        unsub();
+        if (outcome === "fallback" && !call.over) call.end({ kind: "user" });
+        outbound.onOutcome?.(outcome);
+      };
+      const check = () => {
+        const phase = call.getSnapshot().phase;
+        if (phase.kind === "live") finish("ready");
+        else if (phase.kind === "ended") finish("fallback");
+      };
+      const unsub = call.subscribe(check);
+      const timer = setTimeout(() => finish("fallback"), outbound.fallbackAfterMs ?? 2_000);
+      check();
+    });
   } : null;
   useEffect(() => {
     const take = () => {
-      if (startHere.current && takeVoiceCall(mid, sid)) startHere.current();
+      const req = startHere.current ? takeVoiceCallRequest(mid, sid) : null;
+      if (req && startHere.current) startHere.current(req.outbound);
     };
     take();
     return onVoiceRequest(take);

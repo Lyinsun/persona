@@ -43,6 +43,7 @@ import { Icon } from "../../ui/icons";
 import { HeldPushesDialog } from "../assistant/HeldPushes";
 import { AttentionDecaySettings } from "../settings/AttentionDecaySettings";
 import { ExtensionAlertSettings } from "../settings/ExtensionAlertSettings";
+import { UrgentCallSettingsRows } from "../settings/UrgentCallSettings";
 import {
   Group,
   Pill,
@@ -64,7 +65,6 @@ const DONE: readonly { v: DonePref; key: string }[] = [
   { v: "always", key: "settings-notifications.done_always" },
 ];
 
-type UrgentSettings = Record<string, unknown> & { ring_computers?: boolean };
 type LowDistractionState = "loading" | "unsupported" | { on: boolean } | { error: string };
 
 function missingRoute(e: unknown): boolean {
@@ -296,7 +296,7 @@ export function NotificationsPage() {
           />
         </Row>
 
-        <UrgentCallRingRow />
+        <UrgentCallSettingsRows compactHint />
 
         {state === "loading" && (
           <Row
@@ -538,60 +538,6 @@ function DesktopIslandRow() {
         onChange={(on) => void toggle(on)}
         disabled={busy}
         label={t("settings-notifications.island")}
-      />
-    </Row>
-  );
-}
-
-function UrgentCallRingRow() {
-  const [urgent, setUrgent] = useState<UrgentSettings | null>(null);
-  const [saving, setSaving] = useState(false);
-
-  useEffect(() => {
-    let live = true;
-    api<{ settings?: UrgentSettings; can_write?: boolean }>("/assistant/urgent-call").then(
-      (r) =>
-        live &&
-        r.can_write !== false &&
-        typeof r.settings?.ring_computers === "boolean" &&
-        setUrgent(r.settings),
-      () => {},
-    );
-    return () => {
-      live = false;
-    };
-  }, []);
-
-  if (!urgent) return null;
-
-  const change = async (on: boolean) => {
-    setSaving(true);
-    try {
-      const r = await api<{ settings?: UrgentSettings }>("/assistant/urgent-call", {
-        method: "PUT",
-        json: { ...urgent, ring_computers: on },
-      });
-      if (r.settings) setUrgent(r.settings);
-    } catch {
-      // Keep the saved state shown by the switch.
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  return (
-    <Row
-      icon="call"
-      anchor="notify-urgent-computers"
-      label={t("settings-notifications.urgent_computers")}
-      hint={t("settings-v2.notify_urgent_hint")}
-      wrapHint
-    >
-      <Switch
-        on={urgent.ring_computers === true}
-        onChange={(on) => void change(on)}
-        disabled={saving}
-        label={t("settings-notifications.urgent_computers")}
       />
     </Row>
   );

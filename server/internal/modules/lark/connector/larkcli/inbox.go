@@ -1050,6 +1050,7 @@ func (c *Connector) thingForGroup(ctx context.Context, group *inboxGroup, auth a
 	if release != nil {
 		thread += ":release:" + releaseSuffix(release)
 	}
+	ownerAssigned := cardAssignsOwner(latest, auth)
 	thing := connectorwire.InboxThing{
 		ReleaseEntity: release,
 		Thread:        thread,
@@ -1066,7 +1067,8 @@ func (c *Connector) thingForGroup(ctx context.Context, group *inboxGroup, auth a
 		CanReply:      latest.MessageID != "",
 		Rules:         c.rules(),
 		Tags:          tags,
-		OwnerAssigned: cardAssignsOwner(latest, auth),
+		OwnerAssigned: ownerAssigned,
+		Oncall:        cardOncallSignal(latest, title, ownerAssigned, group.mentioned),
 	}
 	if release != nil {
 		c.inboxMu.Lock()

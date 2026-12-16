@@ -814,6 +814,7 @@ agents.control       POST /api/v1/agents/sessions/{id}/read
 -                    POST /api/v1/assistant/ai-search
 -                    POST /api/v1/assistant/approvals/{id}/explanation
 -                    POST /api/v1/assistant/autonomy/audit/{id}/rollback
+-                    POST /api/v1/assistant/calls/{id}/feedback
 -                    POST /api/v1/assistant/calls/{id}/state
 -                    POST /api/v1/assistant/captures
 -                    POST /api/v1/assistant/conversation-groups/rename
@@ -910,6 +911,7 @@ assistant.start_defaults POST /api/v1/assistant/start-defaults/preview
 spaces               POST /api/v1/assistant/tracks
 spaces               POST /api/v1/assistant/tracks/{slug}/conversations/{id}/messages
 -                    POST /api/v1/assistant/urgent-call/test
+-                    POST /api/v1/assistant/urgent-call/undo-tighten
 -                    POST /api/v1/assistant/warm
 -                    POST /api/v1/assistant/watches/{id}/pause
 -                    POST /api/v1/assistant/watches/{id}/resume

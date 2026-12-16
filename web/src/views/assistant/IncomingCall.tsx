@@ -16,9 +16,10 @@ import type { DesktopRingAction } from "../../lib/desktop-types";
 import { closeNotification, postNotification } from "../../lib/notify";
 import { navigate } from "../../lib/router";
 import { getState, onHubEvent } from "../../lib/store";
-import { requestVoiceCall } from "../../lib/voice-request";
+import { requestVoiceCall, type OutboundCallContextPacket } from "../../lib/voice-request";
 import { Button } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
+import { DEFAULT_REALTIME_FALLBACK_MS } from "./outbound-call";
 
 /** GET /api/v1/assistant/calls/{id}: what the card reads of a call. */
 export interface IncomingCallView {
@@ -26,8 +27,11 @@ export interface IncomingCallView {
   title: string;
   state: string;
   kind?: string;
+  body?: string;
+  happening?: string;
   machine_id?: string;
   conversation_id?: string;
+  context_packet?: OutboundCallContextPacket;
 }
 
 /** ringing; answering (this page's answer is on its way); elsewhere (another device answered). */
@@ -42,7 +46,7 @@ export function callTitle(c: Pick<IncomingCallView, "kind">): string {
   return c.kind === "review" ? t("assistant-urgentcall.incoming_review") : t("assistant-urgentcall.incoming_urgent");
 }
 
-export function IncomingCall({ id, onGone }: { id: string; onGone: () => void }) {
+export function IncomingCall({ id, onGone, onFallback }: { id: string; onGone: () => void; onFallback?: (call: IncomingCallView) => void }) {
   const [call, setCall] = useState<IncomingCallView | null>(null);
   const [phase, setPhase] = useState<Phase>("ringing");
   const gone = useRef(onGone);
@@ -122,7 +126,15 @@ export function IncomingCall({ id, onGone }: { id: string; onGone: () => void })
     }
     const s = getState();
     if (call.machine_id && call.conversation_id) {
-      requestVoiceCall(call.machine_id, call.conversation_id);
+      const fallbackAfterMs = call.context_packet?.fallback_after_ms ?? DEFAULT_REALTIME_FALLBACK_MS;
+      requestVoiceCall(call.machine_id, call.conversation_id, undefined, {
+        callID: call.id,
+        contextPacket: call.context_packet,
+        fallbackAfterMs,
+        onOutcome: (outcome) => {
+          if (outcome === "fallback") onFallback?.(call);
+        },
+      });
       navigate(conversationRoute(call.machine_id, call.conversation_id, s.sessions, s.assistant));
     }
     gone.current();

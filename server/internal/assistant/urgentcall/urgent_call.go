@@ -14,6 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/reqbody"
 	"github.com/nwverse/persona/server/internal/assistant/requestrole"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -40,20 +41,24 @@ var builtinUrgentRules = []string{urgentMoneyLoss, urgentHarm, urgentAgentDisast
 
 // Limits of the settings.
 const (
-	urgentCapDefault = 3
-	urgentCapMax     = 10
-	RetryDefault     = 3 // minutes after a missed ring
-	urgentRetryMax   = 30
-	RulesMax         = 20
-	RuleTextMax      = 200 // runes
+	urgentCapDefault        = 3
+	urgentCapMax            = 10
+	RetryDefault            = 3 // minutes after a missed ring
+	urgentRetryMax          = 30
+	RulesMax                = 20
+	RuleTextMax             = 200 // runes
+	OncallPushWindowMin     = 2
+	OncallPushWindowDefault = 3
+	OncallPushWindowMax     = 5
 )
 
 // Rule is one "what counts as urgent" rule. A built-in one without Text uses its definition in the prompt
 // (prompts/assistant/urgent_rule_<id>.md); editing it stores the owner's words.
 type Rule struct {
-	ID      string `json:"id"`
-	Text    string `json:"text,omitempty"`
-	Builtin bool   `json:"builtin,omitempty"`
+	ID       string `json:"id"`
+	Text     string `json:"text,omitempty"`
+	Builtin  bool   `json:"builtin,omitempty"`
+	Disabled bool   `json:"disabled,omitempty"`
 }
 
 // Quiet is the urgent calls' own quiet hours ("HH:MM", the owner's time zone): no call rings inside them.
@@ -64,15 +69,18 @@ type Quiet struct {
 
 // CallSettings is assistant.urgent_call.
 type CallSettings struct {
-	Enabled      bool   `json:"enabled"`
-	Rules        []Rule `json:"rules"`
-	DailyCap     int    `json:"daily_cap"`
-	Quiet        *Quiet `json:"quiet"`
-	RetryMinutes int    `json:"retry_minutes"`
+	Enabled            bool                                                                      `json:"enabled"`
+	Rules              []Rule                                                                    `json:"rules"`
+	Triggers           map[assistantwire.UrgentCallTriggerID]assistantwire.UrgentCallTriggerConfig `json:"triggers,omitempty"`
+	OncallP0BreakQuiet bool                                                                      `json:"oncall_p0_break_quiet"`
+	DailyCap           int                                                                       `json:"daily_cap"`
+	Quiet              *Quiet                                                                    `json:"quiet"`
+	RetryMinutes       int                                                                       `json:"retry_minutes"`
 	// RingComputers: a call rings the computers too (the Persona pages open that ring, the browsers with Web Push
 	// that do), besides the phones; nil is on (the default, and every setting saved before it). A client that does not
 	// know it leaves it out of what it saves, and the saved value stays (putUrgentSettings).
-	RingComputers *bool `json:"ring_computers,omitempty"`
+	RingComputers   *bool                                `json:"ring_computers,omitempty"`
+	AutoTightenings []assistantwire.UrgentCallAutoTighten `json:"auto_tightenings,omitempty"`
 }
 
 // ringsComputers: the computers ring too (on unless the owner turned it off).
@@ -80,8 +88,39 @@ func (set CallSettings) ringsComputers() bool {
 	return set.RingComputers == nil || *set.RingComputers
 }
 
+func defaultOncallTrigger() assistantwire.UrgentCallTriggerConfig {
+	return assistantwire.UrgentCallTriggerConfig{
+		Enabled:           false,
+		PushWindowMinutes: OncallPushWindowDefault,
+		MinSeverity:       connectorwire.OncallSeverityP1,
+	}
+}
+
+func defaultTriggers() map[assistantwire.UrgentCallTriggerID]assistantwire.UrgentCallTriggerConfig {
+	return map[assistantwire.UrgentCallTriggerID]assistantwire.UrgentCallTriggerConfig{
+		assistantwire.UrgentTriggerOncall: defaultOncallTrigger(),
+	}
+}
+
+// OncallTrigger returns the normalized oncall trigger configuration.
+func (set CallSettings) OncallTrigger() assistantwire.UrgentCallTriggerConfig {
+	cfg := defaultOncallTrigger()
+	if set.Triggers != nil {
+		if stored, ok := set.Triggers[assistantwire.UrgentTriggerOncall]; ok {
+			cfg = stored
+			if cfg.PushWindowMinutes == 0 {
+				cfg.PushWindowMinutes = OncallPushWindowDefault
+			}
+			if cfg.MinSeverity == "" {
+				cfg.MinSeverity = connectorwire.OncallSeverityP1
+			}
+		}
+	}
+	return cfg
+}
+
 func defaultSettings() CallSettings {
-	set := CallSettings{DailyCap: urgentCapDefault, RetryMinutes: RetryDefault}
+	set := CallSettings{DailyCap: urgentCapDefault, RetryMinutes: RetryDefault, Triggers: defaultTriggers()}
 	for _, id := range builtinUrgentRules {
 		set.Rules = append(set.Rules, Rule{ID: id, Builtin: true})
 	}
@@ -125,6 +164,28 @@ func (set *CallSettings) Check() error {
 		rules = append(rules, r)
 	}
 	set.Rules = rules
+	if set.Triggers != nil {
+		normalized := defaultTriggers()
+		for id, cfg := range set.Triggers {
+			if !id.Valid() {
+				return errUrgentSettings
+			}
+			if cfg.PushWindowMinutes == 0 {
+				cfg.PushWindowMinutes = OncallPushWindowDefault
+			}
+			if cfg.PushWindowMinutes < OncallPushWindowMin || cfg.PushWindowMinutes > OncallPushWindowMax {
+				return errUrgentSettings
+			}
+			if cfg.MinSeverity == "" {
+				cfg.MinSeverity = connectorwire.OncallSeverityP1
+			}
+			if !cfg.MinSeverity.Known() {
+				return errUrgentSettings
+			}
+			normalized[id] = cfg
+		}
+		set.Triggers = normalized
+	}
 	return nil
 }
 
@@ -203,6 +264,9 @@ func (c *Component) Prompt(ctx context.Context) *prompts.UrgentCall {
 	out := &prompts.UrgentCall{}
 	language := c.Language(ctx)
 	for _, r := range set.Rules {
+		if r.Disabled {
+			continue
+		}
 		out.Rules = append(out.Rules, prompts.UrgentCallRule{ID: r.ID, Text: RuleText(r, language)})
 	}
 	return out
@@ -240,9 +304,11 @@ func (c *Component) Routes() {
 	c.host.Handle("GET /api/v1/assistant/urgent-call", c.getUrgentSettings)
 	c.host.Handle("PUT /api/v1/assistant/urgent-call", c.putUrgentSettings)
 	c.host.Handle("POST /api/v1/assistant/urgent-call/test", c.postUrgentTest)
+	c.host.Handle("POST /api/v1/assistant/urgent-call/undo-tighten", c.postUrgentUndoTighten)
 	c.host.Handle("GET /api/v1/assistant/calls", c.listUrgentCalls)
 	c.host.Handle("GET /api/v1/assistant/calls/{id}", c.getUrgentCall)
 	c.host.Handle("POST /api/v1/assistant/calls/{id}/state", c.postUrgentCallState)
+	c.host.Handle("POST /api/v1/assistant/calls/{id}/feedback", c.postUrgentCallFeedback)
 }
 
 func urgentErr(w http.ResponseWriter, status int, code string) {
@@ -256,6 +322,9 @@ func (c *Component) writeUrgentSettings(w http.ResponseWriter, r *http.Request, 
 		if calls, err := st.UrgentCallsSince(r.Context(), c.startOfDay(r.Context(), time.Now())); err == nil {
 			today = countedMatters(calls)
 		}
+	}
+	if set.Triggers == nil {
+		set.Triggers = defaultTriggers()
 	}
 	on := set.ringsComputers()
 	set.RingComputers = &on // said either way, so a client shows the switch as it is
@@ -293,6 +362,13 @@ func (c *Component) putUrgentSettings(w http.ResponseWriter, r *http.Request) {
 	before, _ := c.Settings(r.Context())
 	if set.RingComputers == nil {
 		set.RingComputers = before.RingComputers // a client that does not know it keeps what was saved
+	}
+	if set.Triggers == nil {
+		set.Triggers = before.Triggers
+		set.OncallP0BreakQuiet = before.OncallP0BreakQuiet
+		set.AutoTightenings = before.AutoTightenings
+	} else if set.AutoTightenings == nil {
+		set.AutoTightenings = before.AutoTightenings
 	}
 	if err := st.PutSetting(r.Context(), SettingsKey, set); err != nil {
 		urgentErr(w, 503, "store")
@@ -376,9 +452,10 @@ func (s *Component) listUrgentCalls(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := []map[string]any{}
+	rt := s.loadRuntime(r.Context())
 	for _, c := range calls {
 		if c.Conversation == conv && c.Why != WhyTest {
-			out = append(out, urgentCallView(c))
+			out = append(out, s.enrichCallView(r.Context(), urgentCallView(c), c, rt))
 		}
 	}
 	if len(out) > urgentListMax {
@@ -404,7 +481,8 @@ func (s *Component) getUrgentCall(w http.ResponseWriter, r *http.Request) {
 	case !ok:
 		urgentErr(w, 404, "not_found")
 	default:
-		apierr.WriteJSON(w, urgentCallView(c))
+		rt := s.loadRuntime(r.Context())
+		apierr.WriteJSON(w, s.enrichCallView(r.Context(), urgentCallView(c), c, rt))
 	}
 }
 

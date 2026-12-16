@@ -458,7 +458,7 @@ func fillConnectorItem(it *InboxItem, t connector.InboxThing) {
 		release = it.Connector.ReleaseEntity // a stable source thread cannot be reassigned to another release
 	}
 	it.Connector = &InboxConnector{ReleaseEntity: release, Thread: t.Thread, Label: t.Label, URL: t.URL, ThreadState: t.ThreadState, HeadOID: t.HeadOID, OpenURL: t.OpenURL, ReplyTo: t.ReplyTo, CanReply: t.CanReply,
-		PreviewMedia: t.PreviewMedia, Avatar: thingAvatar(t), RuleTier: string(rule), OwnerAssigned: t.OwnerAssigned, Tags: t.Tags, OwnerPromise: t.OwnerPromise}
+		PreviewMedia: t.PreviewMedia, Avatar: thingAvatar(t), RuleTier: string(rule), OwnerAssigned: t.OwnerAssigned, Oncall: t.Oncall, Tags: t.Tags, OwnerPromise: t.OwnerPromise}
 	if ch, ok := t.Channel.Usable(); ok {
 		it.Connector.Channel = &ch
 	}

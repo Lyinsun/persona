@@ -188,15 +188,20 @@ func (h *Hub) setLinkDesktopsLocked(list []linkDesktop, now time.Time) {
 	h.armLinkExpiryLocked(now)
 }
 
-// announceLinkChangeLocked tells the clients that asked of the Persona Link desktops when they are not the ones they
-// were last told of. h.mu is held.
 func (h *Hub) announceLinkChangeLocked(now time.Time) {
 	same := slices.EqualFunc(h.linkDesktops.shown, h.liveLinkDesktopsLocked(now), func(a, b linkDesktop) bool {
 		return a.machine == b.machine && a.name == b.name && a.since.Equal(b.since)
 	})
 	if !same {
 		h.announceDesktopsLocked(true)
+		go h.fleetClientsChanged()
 	}
+}
+
+func (h *Hub) anyLinkDesktopOnline() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return len(h.liveLinkDesktopsLocked(time.Now())) > 0
 }
 
 // liveLinkDesktopsLocked are the Persona Link desktops that have not lapsed at now; h.mu is held.

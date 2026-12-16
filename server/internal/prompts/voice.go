@@ -57,6 +57,20 @@ type VoiceInstructions struct {
 	// ("[smile] …"), which the call cuts from the reply's words, and voice/avatar no longer says the expression cannot
 	// change. Only with Avatar; none adds nothing.
 	Tags []string
+	// OutboundCall carries the context packet when this realtime voice session was opened from an answered
+	// outbound call (mode: "call"); nil for ordinary calls, keeping existing prompt bytes unchanged.
+	OutboundCall *VoiceOutboundCall
+}
+
+// VoiceOutboundCall is the context packet injected into voice/instructions for mode "call".
+type VoiceOutboundCall struct {
+	Ref         string
+	Purpose     string
+	Title       string
+	OpeningLine string
+	Reason      string
+	Body        string
+	Severity    string
 }
 
 // VoiceTarget is the conversation a call is bound to, as its session starts (voice/target, docs/assistant/voice.md "Context for the
