@@ -298,6 +298,8 @@
   "title_recent_task_chats": "最近の一覧に定期タスクのチャットを表示",
   "change_recent_task_chats": "「最近の一覧に定期タスクのチャットを表示」：{before} → {after}",
   "title_sidebar_derived_nav": "サイドバーで会話と作業を分ける",
+  "title_visual_evidence_any_path": "決定カードのスクリーンショットに任意のローカル画像パスを許可",
+  "change_visual_evidence_any_path": "ビジュアル証拠に任意のローカル画像パスを許可：{before} → {after}",
   "change_sidebar_derived_nav": "「サイドバーで会話と作業を分ける」：{before} → {after}",
   "title_standing_authorizations": "継続的な承認",
   "title_meeting_transcription_default": "会議の文字起こし",

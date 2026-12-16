@@ -652,7 +652,7 @@ func TestAssistantRuntimePIDReportsOnTheSocket(t *testing.T) {
 	}
 	t.Run("hub reconnect", func(t *testing.T) {
 		report(t, host, map[string]int{chat: pid})
-		rh.detach(n)
+		detachTestHub(rh, n)
 		if workers := rh.reg.assistantWorkers(); len(workers) != 0 {
 			t.Fatalf("hub detach kept assistant workers: %v", workers)
 		}

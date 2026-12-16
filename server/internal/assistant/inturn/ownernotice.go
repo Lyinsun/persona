@@ -174,3 +174,33 @@ func FreshQuotes[T any](marks *map[string]struct{}, session string, quotes []T, 
 	}
 	return fresh
 }
+
+// Quotes collects verified owner corrections that the in-turn block will
+// not show. A pull in progress still owns its quotes until acknowledgement.
+type Quotes []quote
+type quote struct {
+	once, from, title, text string
+	at                      time.Time
+}
+
+func (q *Quotes) Add(once, from, title, text string, at time.Time) {
+	*q = append(*q, quote{once, from, title, text, at})
+}
+
+// Notice deduplicates by delivery identity and uses arrival time even if
+// the relay drain reordered the queue to retry an earlier message.
+func (q Quotes) Notice(marks *map[string]struct{}, session string, now time.Time) string {
+	fresh := FreshQuotes(marks, session, q, func(id string, m quote) string { return id + "/" + m.once })
+	if len(fresh) == 0 {
+		return ""
+	}
+	latest := NewestByTime(fresh, func(m quote) time.Time { return m.at })
+	from := strings.TrimSpace(latest.title)
+	if from == "" {
+		from = strings.TrimSpace(latest.from)
+	}
+	if from == "" {
+		from = "the owner"
+	}
+	return RenderOwnerNotice(NewOwnerNotice(len(q), from, latest.at, latest.text), now)
+}

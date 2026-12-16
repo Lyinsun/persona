@@ -148,7 +148,7 @@ func TestPaneAddressReachesOnlyTheTerminal(t *testing.T) {
 // A shell pane streams like an agent's: terminal.watch on its address starts the observe on that pane.
 func TestTerminalWatchStreamsAShellByPaneAddress(t *testing.T) {
 	streamingHerdr()
-	n := &Node{agents: map[string]host.Agent{}, procs: map[string]*assistantProc{}, state: newState(),
+	n := &Node{agents: map[string]host.Agent{}, state: newState(),
 		hosts:   herdrHosts(&herdr.Client{Bin: fakeObserveHerdr(t)}),
 		layouts: map[string]layout{host.Herdr: {panes: []host.Agent{{PaneID: "w1:p1"}}, at: time.Now()}}}
 	ctx := context.Background()

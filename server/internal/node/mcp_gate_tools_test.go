@@ -253,7 +253,7 @@ func TestMCPGateToolsOnTheHookSocketForARuntimesAssistant(t *testing.T) {
 
 	// Claude Code's assistant, a process this node runs: it runs the gated command with Bash, not as a tool.
 	n.mu.Lock()
-	n.procs["s1"] = &assistantProc{id: "s1", cmd: &exec.Cmd{Process: &os.Process{Pid: os.Getpid()}}}
+	n.processes.Register("s1", "", &assistantProc{id: "s1", cmd: &exec.Cmd{Process: &os.Process{Pid: os.Getpid()}}})
 	n.mu.Unlock()
 	res = tools(map[string]any{"session_id": "s1"})
 	if res["session"] != "s1" || strings.Contains(strings.Join(toolNames(res), ","), gated) {

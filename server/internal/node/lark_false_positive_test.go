@@ -437,7 +437,7 @@ func TestLarkRelativeBodyFileAfterCd(t *testing.T) {
 			fh := withFakeHub(t, n)
 			p, c, _ := newFakeCodex(t, n, cwd)
 			p.id, c.threadID = testThread, testThread
-			n.procs[testThread] = p
+			n.processes.Register(testThread, "", p)
 			n.setPolicy(olCfg(), time.Now().Add(time.Hour))
 			n.noteModes(testThread, "default", "")
 			fh.answer = func(proto.Interaction) proto.Resolution { no := false; return proto.Resolution{Allow: &no} }
@@ -471,7 +471,7 @@ func TestLarkRelativeBodyFileAfterCd(t *testing.T) {
 			fh := withFakeHub(t, n)
 			p, c, _ := newFakeCodex(t, n, cwd)
 			p.id, c.threadID = testThread, testThread
-			n.procs[testThread] = p
+			n.processes.Register(testThread, "", p)
 			n.setPolicy(proxiedCfg, time.Now().Add(time.Hour))
 			n.noteModes(testThread, "default", "")
 			fh.answer = func(proto.Interaction) proto.Resolution { no := false; return proto.Resolution{Allow: &no} }

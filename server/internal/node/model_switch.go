@@ -290,7 +290,7 @@ func (n *Node) setModel(ctx context.Context, id, model string) error {
 		return nil
 	}
 	// One at a time with the messages: a send in flight is typing into the same box.
-	defer n.typing.lock(id)()
+	defer n.execution().Writes().Take(id)()
 	pane, err := n.paneFor(ctx, id)
 	if err != nil || n.paneProcessStopped(ctx, id, pane) {
 		if saved, _, saveErr := n.saveStoppedClaudeSettings(ctx, id, rawModel, "", ""); saveErr != nil {
@@ -332,7 +332,7 @@ func (n *Node) setModel(ctx context.Context, id, model string) error {
 		}
 		return uncertain(err)
 	}
-	n.typing.typed(pane, cmd)
+	n.execution().Input().Typed(pane, cmd)
 	var last string
 	recorded, confirmed := false, false
 	for range 15 {

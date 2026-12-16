@@ -268,7 +268,7 @@ func (c *Component) refreshDeltaSummary(ctx context.Context, st PageStore, machi
 	if generation != fresh.History {
 		return db.ErrConversationHistoryChanged
 	}
-	return st.PutConversationSummary(ctx, machine, sid, fresh.History, fresh.Revision, textfmt.ClipHandoffSummaryBytes(handoff.Summary, textfmt.HandoffSummaryMaxBytes))
+	return putHistorySummary(ctx, st, machine, sid, fresh.History, fresh.Revision, fresh.TailSeq, textfmt.ClipHandoffSummaryBytes(handoff.Summary, textfmt.HandoffSummaryMaxBytes))
 }
 
 // noteDeltaSynced clears the dirty changes observed by a successful delta without erasing changes that arrived while
@@ -292,24 +292,42 @@ func (c *Component) noteDeltaSynced(k searchKey, change uint64, revision int64) 
 	c.history.mu.Unlock()
 }
 
-func deltaNeedsUpgrade(items []proto.Item) bool {
-	for _, it := range items {
-		if (it.FullSize > 0 && it.FullSize <= logwire.MaxItemBytes) || (it.FullSize == 0 && isIncompleteExternalToolRow(it)) {
-			return true
-		}
-	}
-	return false
+func deltaItemNeedsUpgrade(it proto.Item) bool {
+	return (it.FullSize > 0 && it.FullSize <= logwire.MaxItemBytes) || (it.FullSize == 0 && isIncompleteExternalToolRow(it))
 }
 
 // startDeltaUpgrade completes truncated delta items behind the answer, through the same single store per
 // conversation and pressure guard as any other background page store.
 func (c *Component) startDeltaUpgrade(ctx context.Context, st PageStore, machine, sid string, updated *db.ConversationHistory, res deltaResult) {
-	if updated == nil || !deltaNeedsUpgrade(res.page.Items) {
+	if updated == nil {
+		return
+	}
+	// Replay complete seq groups that need a payload upgrade. Dropping a same-seq sibling would renumber its
+	// position from zero in prepareConversationPageRows and collide with the omitted block; a seq group containing a
+	// compact boundary is skipped entirely because replaying that boundary would clear the summary just refreshed.
+	needsUpgrade := map[int]bool{}
+	hasCompact := map[int]bool{}
+	for _, it := range res.page.Items {
+		if it.Compact != nil {
+			hasCompact[it.Seq] = true
+		}
+		if deltaItemNeedsUpgrade(it) {
+			needsUpgrade[it.Seq] = true
+		}
+	}
+	upgradeItems := make([]proto.Item, 0, len(res.page.Items))
+	for _, it := range res.page.Items {
+		if needsUpgrade[it.Seq] && !hasCompact[it.Seq] {
+			upgradeItems = append(upgradeItems, it)
+		}
+	}
+	if len(upgradeItems) == 0 {
 		return
 	}
 	// The delta was already stored with the new tail. Mark this payload-only store as not proving the end, so a
 	// concurrent newer delta's tail can never be moved backwards by an older upgrade.
 	page := res.page
+	page.Items = upgradeItems
 	page.MoreAfter = true
 	_ = c.historyRememberLater(ctx, st, machine, sid, updated, Params{SessionID: sid, LazyImages: true}, page, res.revision)
 }

@@ -172,7 +172,7 @@ func ReconcileNodeStart(
 	if finalize != nil {
 		finalize(ctx, sess)
 	}
-	return EncodeResult(lang, buildResponse(sess), 0, nil, false), true
+	return success(lang, buildResponse(sess)), true
 }
 
 // hubReconnectWait bounds how long a reconcile waits for the manager's own connection to the hub: a reconnecting
@@ -213,20 +213,52 @@ func ReconciledSession(machine, sid, space, origin, originRef, openedBy string, 
 	return sess
 }
 
-// EncodeResult writes either explicitStatus/err, apierr.Call(err), or JSON value into an isolated capture writer and
-// classifies the resulting HTTP response into Done, Retryable, Unknown, or Failed.
-func EncodeResult(lang i18n.Lang, value any, explicitStatus int, err error, uncertain bool) Outcome {
+func success(lang i18n.Lang, value any) Outcome {
+	status, body := CaptureResponse(lang, func(w http.ResponseWriter) { apierr.WriteJSON(w, value) })
+	return Done(status, body)
+}
+
+// EncodeResult projects the decision taken at dispatch onto the existing
+// receipt and response. HTTP wording and retry hints cannot prove delivery.
+func (a *Attempt) EncodeResult(lang i18n.Lang, value any, explicitStatus int, err error) Outcome {
+	if err == nil {
+		return success(lang, value)
+	}
+	result := a.failureDecision(err)
 	status, body := CaptureResponse(lang, func(cw http.ResponseWriter) {
-		switch {
-		case err != nil && explicitStatus > 0:
+		if explicitStatus > 0 {
 			apierr.Write(cw, explicitStatus, err)
-		case err != nil:
+		} else {
 			apierr.Call(cw, err)
-		default:
-			apierr.WriteJSON(cw, value)
 		}
 	})
-	return ClassifyHTTP(status, body, uncertain)
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(body, &fields) != nil || fields == nil {
+		return Unknown(status, body)
+	}
+	switch result {
+	case query, observe:
+		delivery := `"unknown"`
+		if result == observe {
+			delivery = `"yes"`
+		}
+		fields["delivered"], fields["retryable"] = json.RawMessage(delivery), json.RawMessage("false")
+		body, _ = json.Marshal(fields)
+		return Unknown(status, body)
+	case retry:
+		// Only the existing caller can request another attempt. Honor a
+		// peer's veto even when the cause is transient.
+		if string(fields["retryable"]) != "false" {
+			fields["delivered"], fields["retryable"] = json.RawMessage(`"none"`), json.RawMessage("true")
+			body, _ = json.Marshal(fields)
+			return Retryable(status, body)
+		}
+	}
+	if string(fields["retryable"]) == "true" {
+		fields["retryable"] = json.RawMessage("false")
+		body, _ = json.Marshal(fields)
+	}
+	return Failed(status, body)
 }
 
 // CaptureResponse runs write against an isolated ResponseWriter carrying lang and returns the captured status and body.

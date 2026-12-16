@@ -41,8 +41,6 @@ func (h *healthCleanupHost) WithoutRequestDeviceMemo(ctx context.Context) contex
 func (h *healthCleanupHost) LauncherNow(context.Context) string                           { return "" }
 func (h *healthCleanupHost) Canonical(machine string) string                              { return machine }
 func (h *healthCleanupHost) SameMachine(a, b string) bool                                 { return a == b }
-func (h *healthCleanupHost) MissingCode(string) string                                    { return "" }
-func (h *healthCleanupHost) TransientStartErr(error) bool                                 { return false }
 func (h *healthCleanupHost) DeviceLayer() DeviceLayer                                     { return nil }
 func (h *healthCleanupHost) PhysicalDeviceLayer() DeviceLayer                             { return nil }
 func (h *healthCleanupHost) NodeSessionsWhere(string, func(*proto.Session) bool) ([]proto.Session, int) {
@@ -95,6 +93,7 @@ func TestAuthenticationRequiredNormalizesNativeAgyAndKeepsManagedAuthFailing(t *
 		"authentication required",
 		"agy: Authentication required. Please visit the URL to log in:",
 		"authentication_required",
+		"⚠ Verification Required",
 	} {
 		rec := c.RecordHealth(ctx, "worker", "agy", HealthResult{
 			Agent:  "agy",

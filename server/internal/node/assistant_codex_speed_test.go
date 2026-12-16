@@ -53,7 +53,7 @@ func TestCodexAssistantStartSpeedPrecedesFirstTurn(t *testing.T) {
 					t.Fatalf("native refusal lost its code: %v", err)
 				}
 				n.mu.Lock()
-				_, registered := n.procs[testThread]
+				registered := n.processes.Has(testThread)
 				spare := n.spare
 				n.mu.Unlock()
 				if registered || spare != nil {
@@ -135,7 +135,7 @@ func TestAssistantServiceTierRefusesBeforeNormalization(t *testing.T) {
 				t.Fatalf("start: id %q code %q err %v, want %q", id, refusalCode(err), err, tc.code)
 			}
 			n.mu.Lock()
-			processes := len(n.procs)
+			processes := n.processes.Count()
 			n.mu.Unlock()
 			if processes != 0 {
 				t.Fatalf("refused request spawned %d processes", processes)
@@ -159,7 +159,7 @@ func TestCodexAssistantSpeed(t *testing.T) {
 		t.Fatal(err)
 	}
 	n.mu.Lock()
-	n.procs[testThread] = p
+	n.processes.Register(testThread, "", p)
 	n.mu.Unlock()
 	rows := n.assistantSessions()
 	if len(rows) != 1 || rows[0].ServiceTier != "default" || len(rows[0].ServiceTiers) != 2 {
@@ -225,7 +225,7 @@ func TestCodexAssistantSpeedFollowsLiveSwitchAndExplicitModel(t *testing.T) {
 		p.procKey = n.processKey("codex", p.model)
 		p.mu.Unlock()
 		n.mu.Lock()
-		n.procs[testThread] = p
+		n.processes.Register(testThread, "", p)
 		n.mu.Unlock()
 
 		// Initially on standard-only: no speed choices, setSpeed refuses.

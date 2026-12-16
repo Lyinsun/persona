@@ -133,10 +133,10 @@ func TestKBListRecordingsNewestFirst(t *testing.T) {
 	want := "- rec-new · Just now <|0>  2026-12-01 15:30 10min mac minutes-pending\n" +
 		"- rec-day · The day <|0>  2026-12-01 13:30 0min iphone all-day recap-ready\n" +
 		"- rec-ready · Weekly <|0>  2026-12-01 11:30 60min iphone minutes transcript-expired\n"
-	if got != want {
+	if stripRecordingInfo(t, got) != want || !strings.Contains(got, `"body_state":"not_found"`) || !strings.Contains(got, `"minutes":{"body_state":"pending_sync"}`) {
 		t.Fatalf("kb_list recordings:\n%s\nwant:\n%s", got, want)
 	}
-	if got := h.tool(t, context.Background(), "kb_list", `{"kind":"recordings"}`); got != want+"- rec-old · Old one <|0>  2026-12-01 09:30 2min watch minutes-failed\n" {
+	if got := h.tool(t, context.Background(), "kb_list", `{"kind":"recordings"}`); stripRecordingInfo(t, got) != want+"- rec-old · Old one <|0>  2026-12-01 09:30 2min watch minutes-failed\n" {
 		t.Fatalf("kb_list recordings, all of them:\n%s", got)
 	}
 	if asked := h.Asked(); !slices.Equal(asked, slices.Repeat([]string{"rank  0"}, 7)) {
@@ -176,8 +176,9 @@ func TestKBListRanksAndStamps(t *testing.T) {
 		}
 	}
 	got = h.tool(t, ctx, "kb_list", `{"kind":"events"}`)
-	want = "- ev-launch · Launch review <|0>  2026-12-04 04:00 https://example.org/launch\n" +
-		"- ev-undated · Someday <|0>  \n"
+	eventInfo := ` {"body_state":"","body_bytes":0,"stale":false,"metadata_only":false}`
+	want = "- ev-launch · Launch review <|0>  2026-12-04 04:00 https://example.org/launch" + eventInfo + "\n" +
+		"- ev-undated · Someday <|0>  " + eventInfo + "\n"
 	if got != want {
 		t.Fatalf("kb_list events:\n%q\nwant:\n%q", got, want)
 	}
@@ -192,7 +193,7 @@ func TestKBListRanksAndStamps(t *testing.T) {
 	if err := h.e.Store.PutItem(&kb.Item{Kind: kb.KindMeeting, ID: "mt-retro", Title: "Retro", At: when}); err != nil {
 		t.Fatal(err)
 	}
-	if got := h.tool(t, ctx, "kb_list", `{"kind":"meetings"}`); got != "- mt-retro · Retro <|0>  2026-12-04 04:00\n" {
+	if got := h.tool(t, ctx, "kb_list", `{"kind":"meetings"}`); got != "- mt-retro · Retro <|0>  2026-12-04 04:00"+strings.Replace(eventInfo, "false}", "true}", 1)+"\n" {
 		t.Fatalf("kb_list meetings: %q", got)
 	}
 }
@@ -264,10 +265,10 @@ func TestKBSearch(t *testing.T) {
 	if got := h.tool(t, ctx, "kb_search", `{"query":"HealthTokenSecret","messages":false}`); !strings.Contains(got, "wearable-weekly") {
 		t.Fatalf("the owner's search: %q", got)
 	}
-	if got := h.tool(t, ctx, "kb_search", `{"query":"nothing-matches-this","messages":false}`); got != i18n.T(i18n.Default, "assistant-kb_tools.search_empty", i18n.Args{"query": "nothing-matches-this"}) {
+	if got := h.tool(t, ctx, "kb_search", `{"query":"nothing-matches-this","messages":false}`); searchBody(got) != i18n.T(i18n.Default, "assistant-kb_tools.search_empty", i18n.Args{"query": "nothing-matches-this"}) {
 		t.Fatalf("an empty search: %q", got)
 	}
-	if got := h.tool(t, ctx, "kb_search", `{"query":"  "}`); got != i18n.T(i18n.Default, "assistant-kb_tools.search_empty_no_query") {
+	if got := h.tool(t, ctx, "kb_search", `{"query":"  "}`); searchBody(got) != i18n.T(i18n.Default, "assistant-kb_tools.search_empty_no_query") {
 		t.Fatalf("a search for nothing: %q", got)
 	}
 	if _, err := New(h).Tool(ctx, "kb_search", json.RawMessage(`{"query":"x","kind":"files"}`)); err == nil ||
@@ -282,7 +283,7 @@ func TestKBSearch(t *testing.T) {
 		t.Fatalf("an outward reader's search of a document it may read: %q", got)
 	}
 	h.SetHello(assistantwire.Hello{Locale: "en"})
-	if got := h.tool(t, ctx, "kb_search", `{"query":"nothing-matches-this","messages":false}`); got != i18n.T("en", "assistant-kb_tools.search_empty", i18n.Args{"query": "nothing-matches-this"}) {
+	if got := h.tool(t, ctx, "kb_search", `{"query":"nothing-matches-this","messages":false}`); searchBody(got) != i18n.T("en", "assistant-kb_tools.search_empty", i18n.Args{"query": "nothing-matches-this"}) {
 		t.Fatalf("an empty search in English: %q", got)
 	}
 	if asked := h.Asked(); len(asked) != 0 {
@@ -308,18 +309,18 @@ func TestKBGetNamesTheRecordingsAtAnItem(t *testing.T) {
 	want := "\nRecorded at it (kb_get kind=recordings for the minutes and the transcript):\n" +
 		"- rec-private · Sync, private 2026-12-02 11:00 1min mac\n" +
 		"- rec-public · Sync, public 2026-12-02 10:00 30min iphone minutes\n"
-	if got := c.recordingsAt(ctx, h.e, kb.KindEvent, "ev-sync"); got != want {
+	if got := c.recordingsAt(ctx, h.e, kb.KindEvent, "ev-sync"); stripRecordingInfo(t, got) != want {
 		t.Fatalf("recordings at the item:\n%q\nwant:\n%q", got, want)
 	}
 	room := "\nRecorded at it (kb_get kind=recordings for the minutes and the transcript):\n" +
 		"- rec-public · Sync, public 2026-12-02 10:00 30min iphone minutes\n"
-	if got := c.recordingsAt(meetingtools.WithRoomScope(ctx), h.e, kb.KindEvent, "ev-sync"); got != room {
+	if got := c.recordingsAt(meetingtools.WithRoomScope(ctx), h.e, kb.KindEvent, "ev-sync"); stripRecordingInfo(t, got) != room {
 		t.Fatalf("recordings at the item under a room's scope:\n%q\nwant:\n%q", got, room)
 	}
 	if got := c.recordingsAt(ctx, h.e, kb.KindEvent, "ev-none"); got != "" {
 		t.Fatalf("recordings at an item with none: %q", got)
 	}
-	if got := h.tool(t, ctx, "kb_get", `{"kind":"events","id":"ev-sync"}`); !strings.Contains(got, "Weekly sync") || !strings.Contains(got, want) {
+	if got := h.tool(t, ctx, "kb_get", `{"kind":"events","id":"ev-sync"}`); !strings.Contains(got, "Weekly sync") || !strings.Contains(stripRecordingInfo(t, got), want) {
 		t.Fatalf("kb_get of the item:\n%s", got)
 	}
 	if asked := h.Asked(); len(asked) != 0 {
@@ -374,7 +375,7 @@ func TestKBUnderARoomScope(t *testing.T) {
 		t.Fatalf("the owner's search: %q", got)
 	}
 	room := meetingtools.WithRoomScope(ctx)
-	if got := h.tool(t, room, "kb_list", `{"kind":"recordings"}`); got != "- rec-public · Public <|0>  2026-12-02 10:00 1min mac\n" {
+	if got := h.tool(t, room, "kb_list", `{"kind":"recordings"}`); stripRecordingInfo(t, got) != "- rec-public · Public <|0>  2026-12-02 10:00 1min mac\n" {
 		t.Fatalf("a room's recordings: %q", got)
 	}
 	if got := h.tool(t, room, "kb_list", `{"kind":"projects"}`); got != i18n.T(i18n.Default, "assistant-kb_tools.list_empty") {
@@ -525,7 +526,7 @@ func TestKBSearchPrivateProfileForAnOutwardReader(t *testing.T) {
 				t.Errorf("an outward reader's kb_search %s lost %q:\n%s", args, w, out)
 			}
 		}
-		if strings.Count(out, "\n") != 2 {
+		if strings.Count(out, "\n")-1 != 2 {
 			t.Errorf("the private lines took up kb_search %s's limit:\n%s", args, out)
 		}
 	}
@@ -559,12 +560,12 @@ func TestKBSearchMessagesAndLimits(t *testing.T) {
 		{`{"query":"RolloutToken","kind":"chats","limit":500}`, 200},
 	} {
 		out := h.tool(t, ctx, "kb_search", tc.args)
-		if n, m := strings.Count(out, "\n"), strings.Count(out, "chats/lark-f1/messages/"); n != tc.want || m != tc.want {
+		if n, m := strings.Count(out, "\n")-1, strings.Count(out, "chats/lark-f1/messages/"); n != tc.want || m != tc.want {
 			t.Errorf("kb_search %s: %d lines, %d of them messages, want %d:\n%s", tc.args, n, m, tc.want, out)
 		}
 	}
 	for _, args := range []string{`{"query":"RolloutToken","messages":false}`, `{"query":"RolloutToken","kind":"chats","messages":false}`} {
-		if got := h.tool(t, ctx, "kb_search", args); got != i18n.T(i18n.Default, "assistant-kb_tools.search_empty", i18n.Args{"query": "RolloutToken"}) {
+		if got := h.tool(t, ctx, "kb_search", args); searchBody(got) != i18n.T(i18n.Default, "assistant-kb_tools.search_empty", i18n.Args{"query": "RolloutToken"}) {
 			t.Errorf("kb_search %s: %q", args, got)
 		}
 	}
@@ -634,5 +635,61 @@ func TestKBUpdateLinksAndMerges(t *testing.T) {
 	}
 	if got := h.tool(t, ctx, "kb_update", `{"kind":"projects","id":"seeds","unmerge":true}`); got != "Unmerged projects/seeds." {
 		t.Fatalf("unmerge said %q", got)
+	}
+}
+
+func searchBody(out string) string { _, body, _ := strings.Cut(out, "\n"); return body }
+
+func stripRecordingInfo(t *testing.T, s string) string {
+	t.Helper()
+	lines := strings.Split(s, "\n")
+	for i, line := range lines {
+		if !strings.HasPrefix(line, "- rec-") {
+			continue
+		}
+		prefix, info, ok := strings.Cut(line, " {")
+		if !ok || !json.Valid([]byte("{"+info)) || !strings.Contains(info, `"minutes":{"body_state":`) || !strings.Contains(info, `"paused":`) || !strings.Contains(info, `"partial":`) || !strings.Contains(info, `"materials_truncated":`) || !strings.Contains(info, `"gaps":`) {
+			t.Fatalf("missing recording info: %q", line)
+		}
+		lines[i] = prefix
+	}
+	return strings.Join(lines, "\n")
+}
+
+func TestRecordingScopeHidesMeetingLinks(t *testing.T) {
+	h := newHost(t)
+	ctx := context.Background()
+	for _, id := range []string{"restricted-one", "restricted-two"} {
+		if err := h.e.Store.PutItem(&kb.Item{Kind: kb.KindMeeting, ID: id, Title: "Calendar", BodyState: "denied_permission"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := kb.Recording{ID: "99999999-9999-4999-8999-999999999999", Name: "Public", Kind: kb.RecordingMeeting, StartedAt: time.Now(), Complete: true, MinutesState: kb.MinutesReady,
+		Meeting:         &recordingwire.MeetingRef{Kind: kb.KindMeeting, ID: "restricted-one"},
+		ImportedMeeting: &recordingwire.MeetingRef{Kind: kb.KindMeeting, ID: "restricted-two"},
+		Items:           []string{"meetings/restricted-one", "meetings/restricted-two"}}
+	putRecording(t, h.e.Store, r, `{"private":false}`)
+	if err := os.WriteFile(h.e.Store.Path(kb.KindRecording, string(r.ID), "minutes.json"), []byte(`{"markdown":"Summary","partial":true,"materials_truncated":true}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	list := h.tool(t, ctx, "kb_list", `{"kind":"recordings"}`)
+	if !strings.Contains(list, `"partial":true`) || !strings.Contains(list, `"materials_truncated":true`) {
+		t.Fatal(list)
+	}
+	const args = `{"kind":"recordings","id":"99999999-9999-4999-8999-999999999999"}`
+	owner := h.tool(t, ctx, "kb_get", args)
+	head, _, _ := strings.Cut(owner, "\n")
+	if !strings.HasPrefix(head, "{") || !strings.Contains(head, `"meeting":`) || !strings.Contains(head, `"imported_meeting":`) || !strings.Contains(head, "restricted-one") || !strings.Contains(head, "restricted-two") {
+		t.Fatal(head)
+	}
+	for _, reader := range []context.Context{meetingtools.WithRoomScope(ctx), ctx} {
+		h.outward = reader == ctx
+		for _, section := range []string{"all", "compact", "meta", "messages", "summary"} {
+			in := fmt.Sprintf(`{"kind":"recordings","id":"99999999-9999-4999-8999-999999999999","section":%q}`, section)
+			out := h.tool(t, reader, "kb_get", in)
+			if !strings.HasPrefix(out, "{") || strings.Contains(out, "restricted-") || strings.Contains(out, "denied_permission") || strings.Contains(out, `"imported_meeting":`) || strings.Contains(out, `"meeting":`) {
+				t.Fatalf("section %s: %s", section, out)
+			}
+		}
 	}
 }

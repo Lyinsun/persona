@@ -165,6 +165,7 @@ export class PromptSession {
       if (entry && deadline && performance.now() >= deadline) {
         options.expired(entry);
         deadline = 0;
+        continue;
       }
       await new Promise<void>(resolve => {
         const timer = deadline ? setTimeout(() => this.wake(), Math.max(0, deadline - performance.now())) : undefined;

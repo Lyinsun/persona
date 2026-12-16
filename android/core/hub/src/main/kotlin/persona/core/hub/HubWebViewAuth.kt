@@ -18,6 +18,7 @@ import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import persona.core.contracts.JsonCodec
+import persona.core.contracts.ProtocolCompatibility
 
 /**
  * Mints an isolated, revocable web credential for embedded WebViews via the hub's short-lived pairing code flow
@@ -204,8 +205,8 @@ class HubWebViewAuth internal constructor(
         /**
          * Builds a minimal same-origin HTML bootstrap document intercepted in-memory by `WebViewClient`.
          *
-         * Writes the WebView session into same-origin `localStorage` (both canonical `persona.*` and legacy
-         * `jarvis.*` keys for rolling-upgrade compatibility with older hubs, matching `web/src/lib/compatibility.ts`),
+         * Writes the WebView session into same-origin `localStorage` (both canonical `persona.*` and the legacy
+         * keys for rolling-upgrade compatibility with older hubs, matching `web/src/lib/compatibility.ts`),
          * then calls `window.location.replace(targetUrl)` so the token never appears in any URL or WebView history.
          */
         fun buildBootstrapHtml(
@@ -219,15 +220,15 @@ class HubWebViewAuth internal constructor(
             val targetLiteral = jsSafeJsonString(targetUrl)
             val tokenIdScript = if (tokenIdLiteral != null) {
                 "localStorage.setItem(\"persona.tokenId\",$tokenIdLiteral);" +
-                    "localStorage.setItem(\"jarvis.tokenId\",$tokenIdLiteral);"
+                    "localStorage.setItem(\"${ProtocolCompatibility.LEGACY_WEB_TOKEN_ID_KEY}\",$tokenIdLiteral);"
             } else {
                 "localStorage.removeItem(\"persona.tokenId\");" +
-                    "localStorage.removeItem(\"jarvis.tokenId\");"
+                    "localStorage.removeItem(\"${ProtocolCompatibility.LEGACY_WEB_TOKEN_ID_KEY}\");"
             }
             return "<!doctype html><meta charset=\"utf-8\"><script>" +
                 "try{" +
                 "localStorage.setItem(\"persona.token\",$tokenLiteral);" +
-                "localStorage.setItem(\"jarvis.token\",$tokenLiteral);" +
+                "localStorage.setItem(\"${ProtocolCompatibility.LEGACY_WEB_TOKEN_KEY}\",$tokenLiteral);" +
                 tokenIdScript +
                 "}catch(_e){}" +
                 "window.location.replace($targetLiteral);" +

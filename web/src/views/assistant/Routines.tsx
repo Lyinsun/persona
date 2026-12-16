@@ -602,6 +602,7 @@ function RoutinesPage({ scope, viewKey, onToggleSidebar }: { scope: number; view
         <TaskEditor
           key={editing.id || "new"}
           task={editing}
+          sourceLaunchers={launcherNames[editing.execution?.machine_id ?? ""]}
           history={runs ?? undefined}
           latest={tasks?.find((row) => row.id === editing.id)}
           onClose={() => setEditing(null)}

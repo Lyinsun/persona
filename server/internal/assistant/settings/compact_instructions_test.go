@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"github.com/nwverse/persona/server/internal/compaction"
 )
 
 type compactStore struct{ values map[string]any }
@@ -147,7 +149,29 @@ func TestCompactReadLegacyBlobAllFields(t *testing.T) {
 func TestCompactRenderDefaultClause(t *testing.T) {
 	st := &compactStore{values: map[string]any{}}
 	zh := RenderCompact(context.Background(), st, "zh-Hans")
-	if want := "压缩摘要必须使用简体中文（≤4KB，勿改用英文）"; !strings.Contains(zh, want) {
+	if want := "压缩摘要必须使用简体中文（≤4096B，勿改用英文）"; !strings.Contains(zh, want) {
 		t.Fatalf("default zh render missing %q:\n%s", want, zh)
+	}
+}
+
+func TestCompactProfiles(t *testing.T) {
+	for cap, want := range map[int]string{0: "no cap", 2048: "2 KB", 4096: "4096 B", 65536: "64 KB"} {
+		st := &compactStore{values: map[string]any{CompactSummaryMaxBytesKey: cap}}
+		delivery := *ForProfile(t.Context(), st, "en", compaction.Delivery())
+		discussion := *ForProfile(t.Context(), st, "en", compaction.Discussion())
+		if !strings.Contains(delivery, want) || !strings.Contains(delivery, "UTF-8") || !strings.Contains(discussion, "10240") || strings.Contains(discussion, "4096 B") {
+			t.Fatal(delivery, discussion)
+		}
+	}
+}
+
+func TestCompactProfileOverrides(t *testing.T) {
+	for mode, want := range map[string]string{"none": "", "custom": "owner text"} {
+		st := &compactStore{values: map[string]any{CompactInstructionsModeKey: mode, CompactInstructionsCustomKey: "owner text"}}
+		for _, p := range []compaction.CompactionProfile{compaction.Delivery(), compaction.Discussion()} {
+			if got := *ForProfile(t.Context(), st, "en", p); got != want {
+				t.Fatalf("%s: %q", mode, got)
+			}
+		}
 	}
 }

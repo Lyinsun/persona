@@ -361,7 +361,7 @@ func TestHandoverSessionHostsRegistersHerdrOnlyWhenDriven(t *testing.T) {
 		t.Fatalf("a coordinator over the registered hosts: %v", err)
 	}
 	var n *Node
-	if hosts := handoverWriteHosts(stdio, n); len(hosts) != 1 {
+	if hosts := handoverWriteHosts(stdio, n.handoverHerdr()); len(hosts) != 1 {
 		t.Fatalf("a node without herdr writes with %d hosts", len(hosts))
 	}
 }

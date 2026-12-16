@@ -75,7 +75,7 @@ func TestRuntimeNewSessionPushedAfterHubReconnect(t *testing.T) {
 	})
 
 	// The manager restarts: the old connection ends, a new one attaches; the runtime connection stays.
-	rh.detach(a)
+	detachTestHub(rh, a)
 	b, hubB := runtimeNodeOn(t, rh)
 	listed(t, b)
 	waitFor(t, "runtime told hub back", func() bool {
@@ -116,7 +116,7 @@ func TestSessionGateClosedLogsRateLimitedWarning(t *testing.T) {
 		"launcher": "agy",
 		"caps":     map[string]any{"start": true, "send": true, "interrupt": true, "rename": true},
 	})
-	rh.detach(a)
+	detachTestHub(rh, a)
 	b, hubB := runtimeNodeOn(t, rh)
 	logs := &lockedLogBuffer{}
 	b.logger = log.New(logs, "", 0)

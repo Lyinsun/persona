@@ -1198,7 +1198,7 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 			}
 			return fmt.Sprintf("Task %s is accepted by you and remains open awaiting the owner's verification (user_check). "+
 				"Its Agent stays available. The owner's \"Pass\" completes it; change feedback returns it to ongoing work. "+
-				"They can find it in the main conversation's Pending acceptance filter (also labeled To verify). Do not direct them to Needs you, the Inbox or Overview for this acceptance. Don't ask them again. Terminal cleanup: skipped.", t.ID) + result.words() + deferredScopeAdvisory + uncheckedDeliveryNotice(s.lang(ctx), reviewEvidence), nil
+				"They can find it in the main conversation's Pending acceptance filter (also labeled To verify). Do not direct them to Needs you, the Inbox or Overview for this acceptance. Don't ask them again. Terminal cleanup: skipped.", t.ID) + result.words() + deferredScopeAdvisory + uncheckedDeliveryNotice(s.lang(ctx), reviewEvidence) + s.visualHandoffHint(ctx, t, nil, true), nil
 		}
 		reason, closed := closing.reason, closing.closed
 		carded := false
@@ -1317,7 +1317,8 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 		}
 		carded := s.askConclusion(ctx, t, conclusion)
 		// #28548: name dropped screenshots in the tool result; empty when nothing was rejected.
-		visualNotice := s.taskReviewVisualRejectionNotice(ctx, t, decision.VisualEvidence)
+		visualNotice := s.taskReviewVisualRejectionNotice(ctx, t, decision.VisualEvidence) +
+			s.visualHandoffHint(ctx, t, decision.VisualEvidence, false)
 		if parkDelayConsent {
 			return fmt.Sprintf("Task %s: the requested internal postponement until %s was NOT parked. The owner was asked whether to "+
 				"postpone it, with options to agree or do it now. Only explicit agreement parks it; no answer and no deadline never "+

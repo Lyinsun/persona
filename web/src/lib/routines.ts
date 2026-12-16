@@ -45,6 +45,7 @@ export interface CronPreview {
 }
 
 export interface TaskExecution {
+  source_title?: string;
   machine_id: string;
   launcher: string;
   agent?: string;
@@ -85,6 +86,7 @@ export interface Task {
   launcher?: string;
   model?: string;
   model_revision?: number;
+  tier?: string;
   execution_machine_id?: string;
   cwd?: string;
   execution?: TaskExecution;
@@ -390,10 +392,11 @@ export function effortLabel(id?: string): string {
   return effortOptions().find((e) => e.id === id)?.title ?? id;
 }
 
-type TaskLauncherName = Named & { agent?: string; agent_type?: string };
+export type TaskLauncherName = Named & { agent?: string; agent_type?: string };
+type ExecutionDetails = Pick<TaskExecution, "launcher" | "agent" | "model" | "effort">;
 
 /** The same effective launcher/backend/model/effort line, with metadata from its execution computer. */
-export function taskExecutionSummary(ex: Pick<TaskExecution, "launcher" | "agent" | "model" | "effort">, names: readonly TaskLauncherName[] | undefined, fallback: string): string {
+export function taskExecutionSummary(ex: ExecutionDetails, names: readonly TaskLauncherName[] | undefined, fallback: string): string {
   const title = launcherTitle(ex.launcher, names);
   const known = names?.find((l) => l.name === ex.launcher);
   const agent = ex.agent || known?.agent_type || known?.agent || (["claude", "codex"].includes(ex.launcher) ? ex.launcher : "");
@@ -415,11 +418,29 @@ export function runExecutionLines(ex: TaskExecution, names: readonly TaskLaunche
   return { plain, raw };
 }
 
+/** An older hub returned the Assistant default even for a source chat. Only a source
+ *  view supplies source_title (including an empty title for an unnamed chat). */
+export function taskSourceSummary(task: Partial<Task>, names?: readonly TaskLauncherName[]): string | undefined {
+  if (!task.session_id || taskStartsFresh(task)) return;
+  const ex = task.execution;
+  const label = t("assistant-taskeditor.follow_source");
+  return ex?.source_title == null ? label : [label, ex.source_title, taskExecutionSummary(ex, names, "")].filter(Boolean).join(" · ");
+}
+
+/** Name inheritance once, even when the launcher reports no model or effort. */
+export function taskSettingsSummary(task: Partial<Task>, ex: ExecutionDetails, names: readonly TaskLauncherName[] | undefined, fallback: string): string {
+  if (task.launcher || task.model || task.effort || task.tier) return taskExecutionSummary(ex, names, fallback);
+  return [fallback, taskExecutionSummary(ex, names, "")].filter(Boolean).join(" · ");
+}
+
 /** The effective execution context, or a legacy task's explicit settings; `danger` for "Allow all".
  *  The launcher by its display name from `names` (#5029). */
-export function runsWith(task: Pick<Task, "launcher" | "model" | "permission_mode" | "effort" | "execution">, names?: readonly TaskLauncherName[]): { text: string; danger: boolean } | null {
-  const parts = (task.execution
-    ? [taskExecutionSummary(task.execution, names, t(task.launcher ? "assistant-taskeditor.follow_launcher" : "assistant-taskeditor.follow_assistant")), modeLabel(task.permission_mode)]
+export function runsWith(task: Partial<Task>, names?: readonly TaskLauncherName[]): { text: string; danger: boolean } | null {
+  const source = taskSourceSummary(task, names);
+  const summary = source ?? (task.execution && taskSettingsSummary(task, task.execution, names,
+    t(task.launcher ? "assistant-taskeditor.follow_launcher" : "assistant-taskeditor.follow_assistant")));
+  const parts = (summary
+    ? [summary, modeLabel(task.permission_mode)]
     : [task.launcher && launcherTitle(task.launcher, names), modeLabel(task.permission_mode), task.effort ? t("lib-routines.effort", { effort: effortLabel(task.effort) }) : ""]).filter(Boolean);
   return parts.length ? { text: parts.join(" · "), danger: task.permission_mode === BYPASS } : null;
 }
@@ -435,7 +456,7 @@ function pastUntil(d: Task, now: Date): string | null {
   return t("lib-routines.error_until");
 }
 
-export function taskStartsFresh(task: Pick<Task, "repeat" | "fresh_each_run">): boolean {
+export function taskStartsFresh(task: { repeat?: Repeat; fresh_each_run?: boolean }): boolean {
   return task.repeat !== "once" && !!task.fresh_each_run;
 }
 

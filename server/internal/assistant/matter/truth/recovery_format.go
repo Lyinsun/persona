@@ -113,6 +113,8 @@ func Assemble(language, id string, data prompts.CompactRecovery, budget int, ded
 	add(data.Pins, &d.Pins, available*9/100, false, 4)
 	add(data.State, &d.State, min(available*25/100, budget-len(render())-128), true, 5)
 	add(data.Legacy, &d.Legacy, min(768, budget-len(render())), true, 6)
+	// The checkpoint has its own byte budget so live waits cannot be displaced.
+	d.Evidence = data.Evidence
 	return render()
 }
 

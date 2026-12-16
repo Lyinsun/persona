@@ -44,7 +44,7 @@ type Guard struct {
 	audit      Audit
 	enabled    bool
 	generation contract.Generation
-	active     map[contract.ExtensionID]*activation
+	active     map[contract.ModuleExtensionID]*activation
 }
 
 type activation struct {
@@ -74,7 +74,7 @@ func (g *Guard) SetEnabled(enabled bool) {
 
 // Enable starts a new generation for extension with exactly permissions.
 // Replacing an existing generation cancels its calls, preventing ABA reuse.
-func (g *Guard) Enable(extension contract.ExtensionID, permissions ...contract.Permission) (contract.Generation, error) {
+func (g *Guard) Enable(extension contract.ModuleExtensionID, permissions ...contract.Permission) (contract.Generation, error) {
 	if !extension.Valid() {
 		return 0, ErrInvalidContext
 	}
@@ -95,7 +95,7 @@ func (g *Guard) Enable(extension contract.ExtensionID, permissions ...contract.P
 	lifetime, cancel := context.WithCancel(context.Background())
 	previous := g.active[extension]
 	if g.active == nil {
-		g.active = make(map[contract.ExtensionID]*activation)
+		g.active = make(map[contract.ModuleExtensionID]*activation)
 	}
 	g.active[extension] = &activation{generation: next, permissions: grants, lifetime: lifetime, cancel: cancel}
 	g.generation = next
@@ -108,7 +108,7 @@ func (g *Guard) Enable(extension contract.ExtensionID, permissions ...contract.P
 
 // Disable withdraws extension's active generation and cancels its calls. Its
 // in-memory grant set is discarded; a later Enable always gets a new generation.
-func (g *Guard) Disable(extension contract.ExtensionID) {
+func (g *Guard) Disable(extension contract.ModuleExtensionID) {
 	g.mu.Lock()
 	previous := g.active[extension]
 	delete(g.active, extension)
@@ -120,7 +120,7 @@ func (g *Guard) Disable(extension contract.ExtensionID) {
 
 // Revoke removes one permission immediately. All calls admitted under the old
 // grant snapshot are canceled; other current grants remain usable by new calls.
-func (g *Guard) Revoke(extension contract.ExtensionID, permission contract.Permission) {
+func (g *Guard) Revoke(extension contract.ModuleExtensionID, permission contract.Permission) {
 	g.mu.Lock()
 	previous := g.active[extension]
 	if previous == nil {

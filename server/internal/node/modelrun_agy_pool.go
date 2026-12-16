@@ -22,6 +22,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/aiwire"
+	"github.com/nwverse/persona/server/internal/node/agygeminidir"
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -1335,11 +1336,11 @@ func (n *Node) startAgyWarmWorker(
 	if err != nil {
 		return nil, agyWarmStartFallbackNoCache, nil
 	}
-	iso, err := prepareAgyIsolation(workerDir, key.realDataRoot, launch.sourceHome, false, agyTakesGeminiDir(ctx, target))
+	iso, err := agygeminidir.Prepare(workerDir, key.realDataRoot, launch.sourceHome, agySignInFiles, agygeminidir.Takes(ctx, target, runAgyGeminiDirProbe))
 	if err != nil {
 		return nil, agyWarmStartError, err
 	}
-	isoData := iso.dataDir()
+	isoData := iso.DataDir()
 	// `agy acp` ignores the top-level --settings, so the worker's settings live in its own data directory.
 	if err := os.WriteFile(filepath.Join(isoData, "settings.json"), launch.settingsJSON, 0o600); err != nil {
 		return nil, agyWarmStartError, err
@@ -1395,7 +1396,7 @@ func (n *Node) startAgyWarmWorker(
 		key:           key,
 		workerDir:     workerDir,
 		wsDir:         wsDir,
-		isoHome:       iso.home,
+		isoHome:       iso.Home(),
 		isoData:       isoData,
 		stopGrace:     stopGrace,
 		cmd:           cmd,
@@ -1437,9 +1438,9 @@ func (n *Node) startAgyWarmWorker(
 		if isAgyTimeoutErr(ctx, initErr) {
 			return nil, agyWarmStartTimeout, nil
 		}
-		if iso.byFlag() && agyGeminiDirRefused(stderr) {
+		if iso.ByFlag() && agygeminidir.Refused(stderr) {
 			// An agy older than the cached probe answer: ask it again; this request runs cold.
-			forgetAgyGeminiDir(target)
+			agygeminidir.Forget(target)
 			return nil, agyWarmStartFallbackNoCache, nil
 		}
 		if isAgyACPPermanentUnsupported(initRPCErr, stderr) {
@@ -1504,28 +1505,24 @@ func (n *Node) startAgyWarmWorker(
 }
 
 // agyWarmTarget is the agy buildAgyWarmCmd starts, for the folder-flag probe.
-func (n *Node) agyWarmTarget(p proto.ModelRunParams, builtinAgyBacked bool, launch agyWarmLaunch) (agyGeminiDirTarget, error) {
+func (n *Node) agyWarmTarget(p proto.ModelRunParams, builtinAgyBacked bool, launch agyWarmLaunch) (agygeminidir.Target, error) {
 	switch {
 	case launch.profileID != "":
-		return agyGeminiDirTarget{bin: launch.profileBin}, nil
+		return agygeminidir.Binary(launch.profileBin), nil
 	case launch.managedEnv != nil:
 		bin, err := agentExecutable(agyAgent)
-		if err != nil {
-			return agyGeminiDirTarget{}, err
-		}
-		return agyGeminiDirTarget{bin: bin}, nil
+		return agygeminidir.Binary(bin), err
 	case builtinAgyBacked:
-		bin := n.builtinAgyExecutable()
-		if bin == "" {
-			return agyGeminiDirTarget{}, fmt.Errorf("model.run: %s CLI executable not found", p.Launcher)
+		if bin := n.builtinAgyExecutable(); bin != "" {
+			return agygeminidir.Binary(bin), nil
 		}
-		return agyGeminiDirTarget{bin: bin}, nil
+		return agygeminidir.Target{}, fmt.Errorf("model.run: %s CLI executable not found", p.Launcher)
 	}
-	return agyGeminiDirTarget{shell: n.launcherForScript(p.Launcher)}, nil
+	return agygeminidir.Shell(n.launcherForScript(p.Launcher)), nil
 }
 
-func (n *Node) buildAgyWarmCmd(p proto.ModelRunParams, builtinAgyBacked bool, launch agyWarmLaunch, wsDir string, iso agyIsolation) (*exec.Cmd, error) {
-	acpArgs := append(append([]string{"acp"}, iso.acpArgs()...),
+func (n *Node) buildAgyWarmCmd(p proto.ModelRunParams, builtinAgyBacked bool, launch agyWarmLaunch, wsDir string, iso agygeminidir.Isolation) (*exec.Cmd, error) {
+	acpArgs := append(append([]string{"acp"}, iso.ACPArgs()...),
 		"--agent", agyModelRunAgentName,
 		"--include-default-customizations=false",
 		"--disable-telemetry",
@@ -1568,19 +1565,19 @@ func (n *Node) buildAgyWarmCmd(p proto.ModelRunParams, builtinAgyBacked bool, la
 	launcher := n.launcherForScript(p.Launcher)
 	if runtime.GOOS == "windows" {
 		script := launcher + localShellArgs(acpArgs)
-		if !iso.byFlag() {
-			script = localEnvironment("HOME", iso.home, localEnvironment("USERPROFILE", iso.home, script))
+		if !iso.ByFlag() {
+			script = localEnvironment("HOME", iso.Home(), localEnvironment("USERPROFILE", iso.Home(), script))
 		}
 		script = localEnvironment("AGY_CLI_DISABLE_AUTO_UPDATE", "true", localUnset("ANTIGRAVITY_CLI_CONFIG_DIR", script))
-		script = powerShellAgyFileSignIn(iso.dataDir(), script)
+		script = powerShellAgyFileSignIn(iso.DataDir(), script)
 		return loginShell(context.Background(), localDirectoryCommand(wsDir, script)), nil
 	}
 	var envExports strings.Builder
 	envExports.WriteString("export AGY_CLI_DISABLE_AUTO_UPDATE=true")
-	if !iso.byFlag() {
-		envExports.WriteString(" HOME=" + scriptPath(iso.home))
+	if !iso.ByFlag() {
+		envExports.WriteString(" HOME=" + scriptPath(iso.Home()))
 	}
-	if a := agyFileSignInAssignment(iso.dataDir()); a != "" {
+	if a := agyFileSignInAssignment(iso.DataDir()); a != "" {
 		envExports.WriteString(" " + a)
 	}
 	script := "cd " + scriptPath(wsDir) +
@@ -1593,8 +1590,8 @@ func (n *Node) buildAgyWarmCmd(p proto.ModelRunParams, builtinAgyBacked bool, la
 // agyWarmProcessEnv is a warm worker's environment: no ANTIGRAVITY_CLI_CONFIG_DIR, the auto-updater off, the file
 // sign-in kept when iso's data directory has the file, and HOME (USERPROFILE on Windows) replaced only for an agy that
 // does not take the folder flag.
-func agyWarmProcessEnv(base []string, iso agyIsolation) []string {
-	replaceHome := !iso.byFlag()
+func agyWarmProcessEnv(base []string, iso agygeminidir.Isolation) []string {
+	replaceHome := !iso.ByFlag()
 	out := make([]string, 0, len(base)+4)
 	for _, kv := range base {
 		k, _, ok := strings.Cut(kv, "=")
@@ -1610,12 +1607,12 @@ func agyWarmProcessEnv(base []string, iso agyIsolation) []string {
 	}
 	out = append(out, "AGY_CLI_DISABLE_AUTO_UPDATE=true")
 	if replaceHome {
-		out = append(out, "HOME="+iso.home)
+		out = append(out, "HOME="+iso.Home())
 		if runtime.GOOS == "windows" {
-			out = append(out, "USERPROFILE="+iso.home)
+			out = append(out, "USERPROFILE="+iso.Home())
 		}
 	}
-	return withAgyFileSignIn(out, iso.dataDir())
+	return withAgyFileSignIn(out, iso.DataDir())
 }
 
 type agyACPConfigChoice struct {

@@ -36,7 +36,7 @@ func (n *Node) codexSkillCatalog(ctx context.Context, in skillCatalogRequest) ([
 	defer cancel()
 	var out codexSkillList
 	n.mu.Lock()
-	p := n.procs[in.SessionID]
+	p := n.processes.Session(in.SessionID)
 	n.mu.Unlock()
 	cwd := n.realDir(in.Cwd)
 	params := map[string]any{"cwds": []string{cwd}, "forceReload": true}

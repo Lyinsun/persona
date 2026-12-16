@@ -8,6 +8,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/taskworkspace"
@@ -18,6 +19,12 @@ import (
 // the direct RPC response to the session report, then transport errors,
 // then exact legacy messages from any source, then weaker text hints.
 func Classify(o Observation) Fact {
+	if o.launcherOnly {
+		if f := cliFact(o.text); f.kind != KindUnknown() {
+			return f
+		}
+		return launcherHint(o.text, false)
+	}
 	re, _ := errors.AsType[*rpc.Error](o.err)
 	if re != nil && re.Code != "" {
 		var detail struct{ Where, Kind string }
@@ -70,6 +77,9 @@ func Classify(o Observation) Fact {
 	} else if o.err != nil {
 		message = o.err.Error()
 	}
+	if o.resume && resumeFailed(message) {
+		return Fact{kind: KindRequestRejected(), evidence: EvidenceLegacy()}
+	}
 	texts := [...]string{message, sessionText, o.text}
 	for _, text := range texts {
 		if f := legacyFact(strings.TrimSpace(text)); f.kind != KindUnknown() {
@@ -104,11 +114,11 @@ func transportKind(err error) Kind {
 func codedFact(code, where, problem string) Fact {
 	f := Fact{evidence: EvidenceStructured()}
 	switch code {
-	case "machine_offline", "no_device", "node_unreachable", "node_reconnecting":
+	case devicewire.CodeNodeClosed, "machine_offline", "no_device", "node_unreachable", "node_reconnecting":
 		f.kind = KindDisconnected()
 	case "cancelled":
 		f.kind = KindWaitCanceled()
-	case "timeout":
+	case devicewire.CodeDeadline, "timeout":
 		f.kind = KindWaitTimeout()
 	case DirectoryMissing:
 		f.kind = KindDirectoryMissing()
@@ -171,7 +181,7 @@ func codedFact(code, where, problem string) Fact {
 	case "bad_request", "codex_needs_prompt", "codex_resume", "codex_read_only", "orca_resume", "open_elsewhere",
 		"runtime_session", "native_archive_failed", "native_archive_busy", "native_archive_live", proto.CodeResumeUnknown,
 		"identity_conflict", "ultracode_unsupported", "readonly_unsupported", proto.CodeDirectoryUntypable,
-		proto.CodeNodeOutdated, proto.CodeLauncherKindMissing, proto.CodeLauncherIncompatible, proto.CodeModelNotOffered,
+		proto.CodeCodexInvalidConfigModel, proto.CodeNodeOutdated, proto.CodeLauncherKindMissing, proto.CodeLauncherIncompatible, proto.CodeModelNotOffered,
 		proto.CodeWorkspaceStartInFlight, proto.CodeWorkspaceSessionActive:
 		f.kind = KindRequestRejected()
 	default:

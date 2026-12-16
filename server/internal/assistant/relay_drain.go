@@ -575,6 +575,7 @@ func (s *Service) drainRelays(machine string, list []proto.Session) {
 		placeholder bool // the receiver's active physical segment was not yet in the node's session list
 	}
 	var due []dueRelay
+	var pending []string
 	held := map[string]time.Duration{}
 	now := b.clock()
 	b.ownerRoundsSeenLocked(list, now)
@@ -611,6 +612,23 @@ func (s *Service) drainRelays(machine string, list []proto.Session) {
 			continue
 		}
 		if c.Status == proto.StatusWorking || c.Starting {
+			// The normal drain owns the single timer for rate-limited relays.
+			ready := false
+			for _, m := range b.st.Queue[id] {
+				if m.readyInTurn(now) {
+					ready = true
+				}
+				if wait := m.Due.Sub(now); m.Tool == "conversation_send" && wait > 0 && (held[id] == 0 || wait < held[id]) {
+					held[id] = wait
+				}
+			}
+			if ready && !s.a2aInTurn.Busy(id) {
+				pending = append(pending, id)
+			}
+			continue
+		}
+		if s.a2aInTurn.Busy(id) {
+			held[id] = time.Second
 			continue
 		}
 		if waiting && sawWork {
@@ -654,6 +672,9 @@ func (s *Service) drainRelays(machine string, list []proto.Session) {
 		b.startInflight()
 	}
 	b.mu.Unlock()
+	for _, id := range pending {
+		s.signalInTurn(ctx, machine, id)
+	}
 	for id, wait := range held {
 		s.drainAfter(machine, id, wait)
 	}

@@ -639,7 +639,19 @@ func TestDistBudget(t *testing.T) {
 	// emitting them at the tail of their turn (`integrations/antigravity/src/prompt-notice.ts`,
 	// `integrations/antigravity/lib/{prompt-notice,map,runtime}.js`) and mapping PLANNER_RESPONSE errors in map.js add
 	// 2,090 B packed (501,628 B -> 503,718 B, exact measured size with Go 1.27.4).
-	const budget = 503_718
+	// Extracting ExitPlanMode plan text from edit_file Replacement/Edits, multi_replace_file_content
+	// ReplacementChunks, and ArtifactMetadata.Summary in `integrations/antigravity/lib/map.js` (#33608) adds 180 B
+	// packed (503,718 B -> 503,898 B, exact measured size with Go 1.27.4).
+	// Reconciling stale OpenCode 2.x running background shell jobs via DB settlement proof, framed opencode-pty pipe
+	// probing, cross-platform PID liveness, and ACP/server process lifecycle boundaries
+	// (`integrations/opencode/{index.js,lib/{acp,companion,db,map,opencode}.js}`, #33603) adds 3,820 B packed
+	// (503,718 B -> 507,538 B, exact measured size).
+	// Re-checking head() after expiring an incompatible queue head in `integrations/antigravity/src/prompt-session.ts`
+	// (`lib/prompt-session.js`, #33670) adds 2 B packed (507,718 B -> 507,720 B, exact measured size with Go 1.27.4).
+	// Bounding foreground latency: waiting a bounded native-error window in Antigravity prepareTranscript and
+	// preempting lower-priority huge transcript reads for foreground reads (`integrations/antigravity/lib/{runtime,map}.js`)
+	// add 394 B packed (503,718 B -> 504,112 B, exact measured size with Go 1.27.4).
+	const budget = 508_114
 	_, out := generateIntegrations(t)
 	entries, err := os.ReadDir(out)
 	if err != nil {

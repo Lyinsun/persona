@@ -94,8 +94,8 @@ func TestWriteLaunchPolicyWithoutAPolicy(t *testing.T) {
 	}
 	enforced := proto.AssistantWriteBoundary{Mode: proto.AssistantWriteEnforce}
 	n.mu.Lock()
-	n.procs["conv"] = &assistantProc{id: "conv", agent: "claude", writeLaunchPolicy: enforced, exited: make(chan struct{})}
-	n.procs["codex-conv"] = &assistantProc{id: "codex-conv", agent: "codex", writeLaunchPolicy: enforced, exited: make(chan struct{})}
+	n.processes.Register("conv", "", &assistantProc{id: "conv", agent: "claude", writeLaunchPolicy: enforced, exited: make(chan struct{})})
+	n.processes.Register("codex-conv", "", &assistantProc{id: "codex-conv", agent: "codex", writeLaunchPolicy: enforced, exited: make(chan struct{})})
 	n.takeAssistantLocked("conv")
 	n.takeAssistantLocked("codex-conv")
 	n.mu.Unlock()
@@ -116,7 +116,7 @@ func TestWriteLaunchPolicyWithoutAPolicy(t *testing.T) {
 	// A process that crashes is taken out by its exit, not by a stop: its replacement keeps the boundary too.
 	crashed := &assistantProc{id: "crashed", agent: "claude", writeLaunchPolicy: enforced, exited: make(chan struct{})}
 	n.mu.Lock()
-	n.procs["crashed"] = crashed
+	n.processes.Register("crashed", "", crashed)
 	n.mu.Unlock()
 	n.detachReaped(crashed, "crashed", "", nil)
 	if got := n.launchWritePolicy(ctx, "crashed", main); !got.Equal(enforced) {

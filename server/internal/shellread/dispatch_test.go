@@ -18,7 +18,19 @@ func TestStaticDispatch(t *testing.T) {
 	}
 }
 func TestMetadataShapes(t *testing.T) {
-	for want, lines := range map[bool][]string{true: {"tool --version", "gh -V", "gh a b c --help", "docker ps -h", "kubectl help get pods", "python3 --help"}, false: {"tool -V", "tool help", "tool help a b", "tool a -h", "tool a --help", "shutdown -h", "halt -h", "reboot --version", "kill -h", "sudo --help", "sh -c id", "env --help", "python3 help run", "node -h", "op --help", "git help checkout", "tool help a b c", "tool --help extra", "ls -h", "sort -h", "df -h"}} {
+	for want, lines := range map[bool][]string{
+		true: {
+			"tool --version", "gh -V", "gh a b c --help", "docker ps -h", "kubectl help get pods", "python3 --help",
+			"go version", "helm version", "terraform version", "gh version", "cargo version", "gcloud version",
+		},
+		false: {
+			"tool -V", "tool help", "tool help a b", "tool a -h", "tool a --help", "shutdown -h", "halt -h", "reboot --version",
+			"kill -h", "sudo --help", "sh -c id", "env --help", "python3 help run", "node -h", "op --help", "git help checkout",
+			"tool help a b c", "tool --help extra", "ls -h", "sort -h", "df -h",
+			"go version /bin/ls", "go version -m /bin/ls", "helm version --kubeconfig /tmp/prod",
+			"npm version", "npm version patch", "tool version", "aws version", "brew version",
+		},
+	} {
 		for _, line := range lines {
 			w, ok := SplitStatic(line)
 			if !ok || MetadataQuery(w[0]) != want {
@@ -50,6 +62,8 @@ func TestContainerAndKubeOptions(t *testing.T) {
 			"docker stats --no-stream", "docker logs --since 10m --tail=20 app", "docker logs --since=2025-01-01T12:00:00Z app",
 			"docker ps --format '{{.ID}} | {{.Names}}'", "docker inspect --format '{{.State.Status}}' app", "docker inspect --format='{{.Name}}' app",
 			"kubectl get pods -n demo -o wide", "kubectl logs app --since=5m --tail 10", "kubectl get pods,services -A",
+			"kubectl -n demo get pods", "kubectl -n=demo get pods -o wide",
+			"kubectl --namespace prod logs app --tail 20", "kubectl --namespace=kube-system describe pod coredns",
 		},
 		false: {
 			"docker stats", "docker stats --no-stream=false", "docker logs --since", "docker logs --since bad app", "docker logs --tail app", "docker logs --tail -1 app",
@@ -57,6 +71,10 @@ func TestContainerAndKubeOptions(t *testing.T) {
 			"docker inspect --format '{{.Mounts}}' app", "docker inspect --format '{{json .}}' app", "docker inspect --format '{{.Name}}' --format '{{.Env}}' app",
 			"kubectl get externalsecrets -o yaml", "kubectl get sealedsecrets -A", "kubectl get vaultsecrets", "kubectl get pods,SealedSecrets", "kubectl get sec/x",
 			"kubectl logs app --tail bad", "kubectl logs app --since", "kubectl get pods -n", "kubectl get pods -o", "kubectl get pods -o --raw", "kubectl get pods -o GoTemplateFile=x",
+			"kubectl -n demo get secrets", "kubectl -n secret get pods", "kubectl -n sec get pods", "kubectl -n ../etc get pods",
+			"kubectl -n demo delete pod x", "kubectl -n -A get pods", "kubectl -A get pods",
+			"kubectl --kubeconfig /tmp/prod get pods", "kubectl -n demo", "kubectl -n get pods", "kubectl -- get pods",
+			"kubectl --namespace= get pods",
 		},
 	} {
 		for _, line := range lines {
@@ -163,6 +181,12 @@ func TestStreamFilterAndTreeReadsReadOnlyForms(t *testing.T) {
 		{"tree", "-L", "2", "-I", "node_modules", "--dirsfirst"},
 		{"tree", "-L2", "-P", "*.go", "--noreport", "--gitignore", "--prune", "--si", "--du"},
 		{"tree", "--", "src"},
+		{"tree", "-dL", "2"},
+		{"tree", "-aL", "2", "src"},
+		{"tree", "-adL", "3", "src"},
+		{"tree", "-aI", "node_modules", "src"},
+		{"tree", "-dP", "*.go", "src"},
+		{"tree", "-aL", "2", "-dI", "node_modules|.git", "src"},
 	}
 	for _, w := range allowedTree {
 		if !TreeReads(w) {
@@ -176,6 +200,16 @@ func TestStreamFilterAndTreeReadsReadOnlyForms(t *testing.T) {
 		{"tree", "-l"},
 		{"tree", "-I"},
 		{"tree", "-P"},
+		{"tree", "-dL"},
+		{"tree", "-dL", "abc"},
+		{"tree", "-aI"},
+		{"tree", "-aI", "-o", "out.txt"},
+		{"tree", "-Ifoo"},
+		{"tree", "-Pfoo"},
+		{"tree", "-dLo", "out.txt"},
+		{"tree", "-lL", "2"},
+		{"tree", "-RL", "2"},
+		{"tree", "-oL", "2"},
 	}
 	for _, w := range refusedTree {
 		if TreeReads(w) {

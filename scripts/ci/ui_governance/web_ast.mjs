@@ -217,10 +217,10 @@ function visibility(node) {
 
 // A row owns its display components, including marks wrapped in plain spans.
 // The popover also owns search and filter controls. Only its options are rows.
-function rowMark(node, rows, condition) {
+function rowMark(node, rows, condition, claimedPlacements) {
   // A layout wrapper does not add a second mark around its child.
   const tagName = ref(opening(node).tagName);
-  if (node.children?.length && tagName !== "svg" && !tagName.endsWith("Badge")) return;
+  if (node.children?.length && tagName !== "span" && tagName !== "svg" && !tagName.endsWith("Badge")) return;
   let placement, option = false, decorative = false;
   for (let p = node; p; p = p.parent) {
     if (functionNode(p) || ts.isVariableDeclaration(p)) {
@@ -228,7 +228,9 @@ function rowMark(node, rows, condition) {
       if (!Object.hasOwn(rows, owner)) continue;
       if (rows[owner] === "containers" && !option) return;
       if (decorative && !condition && !placement) return;
-      return { owner, placement: ref(placement), literal: !!placement && ts.isStringLiteralLike(placement) };
+      if (placement) claimedPlacements.add(placement);
+      return { owner, placement: ref(placement) || (placement ? compact(placement) : ""),
+        literal: !!placement && ts.isStringLiteralLike(placement) };
     }
     if (!jsx(p)) continue;
     const fields = props(p), tag = ref(opening(p).tagName);
@@ -244,6 +246,7 @@ function rowMark(node, rows, condition) {
 
 function discover(source, imports, line, offers, rows) {
   const entries = [], filters = [];
+  const claimedPlacements = new Set();
   const lists = /(?:actions?|tools?|buttons?|filters?|options?|tabs?|shortcuts?|menus?|menuItems|commands?|categories|badges?|features?|toolbar|overflow)$/i;
   const component = /(?:Button|Toggle|Switch|Shortcut|MenuItem|Action|Link|Badge|FilterChip|Launcher)$/;
   function add(node, kind, fields = {}, value = "", local = "", supplier = "") {
@@ -255,7 +258,7 @@ function discover(source, imports, line, offers, rows) {
     const guard = ["visible", "hidden", "when", "show"].find(name => fields[name]);
     const condition = [visibility(node), guard && guard + "=" + compact(fields[guard])].filter(Boolean).join(" && ");
     const mark = rows && jsx(node) && (kind === "mount" || kind.endsWith("Badge"))
-      ? rowMark(node, rows, condition) : undefined;
+      ? rowMark(node, rows, condition, claimedPlacements) : undefined;
     entries.push({ kind, id: id || value, owner: supplier || ref(owner?.name), position, condition, mark,
       target: operation(fields), local, line: line(node) });
     if (kind === "button" && fields["data-ui-placement"]) entries.at(-1).preview = previewChoice(node, fields);
@@ -373,6 +376,12 @@ function discover(source, imports, line, offers, rows) {
         for (const item of node.arguments) add(item, "after ordering", {}, target(item));
     }
     ts.forEachChild(node, visit);
+    // Count a placed text span only if no nested mark claimed its placement.
+    if (rows && jsx(node) && ref(opening(node).tagName) === "span") {
+      const fields = props(node);
+      const placement = fields["data-ui-placement"] ?? fields.placementId;
+      if (placement && !claimedPlacements.has(placement)) add(node, "mount", fields, "", "span");
+    }
   }
   visit(source);
   return { entries, filters };

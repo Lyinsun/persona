@@ -212,23 +212,27 @@ type Hit struct {
 
 // Entry is a row of a ranked list.
 type Entry struct {
-	Kind           string            `json:"kind"`
-	ID             string            `json:"id"`
-	Name           string            `json:"name"`
-	OneLine        string            `json:"one_line,omitempty"`
-	Importance     string            `json:"importance,omitempty"`
-	Relevance      int               `json:"relevance"`
-	Tags           []string          `json:"tags,omitempty"`
-	Updated        time.Time         `json:"updated"`
-	ModifiedAt     time.Time         `json:"modified_at,omitzero"`
-	Revision       int64             `json:"revision,omitempty"`
-	MinutesVersion int               `json:"minutes_version,omitempty"`
-	Category       string            `json:"category,omitempty"`
-	Sensitive      bool              `json:"sensitive,omitempty"`
-	Extra          string            `json:"extra,omitempty"` // projects: short / long · status; chats: dm / group…
-	ProjectMode    string            `json:"project_mode,omitempty"`
-	Freshness      *ProjectFreshness `json:"freshness,omitempty"`
-	Sources        []ProjectSource   `json:"sources,omitempty"`
+	Kind                string            `json:"kind"`
+	ID                  string            `json:"id"`
+	Name                string            `json:"name"`
+	OneLine             string            `json:"one_line,omitempty"`
+	Importance          string            `json:"importance,omitempty"`
+	Relevance           int               `json:"relevance"`
+	Tags                []string          `json:"tags,omitempty"`
+	Updated             time.Time         `json:"updated"`
+	BodyState           string            `json:"body_state,omitempty"`
+	BodyBytes           int               `json:"body_bytes,omitempty"`
+	BodyFetchedAt       time.Time         `json:"body_fetched_at,omitzero"`
+	BodySourceUpdatedAt time.Time         `json:"body_source_updated_at,omitzero"`
+	ModifiedAt          time.Time         `json:"modified_at,omitzero"`
+	Revision            int64             `json:"revision,omitempty"`
+	MinutesVersion      int               `json:"minutes_version,omitempty"`
+	Category            string            `json:"category,omitempty"`
+	Sensitive           bool              `json:"sensitive,omitempty"`
+	Extra               string            `json:"extra,omitempty"` // projects: short / long · status; chats: dm / group…
+	ProjectMode         string            `json:"project_mode,omitempty"`
+	Freshness           *ProjectFreshness `json:"freshness,omitempty"`
+	Sources             []ProjectSource   `json:"sources,omitempty"`
 	// Source is where it came from: a chat's source (lark, mail, wechat, github…); a document's, meeting's or event's
 	// connector, so an app can show which app a meeting was imported from (#8872).
 	Source string `json:"source,omitempty"`

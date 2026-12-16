@@ -2064,7 +2064,7 @@ func (s *Service) toolConversationSend(ctx context.Context, self string, args js
 		}
 		fanoutAccepted = true
 		s.spawnReported(self, c.SessionID)
-		s.holdConversationInTurn(ctx, c.SessionID, msg)
+		s.holdConversationInTurn(ctx, c.MachineID, c.SessionID, msg)
 		s.publish(ctx) // the receiver shows it waiting above its composer
 		if running {
 			s.drainIfIdle(ctx, c.MachineID, c.SessionID)
@@ -2119,7 +2119,7 @@ func (s *Service) toolConversationSend(ctx context.Context, self string, args js
 		return i18n.T(lang, "assistant-conversations.relay_pending_confirmation", i18n.Args{"name": name, "note": back}), nil
 	}
 	if interject {
-		s.holdConversationInTurn(ctx, c.SessionID, msg)
+		s.holdConversationInTurn(ctx, c.MachineID, c.SessionID, msg)
 		s.drainIfIdle(ctx, c.MachineID, c.SessionID)
 	} else {
 		s.drainAfter(c.MachineID, c.SessionID, relayRetryGap)

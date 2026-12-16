@@ -37,7 +37,7 @@ func (s *stateFile) clearStopAfterAssistantInput(id string, previousStopAt int64
 
 // A new running observation invalidates the previous stopped-session capability.
 func (n *Node) observedRunning(id string) {
-	release, ok := n.recovery.tryLock(id)
+	release, ok := n.execution().Recovery().TryTake(id)
 	if !ok {
 		return // Never clear a user stop while its close/quit is still in progress.
 	}
@@ -145,7 +145,7 @@ func (n *Node) noteGatewayRunning(s *proto.Session) {
 	if kind == "" || (s.TurnErrorKind != "" && s.TurnErrorKind != kind) || s.UpdatedAt.IsZero() || s.UpdatedAt.After(time.Now()) {
 		return
 	}
-	release, ok := n.recovery.tryLock(s.SessionID)
+	release, ok := n.execution().Recovery().TryTake(s.SessionID)
 	if !ok {
 		return
 	}
@@ -176,7 +176,7 @@ func (n *Node) noteGatewayStop(s *proto.Session) {
 	default:
 		return
 	}
-	release, ok := n.recovery.tryLock(s.SessionID)
+	release, ok := n.execution().Recovery().TryTake(s.SessionID)
 	if !ok {
 		return
 	}

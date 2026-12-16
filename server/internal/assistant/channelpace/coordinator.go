@@ -110,6 +110,7 @@ type channelEntry struct {
 	cooldownLevel  int
 	coolingUntil   time.Time
 	nextPaceAt     time.Time
+	nextDeferAt    time.Time
 	probeInFlight  bool
 	probeStartedAt time.Time
 	probeSeq       uint64
@@ -123,6 +124,20 @@ type channelEntry struct {
 	deferredCount  int64
 	probeCount     int64
 	cooldownTrips  int64
+}
+
+func (e *channelEntry) setNextPace(at time.Time) {
+	e.nextPaceAt = at
+	e.nextDeferAt = time.Time{}
+}
+
+func (e *channelEntry) deferRetryAt(interval time.Duration, rng func(int64) int64) time.Time {
+	retryAt := e.nextPaceAt
+	if e.nextDeferAt.After(retryAt) {
+		retryAt = e.nextDeferAt
+	}
+	e.nextDeferAt = retryAt.Add(jitterPositive(interval, rng))
+	return retryAt
 }
 
 func (e *channelEntry) status() assistantwire.ChannelPaceStatus {
@@ -339,7 +354,7 @@ func (c *Coordinator) RecordRateLimit(
 		e.rampRemaining = 0
 		paced := now.Add(jitterPositive(cfg.pacingInterval, rng))
 		if paced.After(e.nextPaceAt) {
-			e.nextPaceAt = paced
+			e.setNextPace(paced)
 		}
 		return e.status()
 	}
@@ -378,6 +393,7 @@ func (c *Coordinator) RecordRateLimit(
 	e.probeInFlight = false
 	e.probeStartedAt = time.Time{}
 	e.rampRemaining = 0
+	e.nextDeferAt = time.Time{}
 	return e.status()
 }
 
@@ -428,12 +444,12 @@ func (c *Coordinator) RecordSuccess(
 		if cfg.rampUpSuccesses > 0 {
 			e.state = assistantwire.ChannelPacePacing
 			e.rampRemaining = cfg.rampUpSuccesses
-			e.nextPaceAt = now
+			e.setNextPace(now)
 		} else {
 			e.state = assistantwire.ChannelPaceNormal
 			e.cooldownLevel = 0
 			e.rampRemaining = 0
-			e.nextPaceAt = time.Time{}
+			e.setNextPace(time.Time{})
 		}
 	case assistantwire.ChannelPacePacing:
 		if e.rampRemaining > 0 {
@@ -441,12 +457,12 @@ func (c *Coordinator) RecordSuccess(
 			if e.rampRemaining == 0 {
 				e.state = assistantwire.ChannelPaceNormal
 				e.cooldownLevel = 0
-				e.nextPaceAt = time.Time{}
+				e.setNextPace(time.Time{})
 			}
 		} else {
 			e.state = assistantwire.ChannelPaceNormal
 			e.cooldownLevel = 0
-			e.nextPaceAt = time.Time{}
+			e.setNextPace(time.Time{})
 		}
 	}
 	return e.status()
@@ -518,7 +534,7 @@ func (c *Coordinator) Acquire(
 		e.probeStartedAt = now
 		e.probeSeq++
 		e.probeCount++
-		e.nextPaceAt = now
+		e.setNextPace(now)
 		return assistantwire.ChannelPaceDecision{
 			Action:     assistantwire.ChannelPaceProbe,
 			State:      assistantwire.ChannelPaceHalfOpen,
@@ -532,7 +548,7 @@ func (c *Coordinator) Acquire(
 			e.probeStartedAt = now
 			e.probeSeq++
 			e.probeCount++
-			e.nextPaceAt = now
+			e.setNextPace(now)
 			return assistantwire.ChannelPaceDecision{
 				Action:     assistantwire.ChannelPaceProbe,
 				State:      assistantwire.ChannelPaceHalfOpen,
@@ -562,7 +578,7 @@ func (c *Coordinator) Acquire(
 			e.state = assistantwire.ChannelPaceNormal
 			e.consecutive429 = 0
 			e.cooldownLevel = 0
-			e.nextPaceAt = time.Time{}
+			e.setNextPace(time.Time{})
 			return assistantwire.ChannelPaceDecision{
 				Action: assistantwire.ChannelPaceAdmit,
 				State:  assistantwire.ChannelPaceNormal,
@@ -574,7 +590,7 @@ func (c *Coordinator) Acquire(
 			reason = assistantwire.ChannelPaceReasonRampUp
 		}
 		if e.nextPaceAt.IsZero() || !now.Before(e.nextPaceAt) {
-			e.nextPaceAt = now.Add(jitterPositive(cfg.pacingInterval, rng))
+			e.setNextPace(now.Add(jitterPositive(cfg.pacingInterval, rng)))
 			return assistantwire.ChannelPaceDecision{
 				Action: assistantwire.ChannelPaceAdmit,
 				State:  assistantwire.ChannelPacePacing,
@@ -582,8 +598,7 @@ func (c *Coordinator) Acquire(
 			}
 		}
 		e.deferredCount++
-		retryAt := e.nextPaceAt
-		e.nextPaceAt = retryAt.Add(jitterPositive(cfg.pacingInterval, rng))
+		retryAt := e.deferRetryAt(cfg.pacingInterval, rng)
 		return assistantwire.ChannelPaceDecision{
 			Action:  assistantwire.ChannelPaceDefer,
 			State:   assistantwire.ChannelPacePacing,
@@ -595,8 +610,7 @@ func (c *Coordinator) Acquire(
 		if cfg.dispatchPacing && cfg.pacingInterval > 0 {
 			if !e.nextPaceAt.IsZero() && now.Before(e.nextPaceAt) {
 				e.deferredCount++
-				retryAt := e.nextPaceAt
-				e.nextPaceAt = retryAt.Add(jitterPositive(cfg.pacingInterval, rng))
+				retryAt := e.deferRetryAt(cfg.pacingInterval, rng)
 				return assistantwire.ChannelPaceDecision{
 					Action:  assistantwire.ChannelPaceDefer,
 					State:   assistantwire.ChannelPaceNormal,
@@ -604,7 +618,7 @@ func (c *Coordinator) Acquire(
 					RetryAt: retryAt.UTC(),
 				}
 			}
-			e.nextPaceAt = now.Add(jitterPositive(cfg.pacingInterval, rng))
+			e.setNextPace(now.Add(jitterPositive(cfg.pacingInterval, rng)))
 		}
 		return assistantwire.ChannelPaceDecision{
 			Action: assistantwire.ChannelPaceAdmit,

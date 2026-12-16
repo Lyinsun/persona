@@ -49,6 +49,9 @@ const (
 	agyUnifiedSessionFile = "antigravity-oauth-token-unified-session"
 )
 
+// agySignInFiles are the sign-in files a model.run's own agy folder links.
+var agySignInFiles = []string{agyLegacyTokenFile, agyUnifiedTokenFile, agyUnifiedSessionFile}
+
 // agyActiveTokenPath returns the OAuth token file agy reads from dataDir under file token storage:
 // agy 1.5.31+ reads antigravity-oauth-token-unified when antigravity-oauth-token-unified-session exists,
 // and antigravity-oauth-token otherwise (#32446).

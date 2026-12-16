@@ -14,11 +14,11 @@ const (
 	PermissionsMost  = 64
 )
 
-// ExtensionID identifies one extension using the existing manifest ID shape.
-type ExtensionID string
+// ModuleExtensionID identifies one extension using the existing manifest ID shape.
+type ModuleExtensionID string
 
 // Valid reports whether x is a bounded manifest extension ID.
-func (x ExtensionID) Valid() bool {
+func (x ModuleExtensionID) Valid() bool {
 	if len(x) == 0 || len(x) > ExtensionIDMost || !lowerAlphaNumeric(x[0]) {
 		return false
 	}
@@ -57,7 +57,7 @@ func (x Generation) Valid() bool { return x != 0 }
 // Context is the complete authority boundary for one host module call. The
 // manager, not extension input, supplies Extension and Generation.
 type Context struct {
-	Extension  ExtensionID
+	Extension  ModuleExtensionID
 	Invocation InvocationID
 	Method     Method
 	Generation Generation
@@ -65,7 +65,7 @@ type Context struct {
 }
 
 // NewContext validates and returns one invocation context.
-func NewContext(extension ExtensionID, invocation InvocationID, method Method, generation Generation, permission Permission) (Context, error) {
+func NewContext(extension ModuleExtensionID, invocation InvocationID, method Method, generation Generation, permission Permission) (Context, error) {
 	ctx := Context{Extension: extension, Invocation: invocation, Method: method, Generation: generation, Permission: permission}
 	if err := ctx.Validate(); err != nil {
 		return Context{}, err

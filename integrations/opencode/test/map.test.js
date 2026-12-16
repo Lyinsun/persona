@@ -1,5 +1,10 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import {
   COMPACTED_NOTICE,
   COMPACT_NOTICE,
@@ -10,11 +15,13 @@ import {
   hydrateSessionParts,
   imageOf,
   isCompactCommand,
+  isProcessAlive,
   lastText,
   liveText,
   loadBackgroundShells,
   messageItems,
   permissionCard,
+  probeOpencodePtyPipes,
   promptWithContext,
   resultText,
   toolInput,
@@ -444,4 +451,262 @@ test('isCompactCommand and v1/v2 compaction mapping follow the cross-client divi
       ['user', 'text', 'third', undefined, 'cm_v1_3'],
     ],
   )
+})
+
+test('isProcessAlive handles live PIDs, EPERM, ESRCH, invalid inputs, and unexpected errors safely', () => {
+  assert.equal(isProcessAlive(process.pid), true)
+  for (const bad of [0, -1, -42, 1.5, NaN, Infinity, '', '123', true, false, null, undefined]) {
+    assert.equal(isProcessAlive(bad), null, `invalid pid ${String(bad)} must return null without signaling`)
+  }
+  const origKill = process.kill
+  try {
+    process.kill = () => { const e = new Error('eperm'); e.code = 'EPERM'; throw e }
+    assert.equal(isProcessAlive(12345), true, 'EPERM means the process exists')
+
+    process.kill = () => { const e = new Error('esrch'); e.code = 'ESRCH'; throw e }
+    assert.equal(isProcessAlive(12345), false, 'ESRCH means the process is gone')
+
+    process.kill = () => { const e = new Error('einval'); e.code = 'EINVAL'; throw e }
+    assert.equal(isProcessAlive(12345), null, 'unexpected errors degrade to null')
+  } finally {
+    process.kill = origKill
+  }
+})
+
+test('probeOpencodePtyPipes speaks the framed opencode-pty protocol, skips dead daemons, and degrades safely', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'oc-pty-test-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+
+  // Missing directory degrades cleanly.
+  const absent = await probeOpencodePtyPipes(join(dir, 'does-not-exist'))
+  assert.equal(absent.available, false)
+  assert.equal(absent.pipes.size, 0)
+
+  const sockPath = join(dir, 'pty.sock')
+  const token = 'test-secret-token'
+  const received = []
+  const srv = createServer((conn) => {
+    let buf = Buffer.alloc(0)
+    conn.on('data', (chunk) => {
+      buf = Buffer.concat([buf, chunk])
+      if (buf.length < 4) return
+      const len = buf.readUInt32BE(0)
+      if (buf.length < 4 + len) return
+      const req = JSON.parse(buf.subarray(4, 4 + len).toString('utf8'))
+      received.push(req)
+      const payload = req.token === token && req.request?.op === 'list' && req.request?.mode === 'pipe'
+        ? {
+            type: 'processes',
+            processes: [
+              {
+                id: 1,
+                mode: 'pipe',
+                pid: process.pid,
+                lifecycle: { status: 'running' },
+                pipe: { metadata: { id: 'sh_live_pty' } },
+              },
+              {
+                id: 2,
+                mode: 'pipe',
+                pid: 999999,
+                lifecycle: { status: 'exited', exit_code: 0 },
+                pipe: { metadata: { id: 'sh_exited_pty' } },
+              },
+            ],
+          }
+        : { type: 'error', message: 'authentication failed' }
+      const body = Buffer.from(JSON.stringify(payload))
+      const frame = Buffer.allocUnsafe(4 + body.length)
+      frame.writeUInt32BE(body.length, 0)
+      body.copy(frame, 4)
+      conn.end(frame)
+    })
+  })
+  await new Promise((resolve) => srv.listen(sockPath, resolve))
+  t.after(() => new Promise((resolve) => srv.close(resolve)))
+
+  // Live daemon registration.
+  const liveDir = join(dir, 'daemon-live')
+  mkdirSync(liveDir)
+  writeFileSync(join(liveDir, 'service.json'), JSON.stringify({
+    instance_id: 'inst_1',
+    pid: process.pid,
+    protocol: 9,
+    socket: sockPath,
+    token,
+  }))
+  // Dead daemon registration (skipped before connect).
+  const deadDir = join(dir, 'daemon-dead')
+  mkdirSync(deadDir)
+  writeFileSync(join(deadDir, 'service.json'), JSON.stringify({
+    instance_id: 'inst_dead',
+    pid: 888888,
+    protocol: 9,
+    socket: join(dir, 'dead.sock'),
+    token: 'unused',
+  }))
+  // Corrupt registration (ignored safely).
+  const corruptDir = join(dir, 'daemon-corrupt')
+  mkdirSync(corruptDir)
+  writeFileSync(join(corruptDir, 'service.json'), '{bad json')
+
+  const probed = await probeOpencodePtyPipes(dir, {
+    isPidAlive: (pid) => pid === process.pid,
+  })
+  assert.equal(received.length, 1)
+  assert.equal(probed.available, true)
+  assert.equal(probed.complete, true)
+  assert.equal(probed.liveDaemons, 1)
+  assert.deepEqual(probed.pipes.get('sh_live_pty'), {
+    running: true,
+    status: 'running',
+    pid: process.pid,
+    daemonPid: process.pid,
+  })
+  assert.deepEqual(probed.pipes.get('sh_exited_pty'), {
+    running: false,
+    status: 'exited',
+    pid: 999999,
+    daemonPid: process.pid,
+  })
+})
+
+test('loadBackgroundShells reconciles zombie running rows via DB, opencode-pty, PID, and process start without dropping live long runners or breaking minimal schemas', async () => {
+  const nowMs = Date.parse('2026-12-16T12:00:00.000Z')
+  const h = 60 * 60 * 1000
+  const db = new DatabaseSync(':memory:')
+  db.exec(`
+    create table session_message (
+      id text primary key, session_id text not null, type text not null, seq integer not null,
+      time_created integer not null, time_updated integer not null, data text not null
+    );
+    create table session_part (
+      message_id text not null, session_id text not null, ordinal integer not null, type text not null,
+      data text not null, primary key (message_id, ordinal)
+    );
+    create table job (
+      notification_id text primary key, id text not null, session_id text not null,
+      kind text not null, title text, status text not null, recovery text not null,
+      time_created integer not null, time_updated integer not null
+    );
+  `)
+  const q = async (sql, ...p) => db.prepare(sql).all(...p)
+  const addJob = (j) => db.prepare(
+    'insert into job (notification_id, id, session_id, kind, title, status, recovery, time_created, time_updated) values (?,?,?,?,?,?,?,?,?)',
+  ).run(j.notif, j.id, j.sid, 'shell', j.title ?? null, j.status, JSON.stringify(j.recovery), j.created, j.updated ?? j.created)
+  const addPart = (sid, msgId, ord, meta) => db.prepare(
+    'insert into session_part (message_id, session_id, ordinal, type, data) values (?,?,?,?,?)',
+  ).run(msgId, sid, ord, 'tool', JSON.stringify({ type: 'tool', name: 'shell', state: { status: 'completed', metadata: meta } }))
+
+  // 1. Legitimate 8-hour Gradle build with alive PID (same process lifetime) -> MUST survive.
+  addJob({ notif: 'n_long_ok', id: 'sh_long_ok', sid: 'ses_1', title: 'Gradle build', status: 'running', recovery: { kind: 'shell', sessionID: 'ses_1', shellID: 'sh_long_ok', command: './gradlew build' }, created: nowMs - 8 * h })
+  addPart('ses_1', 'm1', 0, { shellID: 'sh_long_ok', status: 'running', pid: 1001 })
+
+  // 2. Zombie whose OS PID died (ESRCH) -> MUST be filtered out.
+  addJob({ notif: 'n_dead_pid', id: 'sh_dead_pid', sid: 'ses_1', title: 'Dead shell', status: 'running', recovery: { kind: 'shell', sessionID: 'ses_1', shellID: 'sh_dead_pid', command: 'sleep 999' }, created: nowMs - 2 * h })
+  addPart('ses_1', 'm1', 1, { shellID: 'sh_dead_pid', status: 'running', pid: 1002 })
+
+  // 3. Running job whose completion synthetic message was already delivered -> MUST be filtered out.
+  addJob({ notif: 'n_delivered', id: 'sh_delivered', sid: 'ses_1', title: 'Already delivered', status: 'running', recovery: { kind: 'shell', sessionID: 'ses_1', shellID: 'sh_delivered', command: 'npm test' }, created: nowMs - 1 * h })
+  db.prepare('insert into session_message (id, session_id, type, seq, time_created, time_updated, data) values (?,?,?,?,?,?,?)')
+    .run('n_delivered', 'ses_1', 'synthetic', 2, nowMs - 1000, nowMs - 1000, '{}')
+
+  // 4. Running job whose type='shell' message already settled -> MUST be filtered out.
+  addJob({ notif: 'n_settled_sh', id: 'sh_settled_sh', sid: 'ses_1', title: 'Settled shell', status: 'running', recovery: { kind: 'shell', sessionID: 'ses_1', shellID: 'sh_settled_sh', command: 'make check' }, created: nowMs - 1 * h })
+  db.prepare('insert into session_message (id, session_id, type, seq, time_created, time_updated, data) values (?,?,?,?,?,?,?)')
+    .run('m_sh_done', 'ses_1', 'shell', 3, nowMs - 1 * h, nowMs - 500, JSON.stringify({ shellID: 'sh_settled_sh', status: 'completed', exit: 0 }))
+
+  // 5. Running job where opencode-pty reports 'exited' (even though PID was reused) -> MUST be filtered out.
+  addJob({ notif: 'n_pty_exited', id: 'sh_pty_exited', sid: 'ses_1', title: 'Pty exited', status: 'running', recovery: { kind: 'shell', sessionID: 'ses_1', shellID: 'sh_pty_exited', command: 'cargo test' }, created: nowMs - 1 * h })
+  addPart('ses_1', 'm1', 2, { shellID: 'sh_pty_exited', status: 'running', pid: 1003 })
+
+  // 6. 16-hour job predating server restart (startedAt = nowMs - 10h) that survived handoff in opencode-pty -> MUST survive!
+  addJob({ notif: 'n_handoff', id: 'sh_handoff', sid: 'ses_1', title: 'Handoff server', status: 'running', recovery: { kind: 'shell', sessionID: 'ses_1', shellID: 'sh_handoff', command: 'npm run dev' }, created: nowMs - 16 * h })
+
+  // 7. 16-hour pre-restart zombie (predates startedAt = nowMs - 10h, absent from pty, reused PID 1004) -> MUST be filtered out!
+  addJob({ notif: 'n_pre_restart', id: 'sh_pre_restart', sid: 'ses_1', title: 'Pre-restart zombie', status: 'running', recovery: { kind: 'shell', sessionID: 'ses_1', shellID: 'sh_pre_restart', command: 'pytest' }, created: nowMs - 16 * h })
+  addPart('ses_1', 'm1', 3, { shellID: 'sh_pre_restart', status: 'running', pid: 1004 })
+
+  // 8. EPERM / throwing pid probe -> fail-safe preserved when within current process lifetime.
+  addJob({ notif: 'n_eperm', id: 'sh_eperm', sid: 'ses_1', title: 'Sandboxed job', status: 'running', recovery: { kind: 'shell', sessionID: 'ses_1', shellID: 'sh_eperm', command: 'worker', pid: 1005 }, created: nowMs - 30 * 60 * 1000 })
+
+  // 9. Recent ended job stays intact in background_ended.
+  addJob({ notif: 'n_done', id: 'sh_done', sid: 'ses_1', title: 'Lint', status: 'completed', recovery: { kind: 'shell', sessionID: 'ses_1', shellID: 'sh_done', command: 'npm run lint' }, created: nowMs - 2 * h, updated: nowMs - 1 * h })
+
+  const out = await loadBackgroundShells(q, ['ses_1'], async () => true, nowMs, {
+    hasPartTable: async () => true,
+    checkMessages: true,
+    isPidAlive: (pid) => {
+      if (pid === 1002) return false
+      if (pid === 1005) throw new Error('unexpected probe failure')
+      return true
+    },
+    probePtyPipes: async () => ({
+      available: true,
+      complete: true,
+      liveDaemons: 1,
+      pipes: new Map([
+        ['sh_pty_exited', { running: false, status: 'exited', pid: 1003, daemonPid: 500 }],
+        ['sh_handoff', { running: true, status: 'running', pid: 1006, daemonPid: 500 }],
+      ]),
+    }),
+    sessionProcess: () => ({ alive: true, startedAt: nowMs - 10 * h }),
+  })
+
+  const entry = out.get('ses_1')
+  assert.deepEqual(entry.running.map((t) => t.id), ['sh_handoff', 'sh_long_ok', 'sh_eperm'])
+  assert.deepEqual(entry.ended.map((t) => t.id), ['sh_done'])
+
+  // Pre-2.4 inline session_message (no session_part table) still resolves PIDs and filters dead ones.
+  const pre24 = new DatabaseSync(':memory:')
+  pre24.exec(`
+    create table session_message (
+      id text primary key, session_id text not null, type text not null, seq integer not null,
+      time_created integer not null, time_updated integer not null, data text not null
+    );
+    create table job (
+      notification_id text primary key, id text not null, session_id text not null,
+      kind text not null, title text, status text not null, recovery text not null,
+      time_created integer not null, time_updated integer not null
+    );
+  `)
+  pre24.prepare('insert into session_message (id, session_id, type, seq, time_created, time_updated, data) values (?,?,?,?,?,?,?)')
+    .run('m_inline', 'ses_pre24', 'assistant', 1, nowMs - 3600_000, nowMs - 3600_000, JSON.stringify({
+      content: [
+        { type: 'tool', name: 'shell', state: { status: 'completed', metadata: { shellID: 'sh_inline_dead', status: 'running', pid: 2001 } } },
+        { type: 'tool', name: 'shell', state: { status: 'completed', metadata: { shellID: 'sh_inline_live', status: 'running', pid: 2002 } } },
+      ],
+    }))
+  const addPre = (id, created) => pre24.prepare(
+    'insert into job (notification_id, id, session_id, kind, title, status, recovery, time_created, time_updated) values (?,?,?,?,?,?,?,?,?)',
+  ).run(`n_${id}`, id, 'ses_pre24', 'shell', id, 'running', JSON.stringify({ kind: 'shell', sessionID: 'ses_pre24', shellID: id, command: 'cmd' }), created, created)
+  addPre('sh_inline_dead', nowMs - 3600_000)
+  addPre('sh_inline_live', nowMs - 3600_000)
+  const preRes = await loadBackgroundShells(
+    async (sql, ...p) => pre24.prepare(sql).all(...p),
+    ['ses_pre24'],
+    async () => true,
+    nowMs,
+    {
+      hasPartTable: async () => false,
+      checkMessages: true,
+      isPidAlive: (pid) => pid === 2002,
+      sessionProcess: () => ({ alive: true, startedAt: nowMs - 2 * h }),
+    },
+  )
+  assert.deepEqual(preRes.get('ses_pre24').running.map((t) => t.id), ['sh_inline_live'])
+
+  // Minimal legacy `job` schema missing optional columns (recovery, notification_id, title, time_updated) does not throw.
+  const minDb = new DatabaseSync(':memory:')
+  minDb.exec('create table job (id text primary key, session_id text not null, kind text not null, status text not null, time_created integer not null);')
+  minDb.prepare('insert into job (id, session_id, kind, status, time_created) values (?,?,?,?,?)')
+    .run('sh_min_1', 'ses_min', 'shell', 'running', nowMs - 10_000)
+  const minRes = await loadBackgroundShells(
+    async (sql, ...p) => minDb.prepare(sql).all(...p),
+    ['ses_min'],
+    async () => true,
+    nowMs,
+    { sessionProcess: () => ({ alive: true, startedAt: nowMs - 60_000 }) },
+  )
+  assert.deepEqual(minRes.get('ses_min').running.map((t) => t.id), ['sh_min_1'])
 })

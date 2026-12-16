@@ -2281,6 +2281,156 @@ test('companion surfaces OpenCode 2.x background shells on live ACP sessions and
   assert.equal(offRow.background_ended[0].status, 'completed')
 })
 
+test('companion reconciles stale background shells on ACP exit, restart, and dead PIDs while preserving live long-running shells', async (t) => {
+  const n = await startFakeNode(t)
+  const h = 60 * 60 * 1000
+  let clock = Date.parse('2026-12-16T12:00:00.000Z')
+  const v2db = new DatabaseSync(':memory:')
+  v2db.exec(`
+    create table session_v2 (
+      id text primary key, parent_id text, directory text not null, title text, model text,
+      revert text, time_created integer not null, time_updated integer not null, time_archived integer
+    );
+    create table session_message (
+      id text primary key, session_id text not null, seq integer not null, type text not null, data text not null, time_updated integer not null
+    );
+    create table session_part (
+      message_id text not null, session_id text not null, ordinal integer not null, type text not null,
+      data text not null, primary key (message_id, ordinal)
+    );
+    create table job (
+      notification_id text primary key, id text not null, session_id text not null, child_session_id text,
+      kind text not null, title text, status text not null, output text, error text, recovery text not null,
+      time_created integer not null, time_updated integer not null
+    );
+  `)
+  const insertJob = v2db.prepare('insert or replace into job (notification_id, id, session_id, child_session_id, kind, title, status, output, error, recovery, time_created, time_updated) values (?,?,?,?,?,?,?,?,?,?,?,?)')
+  const insertPart = v2db.prepare('insert or replace into session_part (message_id, session_id, ordinal, type, data) values (?,?,?,?,?)')
+
+  const alivePids = new Set([5101, 5103])
+  const acp = new FakeAcpClient()
+  const origStart = acp.ensureStarted.bind(acp)
+  acp.ensureStarted = async () => {
+    const wasStopped = !acp.pid
+    const res = await origStart()
+    if (wasStopped) acp.startedAt = clock
+    return res
+  }
+  const origStop = acp.stopChild.bind(acp)
+  acp.stopChild = async () => {
+    await origStop()
+    acp.startedAt = 0
+    acp.emit('process', 0)
+  }
+
+  const companion = createTestCompanion({
+    socketPath: n.path,
+    retryMs: 20,
+    pushDelayMs: 5,
+    home: '/home/u',
+    now: () => clock,
+    openDb: async () => ({ all: (sql, ...p) => v2db.prepare(sql).all(...p), close() {} }),
+    acp,
+    isPidAlive: (pid) => alivePids.has(pid),
+    probePtyPipes: async () => ({ available: false, complete: false, liveDaemons: 0, pipes: new Map() }),
+    discoverModels: async () => [],
+  })
+  t.after(() => companion.stop())
+  await companion.start()
+  await n.ready
+
+  const started = await n.peer.call('session.start', { cwd: '/w/live' })
+  const liveId = started.session.session_id
+  const startClock = clock
+
+  // 1. Advance clock 6 hours: a long-running shell started after ACP launch with an alive PID stays running;
+  // a sibling shell in the same session whose OS PID died (ESRCH) is filtered out.
+  insertJob.run('n_long', 'sh_long', liveId, null, 'shell', 'Long Gradle build', 'running', null, null, JSON.stringify({ kind: 'shell', sessionID: liveId, shellID: 'sh_long', command: './gradlew assemble' }), startClock + 10_000, startClock + 10_000)
+  insertPart.run('m1', liveId, 0, 'tool', JSON.stringify({ type: 'tool', name: 'shell', state: { status: 'completed', metadata: { shellID: 'sh_long', status: 'running', pid: 5101 } } }))
+  insertJob.run('n_dead', 'sh_dead', liveId, null, 'shell', 'Dead child', 'running', null, null, JSON.stringify({ kind: 'shell', sessionID: liveId, shellID: 'sh_dead', command: 'sleep 60' }), startClock + 20_000, startClock + 20_000)
+  insertPart.run('m1', liveId, 1, 'tool', JSON.stringify({ type: 'tool', name: 'shell', state: { status: 'completed', metadata: { shellID: 'sh_dead', status: 'running', pid: 5102 } } }))
+  insertJob.run('n_done', 'sh_done', liveId, null, 'shell', 'Finished lint', 'completed', null, null, JSON.stringify({ kind: 'shell', sessionID: liveId, shellID: 'sh_done', command: 'npm run lint' }), startClock + 5_000, startClock + 15_000)
+  clock = startClock + 6 * h
+  companion.runtime.sessionsChanged(0)
+
+  await until('6h live job preserved and dead PID filtered', () => {
+    const row = n.last('runtime.sessions')?.sessions?.find((r) => r.session_id === liveId)
+    return row?.background?.length === 1 && row.background[0].id === 'sh_long' && row?.background_ended?.length === 1
+  })
+
+  // 2. When the shared ACP child exits (idle stop or crash -> pid = 0), stale running rows clear immediately
+  // even if the OS reused PID 5101, while background_ended remains intact.
+  await acp.stopChild()
+  await until('ACP stop clears stale background immediately', () => {
+    const row = n.last('runtime.sessions')?.sessions?.find((r) => r.session_id === liveId)
+    return row && row.background === undefined && row.background_ended?.length === 1
+  })
+
+  // 3. After ACP respawns later (startedAt = clock), pre-restart job sh_long stays filtered out even with
+  // reused PID 5101, while a fresh job started after respawn is reported.
+  clock += 60_000
+  await acp.ensureStarted()
+  insertJob.run('n_fresh', 'sh_fresh', liveId, null, 'shell', 'Post-restart test', 'running', null, null, JSON.stringify({ kind: 'shell', sessionID: liveId, shellID: 'sh_fresh', command: 'npm test' }), clock + 1000, clock + 1000)
+  insertPart.run('m2', liveId, 0, 'tool', JSON.stringify({ type: 'tool', name: 'shell', state: { status: 'completed', metadata: { shellID: 'sh_fresh', status: 'running', pid: 5103 } } }))
+  clock += 10_000
+  companion.runtime.sessionsChanged(0)
+
+  await until('only post-restart running shell is surfaced', () => {
+    const row = n.last('runtime.sessions')?.sessions?.find((r) => r.session_id === liveId)
+    return row?.background?.length === 1 && row.background[0].id === 'sh_fresh'
+  })
+
+  // 4. Dedicated assistant session worker: live worker surfaces running shell, retiring/exiting worker clears it.
+  let asstWorker
+  const n2 = await startFakeNode(t)
+  const asstCompanion = createOpencodeCompanion({
+    socketPath: n2.path,
+    retryMs: 20,
+    pushDelayMs: 5,
+    home: '/home/u',
+    now: () => clock,
+    openDb: async () => ({ all: (sql, ...p) => v2db.prepare(sql).all(...p), close() {} }),
+    acp: new FakeAcpClient(),
+    assistantAcpFactory: () => {
+      asstWorker = new FakeAcpClient()
+      const origWStart = asstWorker.ensureStarted.bind(asstWorker)
+      asstWorker.ensureStarted = async () => {
+        const wasStopped = !asstWorker.pid
+        const res = await origWStart()
+        if (wasStopped) asstWorker.startedAt = clock
+        return res
+      }
+      const origWStop = asstWorker.stopChild.bind(asstWorker)
+      asstWorker.stopChild = async () => {
+        await origWStop()
+        asstWorker.startedAt = 0
+        asstWorker.emit('process', 0)
+      }
+      return asstWorker
+    },
+    isPidAlive: (pid) => alivePids.has(pid),
+    probePtyPipes: async () => ({ available: false, complete: false, liveDaemons: 0, pipes: new Map() }),
+    discoverModels: async () => [],
+  })
+  t.after(() => asstCompanion.stop())
+  await asstCompanion.start()
+  await n2.ready
+  const asstStarted = await n2.peer.call('session.start', { cwd: '/home/u/.persona/assistant', assistant: true })
+  const asstId = asstStarted.session.session_id
+  insertJob.run('n_asst_run', 'sh_asst_run', asstId, null, 'shell', 'Assistant job', 'running', null, null, JSON.stringify({ kind: 'shell', sessionID: asstId, shellID: 'sh_asst_run', command: 'make report' }), clock + 1000, clock + 1000)
+  insertPart.run('m_asst', asstId, 0, 'tool', JSON.stringify({ type: 'tool', name: 'shell', state: { status: 'completed', metadata: { shellID: 'sh_asst_run', status: 'running', pid: 5103 } } }))
+  asstCompanion.runtime.sessionsChanged(0)
+  await until('assistant live worker surfaces running background shell', () => {
+    const row = n2.last('runtime.sessions')?.sessions?.find((r) => r.session_id === asstId)
+    return row?.background?.length === 1 && row.background[0].id === 'sh_asst_run'
+  })
+  await asstWorker.stopChild()
+  await until('assistant worker exit clears stale background shell', () => {
+    const row = n2.last('runtime.sessions')?.sessions?.find((r) => r.session_id === asstId)
+    return row && row.background === undefined
+  })
+})
+
 test('live user turns with images share a single seq across text and image parts', async (t) => {
   const n = await startFakeNode(t)
   const acp = new FakeAcpClient()

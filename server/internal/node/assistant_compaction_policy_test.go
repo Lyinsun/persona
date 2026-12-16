@@ -115,7 +115,7 @@ func TestAssistantCompactionRPCAndSpare(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer n.stopAssistant(out.SessionID)
-			p := n.procs[out.SessionID]
+			p := n.processes.Session(out.SessionID)
 			// The same for the main conversation and another: the 1M declared in the environment is followed, nothing written.
 			if p.compactIdleAt != 750_000 || envValue(p.cmd.Env, "CLAUDE_CODE_AUTO_COMPACT_WINDOW") != "" {
 				t.Fatalf("process limits: idle %d, env %v", p.compactIdleAt, p.cmd.Env)
@@ -397,7 +397,7 @@ func TestAssistantIdleCompactFromWindow(t *testing.T) {
 			const id = "11111111-2222-3333-4444-555555555555"
 			c := assistantCompaction{window: tt.declared}
 			p := &assistantProc{id: id, agent: "claude", stdin: &stdinBuf{}, compactIdleAt: c.idle(), declaredWindow: c.declared()}
-			n.procs[id] = p
+			n.processes.Register(id, "", p)
 			n.readAssistant(p, strings.NewReader(strings.Join(tt.lines, "\n")+"\n"))
 			p.mu.Lock()
 			got := p.compactIdleAt

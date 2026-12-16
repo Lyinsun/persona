@@ -264,7 +264,7 @@ func TestFoldHookAssistantSessionUnchanged(t *testing.T) {
 	n := codexTestNode(t)
 	fh := withFakeHub(t, n)
 	n.mu.Lock()
-	n.procs[foldHookAssistantSession] = &assistantProc{id: foldHookAssistantSession, agent: "claude", exited: make(chan struct{})}
+	n.processes.Register(foldHookAssistantSession, "", &assistantProc{id: foldHookAssistantSession, agent: "claude", exited: make(chan struct{})})
 	n.mu.Unlock()
 	fh.mu.Lock()
 	fh.answer = func(proto.Interaction) proto.Resolution {

@@ -84,7 +84,7 @@ func TestAssistantSessionsNamesClaudeProcAgent(t *testing.T) {
 	n, _, _ := herdrNode(t)
 	id := "01a10000-0000-7000-8000-000000000091"
 	n.mu.Lock()
-	n.procs[id] = &assistantProc{id: id, agent: "claude", launcher: "claude", cwd: "/synthetic/assistant"}
+	n.processes.Register(id, "", &assistantProc{id: id, agent: "claude", launcher: "claude", cwd: "/synthetic/assistant"})
 	n.mu.Unlock()
 
 	rows := n.assistantSessions()

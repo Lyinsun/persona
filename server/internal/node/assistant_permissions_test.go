@@ -24,7 +24,7 @@ func TestAssistantAlwaysRechecksHub(t *testing.T) {
 	n := codexTestNode(t)
 	fh := withFakeHub(t, n)
 	const session = "55555555-5555-4555-8555-555555555555"
-	n.procs[session] = &assistantProc{id: session, agent: "claude", exited: make(chan struct{})}
+	n.processes.Register(session, "", &assistantProc{id: session, agent: "claude", exited: make(chan struct{})})
 	allowed := true
 	fh.answer = func(proto.Interaction) proto.Resolution {
 		return proto.Resolution{Allow: &allowed, Always: allowed}
@@ -60,7 +60,7 @@ func TestAssistantLarkAlwaysRechecksHub(t *testing.T) {
 	n := codexTestNode(t)
 	fh := withFakeHub(t, n)
 	const session = "66666666-6666-4666-8666-666666666666"
-	n.procs[session] = &assistantProc{id: session, exited: make(chan struct{})}
+	n.processes.Register(session, "", &assistantProc{id: session, exited: make(chan struct{})})
 	n.setPolicy(olCfg(), time.Now().Add(time.Hour))
 	// A grant cached before the upgrade must not bypass the hub either.
 	n.rememberLarkAlways(session, "POST /conversations/*/messages")
@@ -118,7 +118,7 @@ func TestResetAssistantPermissionsWaitsForExit(t *testing.T) {
 				t.Fatal(err)
 			}
 			p := &assistantProc{id: session, agent: agent, cmd: cmd, stdin: stdin, exited: make(chan struct{})}
-			n.procs[session] = p
+			n.processes.Register(session, "", p)
 			go func() { _ = cmd.Wait(); close(p.exited) }()
 			t.Cleanup(func() { p.stop() })
 			n.state.put(session, sessionState{Cwd: filepath.Join(n.home, ".persona", "assistant")})
@@ -133,7 +133,7 @@ func TestResetAssistantPermissionsWaitsForExit(t *testing.T) {
 			if n.larkAlways(session, "POST /messages") || !n.larkAlways("other", "POST /messages") {
 				t.Fatal("reset did not isolate the conversation's cached grants")
 			}
-			delete(n.procs, session)
+			n.processes.Forget(session, "", n.processes.Session(session))
 			if restart, err := n.resetAssistantPermissions(ctx, session); err != nil || restart {
 				t.Fatalf("reset inactive conversation: %v %v", restart, err)
 			}
@@ -188,7 +188,7 @@ func TestResetAssistantPermissionsKillsUncooperativeChild(t *testing.T) {
 	}
 	_ = writer.Close()
 	p := &assistantProc{id: session, agent: "claude", cmd: cmd, stdin: stdin, exited: make(chan struct{})}
-	n.procs[session] = p
+	n.processes.Register(session, "", p)
 	go func() { _ = cmd.Wait(); close(p.exited) }()
 	t.Cleanup(func() { _ = osproc.StopGroup(cmd.Process.Pid, true) })
 	_ = out.SetReadDeadline(time.Now().Add(10 * time.Second))
@@ -212,7 +212,7 @@ func TestInboxBashOmitsAlwaysKeys(t *testing.T) {
 		fh := withFakeHub(t, n)
 		const session = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
 		cwd := filepath.Join(t.TempDir(), ".persona", "assistant")
-		n.procs[session] = &assistantProc{id: session, agent: "claude", origin: originInbox, cwd: cwd, exited: make(chan struct{})}
+		n.processes.Register(session, "", &assistantProc{id: session, agent: "claude", origin: originInbox, cwd: cwd, exited: make(chan struct{})})
 		yes := true
 		fh.answer = func(proto.Interaction) proto.Resolution { return proto.Resolution{Allow: &yes, Always: true} }
 
@@ -258,7 +258,7 @@ func TestInboxBashOmitsAlwaysKeys(t *testing.T) {
 		cwd := filepath.Join(t.TempDir(), ".persona", "assistant")
 		targetDir := filepath.Join(t.TempDir(), "notes")
 		targetFile := filepath.Join(targetDir, "draft.md")
-		n.procs[session] = &assistantProc{id: session, agent: "claude", origin: originInbox, cwd: cwd, exited: make(chan struct{})}
+		n.processes.Register(session, "", &assistantProc{id: session, agent: "claude", origin: originInbox, cwd: cwd, exited: make(chan struct{})})
 		yes := true
 		fh.answer = func(proto.Interaction) proto.Resolution { return proto.Resolution{Allow: &yes} }
 
@@ -282,7 +282,7 @@ func TestInboxBashOmitsAlwaysKeys(t *testing.T) {
 		fh := withFakeHub(t, n)
 		const session = "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
 		cwd := filepath.Join(t.TempDir(), ".persona", "assistant")
-		n.procs[session] = &assistantProc{id: session, agent: "claude", cwd: cwd, exited: make(chan struct{})}
+		n.processes.Register(session, "", &assistantProc{id: session, agent: "claude", cwd: cwd, exited: make(chan struct{})})
 		yes := true
 		fh.answer = func(proto.Interaction) proto.Resolution { return proto.Resolution{Allow: &yes} }
 
@@ -316,7 +316,7 @@ func TestInboxBashOmitsAlwaysKeys(t *testing.T) {
 	t.Run("interaction.create carries origin=inbox hint for first-turn window", func(t *testing.T) {
 		n := codexTestNode(t)
 		const session = "88888888-8888-4888-8888-888888888885"
-		n.procs[session] = &assistantProc{id: session, agent: "claude", origin: originInbox, exited: make(chan struct{})}
+		n.processes.Register(session, "", &assistantProc{id: session, agent: "claude", origin: originInbox, exited: make(chan struct{})})
 
 		n2hR, n2hW := io.Pipe()
 		h2nR, h2nW := io.Pipe()

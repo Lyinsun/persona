@@ -241,7 +241,7 @@ func TestTraexTaskStartsAndResumesWithAttestedPolicy(t *testing.T) {
 	r := newSpaceRig(t)
 	n := r.n
 	n.mu.Lock()
-	n.modes, n.akeys, n.metas, n.bgScans = map[string]sessionModes{}, map[string]*assistantProc{}, map[string]quickMeta{}, map[string]*bgScan{}
+	n.modes, n.metas, n.bgScans = map[string]sessionModes{}, map[string]quickMeta{}, map[string]*bgScan{}
 	n.mu.Unlock()
 	for _, tc := range []struct{ origin, mode, approval, sandbox string }{
 		{"task", "plan", "never", "readOnly"},

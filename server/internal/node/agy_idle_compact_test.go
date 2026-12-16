@@ -321,7 +321,7 @@ func TestAgyIdleAutoCompactWaitsForInFlightSweepBeforeAssistantInput(t *testing.
 	}()
 
 	waitFor(t, "assistant.send waiting on in-flight silent sweep", func() bool {
-		unlock, ok := n.typing.tryLock(assistantID)
+		unlock, ok := n.execution().Writes().TryTake(assistantID)
 		if ok {
 			unlock()
 			return false
@@ -357,7 +357,7 @@ func TestAgySilentCompactionCheckpointAllowsInputWithoutSettling(t *testing.T) {
 	row.UpdatedAt = time.Now().UTC().Add(-time.Hour)
 	before := row.UpdatedAt
 	n.runtimes.setSessions(host, []proto.Session{row})
-	unlock := n.typing.lock(id)
+	unlock := n.execution().Writes().Take(id)
 	compact, err := n.startRuntimeCompactionLocked(t.Context(), host, id, true, true, false)
 	unlock()
 	if err != nil {

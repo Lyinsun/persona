@@ -2,13 +2,13 @@ package autocompact
 
 import (
 	"context"
-	"fmt"
+	"io"
+	"os"
+	"strings"
 	"sync"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/prompts"
-	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // Cache prewarms source records only. Checkpoints, live receipts and
@@ -42,9 +42,14 @@ func (c *Cache) Prepare(ctx context.Context, key [2]string, epoch int64, read fu
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		delete(c.busy, key)
-		if ctx.Err() == nil {
-			c.save(key, epoch, data)
+		// A scoped wait lookup has a shorter deadline than the enclosing prewarm.
+		if ctx.Err() != nil || data.TimedOut {
+			if c.entries[key].epoch == epoch {
+				delete(c.entries, key)
+			}
+			return
 		}
+		c.save(key, epoch, data)
 	}()
 }
 func (c *Cache) save(key [2]string, epoch int64, data prompts.CompactRecovery) {
@@ -68,22 +73,16 @@ func (c *Cache) Preparing(key [2]string) bool {
 	return c.busy[key]
 }
 
-func Pins(ctx context.Context, machine, sid string, call func(context.Context, string, string, any, any) error, exclude func(string) bool) []prompts.RecoveryEntry {
-	var pins []prompts.RecoveryEntry
-	// Recent user inputs are pins, not inferred decisions. Exclude native senders as well as injected provenance.
-	var recent struct {
-		Items []proto.Item `json:"items"`
+// AppendLegacy reads only the project path resolved by the knowledge store.
+func AppendLegacy(out *prompts.CompactRecovery, slug, path string) {
+	f, err := os.Open(path)
+	if err != nil {
+		return
 	}
-	readCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
-	defer cancel()
-	if call(readCtx, machine, assistantwire.DeviceSessionItems, map[string]any{"session_id": sid, "turns": 4}, &recent) == nil {
-		for i := len(recent.Items) - 1; i >= 0 && len(pins) < 3; i-- {
-			it := recent.Items[i]
-			if it.Role != "user" || it.Kind != proto.KindText || it.From != "" || it.FullSize > 0 || it.Stored != nil || prompts.ItemSource(it) != nil || exclude(it.Text) {
-				continue
-			}
-			pins = append(pins, prompts.RecoveryEntry{Source: fmt.Sprintf("session/%s/%s/item/%s seq=%d", machine, sid, it.ID, it.Seq), Text: it.Text})
-		}
+	defer f.Close()
+	info, statErr := f.Stat()
+	raw, readErr := io.ReadAll(io.LimitReader(f, 8192))
+	if readErr == nil && statErr == nil {
+		out.Legacy = append(out.Legacy, prompts.RecoveryEntry{Source: "project/" + slug + "/STATE.md mtime=" + info.ModTime().UTC().Format(time.RFC3339), Text: strings.ToValidUTF8(string(raw), "")})
 	}
-	return pins
 }

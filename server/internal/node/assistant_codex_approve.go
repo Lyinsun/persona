@@ -59,7 +59,7 @@ func (n *Node) detachAssistantForRestart(p *assistantProc, tasksRevision *uint64
 	defer n.mu.Unlock()
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if n.procs[p.id] != p || p.compacting || p.manual || p.releaseCompaction || slices.ContainsFunc(p.written, p.holdsLocked) ||
+	if n.processes.Session(p.id) != p || p.compacting || p.manual || p.releaseCompaction || slices.ContainsFunc(p.written, p.holdsLocked) ||
 		tasksRevision != nil && (p.tasksRevision != *tasksRevision || !p.tasksEmptyLocked()) {
 		return false
 	}

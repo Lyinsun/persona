@@ -316,5 +316,21 @@
   "switch_all_pick_source_chat": "Set by a chat command",
   "switch_all_pick_source_last_good": "Put back on the last working setting",
   "reversible_settings_title": "Let Assistant change reversible settings",
-  "reversible_settings_hint": "Skip approval for some display and Labs changes. Ask Assistant to undo them."
+  "reversible_settings_hint": "Skip approval for some display and Labs changes. Ask Assistant to undo them.",
+  "fleet_all_blocked_title": "Default channel “{name}” is unavailable on all online computers",
+  "fleet_partial_blocked_title": "Default channel “{name}” is blocked on some computers",
+  "fleet_blocked_badge": "{blocked}/{total} blocked · {reason}",
+  "fleet_blocked_badge_count": "{blocked}/{total} blocked",
+  "fleet_blocked_badge_all": "All blocked · {reason}",
+  "fleet_all_blocked_desc": "New coding Agents cannot start on this default channel ({reason}). Switch to a healthy channel so tasks can start right away.",
+  "fleet_partial_blocked_desc": "Some online computers cannot start on this channel ({reason}); healthy computers can still run it.",
+  "fleet_switch_action": "Switch default channel to {name}",
+  "fleet_fallback_healthy": "{healthy}/{total} healthy",
+  "fleet_switched": "Default coding channel switched to {name}",
+  "fleet_kind_timeout": "Timeout",
+  "fleet_kind_auth": "Auth rejected",
+  "fleet_kind_model_route": "Model unavailable",
+  "fleet_kind_not_in_terminal": "Not in terminal",
+  "fleet_kind_cli_outdated": "Tool outdated",
+  "fleet_kind_other": "Check failed"
 }

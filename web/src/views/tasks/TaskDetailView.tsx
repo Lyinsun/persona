@@ -35,12 +35,17 @@ import { ONE_PANE, useMedia } from "../../lib/viewport";
 import { onTodoReadsChanged } from "../../lib/todo-read-changes";
 import { useTodoLookup } from "../../lib/todo-owner-needs";
 import { askOptions, askTake, laterRound, openAsk, type AskResponse, type Todo, type TodoAgent, type TodoImage } from "../../lib/todos";
+import {
+  deliveryGateSettingsHref,
+  findPRAuthReadFailure,
+  repositoriesSettingsHref,
+} from "../../lib/delivery-verification";
 import { stateName } from "../../lib/state-labels";
 import type { AgentState } from "../../lib/types";
 import { HandoverDialog } from "../../features/tasks/lazy-task-dialog";
 import RolePipelineUpgradeDialog from "../assistant/RolePipelineUpgradeDialog";
 import { DecisionLaterNotice, useDecisionLater } from "../../features/tasks/DecisionLater";
-import { Button, cx, Dialog, IconButton, Loading, Menu, toast, useMenu } from "../../ui/atoms";
+import { Button, cx, Dialog, IconButton, Loading, Menu, Pill, toast, useMenu } from "../../ui/atoms";
 import { sayStillRunning } from "../../lib/still-running";
 import { AttachmentTray } from "../../ui/AttachmentTray";
 import { DisclosureSection } from "../../ui/DisclosureSection";
@@ -1841,6 +1846,11 @@ export function TaskDetailView({
   const terminal = isTerminalTaskPhase(task.phase);
   const parsedPhase = parseCoreTaskPhase(task.phase);
   const tone = taskPhaseTone(task.phase);
+  const prAuthFailure = findPRAuthReadFailure(task);
+  const settingsManager = isMultiAssistant ? targetManager : undefined;
+  const automationSettingsUrl = deliveryGateSettingsHref(settingsManager);
+  const repositoriesSettingsUrl = repositoriesSettingsHref(settingsManager);
+  const openSettings = (url: string) => navigate(url);
   const waitKey = taskWaitKey(task.wait);
   const waitReasonText = taskWaitWords(task.wait);
   const showStageBar = task.stage_kind !== "general" && todoStageIndex(task.stage) >= 0;
@@ -2354,6 +2364,53 @@ export function TaskDetailView({
                 busy={busyAction}
                 onRetry={handleRetryStart}
               />
+            )}
+
+            {prAuthFailure && (
+              <section
+                role="status"
+                className="task-detail-delivery-auth-notice"
+                data-testid="task-delivery-auth-notice"
+              >
+                <div className="task-detail-delivery-auth-head">
+                  <Icon name="warning" size={15} stroke={2.1} className="mt-0.5 shrink-0 text-orange" />
+                  <div className="flex min-w-0 flex-1 flex-col gap-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-meta font-semibold text-ink [overflow-wrap:anywhere]">
+                        {t("tasks-core.delivery_pr_auth_title")}
+                      </span>
+                      <Pill tone="orange">{t("tasks-core.delivery_pr_auth_badge")}</Pill>
+                    </div>
+                    <p className="m-0 text-label leading-relaxed text-ink-2 [overflow-wrap:anywhere]">
+                      {t("tasks-core.delivery_pr_auth_body")}
+                    </p>
+                  </div>
+                </div>
+                <div className="task-detail-delivery-auth-actions">
+                  {/* opens Automation settings at #delivery-gate to adjust the completion rule */}
+                  <Button
+                    tone="secondary"
+                    size="sm"
+                    icon="gear"
+                    testId="task-delivery-auth-automation"
+                    className="pointer-coarse:min-h-11"
+                    onClick={() => openSettings(automationSettingsUrl)}
+                  >
+                    {t("tasks-core.delivery_pr_auth_open_automation")}
+                  </Button>
+                  {/* opens Repositories settings to configure Hub GitHub authentication */}
+                  <Button
+                    tone="secondary"
+                    size="sm"
+                    icon="git"
+                    testId="task-delivery-auth-repositories"
+                    className="pointer-coarse:min-h-11"
+                    onClick={() => openSettings(repositoriesSettingsUrl)}
+                  >
+                    {t("tasks-core.delivery_pr_auth_open_repositories")}
+                  </Button>
+                </div>
+              </section>
             )}
 
             {later && <DecisionLaterNotice later={later} busy={laterAction.busy}

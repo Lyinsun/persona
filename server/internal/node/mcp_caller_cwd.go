@@ -41,10 +41,10 @@ func (n *Node) mcpCallerCwdIn(pids []int, session string) string {
 			roots[p.cmd.Process.Pid] = caller{id, p.cwd}
 		}
 	}
-	for id, p := range n.procs {
+	for id, p := range n.processes.Active() {
 		add(id, p)
 	}
-	for _, p := range n.akeys {
+	for _, p := range n.processes.Keys() {
 		if p != nil {
 			add(p.id, p)
 		}

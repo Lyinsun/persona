@@ -55,7 +55,7 @@ var (
 // HubOnCallTarget delivers a claimed storage queue job to a hub-hosted
 // on_call extension process, starting an idle process on demand.
 type HubOnCallTarget interface {
-	IsHubOnCall(ext contract.ExtensionID, queue string) bool
+	IsHubOnCall(ext contract.ModuleExtensionID, queue string) bool
 	DispatchJob(ctx context.Context, claimed ClaimedJob) (Outcome, error)
 }
 
@@ -63,7 +63,7 @@ type HubOnCallTarget interface {
 // storage queue key. Dispatch defaults to false (pull-only); only explicit
 // dispatch=true opts into automatic host dispatch.
 type QueueDeclaration struct {
-	extension      contract.ExtensionID
+	extension      contract.ModuleExtensionID
 	key            string
 	dispatch       bool
 	leaseSeconds   int
@@ -72,7 +72,7 @@ type QueueDeclaration struct {
 }
 
 // NewQueueDeclaration validates and constructs one QueueDeclaration.
-func NewQueueDeclaration(ext contract.ExtensionID, key string, dispatch bool, leaseSeconds, maxConcurrency int, target string) (QueueDeclaration, error) {
+func NewQueueDeclaration(ext contract.ModuleExtensionID, key string, dispatch bool, leaseSeconds, maxConcurrency int, target string) (QueueDeclaration, error) {
 	if !ext.Valid() || !extension.ValidStorageKey(key) {
 		return QueueDeclaration{}, ErrInvalidQueue
 	}
@@ -105,7 +105,7 @@ func NewQueueDeclaration(ext contract.ExtensionID, key string, dispatch bool, le
 }
 
 // Extension returns the owning extension identifier.
-func (d QueueDeclaration) Extension() contract.ExtensionID { return d.extension }
+func (d QueueDeclaration) Extension() contract.ModuleExtensionID { return d.extension }
 
 // Key returns the logical storage queue key.
 func (d QueueDeclaration) Key() string { return d.key }
@@ -153,7 +153,7 @@ func WithAudit(audit hmguard.Audit) Option {
 }
 
 type queueSlot struct {
-	extension contract.ExtensionID
+	extension contract.ModuleExtensionID
 	queue     string
 }
 
@@ -176,8 +176,8 @@ type Runner struct {
 
 	mu          sync.Mutex
 	enabled     bool
-	queues      map[contract.ExtensionID]map[string]QueueDeclaration
-	generations map[contract.ExtensionID]contract.Generation
+	queues      map[contract.ModuleExtensionID]map[string]QueueDeclaration
+	generations map[contract.ModuleExtensionID]contract.Generation
 	inflight    map[queueSlot]int
 }
 
@@ -206,8 +206,8 @@ func NewRunner(store Store, target HubOnCallTarget, opts ...Option) *Runner {
 		nowFn:       cfg.now,
 		owner:       cfg.owner,
 		wake:        make(chan struct{}, 1),
-		queues:      make(map[contract.ExtensionID]map[string]QueueDeclaration),
-		generations: make(map[contract.ExtensionID]contract.Generation),
+		queues:      make(map[contract.ModuleExtensionID]map[string]QueueDeclaration),
+		generations: make(map[contract.ModuleExtensionID]contract.Generation),
 		inflight:    make(map[queueSlot]int),
 	}
 }
@@ -276,7 +276,7 @@ func (r *Runner) DeclareQueue(decl QueueDeclaration) error {
 
 // EnableExtension admits ext with a fresh hostmodule generation. Calling
 // EnableExtension again replaces the prior generation and cancels its calls.
-func (r *Runner) EnableExtension(ext contract.ExtensionID) (contract.Generation, error) {
+func (r *Runner) EnableExtension(ext contract.ModuleExtensionID) (contract.Generation, error) {
 	r.mu.Lock()
 	if !r.enabled {
 		r.mu.Unlock()
@@ -302,7 +302,7 @@ func (r *Runner) EnableExtension(ext contract.ExtensionID) (contract.Generation,
 
 // DisableExtension immediately withdraws ext's generation, cancels any
 // in-flight dispatch calls, and blocks any pending dispatch from running.
-func (r *Runner) DisableExtension(ext contract.ExtensionID) {
+func (r *Runner) DisableExtension(ext contract.ModuleExtensionID) {
 	r.mu.Lock()
 	delete(r.generations, ext)
 	r.mu.Unlock()
@@ -310,7 +310,7 @@ func (r *Runner) DisableExtension(ext contract.ExtensionID) {
 }
 
 // RemoveExtension disables ext and clears its declared queue dispatch policies.
-func (r *Runner) RemoveExtension(ext contract.ExtensionID) {
+func (r *Runner) RemoveExtension(ext contract.ModuleExtensionID) {
 	r.mu.Lock()
 	delete(r.generations, ext)
 	delete(r.queues, ext)
@@ -320,7 +320,7 @@ func (r *Runner) RemoveExtension(ext contract.ExtensionID) {
 
 // FencePreviousRuns freezes any leased jobs for ext owned by a prior dead run
 // as unknown so a restarted single-writer manager never auto-replays them.
-func (r *Runner) FencePreviousRuns(ctx context.Context, ext contract.ExtensionID) error {
+func (r *Runner) FencePreviousRuns(ctx context.Context, ext contract.ModuleExtensionID) error {
 	if r.store == nil {
 		return nil
 	}
@@ -577,7 +577,7 @@ func (r *Runner) snapshotCandidates() []dispatchCandidate {
 	if !r.enabled || len(r.generations) == 0 {
 		return nil
 	}
-	exts := make([]contract.ExtensionID, 0, len(r.generations))
+	exts := make([]contract.ModuleExtensionID, 0, len(r.generations))
 	for ext := range r.generations {
 		if len(r.queues[ext]) > 0 {
 			exts = append(exts, ext)
@@ -602,13 +602,13 @@ func (r *Runner) snapshotCandidates() []dispatchCandidate {
 	return out
 }
 
-func (r *Runner) generationCurrent(ext contract.ExtensionID, gen contract.Generation) bool {
+func (r *Runner) generationCurrent(ext contract.ModuleExtensionID, gen contract.Generation) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.enabled && r.generations[ext] == gen
 }
 
-func (r *Runner) acquireSlot(ext contract.ExtensionID, queue string, limit int) bool {
+func (r *Runner) acquireSlot(ext contract.ModuleExtensionID, queue string, limit int) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	slot := queueSlot{extension: ext, queue: queue}
@@ -619,7 +619,7 @@ func (r *Runner) acquireSlot(ext contract.ExtensionID, queue string, limit int) 
 	return true
 }
 
-func (r *Runner) releaseSlot(ext contract.ExtensionID, queue string) {
+func (r *Runner) releaseSlot(ext contract.ModuleExtensionID, queue string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	slot := queueSlot{extension: ext, queue: queue}

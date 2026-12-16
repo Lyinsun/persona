@@ -298,6 +298,8 @@
   "title_recent_task_chats": "最近列表显示定时任务的对话",
   "change_recent_task_chats": "「最近列表显示定时任务的对话」：{before} → {after}",
   "title_sidebar_derived_nav": "在侧栏分开显示对话和任务",
+  "title_visual_evidence_any_path": "允许决定卡截图使用本机任意图片路径",
+  "change_visual_evidence_any_path": "允许视觉证据使用本机任意图片路径：{before} → {after}",
   "change_sidebar_derived_nav": "「在侧栏分开显示对话和任务」：{before} → {after}",
   "title_standing_authorizations": "长期授权",
   "title_meeting_transcription_default": "会议转写",

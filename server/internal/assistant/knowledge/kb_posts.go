@@ -13,6 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/kb"
+	"github.com/nwverse/persona/server/internal/kbwire"
 )
 
 // A connector's program writes a feed's public posts into the knowledge base's post archive (moments/ in the data
@@ -109,6 +110,11 @@ func (s *Component) PutPosts(ctx context.Context, p assistantwire.KBPosts) ([]st
 func (s *Component) PutItems(ctx context.Context, p assistantwire.KBItemsPutParams) (assistantwire.KBItemsPutResult, error) {
 	if len(p.Items) > connector.ItemsPerPut {
 		return assistantwire.KBItemsPutResult{}, errors.New("too many items in one call")
+	}
+	for _, w := range p.Items {
+		if w.BodyState != "" && !kbwire.ValidBodyState(w.BodyState) || w.BodyBytes < 0 || w.BodyState == kbwire.BodyComplete && w.Content == "" {
+			return assistantwire.KBItemsPutResult{}, kbInvalidParams(assistantwire.MethodKBItemsPut, "invalid body_state, body_bytes, or missing complete content")
+		}
 	}
 	s.kb.itemWrites.Lock()
 	defer s.kb.itemWrites.Unlock()

@@ -851,13 +851,13 @@ func (n *Node) codexAnswerAtDelivery(ctx context.Context, session, id string, cr
 		return fmt.Errorf("question cancellation is unavailable through this Codex answer route")
 	}
 	if waitUntilIdle {
-		unlock, ok := n.typing.tryLock(session)
+		unlock, ok := n.execution().Writes().TryTake(session)
 		if !ok {
 			return codexAnswerWaiting("Another delivery is using this Agent.", "delivery_busy")
 		}
 		defer unlock()
 	} else {
-		defer n.typing.lock(session)()
+		defer n.execution().Writes().Take(session)()
 	}
 	var card *codexCard
 	if !createdAt.IsZero() {
@@ -972,9 +972,11 @@ func codexDraftMessage(draft string) string {
 }
 
 // codexType types text into an empty Codex input box as one paste (a newline or an "@" in it stays text) and submits
-// it once the box shows it. Callers checked the box with codexReady, and match the box against inertControls(text).
-func (n *Node) codexType(ctx context.Context, pane, text string, shows func(draft string) bool) error {
-	if err := n.sendText(ctx, pane, pasteStart+inertControls(text)+pasteEnd); err != nil {
+// it once the box shows it. Callers check the empty box with codexReady. Match exactly what we pasted, including
+// any control characters rendered as text.
+func (n *Node) codexType(ctx context.Context, pane, text string, shows func(draft, pasted string) bool) error {
+	text = inertControls(text)
+	if err := n.sendText(ctx, pane, pasteStart+text+pasteEnd); err != nil {
 		return err
 	}
 	var s screen.CodexScreen
@@ -987,7 +989,7 @@ func (n *Node) codexType(ctx context.Context, pane, text string, shows func(draf
 			}
 			return uncertain(err)
 		}
-		if s.View == screen.CodexComposer && shows(s.Draft) {
+		if s.View == screen.CodexComposer && shows(s.Draft, text) {
 			break
 		}
 		if time.Now().After(wait) {
@@ -1042,11 +1044,7 @@ func (n *Node) codexReply(ctx context.Context, session string, card *codexCard, 
 	if err := n.codexReady(ctx, card.pane, true); err != nil {
 		return err
 	}
-	err = n.codexType(ctx, card.pane, msg, func(draft string) bool {
-		d := strings.Join(strings.Fields(draft), "")
-		return strings.HasSuffix(d, "</send_user_message_question_reply>") || codexPasted(draft, msg)
-	})
-	if err != nil {
+	if err := n.codexType(ctx, card.pane, msg, codexBoxShows); err != nil {
 		return err
 	}
 	// Taken: the rollout has the reply (the question closes), or the turn queued it to send after the current step.
@@ -1292,8 +1290,7 @@ func (n *Node) codexApprove(ctx context.Context, card *codexCard, r proto.Resolu
 	var last error
 	for deadline := time.Now().Add(8 * time.Second); time.Now().Before(deadline); time.Sleep(codexPoll) {
 		if last = n.codexReady(ctx, card.pane, true); last == nil {
-			text := inertControls(strings.TrimSpace(r.Message))
-			return n.codexType(ctx, card.pane, text, func(draft string) bool { return sameText(draft, text) || codexPasted(draft, text) })
+			return n.codexType(ctx, card.pane, strings.TrimSpace(r.Message), codexPasted)
 		}
 	}
 	return uncertain(fmt.Errorf("已经拒绝并停下了这一轮，但理由没发出去（%v）：在电脑上告诉它", last))

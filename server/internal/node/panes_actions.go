@@ -138,9 +138,9 @@ func (n *Node) closePane(ctx context.Context, pane string) error {
 		return err
 	}
 	if id := n.sessionOfPane(pane); id != "" {
-		release := n.recovery.lock(id)
+		release := n.execution().Recovery().Take(id)
 		defer release()
-		unlock := n.typing.lock(id)
+		unlock := n.execution().Writes().Take(id)
 		defer unlock()
 		return n.close(ctx, id)
 	}
@@ -148,7 +148,7 @@ func (n *Node) closePane(ctx context.Context, pane string) error {
 	mark := n.personaTabLocked(p)
 	n.mu.Unlock()
 	if validID(mark) {
-		release := n.recovery.lock(mark)
+		release := n.execution().Recovery().Take(mark)
 		defer release()
 		if err := n.saveStopCause(ctx, mark, proto.StopUser); err != nil {
 			return err
@@ -273,7 +273,7 @@ func (n *Node) runAgentInPane(ctx context.Context, pane, launcher string) (*prot
 	}
 	// Serialize the whole start with any other work-agent start or abandoned-start cleanup for this pane. The first
 	// listedPane was only a cheap lookup; read it again after the wait before trusting the occupancy checks below.
-	unlock := n.typing.lock(workAgentPaneLockPrefix + p.PaneID)
+	unlock := n.execution().Writes().Take(workAgentPaneLockPrefix + p.PaneID)
 	defer unlock()
 	p, err = n.listedPane(ctx, pane)
 	if err != nil {

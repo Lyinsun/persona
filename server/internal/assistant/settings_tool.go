@@ -150,6 +150,7 @@ func reversibleSettingAutoApproved(key string) bool {
 }
 
 type reversibleSetting struct {
+	menu        *settings.MenuIntent
 	before      json.RawMessage
 	after       json.RawMessage
 	checkRaw    json.RawMessage
@@ -321,6 +322,9 @@ func (s *Service) allOwnSettings() []ownSetting {
 		s.offByDefaultBoolSetting("assistant.cross_space_borrow_enabled", "assistant-settings_tool.change_cross_space_borrow", getSet,
 			func(v *Settings) **bool { return &v.CrossSpaceBorrow }),
 		sidebarDerivedNavSetting(s, getSet),
+		// New key is absent from autonomy's autonomousOn map, so offByDefault stays off even under autonomous.
+		s.offByDefaultBoolSetting(settings.VisualEvidenceAnyPathKey, "assistant-settings_tool.change_visual_evidence_any_path", getSet,
+			func(v *Settings) **bool { return &v.VisualEvidenceAnyPath }),
 		s.promptSlimSetting(settings.PromptWorkerSlimKey, "assistant-settings_tool.change_prompt_worker_slim", getSet,
 			func(v *Settings) **bool { return &v.PromptWorkerSlim }),
 		s.promptDirectSetting(getSet),
@@ -728,6 +732,14 @@ func (s *Service) labsOwnSettings() []ownSetting {
 	return result
 }
 
+func (s *Service) updateApprovedSetting(ctx context.Context, assign func(*Settings) error, check func(Settings) error, menu *settings.MenuIntent) error {
+	_, err := s.updateSettingsSaveChecked(ctx, assign, profileEditOptions{check: check, menu: menu})
+	if menu != nil && errors.Is(err, settings.ErrProfileConflict) {
+		return approvalops.ErrStale
+	}
+	return err
+}
+
 func (s *Service) prepareLabsChange(lab settings.LabChange[Settings]) (*ownChange, error) {
 	if summary, unchanged := lab.Unchanged(); unchanged {
 		return &ownChange{summary: summary}, nil
@@ -736,25 +748,15 @@ func (s *Service) prepareLabsChange(lab settings.LabChange[Settings]) (*ownChang
 		return nil, errors.New("no database on this hub")
 	}
 	before, after := lab.Preview()
+	broadcast := func(ctx context.Context) { broadcastSettingsChanged(ctx, s) }
 	change := &ownChange{decisionClass: proto.DecisionInPerson, applyChecksProposal: true, proposalDigest: lab.Digest(),
 		preview: &settingChangePreview{before: before, after: after}, cardText: lab.CardText,
-		apply: func(ctx context.Context) (string, error) {
-			_, err := s.updateSettingsChecked(ctx, func(v *Settings) error {
-				lab.Assign(v)
-				return nil
-			}, lab.Check)
-			if err != nil {
-				return "", err
-			}
-			broadcastSettingsChanged(ctx, s)
-			s.settingsChanged(ctx)
-			return lab.Applied(), nil
-		},
+		apply: lab.Apply(s.updateApprovedSetting, broadcast, s.settingsChanged),
 	}
 	if before, after, current, reversible := lab.Reversible(); reversible {
 		change.decisionClass = proto.DecisionOwnerKnows
-		change.reversible = &reversibleSetting{before: before, after: after, current: current, assign: func(v *Settings) error { lab.Assign(v); return nil },
-			applied: lab.Applied(), afterSave: func(ctx context.Context) { broadcastSettingsChanged(ctx, s) }}
+		change.reversible = &reversibleSetting{before: before, after: after, current: current, assign: lab.Assign, menu: lab.Menu(),
+			applied: lab.Applied(), afterSave: broadcast}
 	}
 	return change, nil
 }
@@ -839,9 +841,9 @@ func settingCardTitle(o ownSetting, l i18n.Lang) string {
 
 func (s *Service) batchSettingsHooks(call ToolCall) settings.BatchHooks {
 	return settings.NewBatchHooks(
-		func(ctx context.Context) context.Context {
-			s.prefs.profile.Expire()
-			return models.WithOwnerProfilePlan(ctx)
+		func(ctx context.Context, req settings.BatchRequest) (context.Context, error) {
+			err := s.prefs.profile.PrepareBatchProfile(ctx, req, s.store, withProfileDigest, s.logf, errAssistantSettingsUnread)
+			return models.WithOwnerProfilePlan(ctx), err
 		},
 		func(ctx context.Context, action, key string, value json.RawMessage) error {
 			return s.checkPersonaSettingLocation(ctx, call, personaSettingsInput{Action: action, Key: key, Value: value})
@@ -1132,10 +1134,10 @@ func (s *Service) applyAutomaticReversibleSetting(ctx context.Context, call Tool
 	card := proto.Interaction{ID: "ix_" + randomHex(6), MachineID: call.MachineID, SessionID: call.SessionID,
 		Private: s.justMeNow(call.MachineID, call.SessionID), Summary: proposal}
 	return settings.AutoReversible(ctx, s.fleetStore(), s.logf,
-		settings.NewAutoReversibleSave(s.updateSettingsChecked, s.settingsChanged, s.autoApproveReversibleSettings),
+		settings.NewAutoReversibleSave(s.updateApprovedSetting, s.settingsChanged, s.autoApproveReversibleSettings),
 		card, key, action, switchKey, class,
 		r.toolName, r.operation, r.restoreTool, r.restoreArgs, r.before, r.after, r.checkRaw,
-		r.applied, r.customSave, r.afterSave, r.assign, r.current)
+		r.applied, r.customSave, r.afterSave, r.assign, r.current, r.menu)
 }
 
 func (s *Service) setCapabilityPinning(ctx context.Context, raw json.RawMessage) (*ownChange, error) {
@@ -2613,7 +2615,6 @@ func (s *Service) setLauncher(ctx context.Context, v json.RawMessage) (*ownChang
 	if proto.IsExternalLauncher(name) {
 		return nil, i18n.Err("external-adapter.purpose_unsupported")
 	}
-	before := s.launcherNow(ctx)
 	ls, err := s.launchers(ctx)
 	if err != nil {
 		return nil, err
@@ -2625,45 +2626,25 @@ func (s *Service) setLauncher(ctx context.Context, v json.RawMessage) (*ownChang
 	if !known {
 		return nil, fmt.Errorf("no launcher %q on the assistant's machine (get lists them): %w", name, i18n.Err("assistant-models.err_provider_unsupported"))
 	}
+	provider, _ := json.Marshal(models.LauncherProvider(name))
+	prep, err := s.models().PrepareModelGroupPatch(ctx, "assistant", models.ModelPatch{Provider: provider}, false, false)
+	if err != nil {
+		return nil, err
+	}
+	before := strings.TrimPrefix(prep.Before().Provider, "launcher.")
 	if name == before {
 		return &ownChange{summary: "启动器没有变化"}, nil
 	}
-	if s.store() == nil {
-		return nil, errors.New("no database on this hub")
-	}
-	providers := s.models().ModelProviders(ctx)
-	p, err := s.models().ModelPurpose(ctx, "assistant", providers)
-	if err != nil {
-		return nil, err
-	}
-	provider, _ := json.Marshal("launcher." + name)
-	binding, err := models.PatchModel(p.Override, models.ModelPatch{Provider: provider})
-	if err != nil {
-		return nil, err
-	}
-	base, _, err := s.models().ModelBaseline(ctx, p)
-	if err != nil {
-		return nil, err
-	}
-	if err := s.models().ValidateModel(ctx, p, models.MergeModel(base, binding), providers); err != nil {
-		return nil, err
-	}
-	rec := models.ModelRecord{Revision: p.Revision, Binding: binding}
-	verdict := settings.EvaluateLauncherGuard(
-		s.models().IsAPILauncher(ctx, name),
-		s.models().LauncherAPIWarning(ctx, name, ""),
-		binding.PermissionMode,
-	)
+	verdict := prep.Guard()
+	revision := prep.Revision()
 	applyFn := func(ctx context.Context) (string, error) {
-		if err := s.models().SaveModel(ctx, "assistant", rec); err != nil {
-			if errors.Is(err, models.ErrModelConflict) {
-				return "", fmt.Errorf("%w: %v", approvalops.ErrStale, err)
-			}
+		if err := s.models().CommitModelGroupPatch(ctx, prep); err != nil {
 			return "", err
 		}
 		return "New Persona conversations start with " + name + ".", nil
 	}
 	ch := &ownChange{
+		applyChecksProposal: true, revision: &revision, proposalDigest: prep.Digest(),
 		decisionClass: verdict.DecisionClass(),
 		cardText: func(l i18n.Lang) string {
 			return i18n.T(l, "assistant-settings_tool.change_launcher", i18n.Args{"before": before, "after": name})

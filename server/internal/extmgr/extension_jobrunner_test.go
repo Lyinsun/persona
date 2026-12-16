@@ -222,7 +222,7 @@ func TestManagerJobRunnerWakesIdleHubOnCallProcess(t *testing.T) {
 	if _, err := h.jobRunnerEnableExtension("hub-oncall"); err != nil {
 		t.Fatalf("jobRunnerEnableExtension() error = %v", err)
 	}
-	decl, err := jobrunner.NewQueueDeclaration(contract.ExtensionID("hub-oncall"), "queue/work", true, 30, 1, jobrunner.TargetHubOnCall)
+	decl, err := jobrunner.NewQueueDeclaration(contract.ModuleExtensionID("hub-oncall"), "queue/work", true, 30, 1, jobrunner.TargetHubOnCall)
 	if err != nil {
 		t.Fatal(err)
 	}

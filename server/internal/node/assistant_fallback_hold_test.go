@@ -48,7 +48,7 @@ func TestProtectedConversationDoesNotSwitchToTheFallback(t *testing.T) {
 		t.Run(role.name, func(t *testing.T) {
 			n, sent := recoveryTestNode(t, id, role.main, role.leader)
 			p := &assistantProc{id: id, agent: "claude", launcher: "claude", model: modelExecution{Model: "primary-model"}}
-			n.procs[id] = p
+			n.processes.Register(id, "", p)
 			for attempt := 0; attempt < 3; attempt++ {
 				if n.recoverAssistantResult(p, true, "API Error: 429 Too many requests", proto.TurnErrorTransient, assistantRecordKind) {
 					t.Fatal("protected failure entered automatic model recovery")
@@ -147,7 +147,7 @@ func TestAssistantHoldStartsOnlyWhenTheSwitchAnswered(t *testing.T) {
 	} {
 		n := assistantNode(t)
 		p := &assistantProc{id: id, launcher: "claude", model: modelExecution{Model: "fallback-model"}}
-		n.procs[id] = p
+		n.processes.Register(id, "", p)
 		n.recoveries = map[string]*assistantTurnRecovery{id: {launcher: "claude", from: modelExecution{Model: "primary-model"}, switched: c.switched}}
 		n.clearAssistantRecovery(p, c.answered)
 		f := n.fallbacks[id]

@@ -501,12 +501,7 @@ func KubeQuery(w []string) bool {
 	if len(w) < 2 || w[0] != "kubectl" {
 		return false
 	}
-	switch w[1] {
-	case "get", "describe", "logs", "explain", "version", "top", "api-resources":
-	default:
-		return false
-	}
-	for _, arg := range w[2:] {
+	for _, arg := range w[1:] {
 		lower := strings.ToLower(arg)
 		if strings.Contains(lower, "secret") || strings.Contains(lower, "template") || strings.Contains(lower, "file") || strings.Contains(arg, "..") {
 			return false
@@ -517,7 +512,23 @@ func KubeQuery(w []string) bool {
 			}
 		}
 	}
-	for i := 2; i < len(w); i++ {
+	subIdx := 1
+	for subIdx < len(w) && strings.HasPrefix(w[subIdx], "-") {
+		k, v, ok := optionValue(w, &subIdx)
+		if !ok || (k != "-n" && k != "--namespace") || !BareName(v) {
+			return false
+		}
+		subIdx++
+	}
+	if subIdx >= len(w) {
+		return false
+	}
+	switch w[subIdx] {
+	case "get", "describe", "logs", "explain", "version", "top", "api-resources":
+	default:
+		return false
+	}
+	for i := subIdx + 1; i < len(w); i++ {
 		if !strings.HasPrefix(w[i], "-") {
 			continue
 		}
@@ -677,7 +688,32 @@ func LsofQuery(w []string) bool {
 	return true
 }
 
-var treeFlag = lazyre.New("^-[adfspugDhxNCncrQvq]+$")
+const treeShortBoolFlags = "adfspugDhxNCncrQvq"
+
+var treeFlag = lazyre.New("^-[" + treeShortBoolFlags + "]+$")
+
+// TreeFlagTakesNext reports whether arg is a single-dash short-flag bundle
+// accepted by TreeReads whose final character ('L', 'I', or 'P') consumes the
+// following argument.
+func TreeFlagTakesNext(arg string) bool {
+	return treeShortValueFlag(arg) != 0
+}
+
+func treeShortValueFlag(arg string) byte {
+	if len(arg) < 2 || arg[0] != '-' || arg[1] == '-' {
+		return 0
+	}
+	last := arg[len(arg)-1]
+	if last != 'L' && last != 'I' && last != 'P' {
+		return 0
+	}
+	for i := 1; i < len(arg)-1; i++ {
+		if strings.IndexByte(treeShortBoolFlags, arg[i]) < 0 {
+			return 0
+		}
+	}
+	return last
+}
 
 func TreeReads(w []string) bool {
 	if len(w) == 0 || w[0] != "tree" {
@@ -692,21 +728,21 @@ func TreeReads(w []string) bool {
 			afterEnd = true
 			continue
 		}
-		if w[i] == "-L" {
+		switch treeShortValueFlag(w[i]) {
+		case 'L':
 			if i+1 >= len(w) || !digits(w[i+1]) {
+				return false
+			}
+			i++
+			continue
+		case 'I', 'P':
+			if i+1 >= len(w) || w[i+1] == "" || strings.HasPrefix(w[i+1], "-") {
 				return false
 			}
 			i++
 			continue
 		}
 		if v, ok := strings.CutPrefix(w[i], "-L"); ok && digits(v) {
-			continue
-		}
-		if w[i] == "-I" || w[i] == "-P" {
-			if i+1 >= len(w) || w[i+1] == "" || strings.HasPrefix(w[i+1], "-") {
-				return false
-			}
-			i++
 			continue
 		}
 		if strings.HasPrefix(w[i], "--") {
