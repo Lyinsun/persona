@@ -640,10 +640,11 @@ func (s *Service) decorateInventory(machine string, list []proto.Session, comple
 	bgMatch := s.backgroundMatcher(context.Background(), machine)
 	startedMatch := s.startedAssistantMatcher(context.Background(), m)
 	superseded := s.supersededNeedYouKeys()
+	supersededMachine := s.canonical(machine)
 	for i := range list {
 		list[i].MachineID = machine
 		list[i].PendingInteractions = counts[list[i].SessionID]
-		_, supersededWait := superseded[[2]string{machine, list[i].SessionID}]
+		_, supersededWait := superseded[[2]string{supersededMachine, list[i].SessionID}]
 		if supersededWait {
 			list[i].PendingInteractions = 0 // its to-do closed or moved on: stale wait leaves Needs you
 		}
