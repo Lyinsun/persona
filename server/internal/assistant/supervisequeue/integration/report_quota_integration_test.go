@@ -20,10 +20,10 @@ import (
 
 type reportQuotaDevices struct{ assistant.Devices }
 
-func (reportQuotaDevices) Canonical(id string) string            { return id }
-func (reportQuotaDevices) Has(string) bool                       { return false }
-func (reportQuotaDevices) ConnectedNodeIDs() []string            { return nil }
-func (reportQuotaDevices) List() []devicestate.Summary           { return nil }
+func (reportQuotaDevices) Canonical(id string) string  { return id }
+func (reportQuotaDevices) Has(string) bool             { return false }
+func (reportQuotaDevices) ConnectedNodeIDs() []string  { return nil }
+func (reportQuotaDevices) List() []devicestate.Summary { return nil }
 func (reportQuotaDevices) Summary(string) (devicestate.Summary, bool) {
 	return devicestate.Summary{}, false
 }
@@ -31,7 +31,7 @@ func (reportQuotaDevices) Shown(string) (devicestate.Shown, bool) {
 	return devicestate.Shown{}, false
 }
 func (reportQuotaDevices) Sessions(string) ([]proto.Session, bool) { return nil, false }
-func (reportQuotaDevices) Notify(devicewire.NodeEvent) {}
+func (reportQuotaDevices) Notify(devicewire.NodeEvent)             {}
 func (reportQuotaDevices) Session(machine, session string) (proto.Session, bool) {
 	return proto.Session{MachineID: machine, SessionID: session, Agent: "agy", Status: proto.StatusWorking}, true
 }
