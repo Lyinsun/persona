@@ -484,8 +484,37 @@ if [ "\${MOCK_SSH_FAIL_MV:-0}" = "1" ] && [[ "\$cmd" == *"mv -f"*"personad.new"*
     for f in "$envdir/ph/backup-fork/"*/dbs_backed; do
       [ -f "\$f" ] && printf 'persona\n' > "\$f"
     done
+  elif [ "\${MOCK_RESIGN_SNAPSHOT_SINGLE_DB:-0}" = "1" ]; then
+    # 模拟磁盘快照被替换/重签为「内部自洽但仅含 persona 单库」，验证第二层独立内存基准比较（R7-01/R7-03）
+    for bk in "$envdir/ph/backup-fork/"[0-9]*; do
+      [ -d "\$bk" ] || continue
+      python3 - "\$bk" <<'PY'
+import hashlib, json, pathlib, sys
+bk = pathlib.Path(sys.argv[1])
+(bk / "dbs_backed").write_text("persona\n", encoding="utf-8")
+for ext in ("dump", "props", "migrations"):
+    p = bk / f"persona_manager.{ext}"
+    if p.exists():
+        p.unlink()
+m = json.loads((bk / "MANIFEST.json").read_text(encoding="utf-8"))
+m["backed_dbs"] = ["persona"]
+m["components"] = [c for c in m["components"] if not c.startswith("persona_manager.")]
+(bk / "MANIFEST.json").write_text(json.dumps(m, indent=2) + "\n", encoding="utf-8")
+lines = []
+for name in m["components"] + ["MANIFEST.json"]:
+    h = hashlib.sha256((bk / name).read_bytes()).hexdigest()
+    lines.append(f"{h}  {name}")
+(bk / "SHA256SUMS").write_text("\n".join(lines) + "\n", encoding="utf-8")
+PY
+    done
   fi
   exit 1
+fi
+# 模拟手工回滚在建立 pre-rollback 恢复点拷贝 devbox2 二进制期间，目标快照意外损坏（R7-02）
+if [ "\${MOCK_CORRUPT_TARGET_DURING_PRE_RB:-0}" = "1" ] && [[ "\$cmd" == *"cp -p personad personad.prev"* ]]; then
+  if [ -n "\${MOCK_TARGET_BK_TO_CORRUPT:-}" ] && [ -f "\$MOCK_TARGET_BK_TO_CORRUPT/version" ]; then
+    echo "corrupted-mid-flight" >> "\$MOCK_TARGET_BK_TO_CORRUPT/version"
+  fi
 fi
 HOME="$envdir/d2" bash -c "\$cmd"
 EOF
@@ -846,6 +875,38 @@ if [ "$rc" -ne 0 ] && [ "$trunc_restore_cnt" -eq 0 ] && [ "$trunc_drop_cnt" -eq 
   pass "mock rollback_from_dir rejects partially truncated dbs_backed (only persona) with 0 DB changes and stops service (R6-01)"
 else
   fail "mock rollback_from_dir partial trunc" "rc=$rc restores=$trunc_restore_cnt drops=$trunc_drop_cnt svc=$(cat "$e_rb_trunc/service.state") out=$(cat "$e_rb_trunc/out.txt")"
+fi
+
+# 5y. 磁盘快照内部完全自洽（重签 SHA256SUMS + MANIFEST 仅单库 persona），但独立内存基准为双库 -> 第二层比较精准拦截（R7-01 & R7-03）
+e_r7_base=$(setup_mock_env "rb-engine-resigned-single-db")
+rc=0; MOCK_SSH_FAIL_MV=1 MOCK_RESIGN_SNAPSHOT_SINGLE_DB=1 run_mock_deploy "$e_r7_base" "$e_r7_base/out.txt" --deploy --confirm-manual || rc=$?
+r7_restores=$(grep -c '^rollback_pg_restore:' "$e_r7_base/logs/pg.log" || true)
+r7_drops=$(grep -c '^dropdb ' "$e_r7_base/logs/pg.log" || true)
+if [ "$rc" -ne 0 ] && [ "$r7_restores" -eq 0 ] && [ "$r7_drops" -eq 0 ] && \
+   [ "$(cat "$e_r7_base/service.state")" = "stopped" ] && \
+   grep -q '独立可信基准' "$e_r7_base/out.txt"; then
+  pass "mock rollback_from_dir rejects internally-valid single-DB snapshot against 2-DB memory baseline (R7-01/R7-03)"
+else
+  fail "mock resigned single-DB baseline mismatch" "rc=$rc restores=$r7_restores drops=$r7_drops svc=$(cat "$e_r7_base/service.state") out=$(cat "$e_r7_base/out.txt")"
+fi
+
+# 5z. 手工 --rollback 目标快照在建立恢复点期间损坏 -> RB_MUTATED=0 无破坏直接重启原服务，0 dropdb / 0 pg_restore（R7-02 & R7-03）
+e_r7_nomut=$(setup_mock_env "manual-rb-pre-mutation-reject")
+rc=0; run_mock_deploy "$e_r7_nomut" "$e_r7_nomut/dep.out" --deploy --confirm-manual || rc=$?
+cur_before_rb=$("$e_r7_nomut/ph/bin/personad" --version)
+bk_target_r7=$(ls -1d "$e_r7_nomut/ph/backup-fork/"[0-9]* | head -n 1)
+: > "$e_r7_nomut/logs/pg.log"
+rc=0; MOCK_CORRUPT_TARGET_DURING_PRE_RB=1 MOCK_TARGET_BK_TO_CORRUPT="$bk_target_r7" \
+  run_mock_deploy "$e_r7_nomut" "$e_r7_nomut/rb-nomut.out" --rollback "$bk_target_r7" --confirm-manual || rc=$?
+cur_after_rb=$("$e_r7_nomut/ph/bin/personad" --version)
+r7_nomut_drops=$(grep -c '^dropdb ' "$e_r7_nomut/logs/pg.log" || true)
+r7_nomut_restores=$(grep -c '^rollback_pg_restore:' "$e_r7_nomut/logs/pg.log" || true)
+if [ "$rc" -ne 0 ] && [ "$r7_nomut_drops" -eq 0 ] && [ "$r7_nomut_restores" -eq 0 ] && \
+   [ "$(cat "$e_r7_nomut/service.state")" = "active" ] && [ "$cur_after_rb" = "$cur_before_rb" ] && \
+   grep -q '0 DB rebuild' "$e_r7_nomut/rb-nomut.out"; then
+  pass "mock manual --rollback target corruption before mutation restarts original service with 0 DB rebuild (R7-02/R7-03)"
+else
+  fail "mock manual rollback pre-mutation reject" "rc=$rc drops=$r7_nomut_drops restores=$r7_nomut_restores svc=$(cat "$e_r7_nomut/service.state") cur=$cur_after_rb want=$cur_before_rb out=$(cat "$e_r7_nomut/rb-nomut.out")"
 fi
 
 # 5p. 完整快照手工 --rollback 成功 -> 断言新增带 COMPLETE 的 pre-rollback 恢复点、保留未知库、成功恢复旧版本（R6-02）

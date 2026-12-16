@@ -308,6 +308,9 @@ RECOVERY_HANDLED=0
 BK=""
 PRE_RB_BK=""
 OWNED_BACKUP_DIR=""
+LAST_VALIDATED_DBS=()
+LAST_CREATED_DBS=()
+RB_MUTATED=0
 CUR=""
 CUR_HASH=""
 CUR_COMMIT=""
@@ -683,6 +686,7 @@ PY
     }
   done
 
+  LAST_VALIDATED_DBS=("${val_dbs[@]}")
   return 0
 }
 
@@ -768,49 +772,58 @@ PY
 
   ( cd "$bk" && sha256sum "${components[@]}" MANIFEST.json > SHA256SUMS ) || return 1
 
-  # R3-06：先自验除 COMPLETE 外全部组件，通过后再原子发布 COMPLETE 标记
+  # R3-06：先自验除 COMPLETE 外全部组件，通过后再原子发布 COMPLETE 标记，并直接导出内存备份集合（R7-01）
   validate_backup_dir "$bk" 0 || return 1
   date -u '+%Y-%m-%dT%H:%M:%SZ' > "$bk/COMPLETE.tmp" || return 1
   mv -f "$bk/COMPLETE.tmp" "$bk/COMPLETE" || return 1
+  LAST_CREATED_DBS=("${backed[@]}")
   return 0
 }
 
-# ---------- 统一回滚引擎（调用方负责包裹关键保护区，R3-01/R3-03/R6-01） ----------
-# 参数：bk reason restore_web rename_unknown_dbs [expected_dbs_space_sep]
+# ---------- 统一回滚引擎（调用方负责包裹关键保护区，R3-01/R3-03/R6-01/R7-01/R7-02） ----------
+# 参数：bk reason restore_web rename_unknown_dbs expected_dbs_space_sep（第 5 参数强制非空且必含 persona）
 RB_ERR=()
 rollback_from_dir() {
   local bk=$1 why=$2 restore_web=${3:-1} rename_unknown_dbs=${4:-0} expected_dbs_str=${5:-}
   log "rollback_from_dir: bk=$bk reason=$why restore_web=$restore_web rename_unknown=$rename_unknown_dbs"
   RB_ERR=()
+  RB_MUTATED=0
+
+  # R7-01：独立可信内存基准强制非空且必含核心库 persona（Fail-Closed，绝不跳过第二层校验）
+  local exp_arr=()
+  if [ -n "$expected_dbs_str" ]; then
+    read -r -a exp_arr <<<"$expected_dbs_str"
+  fi
+  if [ "${#exp_arr[@]}" -eq 0 ] || ! printf '%s\n' "${exp_arr[@]}" | grep -qx "persona"; then
+    RB_ERR+=("缺少有效的独立可信恢复库基准（为空或缺少核心库 persona），未改动文件与数据库")
+    return 1
+  fi
 
   # R4-01 & R6-01：动任何文件或数据库前，重跑全量快照校验（含 SHA256SUMS --strict 与 MANIFEST 交叉检查）
-  # 并校验读取的 dbs_backed 与调用方保存的独立内存可信库集合严格一致
   if ! validate_backup_dir "$bk" 1 >/dev/null 2>&1; then
     RB_ERR+=("恢复前快照完整性复检失败（$bk 可能损坏或被部分截断），未改动文件与数据库")
     return 1
   fi
 
-  local rb_dbs=()
-  if ! mapfile -t rb_dbs < "$bk/dbs_backed" || [ "${#rb_dbs[@]}" -eq 0 ] || \
-     ! printf '%s\n' "${rb_dbs[@]}" | grep -qx "persona"; then
+  local rb_dbs=("${LAST_VALIDATED_DBS[@]}")
+  if [ "${#rb_dbs[@]}" -eq 0 ] || ! printf '%s\n' "${rb_dbs[@]}" | grep -qx "persona"; then
     RB_ERR+=("无法读取有效恢复清单 $bk/dbs_backed（为空或缺少核心库 persona），未改动文件与数据库")
     return 1
   fi
 
-  if [ -n "$expected_dbs_str" ]; then
-    local exp_arr=()
-    read -r -a exp_arr <<<"$expected_dbs_str"
-    if [ "${#rb_dbs[@]}" -ne "${#exp_arr[@]}" ] || \
-       [ "$(printf '%s\n' "${rb_dbs[@]}" | sort)" != "$(printf '%s\n' "${exp_arr[@]}" | sort)" ]; then
-      RB_ERR+=("快照清单(${rb_dbs[*]})与独立可信基准(${exp_arr[*]})不一致，未改动文件与数据库")
-      return 1
-    fi
+  if [ "${#rb_dbs[@]}" -ne "${#exp_arr[@]}" ] || \
+     [ "$(printf '%s\n' "${rb_dbs[@]}" | sort)" != "$(printf '%s\n' "${exp_arr[@]}" | sort)" ]; then
+    RB_ERR+=("快照清单(${rb_dbs[*]})与独立可信基准(${exp_arr[*]})不一致，未改动文件与数据库")
+    return 1
   fi
 
   if ! stop_and_confirm_stopped; then
     RB_ERR+=("无法确认停服（$STOP_ERR），未改动文件与数据库")
     return 1
   fi
+
+  # 从此处起进入实际文件与数据库写入阶段（R7-02）
+  RB_MUTATED=1
 
   if [ ! -f "$bk/personad.devbox2" ]; then
     RB_ERR+=("快照缺少 personad.devbox2")
@@ -982,7 +995,25 @@ recover_manual_rollback_failure() {
   [ "$RECOVERY_HANDLED" = 1 ] && return 0
   RECOVERY_HANDLED=1
   enter_critical_section
-  log "recover_manual_rollback_failure: $why (pre_rb_bk=${PRE_RB_BK:-none})"
+  log "recover_manual_rollback_failure: $why (mutated=$RB_MUTATED pre_rb_bk=${PRE_RB_BK:-none})"
+  # R7-02：若目标恢复在动任何文件或数据库前即被拒绝（RB_MUTATED=0），直接重启原服务，不做破坏性数据库重建
+  if [ "$RB_MUTATED" = 0 ] && [ -n "$CUR" ]; then
+    log "target rollback rejected before any mutation; restarting original service $CUR without DB rebuild"
+    "$SYSTEMCTL_BIN" --user reset-failed personad.service personad.socket 2>/dev/null || true
+    if "$SYSTEMCTL_BIN" --user start personad.socket personad.service && verify_live "$CUR"; then
+      result "rollback rejected pre-mutation ($why); restarted original service $CUR (0 DB rebuild)"
+      notify "Persona Fork（devbox1）手工回滚在写入前被拒绝（$why），已直接重启原服务 $CUR，未重建数据库。恢复点留存：$PRE_RB_BK"
+      leave_critical_section 0
+      return 0
+    fi
+    local restart_err="${VERIFY_ERR:-systemctl start 失败}"
+    enforce_stopped_on_failure
+    result "rollback rejected pre-mutation ($why); original service restart failed ($FINAL_SVC_NOTE): $restart_err"
+    notify "Persona Fork（devbox1）手工回滚写入前被拒绝且重启原服务失败（$FINAL_SVC_NOTE），请人工介入：$why；$restart_err。日志：$LOG_FILE"
+    leave_critical_section 0
+    return 1
+  fi
+
   if [ -n "$PRE_RB_BK" ] && [ -f "$PRE_RB_BK/COMPLETE" ] && [ -n "$CUR" ]; then
     log "attempting recovery to pre-rollback snapshot $PRE_RB_BK ($CUR)"
     if rollback_from_dir "$PRE_RB_BK" "recover pre-rollback after: $why" 1 0 "${PRE_RB_BACKED[*]:-}" && verify_live "$CUR"; then
@@ -1062,7 +1093,8 @@ if [ "$MODE" = "rollback" ]; then
 
   TARGET_VER=$(tr -d '[:space:]' < "$ROLLBACK_DIR/version")
   [ -n "$TARGET_VER" ] || fail_pre_cutover rollback "备份目录 version 文件为空"
-  mapfile -t TARGET_BACKED < "$ROLLBACK_DIR/dbs_backed"
+  # R7-01：直接继承 validate_backup_dir 刚确认的内存集合，绝不再重读磁盘
+  TARGET_BACKED=("${LAST_VALIDATED_DBS[@]}")
   PRE_RB_BACKED=()
   CUR=$(health_version 5 || true)
   if [ -z "$CUR" ]; then
@@ -1084,7 +1116,7 @@ if [ "$MODE" = "rollback" ]; then
     TERMINATION_REASON="建立回滚前恢复点 $PRE_RB_BK 失败"
     exit 1
   fi
-  mapfile -t PRE_RB_BACKED < "$PRE_RB_BK/dbs_backed"
+  PRE_RB_BACKED=("${LAST_CREATED_DBS[@]}")
   log "pre-rollback recovery snapshot ready: $PRE_RB_BK ($CUR dbs=${PRE_RB_BACKED[*]})"
 
   # R3-03：整个目标恢复 + 验活 + 失败时向 pre-rollback 恢复点交接全程处于同一连续保护区，绝不中途解除保护
@@ -1454,7 +1486,7 @@ if ! create_backup_snapshot "$BK" "$CUR" "${CUR_COMMIT:-unknown}"; then
   TERMINATION_REASON="创建停服一致性备份快照 $BK 失败"
   exit 1
 fi
-mapfile -t BACKED < "$BK/dbs_backed"
+BACKED=("${LAST_CREATED_DBS[@]}")
 DEPLOY_PHASE="BACKED_UP"
 log "backup complete & verified: $BK (dbs=${BACKED[*]})"
 
