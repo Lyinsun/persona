@@ -638,9 +638,17 @@ func (s *Service) decorateInventory(machine string, list []proto.Session, comple
 	upstream := s.upstreamMarks(machine) // consecutive no-work upstream 5xx turns (fleet_upstream.go)
 	bgMatch := s.backgroundMatcher(context.Background(), machine)
 	startedMatch := s.startedAssistantMatcher(context.Background(), m)
+	superseded := s.supersededNeedsYouKeys() // tasks closed/reassigned that stale needs-you waits belong to
+	supersededMachine := s.canonical(machine)
 	for i := range list {
 		list[i].MachineID = machine
 		list[i].PendingInteractions = counts[list[i].SessionID]
+		_, supersededWait := superseded[[2]string{supersededMachine, list[i].SessionID}]
+		if supersededWait {
+			// Its to-do closed or moved to another agent: the stale cards and blocked
+			// terminal must not keep the row in Needs you (needsyou_supersede.go).
+			list[i].PendingInteractions = 0
+		}
 		if !list[i].LogicalPlaceholder {
 			list[i].Assistant = isAssistantSession(&list[i], dir, m.manager) || startedMatch.Matches(&list[i])
 		}
@@ -705,7 +713,11 @@ func (s *Service) decorateInventory(machine string, list []proto.Session, comple
 		if launcherFailure && list[i].Status == proto.StatusBlocked {
 			list[i].Status = proto.StatusDone
 		}
-		list[i].State, list[i].BackgroundWorking = stateWithBackground(agentState(list[i], list[i].SeenAt), list[i])
+		state := agentState(list[i], list[i].SeenAt)
+		if supersededWait && state == proto.StateNeedsYou {
+			state = supersededWaitState(list[i], list[i].SeenAt)
+		}
+		list[i].State, list[i].BackgroundWorking = stateWithBackground(state, list[i])
 		if waiting[list[i].SessionID] && list[i].PendingInteractions == 0 && list[i].State == proto.StateNeedsYou {
 			list[i].State = proto.StateWorking
 		}

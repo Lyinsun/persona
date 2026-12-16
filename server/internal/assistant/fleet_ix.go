@@ -1953,7 +1953,12 @@ func (s *Service) pendingCards() ([]proto.Interaction, map[string]bool) {
 // visiblePendingCards is the ambient projection, never the authoritative transport inventory.
 func (s *Service) visiblePendingCards() ([]proto.Interaction, map[string]bool) {
 	out, told := s.pendingCards()
+	superseded := s.supersededNeedsYouKeys()
 	out = slices.DeleteFunc(out, func(ix proto.Interaction) bool {
+		if _, ok := superseded[[2]string{s.canonical(ix.MachineID), ix.SessionID}]; ok {
+			delete(told, ix.ID)
+			return true
+		}
 		if !s.directoryHiddenSession(ix.MachineID, ix.SessionID) {
 			return false
 		}
