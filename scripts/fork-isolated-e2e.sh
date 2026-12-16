@@ -964,9 +964,9 @@ else
   run_go_contract "stream_a_lark_self_dm" "验证通过的飞书私发本人免确认" "./internal/node" "^Test.*(LarkSelfDM|SelfDM)" 0 1
 
   # Stream B 独立业务契约（拆分口头拍板与 ask_user 超时去重为独立项）
-  run_go_contract "stream_b_verbal_decided_30140" "口头拍板已拍板执行中(#30140)" "./internal/assistant" "^Test.*(VerbalDecided|DecidedExecuting|OralDecision|OutsideDecision.*Decided)" 0 1
-  run_go_contract "stream_b_ask_todo_expiry_dedup" "ask_user 超时过期与去重(#30140)" "./internal/assistant" "^Test.*(AskTodo.*Expiry|AskTodo.*Expire|AskTodo.*Merge|AskTodo.*Dedup)" 0 1
-  run_go_contract "stream_b_question_guard" "卡片问句原地保活" "./internal/assistant" "^Test.*(QuestionGuard|ClassifyCardReply|PreserveQuestionReplies)" 0 1
+  run_go_contract "stream_b_verbal_decided_30140" "口头拍板已拍板执行中(#30140)" "./internal/assistant" "^Test.*(OralOutside|VerbalDecided|DecidedExecuting|OralDecision|OutsideDecision.*Decided)" 0 1
+  run_go_contract "stream_b_ask_todo_expiry_dedup" "ask_user 超时过期与去重(#30140)" "./internal/assistant/askround" "^TestLifecycle" 0 1
+  run_go_contract "stream_b_question_guard" "卡片问句原地保活" "./internal/assistant" "^Test.*(QuestionGuard|ClassifyCardReply|PreserveQuestionReplies|PreservedQuestion)" 0 1
   run_go_contract "stream_b_branch_ask_user" "分支 ask_user 防骚扰路由" "./internal/assistant" "^Test.*(BranchAskUser)" 0 1
   run_go_contract "stream_b_memory_md_bloat" "MEMORY.md 24KiB 膨胀监控" "./internal/assistant/selfcheck" "^Test.*(Memory|Bloat.*Memory)" 0 1
 fi

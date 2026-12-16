@@ -1,0 +1,139 @@
+# Persona Fork（Devbox1）推荐配置参考
+
+本文档汇总 T82（Stream A：闸门与白名单治理；Stream B：卡片问句保活、分支防骚扰、口头拍板与 `MEMORY.md` 膨胀审计）合入 `von/main` 后，面向 Devbox1 本机的推荐配置片段。
+
+> [!IMPORTANT]
+> 本文档中的所有 ID、地址和占位符均为**脱敏示例**，不含任何真实密钥、Token、会话 ID 或用户标识。启用前请先按本机实际对象替换 `<...>` 占位符，并结合现有 `~/.persona-hub/managers/assistant/manager.json` 增量合并，切勿直接整文件覆盖。
+
+---
+
+## 1. `manager.json` 推荐增量片段
+
+位置：`~/.persona-hub/managers/assistant/manager.json`（修改后需保持权限 `0600`，仅管理员可编辑）。
+
+所有新增闸门策略均为 **Opt-in（默认关闭）**，未配置时保持与上游一致的最严默认行为；硬性安全红线（凭证路径、显式 `deny`/`confirm` 规则、破坏性/撤回/改权限/建群/公开分享操作、多目标或批量发送、Inbox 外发边界）永远不会被白名单绕过。
+
+```json
+{
+  "connector_gate": [
+    {
+      "connector": "lark",
+      "action": "*",
+      "decision": "allow",
+      "feishu_allow_targets": {
+        "conversation_ids": [
+          "<YOUR_ALLOWLISTED_GROUP_OR_BOT_CHAT_ID>"
+        ],
+        "open_ids": [
+          "<YOUR_ALLOWLISTED_OPEN_ID>"
+        ],
+        "bot_ids": [
+          "<YOUR_ALLOWLISTED_BOT_ID>"
+        ],
+        "allow_docs_write": true
+      }
+    }
+  ],
+  "assistant": {
+    "branch_default_permission_mode": "bypassPermissions",
+    "approval_mirror_exclude_internal": true,
+    "command_gate": {
+      "allow_local_download_paths": true,
+      "relax_non_gated_bypass_scripts": true,
+      "allow_inbox_local_readonly_bash": true,
+      "relax_ambiguous_script_gate": true,
+      "disable_builtin_rules": false,
+      "disabled_builtin_rules": [],
+      "feishu_allow_targets": {
+        "conversation_ids": [
+          "<YOUR_ALLOWLISTED_GROUP_OR_BOT_CHAT_ID>"
+        ],
+        "open_ids": [],
+        "bot_ids": [],
+        "allow_docs_write": true
+      },
+      "rules": [
+        {
+          "name": "confirm-openlark-send-messages",
+          "executables": ["ol", "ol.sh"],
+          "regex": "(?i)(?:^|[\\s;&|('\"])(?:[^\\s;&|'\"()]*/)?ol(?:\\.sh)?\\s+(?:POST|PUT|PATCH|DELETE)\\s+['\"]?/(?:conversations/[^/\\s'\"]+/(?:messages|encrypted-messages|files|images|videos|audios|stickers|scheduled-messages|location)|messages|threads)(?:[\\s'\"?;&|)/]|$)",
+          "action": "confirm",
+          "reason": "Sending Feishu messages via OpenLark requires confirmation"
+        },
+        {
+          "name": "confirm-lark-cli-im-outbound",
+          "prefix": ["lark-cli", "im"],
+          "regex": "(?:^|\\s)(?:\\+messages-send|\\+messages-reply|messages/(?:forward|merge_forward|urgent|delete)|threads/forward|reactions)(?:\\s|$|[;&|)'\"])",
+          "action": "confirm",
+          "reason": "Sending Feishu messages via lark-cli requires confirmation"
+        }
+      ]
+    }
+  }
+}
+```
+
+### 字段说明与约束（`manager.json`）
+
+| 字段路径 | 类型 / 取值 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `connector_gate[].feishu_allow_targets` | `object`（仅限飞书类 `connector` + `decision: "allow"`） | 未设置 | 结构化精确白名单：`conversation_ids`、`open_ids`、`bot_ids` 三桶严格隔离、禁止通配符或 shell 元字符；`allow_docs_write` 仅放行非破坏性文档/Wiki/表格/Base 内容写入，权限/删除/外部分享/私聊真人仍 Fail-Closed 拦截 |
+| `assistant.command_gate.feishu_allow_targets` | `object` | `null` | Node 侧飞书命令闸门（OpenLark / `lark-cli`）结构化白名单，语义与 `connector_gate[].feishu_allow_targets` 一致，不越过先匹配的 `deny`/`confirm` 规则 |
+| `assistant.command_gate.relax_ambiguous_script_gate` | `bool` | `false` | 放行经 AST 严格判定为只读探测的命令（如 `which ol lark-cli`），消除 `script_unknown` 误杀；任何写操作或非透明解释器仍维持拦截 |
+| `assistant.command_gate.disable_builtin_rules` | `bool` | `false` | 关闭非红线的内置启发式路径拦截规则，仅按 `rules` 显式列表放行/拦截（硬红线始终生效）；建议按需先通过 `disabled_builtin_rules` 精细禁用单个规则 |
+| `assistant.command_gate.disabled_builtin_rules` | `string[]`（最多 64 项） | `[]` | 按规则 ID 精准关闭指定非红线内置规则 |
+| `assistant.branch_default_permission_mode` | `""` \| `"default"` \| `"plan"` \| `"bypassPermissions"` | `""` | 非主会话（分支会话）新建时的默认权限模式，不影响主会话或显式指定的模式 |
+| `assistant.approval_mirror_exclude_internal` | `bool` | `false` | 审批镜像到主会话时自动过滤内部自管理类工具（如 `schedule_*`、`todo_*`、`agent_*`、`task_*`、`kb_update`、`watch_source`、`persona_settings`），仅保留文件编辑与对外写入审批 |
+
+---
+
+## 2. `PUT /api/v1/assistant` 推荐配置片段
+
+可通过管理端设置页（Settings v2 -> Safety & Permissions）或带管理员鉴权的 `PUT /api/v1/assistant` 写入（以下为脱敏示例请求体）：
+
+```bash
+# 示例调用（请自行从本机 hub.json 安全读取认证凭证，切勿将 token 写入历史或文档）
+curl -sS -X PUT "http://127.0.0.1:18660/api/v1/assistant" \
+  -H "Authorization: Bearer <YOUR_HUB_TOKEN>" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "approval_inline_preview": true,
+    "approval_inline_preview_max_chars": 8000,
+    "lark_self_dm_auto_approve": true,
+    "approval_mirror_exclude_internal": true,
+    "branch_default_permission_mode": "bypassPermissions",
+    "preserve_question_replies": true,
+    "branch_ask_user_mode": "route_to_main",
+    "branch_ask_user_guidance": "非阻塞澄清请先在主会话汇总，仅在真正需要主人拍板或外部审批时再打断。",
+    "allow_oral_outside_decision_settle": true,
+    "ask_todo_ttl_hours": 48,
+    "ask_todo_close_on_progress": true,
+    "ask_todo_supersede_same_root": true
+  }'
+```
+
+### 字段说明与约束（`PUT /api/v1/assistant`）
+
+| 字段名 | 类型 / 校验范围 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `approval_inline_preview` | `bool` | `true` | 外发消息审批卡片首屏剥离 `<persona-*>` 协议标签并直接平铺目标对象与正文预览 |
+| `approval_inline_preview_max_chars` | `int`（`200`–`16000`） | `8000` | 首屏平铺预览正文的最大字符（rune）数 |
+| `lark_self_dm_auto_approve` | `bool` | `false` | 仅对经严格身份核验的「1:1 飞书私发本人」免确认放行；任何他人私聊、群聊、校验失败或无法确认接收方均 Fail-Closed 回落人工审批卡 |
+| `approval_mirror_exclude_internal` | `bool` | `false` | 运行时开关：过滤内部自管理类工具的主会话审批镜像（未显式覆盖 `approval_mirror_tools` 时生效） |
+| `branch_default_permission_mode` | `""` \| `"default"` \| `"plan"` \| `"bypassPermissions"` | `""` | 运行时覆盖分支会话默认权限模式 |
+| `preserve_question_replies` | `bool` | `false` | 卡片问句原地保活：用户在审批/决策卡片下回复疑问句（如「为什么改这里？」）时，仅记录问题并原卡保活，不误触发默认选项或提前关闭卡片 |
+| `branch_ask_user_mode` | `"owner_direct"` \| `"route_to_main"` | `"owner_direct"` | 分支会话 `ask_user` 防骚扰路由；设为 `"route_to_main"` 后，分支 `ask_user` 不再直接推送阻塞式手机卡片或创建 `todo_ask_*`，改为向主会话路由非阻塞摘要收敛 |
+| `branch_ask_user_guidance` | `string`（最多 600 字符，空串清空） | 未设置 | `branch_ask_user_mode="route_to_main"` 时返回给分支会话的自定义收敛指引 |
+| `allow_oral_outside_decision_settle` | `bool` | `false` | 启用口头拍板「已拍板·执行中」（PR `#30140`）：仅当主会话主人文字明确命中精确选项时将外部决策流转至执行中状态并离开 Needs you |
+| `ask_todo_ttl_hours` | `int`（`0`–`720`，`0` 表示关闭） | `0` | 问询类待办超时自动关闭小时数（推荐 `48`） |
+| `ask_todo_close_on_progress` | `bool` | `false` | 关联会话继续推进后自动收敛已过时的问询待办 |
+| `ask_todo_supersede_same_root` | `bool` | `false` | 同一根任务产生新问询时自动替代旧问询，避免重复卡片堆积 |
+
+---
+
+## 3. `MEMORY.md` 膨胀监控与安全回滚
+
+- **自动只读审计（无须额外配置开关）**：自检模块（`internal/assistant/selfcheck` 与 node `assistant.memory.audit`）以只读、防 symlink 逃逸、防 FIFO 阻塞方式审计记忆目录，在超过 24 KiB 水位或存在孤立文件时输出告警，绝不自动删除或篡改用户记忆文件。
+- **一键回滚**：
+  - 所有 `PUT /api/v1/assistant` 新增开关均可随时改回 `false` / `0` / `"owner_direct"` 立即恢复上游默认行为；
+  - `manager.json` 中移除 `feishu_allow_targets` 或将 `relax_ambiguous_script_gate` 设为 `false` 即可在热加载后立刻恢复严格默认闸门。
