@@ -130,8 +130,3 @@ func (w *verdictRecord) VisitDeny(reason capability.Reason) {
 }
 func (w *verdictRecord) VisitReadonlyWrite()    { w.record.Reason = reasonReadonlyWrite }
 func (w *verdictRecord) VisitReadonlyPlanExit() { w.record.Reason = reasonReadonlyPlanExit }
-
-// LevelName projects a custody snapshot onto its canonical permission level.
-func LevelName(capability, legacyMode string) string {
-	return ResolvedLevel(capability, legacyMode).Level
-}

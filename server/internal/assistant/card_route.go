@@ -39,9 +39,7 @@ import (
 //
 // "Agents' cards to me" sends step 3 to the owner. Supervised to-dos try their own ladder first (routeAsk).
 
-// capabilityDecide is step 1 for a permission or plan card ix: the level of the session that raised it settles it when
-// the hub resolved one (sessionLevel). It returns the answer and true when the level settled the card, so no card is
-// made; false leaves the card to its route.
+// capabilityDecide settles permission and plan requests before routing any unresolved cards.
 func (s *Service) capabilityDecide(ctx context.Context, ix proto.Interaction) (proto.Resolution, bool, error) {
 	if ix.Kind != proto.IxPermission && ix.Kind != proto.IxPlan {
 		return proto.Resolution{}, false, nil
@@ -118,7 +116,9 @@ func (s *Service) directSessionLevel(ctx context.Context, ix proto.Interaction) 
 	if !ok || s.listedAssistant(machine, ix.SessionID) {
 		return "", nil
 	}
-	lvl := capabilityadapt.LevelName
+	lvl := func(capability, legacyMode string) string {
+		return capabilityadapt.ResolvedLevel(capability, legacyMode).Level
+	}
 	if st := s.custodyStore(); st != nil {
 		if row, err := st.Custody(ctx, machine, ix.SessionID); err == nil && row != nil && dispatchcap.CustodyRowPromotesReadonly(row.Origin, row.ResolvedLaunch, lvl) {
 			return capabilityadapt.Level(true, "").Level, nil
