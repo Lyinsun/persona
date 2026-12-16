@@ -23,8 +23,8 @@ var Platforms = []string{"linux/amd64", "linux/arm64", "darwin/arm64", "darwin/a
 // pages, their CSP policies and the embedded favicons for the public share surface (#26551); internal/hub serves it.
 // rewind holds the session-rewind route's body validation and handler, split out of internal/hub (#32176); only the
 // hub binding imports it, so persona-manager links none of it.
-// peercount, pushburst, todocreate, todoids and updateprogram are hub-owned helpers extracted from internal/hub.
-var HubOwn = []string{"cmd/persona-hub", "internal/hub", "internal/hub/clientop", "internal/hub/federation", "internal/hub/httpauth", "internal/hub/peercount", "internal/hub/publicshare", "internal/hub/pushburst", "internal/hub/reviewshares", "internal/hub/rewind", "internal/hub/todocreate", "internal/hub/todoids", "internal/hub/transcripttext", "internal/hub/updateprogram", "internal/hubcli", "internal/hubedge", "internal/apns",
+// hubttft, machinecards, machineid, peercount, pushburst, sessioncache, todocreate, todoids and updateprogram are hub-owned helpers extracted from internal/hub.
+var HubOwn = []string{"cmd/persona-hub", "internal/hub", "internal/hub/clientop", "internal/hub/federation", "internal/hub/httpauth", "internal/hub/hubttft", "internal/hub/machinecards", "internal/hub/machineid", "internal/hub/peercount", "internal/hub/publicshare", "internal/hub/pushburst", "internal/hub/reviewshares", "internal/hub/rewind", "internal/hub/sessioncache", "internal/hub/todocreate", "internal/hub/todoids", "internal/hub/transcripttext", "internal/hub/updateprogram", "internal/hubcli", "internal/hubedge", "internal/apns",
 	"internal/lookmedia", "internal/mdns", "internal/operations/recovery", "internal/pageruntime", "internal/passwordpake", "internal/proxyproto", "internal/pushcrypto", "internal/relay",
 	"internal/relayproto", "internal/publicpage", "internal/shareproof", "internal/updatelayers", "internal/webasset", "internal/webpush"}
 

@@ -14,12 +14,13 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"slices"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/lazyre"
 )
 
 // A quota read (`agy usage --json`) starts agy's whole backend, and on the data directory of an account's
@@ -73,8 +74,8 @@ var Tokens = []string{legacyToken, unifiedToken}
 var dirFlags = []string{"--gemini_dir", "--gemini-dir", "--app_data_dir", "--app-data-dir", "--cli_dir_name"}
 
 var (
-	configDirRe = regexp.MustCompile(`(?:^|[\x00\s])ANTIGRAVITY_CLI_CONFIG_DIR=([^\x00\s]+)`)
-	homeRe      = regexp.MustCompile(`(?:^|[\x00\s])HOME=([^\x00\s]+)`)
+	configDirRe = lazyre.New(`(?:^|[\x00\s])ANTIGRAVITY_CLI_CONFIG_DIR=([^\x00\s]+)`)
+	homeRe      = lazyre.New(`(?:^|[\x00\s])HOME=([^\x00\s]+)`)
 )
 
 // Seams for tests.
