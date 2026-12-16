@@ -2982,8 +2982,8 @@ func unverifiedAgyTurn(c proto.Session) bool {
 	return agyTerminalSession(c) && !c.NativeTurnVerified && (c.State == proto.StateWorking || c.State == proto.StateUnread)
 }
 
-// kbUpdateText is the words a kb_update writes (names, notes, summaries, log lines, profile items), not its ids, links
-// or settings.
+// kbUpdateText is the words a kb_update writes (names, notes, summaries, log lines, profile items, retire reasons),
+// not its ids, links or settings.
 func kbUpdateText(args json.RawMessage) string {
 	var u kbwire.Update
 	if json.Unmarshal(args, &u) != nil {
@@ -2998,6 +2998,17 @@ func kbUpdateText(args json.RawMessage) string {
 	}
 	parts = append(parts, u.Aliases...)
 	parts = append(parts, u.Tags...)
+	// retire_memory reasons are user/model words written into the tombstone and must pass the same write check.
+	var retire struct {
+		RetireMemory []struct {
+			Reason string `json:"reason"`
+		} `json:"retire_memory"`
+	}
+	if json.Unmarshal(args, &retire) == nil {
+		for _, r := range retire.RetireMemory {
+			parts = append(parts, r.Reason)
+		}
+	}
 	if p := u.Profile; p != nil {
 		for _, items := range [][]kbwire.ProfileItem{p.Facts, p.Views, p.Inferences} {
 			for _, it := range items {

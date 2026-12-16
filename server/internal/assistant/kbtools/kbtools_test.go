@@ -24,10 +24,14 @@ import (
 // fake base for the language and the time zone, and a record of everything else the tools asked of it, in order.
 type fakeHost struct {
 	*platformtest.FakeBase
-	e        *kb.Engine
-	kbErr    error
-	outward  bool
-	checkErr error
+	e          *kb.Engine
+	kbErr      error
+	outward    bool
+	checkErr   error
+	retireBy   string
+	retireErr  error
+	retireSlug string
+	retireUsed string
 
 	mu    sync.Mutex
 	asked []string
@@ -68,6 +72,19 @@ func (h *fakeHost) OutwardReader(context.Context) bool { return h.outward }
 func (h *fakeHost) CheckWrite(_ context.Context, args json.RawMessage) error {
 	h.note("check " + string(args))
 	return h.checkErr
+}
+
+func (h *fakeHost) RetireMemoryScope(_ context.Context, slug string) (string, error) {
+	h.retireSlug = slug
+	if h.retireErr != nil {
+		return "", h.retireErr
+	}
+	by := h.retireBy
+	if by == "" {
+		by = kb.ProjectMemoryOwner
+	}
+	h.retireUsed = by
+	return by, nil
 }
 
 func (h *fakeHost) MinutesActionLines(_ context.Context, id string, m *kb.Minutes) string {

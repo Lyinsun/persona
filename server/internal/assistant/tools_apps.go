@@ -65,6 +65,43 @@ func (h kbToolsHost) CheckWrite(ctx context.Context, args json.RawMessage) error
 	return nil
 }
 
+// RetireMemoryScope forwards the caller-role decision to the Service (#33599).
+func (h kbToolsHost) RetireMemoryScope(ctx context.Context, slug string) (string, error) {
+	return h.s.retireMemoryScope(ctx, slug)
+}
+
+// errMemoryRetireForbidden says the tool caller may not retire a project's memory records. Retiring changes what a
+// direction lead and its workers see in snapshots and dispatches, so only the owner's main chat and the direction
+// lead bound to that exact project may do it; task workers report stale memory to their supervisor instead (#33599).
+var errMemoryRetireForbidden = errors.New(
+	"retire_memory is allowed only in the main conversation or by the direction lead bound to this project")
+
+// retireMemoryScope authorizes a kb_update retire_memory call for the canonical project slug and returns the writer
+// tag stored on the tombstone (kb.ProjectMemoryOwner or kb.ProjectMemoryLeader). It fails closed when the context
+// carries no conversation caller or the caller is another role/project.
+func (s *Service) retireMemoryScope(ctx context.Context, slug string) (string, error) {
+	caller, ok := ctx.Value(toolCallerKey{}).(toolCaller)
+	if !ok || caller.conversation == "" {
+		return "", errMemoryRetireForbidden
+	}
+	if s.isMain(ctx, caller.conversation) {
+		return kb.ProjectMemoryOwner, nil
+	}
+	if s.supervisionRoleOf(ctx, caller.conversation).IsLeader() {
+		bound, _ := s.leaderBoundProject(ctx, caller.conversation)
+		if bound == slug {
+			return kb.ProjectMemoryLeader, nil
+		}
+		// The direction record may name the project by display name rather than canonical slug.
+		if e, err := s.knowledge.Get(ctx); err == nil && e != nil {
+			if p := e.FindProject(bound); p != nil && p.Slug == slug {
+				return kb.ProjectMemoryLeader, nil
+			}
+		}
+	}
+	return "", errMemoryRetireForbidden
+}
+
 func (h kbToolsHost) MinutesActionLines(ctx context.Context, id string, m *kb.Minutes) string {
 	return h.s.minutesActionLines(ctx, id, m)
 }

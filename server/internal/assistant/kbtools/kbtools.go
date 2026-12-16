@@ -3,10 +3,12 @@ package kbtools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/knowledge"
 	"github.com/nwverse/persona/server/internal/assistant/meetingtools"
@@ -159,6 +161,18 @@ func (c *Component) Tool(ctx context.Context, name string, args json.RawMessage)
 		if err := c.host.CheckWrite(ctx, args); err != nil {
 			return "", err
 		}
+		retireRequested := len(a.RetireMemory) > 0
+		retireReport := ""
+		if retireRequested {
+			retireReport, err = c.retireMemory(ctx, e, a.Kind, a.ID, a.UserUpdate)
+			if err != nil {
+				return "", err
+			}
+		}
+		a.RetireMemory = nil // the tombstones are written above; ApplyUser handles entity fields only
+		if retireRequested && !kbUpdateHasOtherFields(args) {
+			return retireReport, nil
+		}
 		ignored := kb.UserUnsupported(a.Kind, a.UserUpdate)
 		var undo *kb.UserUpdate
 		if a.Kind == kb.KindProject {
@@ -172,6 +186,9 @@ func (c *Component) Tool(ctx context.Context, name string, args json.RawMessage)
 			return "Unmerged " + a.Kind + "/" + id + ".", nil
 		}
 		out := "Saved " + a.Kind + "/" + id + "."
+		if retireReport != "" {
+			out = retireReport + "\n" + out
+		}
 		for _, f := range ignored { // said, so the model does not take a dropped field for written
 			out += "\nNot saved: " + f.Field + " (" + f.Reason + ")."
 		}
@@ -181,6 +198,90 @@ func (c *Component) Tool(ctx context.Context, name string, args json.RawMessage)
 		return out, nil
 	}
 	return "", fmt.Errorf("unknown tool %s", name)
+}
+
+// kbUpdateHasOtherFields reports whether the kb_update payload carries any field besides kind, id and
+// retire_memory, so a retire-only call does not also run the empty entity update.
+func kbUpdateHasOtherFields(args json.RawMessage) bool {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(args, &fields) != nil {
+		return true // let the strict decoder report the malformed payload
+	}
+	for key := range fields {
+		if key != "kind" && key != "id" && key != "retire_memory" {
+			return true
+		}
+	}
+	return false
+}
+
+const retireMemoryMaxItems = 10
+
+// retireMemory appends memory_retired tombstones for the requested project records. Authorization is checked once
+// before any write; per-id failures are listed as "Not retired" so a batch can retire the records that exist.
+func (c *Component) retireMemory(ctx context.Context, e *kb.Engine, kind, id string, u kb.UserUpdate) (string, error) {
+	if kind != kb.KindProject {
+		return "", errors.New("retire_memory applies only to kind=projects")
+	}
+	if len(u.RetireMemory) > retireMemoryMaxItems {
+		return "", fmt.Errorf("retire_memory accepts at most %d records per call", retireMemoryMaxItems)
+	}
+	project := e.FindProject(id)
+	if project == nil {
+		return "", fmt.Errorf("%s: %w", id, kb.ErrNotFound)
+	}
+	by, err := c.host.RetireMemoryScope(ctx, project.Slug)
+	if err != nil {
+		return "", err
+	}
+	now := time.Now().UTC()
+	var retired, notRetired []string
+	for _, item := range u.RetireMemory {
+		id := strings.TrimSpace(item.ID)
+		if id == "" {
+			notRetired = append(notRetired, "(empty id): no record named")
+			continue
+		}
+		tomb, err := e.RetireProjectMemory(project.Slug, id, item.Reason, by, now)
+		if err != nil {
+			notRetired = append(notRetired, fmt.Sprintf("- %s: %v", id, err))
+			continue
+		}
+		line := fmt.Sprintf("- %s -> tombstone %s", id, tomb.ID)
+		if text := clipRetireReceiptText(tomb.Conclusion); text != "" {
+			line += ": " + text
+		}
+		retired = append(retired, line)
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "Retired %d project memory record(s) in project %q; they no longer reach snapshots or dispatches.",
+		len(retired), project.Slug)
+	for _, line := range retired {
+		b.WriteByte('\n')
+		b.WriteString(line)
+	}
+	if len(notRetired) > 0 {
+		b.WriteString("\nNot retired:")
+		for _, line := range notRetired {
+			b.WriteByte('\n')
+			if strings.HasPrefix(line, "- ") {
+				b.WriteString(line)
+			} else {
+				b.WriteString("- ")
+				b.WriteString(line)
+			}
+		}
+	}
+	return b.String(), nil
+}
+
+func clipRetireReceiptText(text string) string {
+	text = strings.Join(strings.Fields(text), " ")
+	runes := []rune(text)
+	if len(runes) <= 160 {
+		return text
+	}
+	return string(runes[:160]) + "…"
 }
 
 func prefix(p, s string) string {
