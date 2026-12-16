@@ -30,19 +30,19 @@ and controlled GOFLAGS):
      packages (scripts/test/go_partitions.py) are compiled and test-compiled only under the merge lock; their full
      partitioned suites run in pr_watch's base-attributed verification stage.
   5. Base-failure attribution for light packages: the light packages' `go test` run and the base runs it is compared
-     with are `go test -json`, so failures are attributed by package and test from go's own events, never from text
-     a test prints. Build/setup/vet failures and unattributed failed packages (no failed test) always refuse
-     immediately with a clear diagnostic; named Go test failures (including full subtest names, and a panic inside a
-     test as that test's output) are checked against a lazy detached base worktree (2/2 consecutive failures
-     required to confirm and cache with normalized failure signatures, the union of base-failing subtests, and
-     per-line failure output counts; cache hits still confirm once on base). Merged-only failures, new failing
-     subtests inside a base-red top-level test, and failure lines a base-red test prints more often than on base are
-     rechecked once in the same context as the first run: the full package with no `-skip`, as `go test -json`. A test
-     counts as a one-off flake only on positive evidence (its own `pass` event); failing again, being skipped or not
-     running, any other test failing, a test that never finishes, or a nameless package failure refuses, with the
-     recheck log cited. Every failed package then requires a recheck exiting 0 or (always when base-owned tests exist)
-     a clean full-package `-skip '^(base_owned)$'` run exiting 0. Every `go test` run gets a fresh, empty TMPDIR,
-     GOTMPDIR and HOME.
+     with are `go test -json`, so failures are attributed by package and test from go's own events, never from text a
+     test prints. Build/setup/vet failures, unattributed failed packages (no failed test) and crashes (a test that
+     never finished, a panic outside any test) always refuse immediately with a clear diagnostic; named Go test
+     failures (including full subtest names, and a panic inside a test as that test's output) are checked against a
+     lazy detached base worktree (2/2 consecutive failures required to confirm and cache with normalized failure
+     signatures, the union of base-failing subtests, and per-line failure output counts; cache hits still confirm once
+     on base). Merged-only failures, new failing subtests inside a base-red top-level test, and failure lines a
+     base-red test prints more often than on base are rechecked once in the same context as the first run: the full
+     package with no `-skip`, as `go test -json`. A test counts as a one-off flake only on positive evidence (its own
+     `pass` event); failing again, being skipped or not running, any other test failing, a test that never finishes,
+     or a nameless package failure refuses, with the recheck log cited. Every failed package then requires a recheck
+     exiting 0 or (always when base-owned tests exist) a clean full-package `-skip '^(base_owned)$'` run exiting 0.
+     Every `go test` run gets a fresh, empty TMPDIR, GOTMPDIR and HOME.
 - Touched web files (`web/`, non-Markdown): verifies local `file:` tarball integrity against `package-lock.json`,
   restores `web/node_modules` from a read-only, manifest-verified cache keyed by `package-lock.json`,
   dependency-relevant `package.json` fields and install-lifecycle scripts, `web/.npmrc`, and `file:` tarball content
@@ -1729,7 +1729,7 @@ def format_flaky_summary(mod_dir, base_sha, flaky_passed, base_state=None):
 
 def format_go_test_failure(mod_dir, output, phase="go test", log_path=None,
                            new_failures=None, base_owned=None, base_sha=None,
-                           unattributed_pkgs=None, details=None):
+                           unattributed_pkgs=None, details=None, crashed=None):
     lines = [ln for ln in output.splitlines() if ln.strip()]
     pkgs = []
     tests = []
@@ -1748,10 +1748,16 @@ def format_go_test_failure(mod_dir, output, phase="go test", log_path=None,
     parts = []
     if pkgs:
         parts.append("packages: " + ", ".join(pkgs[:6]))
-    if tests and not new_failures and not unattributed_pkgs:
+    if tests and not new_failures and not unattributed_pkgs and not crashed:
         parts.append("tests: " + ", ".join(tests[:8]))
     detail = f" ({'; '.join(parts)})" if parts else ""
     sections = [f"merge verify: {phase} failed in {mod_dir}{detail}:"]
+    if crashed:
+        crash_summary = "; ".join(f"{pkg}: {', '.join(ts)}" for pkg, ts in sorted(crashed.items()))
+        sections.append(
+            f"  tests that did not finish (the test binary exited mid-run: os.Exit, a panic in another goroutine, "
+            f"or a crash; never exempted): {crash_summary}"
+        )
     if unattributed_pkgs:
         sections.append(
             f"  package failure(s) without a failing test name (TestMain, os.Exit, or panic): "
@@ -1817,14 +1823,24 @@ def _uses_postgres_tests(selected, pkg_imports):
 class BaseComparison:
     """Outcome of _compare_light_failures_on_base; maps are {rel_pkg: [test names]}."""
 
-    def __init__(self, all_ok=False, unattributed_pkgs=None):
+    def __init__(self, all_ok=False, unattributed_pkgs=None, crashed=None):
         self.all_ok = all_ok
+        # {rel_pkg: tests that never finished (+ CRASH_OUTSIDE_TESTS)} in the first merged run (R2-F1).
+        self.crashed = dict(crashed or {})
         self.base_owned = {}
         self.new_failures = {}
         self.flaky_passed = {}
         self.flaky_base_state = {}
         self.unattributed_pkgs = list(unattributed_pkgs or [])
         self.details = []
+
+
+CRASH_OUTSIDE_TESTS = "(panic outside any test)"
+
+
+def _json_hard_failure(run):
+    """Build, setup or vet failure in a `go test -json` run: the structured build-fail signal or the text patterns."""
+    return run.build_failed() or gfc.is_hard_compile_or_setup_failure(run.failure_text())
 
 
 def _exact_test_pattern(names):
@@ -1842,7 +1858,7 @@ def _names_under(full_names, top):
 
 
 def _base_cache_entry(sig, seen_full, line_counts):
-    """v3 base-failure cache entry, or None when the failure output is too large to cache."""
+    """v4 base-failure cache entry, or None when the failure output is too large to cache."""
     lines = {key: count for key, count in (line_counts or {}).items() if count > 0}
     if len(lines) > gfc.MAX_CACHED_FAILURE_LINES:
         return None
@@ -1883,8 +1899,8 @@ def _compare_light_failures_on_base(
       lines and signatures come from go's events, attributed by package and test (#33612). Lines a test prints that
       look like summaries or framing cannot move failures between packages or hide them, and a panic inside a test
       is part of that test's failure lines (F4 / E9b).
-    - Build/setup/vet failures and failed packages without a failed test (unattributed) are never exempted
-      (MF-1 / nit 3).
+    - Build/setup/vet failures, failed packages without a failed test (unattributed), and packages whose first run
+      has a test that never finished or a panic outside any test (crashed, R2-F1) are never exempted (MF-1 / nit 3).
     - A failing top-level test is base-owned only when it fails 2/2 consecutive focused runs on base; those results are
       cached with a normalized signature, the union of failing subtests from every base run, and the most times each
       normalized failure line was printed in one base run. A cache hit still confirms once on base (dropping the entry
@@ -1902,7 +1918,7 @@ def _compare_light_failures_on_base(
       exist) a full-package `go test -count=1 -skip '^(base_owned)$'` run that must exit 0, which catches log.Fatal,
       os.Exit, TestMain exits, and goroutine panics hidden behind base-red tests.
     """
-    if gfc.is_hard_compile_or_setup_failure(merged_run.failure_text()):
+    if _json_hard_failure(merged_run):
         return BaseComparison()
     # #33612: failures come from the `go test -json` events of each package (Package field), never from text.
     # Unmapped import paths stay as they are, so they can only be refused as unattributed.
@@ -1913,8 +1929,19 @@ def _compare_light_failures_on_base(
     grouped = {rel_pkg: run.failed_tops() for rel_pkg, run in pkg_runs.items() if run.failed_tops()}
     if not failed_pkgs:
         return BaseComparison()
+    # R2-F1: a test that started and never finished means the test binary died mid-run (os.Exit, a panic in another
+    # goroutine, a leaked goroutine killing a later test), and a panic outside any test (TestMain) is a crash too.
+    # They refuse at once and are never exempted, like other crashes: what would have run after them was not
+    # tested, and the -skip run would skip a base-red test that started the crash.
+    crashed = {}
+    for rel_pkg, run in sorted(pkg_runs.items()):
+        names = run.unfinished() + ([CRASH_OUTSIDE_TESTS] if run.panicked_outside_tests() else [])
+        if names:
+            crashed[rel_pkg] = names
     # MF-1 / nit 3: any `FAIL\t<pkg>` without named failing tests (e.g. goroutine panic, TestMain os.Exit) must refuse.
-    unattributed_pkgs = sorted(set(failed_pkgs) - set(grouped))
+    unattributed_pkgs = sorted(set(failed_pkgs) - set(grouped) - set(crashed))
+    if crashed:
+        return BaseComparison(unattributed_pkgs=unattributed_pkgs, crashed=crashed)
     if unattributed_pkgs or not grouped:
         return BaseComparison(unattributed_pkgs=unattributed_pkgs or sorted(failed_pkgs))
     total_tests = sum(len(tests) for tests in grouped.values())
@@ -1994,7 +2021,7 @@ def _compare_light_failures_on_base(
         details = []
         nameless = False
         stable = {}
-        if code_r != 0 and gfc.is_hard_compile_or_setup_failure(run_r.failure_text()):
+        if code_r != 0 and _json_hard_failure(run_r):
             for name in list(unconfirmed) + _deepest_test_names(new_subtests):
                 new[name] = RECHECK_NO_BUILD
             line_candidates = {}
@@ -2039,7 +2066,7 @@ def _compare_light_failures_on_base(
                 base_mod_root, rel_pkg, f"base full-package go test in {mod_dir} ({rel_pkg})", json_output=True,
             )
             base_full_lines = {}
-            if not (code_b != 0 and gfc.is_hard_compile_or_setup_failure(base_full_run.failure_text())):
+            if not (code_b != 0 and _json_hard_failure(base_full_run)):
                 base_full_lines, _ = base_full_run.failure_lines()
             for top, keep in stable.items():
                 extra = [key for key, count in keep.items() if count > base_full_lines.get(top, {}).get(key, 0)]
@@ -2108,7 +2135,7 @@ def _compare_light_failures_on_base(
                 )
                 confirmed = set()
                 if code_c != 0:
-                    if gfc.is_hard_compile_or_setup_failure(confirm_run.failure_text()):
+                    if _json_hard_failure(confirm_run):
                         base_state = "build-failed"
                     else:
                         confirmed = set(confirm_run.failed_tops()) & set(cache_hits)
@@ -2132,7 +2159,7 @@ def _compare_light_failures_on_base(
                 )
                 base_failed_1 = []
                 if code1 != 0:
-                    if gfc.is_hard_compile_or_setup_failure(base_run_1.failure_text()):
+                    if _json_hard_failure(base_run_1):
                         base_state = "build-failed"
                     else:
                         base_failed_1 = sorted(set(base_run_1.failed_tops()) & set(to_check))
@@ -2142,7 +2169,7 @@ def _compare_light_failures_on_base(
                         base_mod_root, rel_pkg, f"base comparison go test (2/2) in {mod_dir} ({rel_pkg})",
                         run=_exact_test_pattern(base_failed_1), json_output=True,
                     )
-                    if code2 != 0 and not gfc.is_hard_compile_or_setup_failure(base_run_2.failure_text()):
+                    if code2 != 0 and not _json_hard_failure(base_run_2):
                         base_failed_2 = set(base_run_2.failed_tops()) & set(base_failed_1)
                         sigs_1 = base_run_1.signatures()
                         sigs_2 = base_run_2.signatures()
@@ -2569,6 +2596,7 @@ def verify_go(
                     mod_dir, output, log_path=log_path,
                     new_failures=comparison.new_failures, base_owned=comparison.base_owned, base_sha=base_sha,
                     unattributed_pkgs=comparison.unattributed_pkgs, details=comparison.details,
+                    crashed=comparison.crashed,
                 ))
         else:
             out(f"merge verify: go test ({len(selected)} pkg(s)) in {mod_dir} "

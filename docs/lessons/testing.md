@@ -1765,6 +1765,11 @@ that comparison lie:
   `--- FAIL:` is not indented, so it falls outside the test's block. Use `go test -json`: every event names its
   `Package` and `Test`, test2json only takes framing the testing package marked as framing, and a panic inside a test
   is that test's output.
+- **With `go test -json`, a test that never finished is the crash signal.** The binary runs verbose, so a subtest's
+  `fail` arrives before a later `os.Exit` or goroutine panic kills the binary: the parent and the crashing test keep a
+  `run` without `pass`/`fail`/`skip`, and a goroutine leaked by an earlier test panics inside the next test. Check
+  unfinished tests (and a `panic:` printed outside any test, as by `TestMain`) as well as failed ones; a `-skip` of
+  the base-red test that started it hides all of these.
 
 ## Display-only conversation marks (#33332)
 

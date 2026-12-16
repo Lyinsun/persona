@@ -20,8 +20,9 @@ FAIL_TEST_RE = re.compile(r"^\s*--- FAIL:\s+(\S+)", re.M)
 PARTITIONED_FAIL_RE = re.compile(r"^--- FAIL:\s+([^\s]+)\s+\(([^,]+),")
 # A real package summary line of standard `go test` output. Go pads the first column to four characters
 # (`ok  \t<pkg>\t<time>`, `?   \t<pkg>\t[no test files]`) and prints `FAIL\t<pkg>\t<time>` or
-# `FAIL\t<pkg> [build failed]` / `[setup failed]`. Anything else (`ok\tfoo`, `ok \trow1`) is a line a test printed.
-PKG_SUMMARY_RE = re.compile(r"^(?:(ok)  \t(\S+)\t|(FAIL)\t(\S+)(?:\t| \[|$)|(\?)   \t(\S+)\t)")
+# `FAIL\t<pkg> [build failed]` / `[setup failed]`. Anything else (`ok\tfoo`, `ok \trow1`, `FAIL\tfoo`) is a line a
+# test printed.
+PKG_SUMMARY_RE = re.compile(r"^(?:(ok)  \t(\S+)\t|(FAIL)\t(\S+)(?:\t| \[)|(\?)   \t(\S+)\t)")
 PANIC_LINE_RE = re.compile(r"^panic:\s+", re.M)
 # Worktrees, the shared sandbox tmp/home, and merge_verify's per-run `t<N>`/`h<N>` TMPDIR/HOME directories.
 # Either separator (and the doubled backslash of a %q-quoted Windows path), so a path a test prints compares equal
@@ -240,7 +241,12 @@ def max_line_counts(*counters):
 
 
 def _parse_go_test_json(text):
-    """[(package, test, action, output)] for each `go test -json` event; non-JSON lines are (None, None, None, line)."""
+    """[(package, test, action, output)] for each `go test -json` event; other lines are (None, None, None, line).
+
+    Only objects with a string Action are events: any other line, JSON or not, is kept as text (R2-F3). A failed
+    build (a `build-fail` event, or a package `fail` naming FailedBuild) adds a (None, None, "build-fail", None)
+    marker, so GoTestJSONRun.build_failed() does not depend on the `[build failed]` text (R2-F2).
+    """
     events = []
     for raw in (text or "").splitlines(keepends=True):
         stripped = raw.strip()
@@ -250,11 +256,14 @@ def _parse_go_test_json(text):
                 event = json.loads(stripped)
             except ValueError:
                 event = None
-        if not isinstance(event, dict):
+        if not isinstance(event, dict) or not isinstance(event.get("Action"), str):
             events.append((None, None, None, raw if raw.endswith("\n") else raw + "\n"))
             continue
         fields = [event.get(key) for key in ("Package", "Test", "Action", "Output")]
         events.append(tuple(value if isinstance(value, str) and value else None for value in fields))
+        failed_build = event.get("FailedBuild")
+        if event.get("Action") == "build-fail" or (isinstance(failed_build, str) and failed_build):
+            events.append((None, None, "build-fail", None))
     return events
 
 
@@ -269,7 +278,10 @@ class GoTestJSONRun:
     - text: every event's Output plus non-JSON lines (go command errors), in order;
     - failure_text(): like non-verbose `go test` output: no `=== ` framing and no output of tests that passed or were
       skipped; non-JSON lines and build output first, then each package's lines;
-    - failed_packages(): import paths whose package-level action is `fail`;
+    - failed_packages(): import paths that failed or did not finish (R2-F2): a package-level `fail`, a failed or
+      unfinished test, or a package with events but no package-level result (a cut-off stream);
+    - panicked_outside_tests(): a `panic:` line printed outside any test (TestMain, init) in a failed run;
+    - build_failed(): a `build-fail` event or a package result naming FailedBuild;
     - status: {full test name: "pass" | "fail" | "skip"} from terminal test actions;
     - started: full test names that emitted a `run` action (a started test without a terminal action never
       finished: the binary exited mid-test through a panic in another goroutine, os.Exit, or a crash);
@@ -284,11 +296,16 @@ class GoTestJSONRun:
         self.status = {}
         self.started = set()
         self._test_status = {}
+        self._started_tests = set()
         self._package_status = {}
+        self._packages = set()
         for pkg, test, action, _ in self._events:
+            if pkg:
+                self._packages.add(pkg)
             if test:
                 if action == "run":
                     self.started.add(test)
+                    self._started_tests.add((pkg, test))
                 elif action in ("pass", "fail", "skip"):
                     self.status[test] = action
                     self._test_status[(pkg, test)] = action
@@ -301,7 +318,18 @@ class GoTestJSONRun:
         return GoTestJSONRun(events=[event for event in self._events if event[0] == import_path])
 
     def failed_packages(self):
-        return sorted(pkg for pkg, action in self._package_status.items() if action == "fail")
+        failed = {pkg for pkg, action in self._package_status.items() if action == "fail"}
+        failed |= {pkg for (pkg, _), action in self._test_status.items() if pkg and action == "fail"}
+        failed |= {pkg for pkg, test in self._started_tests if pkg and (pkg, test) not in self._test_status}
+        failed |= {pkg for pkg in self._packages if pkg not in self._package_status}
+        return sorted(failed)
+
+    def panicked_outside_tests(self):
+        return any(pkg and not test and action == "output" and output and output.startswith("panic:")
+                   for pkg, test, action, output in self._events)
+
+    def build_failed(self):
+        return any(action == "build-fail" for _, _, action, _ in self._events)
 
     def failed(self):
         return {name for name, state in self.status.items() if state == "fail"}
@@ -386,7 +414,7 @@ def _valid_cache_entry(val):
 
 
 def load_base_failures_cache(cache_dir, base_sha):
-    """Load the validated v3 base-failure cache stored outside any worktree.
+    """Load the validated v4 base-failure cache stored outside any worktree.
 
     Shape: {cache_key: {top_test: {"sig": signature, "full": [failing full names seen on base, union of runs],
     "lines": {failure_line_key: max occurrences in one base run}}}}. Older versions and invalid entries are ignored.
@@ -417,7 +445,7 @@ def load_base_failures_cache(cache_dir, base_sha):
 
 
 def save_base_failures_cache(cache_dir, base_sha, failures_map):
-    """Atomically save the v3 base-failure cache keyed by base_sha outside any worktree."""
+    """Atomically save the v4 base-failure cache keyed by base_sha outside any worktree."""
     cache_path = Path(cache_dir)
     cache_path.mkdir(parents=True, exist_ok=True)
     target = cache_path / f"{base_sha}.json"
