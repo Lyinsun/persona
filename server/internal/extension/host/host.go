@@ -1111,7 +1111,7 @@ func (p *Proc) runOnce(ctx context.Context, onReset func()) (wasUp bool, _ error
 		// dying run as ready or dial its closing peer.
 		stopRun()
 		p.mu.Lock()
-		wasUp = p.ready
+		wasUp = wasUp || p.ready
 		changed := p.sess != nil || p.ready
 		p.sess, p.ready, p.kill, p.strikes = nil, false, nil, 0
 		p.busy, p.busyUntil = 0, time.Time{} // what this run served ended with it
@@ -1243,17 +1243,33 @@ func (p *Proc) runOnce(ctx context.Context, onReset func()) (wasUp bool, _ error
 		case <-p.kick:
 			p.mu.Lock()
 			wanted := p.wantedLocked()
-			p.mu.Unlock()
 			if !wanted {
-				return false, nil
+				ready := p.ready
+				if p.sess != nil || p.ready {
+					p.sess, p.ready, p.kill, p.strikes = nil, false, nil, 0
+					p.busy, p.busyUntil = 0, time.Time{}
+					close(p.change)
+					p.change = make(chan struct{})
+				}
+				p.mu.Unlock()
+				return ready, nil
 			}
+			p.mu.Unlock()
 		case <-health.C:
 			p.mu.Lock()
 			wanted := p.wantedLocked()
-			p.mu.Unlock()
 			if !wanted {
-				return false, nil
+				ready := p.ready
+				if p.sess != nil || p.ready {
+					p.sess, p.ready, p.kill, p.strikes = nil, false, nil, 0
+					p.busy, p.busyUntil = 0, time.Time{}
+					close(p.change)
+					p.change = make(chan struct{})
+				}
+				p.mu.Unlock()
+				return ready, nil
 			}
+			p.mu.Unlock()
 			if !p.spec.HTTP {
 				continue
 			}
