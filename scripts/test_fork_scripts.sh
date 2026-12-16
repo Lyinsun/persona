@@ -725,7 +725,7 @@ else
   fail "mock SIGTERM at first stop" "rc=$rc svc=$(cat "$e/service.state") out=$(cat "$e/out.txt")"
 fi
 
-# 5r. 恢复启动后的验活期间再次收到 SIGTERM -> 不绕过终态停服（R3-03）
+# 5r. 恢复启动后的验活期间再次收到 SIGTERM -> 不绕过终态停服且统一以 143 退出（R3-03 & R3-05）
 e=$(setup_mock_env "sigterm-rb-verify")
 set +e
 (
@@ -744,10 +744,36 @@ set +e
 ) >"$e/out.txt" 2>&1 </dev/null
 rc=$?
 set -e
-if [ "$rc" -ne 0 ] && [ -f "$e/rbverify.sig.sent" ] && [ "$(cat "$e/service.state")" = "stopped" ] && grep -q '服务已确认停止' "$e/out.txt"; then
-  pass "mock SIGTERM during rollback verify still executes final enforce_stopped_on_failure (R3-03)"
+if [ "$rc" -eq 143 ] && [ -f "$e/rbverify.sig.sent" ] && [ "$(cat "$e/service.state")" = "stopped" ] && grep -q '服务已确认停止' "$e/out.txt"; then
+  pass "mock SIGTERM during rollback verify executes final enforce_stopped_on_failure and exits 143 (R3-03/R3-05)"
 else
   fail "mock SIGTERM in rollback verify" "rc=$rc sig_sent=$([ -f "$e/rbverify.sig.sent" ] && echo yes || echo no) svc=$(cat "$e/service.state") out=$(cat "$e/out.txt")"
+fi
+
+# 5t. --worktree 指向已有非空无关目录 -> 必须拒绝且保留原文件（R4-02）
+e=$(setup_mock_env "wt-unsafe")
+unsafe_wt="$e/precious-user-dir"
+mkdir -p "$unsafe_wt"
+echo "DO_NOT_DELETE" > "$unsafe_wt/important.txt"
+rc=0; run_mock_deploy "$e" "$e/wt-unsafe.out" --build-only --worktree "$unsafe_wt" || rc=$?
+if [ "$rc" -eq 1 ] && [ -f "$unsafe_wt/important.txt" ] && [ "$(cat "$unsafe_wt/important.txt")" = "DO_NOT_DELETE" ] && \
+   grep -q '拒绝修改或删除非空且非本脚本受管的目录' "$e/wt-unsafe.out"; then
+  pass "mock --worktree refuses non-empty unmanaged directory and preserves user files (R4-02)"
+else
+  fail "mock --worktree safety" "rc=$rc exists=$([ -f "$unsafe_wt/important.txt" ] && echo yes || echo no) out=$(cat "$e/wt-unsafe.out")"
+fi
+
+# 5u. dbs_backed 不可读时 rollback_from_dir 必须拒绝且不启动服务（R4-01）
+e_r4="$TMP_ROOT/mock-deploy-ok"
+bk_r4=$(ls -1d "$e_r4/ph/backup-fork/"[0-9]* | head -n 1)
+cp -a "$bk_r4" "$e_r4/ph/backup-fork/bad-empty-dbs"
+: > "$e_r4/ph/backup-fork/bad-empty-dbs/dbs_backed"
+: > "$e_r4/logs/systemctl.log"
+rc=0; run_mock_deploy "$e_r4" "$e_r4/rb-empty-dbs.out" --rollback "$e_r4/ph/backup-fork/bad-empty-dbs" --confirm-manual || rc=$?
+if [ "$rc" -eq 1 ] && [ "$(grep -c 'stop\|start' "$e_r4/logs/systemctl.log" || true)" -eq 0 ]; then
+  pass "mock empty/unreadable dbs_backed rejected before touching service or DB (R4-01)"
+else
+  fail "mock empty dbs_backed" "rc=$rc out=$(cat "$e_r4/rb-empty-dbs.out")"
 fi
 
 # 5s. 保留全部文件名但将一条 SHA256 摘要破坏为异常格式（63位）-> 停服前必须拒跑（R3-04）

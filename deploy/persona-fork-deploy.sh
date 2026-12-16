@@ -321,10 +321,19 @@ install_default_signal_traps() {
 }
 
 enter_critical_section() {
-  PENDING_SIG=""
+  # 嵌套或交接进入保护区时保留已有 PENDING_SIG，绝不清空（R3-03 & R3-05）
   trap 'PENDING_SIG="HUP"' HUP
   trap 'PENDING_SIG="INT"' INT
   trap 'PENDING_SIG="TERM"' TERM
+}
+
+sig_to_exit_code() {
+  case "${1:-}" in
+    HUP)  echo 129 ;;
+    INT)  echo 130 ;;
+    TERM) echo 143 ;;
+    *)    echo 1 ;;
+  esac
 }
 
 leave_critical_section() {
@@ -334,11 +343,7 @@ leave_critical_section() {
     local sig="$PENDING_SIG"
     PENDING_SIG=""
     TERMINATION_REASON="响应暂存信号 $sig"
-    case "$sig" in
-      HUP)  exit 129 ;;
-      INT)  exit 130 ;;
-      TERM) exit 143 ;;
-    esac
+    exit "$(sig_to_exit_code "$sig")"
   fi
 }
 
@@ -664,7 +669,11 @@ PY
   tar -tzf "$bk/web.tgz" >/dev/null || { echo "ERROR: 无法读取 $bk/web.tgz" >&2; return 1; }
 
   local val_dbs=() db
-  mapfile -t val_dbs < "$bk/dbs_backed"
+  if ! mapfile -t val_dbs < "$bk/dbs_backed" || [ "${#val_dbs[@]}" -eq 0 ] || \
+     ! printf '%s\n' "${val_dbs[@]}" | grep -qx "persona"; then
+    echo "ERROR: 无法读取有效的 $bk/dbs_backed（为空或缺少核心库 persona）" >&2
+    return 1
+  fi
   for db in "${val_dbs[@]}"; do
     [ -n "$db" ] || continue
     pgx pg_restore -l < "$bk/$db.dump" >/dev/null || {
@@ -678,7 +687,13 @@ PY
 
 create_backup_snapshot() {
   local bk=$1 ver=$2 commit_sha=${3:-unknown}
-  mkdir -p "$bk" || return 1
+  # R4-03：排他创建全新快照目录，禁止原地覆盖或复用已有快照目录（防止遗留旧 COMPLETE）
+  mkdir -p "$(dirname "$bk")" || return 1
+  if ! mkdir "$bk" 2>/dev/null; then
+    log "backup error: 快照目录已存在，拒绝原地覆盖: $bk"
+    return 1
+  fi
+  chmod 700 "$bk" || return 1
   printf '%s\n' "$ver" > "$bk/version" || return 1
   printf '%s\n' "$commit_sha" > "$bk/commit" || return 1
 
@@ -765,6 +780,14 @@ rollback_from_dir() {
   log "rollback_from_dir: bk=$bk reason=$why restore_web=$restore_web rename_unknown=$rename_unknown_dbs"
   RB_ERR=()
 
+  # R4-01：在动任何线上文件或数据库前，显式检查 dbs_backed 可读、非空且含核心库 persona
+  local rb_dbs=()
+  if ! mapfile -t rb_dbs < "$bk/dbs_backed" || [ "${#rb_dbs[@]}" -eq 0 ] || \
+     ! printf '%s\n' "${rb_dbs[@]}" | grep -qx "persona"; then
+    RB_ERR+=("无法读取有效恢复清单 $bk/dbs_backed（为空或缺少核心库 persona），未改动文件与数据库")
+    return 1
+  fi
+
   if ! stop_and_confirm_stopped; then
     RB_ERR+=("无法确认停服（$STOP_ERR），未改动文件与数据库")
     return 1
@@ -809,9 +832,8 @@ rollback_from_dir() {
     RB_ERR+=("数据目录未恢复")
   fi
 
-  # R3-01：使用 mapfile 读库列表 + pgx_nostdin，杜绝 docker exec -i 吞掉后续库名；严格核对恢复集合
-  local rb_dbs=() restored_dbs=() db props enc coll ctype rb_ts rc got_mig want_mig
-  mapfile -t rb_dbs < "$bk/dbs_backed"
+  # R3-01 & R4-01：使用已预校验的 rb_dbs + pgx_nostdin，杜绝 docker exec -i 吞掉后续库名；严格核对恢复集合
+  local restored_dbs=() db props enc coll ctype rb_ts rc got_mig want_mig
   rb_ts=$(date +%Y%m%d_%H%M%S)
   for db in "${rb_dbs[@]}"; do
     [ -n "$db" ] || continue
@@ -983,6 +1005,12 @@ on_exit() {
     esac
   fi
 
+  # R3-05：若保护区期间收到暂存信号，在全部恢复与终态登记完成后统一以信号退出码收尾
+  if [ -n "$PENDING_SIG" ]; then
+    rc=$(sig_to_exit_code "$PENDING_SIG")
+    PENDING_SIG=""
+  fi
+
   {
     echo "persona-fork-deploy $(date '+%F %T') mode=$MODE phase=$DEPLOY_PHASE exit=$rc"
     if [ "${#RESULT[@]}" -gt 0 ]; then
@@ -993,6 +1021,10 @@ on_exit() {
     fi
     echo "log: $LOG_FILE"
   } > "$STATE/last-result.txt" 2>/dev/null || true
+
+  # 若因暂存信号更新了最终退出码，显式以该退出码退出
+  trap - EXIT
+  exit "$rc"
 }
 
 trap on_exit EXIT
@@ -1017,7 +1049,7 @@ if [ "$MODE" = "rollback" ]; then
 
   # R3-02：将初次停服与恢复阶段登记纳入同一保护区，消除中断窗口
   TS_RB=$(date +%Y%m%d-%H%M%S)
-  PRE_RB_BK="$BK_ROOT/pre-rollback-$TS_RB"
+  PRE_RB_BK="$BK_ROOT/pre-rollback-${TS_RB}-$$"
   enter_critical_section
   if ! stop_and_confirm_stopped; then
     leave_critical_section 0
@@ -1032,6 +1064,7 @@ if [ "$MODE" = "rollback" ]; then
   fi
   log "pre-rollback recovery snapshot ready: $PRE_RB_BK ($CUR)"
 
+  # R3-03：整个目标恢复 + 验活 + 失败时向 pre-rollback 恢复点交接全程处于同一连续保护区，绝不中途解除保护
   DEPLOY_PHASE="ROLLBACK_SWITCHING"
   enter_critical_section
   if rollback_from_dir "$ROLLBACK_DIR" "manual rollback to $TARGET_VER" 1 0 && verify_live "$TARGET_VER"; then
@@ -1041,8 +1074,8 @@ if [ "$MODE" = "rollback" ]; then
     leave_critical_section 1
     exit 0
   else
-    leave_critical_section 0
-    TERMINATION_REASON="恢复到 $TARGET_VER 失败（${RB_ERR[*]:-$VERIFY_ERR}）"
+    # 保持保护区不解除，直接交接至 recover_manual_rollback_failure（交接窗口归零）
+    recover_manual_rollback_failure "恢复到 $TARGET_VER 失败（${RB_ERR[*]:-$VERIFY_ERR}）"
     exit 1
   fi
 fi
@@ -1074,14 +1107,42 @@ fi
 NEW=$(git -C "$REPO" rev-parse --verify "${RESOLVED_REF}^{commit}" 2>/dev/null || true)
 [ -n "$NEW" ] || fail_pre_cutover repo "无法解析目标提交: $REF（已尝试 $RESOLVED_REF）"
 
+# R4-02：严格校验 --worktree，拒绝删除或清理非本脚本受管的已有非空目录
+WT_MARKER=".persona-fork-deploy-managed"
+is_registered_repo_worktree() {
+  local repo=$1 wt_path=$2
+  python3 - "$repo" "$wt_path" <<'PY'
+import os, subprocess, sys
+repo = os.path.realpath(sys.argv[1])
+target = os.path.realpath(sys.argv[2])
+if target == repo:
+    sys.exit(1)
+out = subprocess.check_output(["git", "-C", repo, "worktree", "list", "--porcelain"], text=True)
+wts = []
+for line in out.splitlines():
+    if line.startswith("worktree "):
+        wts.append(os.path.realpath(line[len("worktree "):].strip()))
+sys.exit(0 if target in wts else 1)
+PY
+}
+
 mkdir -p "$(dirname "$WT")"
-if [ ! -e "$WT/.git" ]; then
-  git -C "$REPO" worktree prune >/dev/null 2>&1 || true
-  rm -rf -- "$WT"
-  git -C "$REPO" worktree add -q --detach "$WT" "$NEW" || fail_pre_cutover repo "创建隔离 worktree $WT 失败"
+if [ -e "$WT" ]; then
+  if [ -d "$WT" ] && [ -f "$WT/$WT_MARKER" ] && is_registered_repo_worktree "$REPO" "$WT"; then
+    git -C "$WT" checkout -q --force --detach "$NEW" || fail_pre_cutover repo "worktree 检出 $NEW 失败"
+    git -C "$WT" clean -fdx -e node_modules -e "$WT_MARKER" >/dev/null 2>&1 || true
+  elif [ -d "$WT" ] && [ -z "$(ls -A "$WT" 2>/dev/null)" ]; then
+    rmdir "$WT" || fail_pre_cutover repo "无法清理空目录 $WT"
+    git -C "$REPO" worktree prune >/dev/null 2>&1 || true
+    git -C "$REPO" worktree add -q --detach "$WT" "$NEW" || fail_pre_cutover repo "创建隔离 worktree $WT 失败"
+    printf 'managed-by=persona-fork-deploy\n' > "$WT/$WT_MARKER"
+  else
+    fail_pre_cutover repo "拒绝修改或删除非空且非本脚本受管的目录：$WT（请指定空目录或新路径）"
+  fi
 else
-  git -C "$WT" checkout -q --force --detach "$NEW" || fail_pre_cutover repo "worktree 检出 $NEW 失败"
-  git -C "$WT" clean -fdx -e node_modules >/dev/null 2>&1 || true
+  git -C "$REPO" worktree prune >/dev/null 2>&1 || true
+  git -C "$REPO" worktree add -q --detach "$WT" "$NEW" || fail_pre_cutover repo "创建隔离 worktree $WT 失败"
+  printf 'managed-by=persona-fork-deploy\n' > "$WT/$WT_MARKER"
 fi
 
 cd "$WT" || fail_pre_cutover repo "无法进入 worktree $WT"
