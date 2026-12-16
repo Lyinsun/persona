@@ -232,5 +232,7 @@
   "acceptance_progress": "{count} satisfied",
   "bulk_select": "Select",
   "detail_origin_label": "From chat: {title}",
-  "detail_origin_fallback": "Origin chat"
+  "detail_origin_fallback": "Origin chat",
+  "outside_decided_executing": "Decided · executing ({option})",
+  "outside_decided_executing_plain": "Decided · executing"
 }

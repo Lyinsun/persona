@@ -60,6 +60,7 @@ func TestBloatThresholdBoundariesAndEnumValidity(t *testing.T) {
 		assistantwire.SelfCheckBloatAssistantNotes,
 		assistantwire.SelfCheckBloatDirectionNotes,
 		assistantwire.SelfCheckBloatRepoInstruction,
+		assistantwire.SelfCheckBloatMemoryIndex,
 	} {
 		if !kind.Valid() {
 			t.Fatalf("expected kind %q valid", kind)
@@ -80,6 +81,7 @@ func TestBloatThresholdBoundariesAndEnumValidity(t *testing.T) {
 		{"assistant.notes", AssistantNotesWarnBytes, AssistantNotesCriticalBytes},
 		{"direction.notes", DirectionNotesWarnBytes, DirectionNotesCriticalBytes},
 		{"repo_instruction", RepoInstructionWarnBytes, RepoInstructionCriticalBytes},
+		{"memory_index", MemoryIndexWarnBytes, MemoryIndexCriticalBytes},
 	}
 	for _, s := range surfaces {
 		t.Run(s.name, func(t *testing.T) {
@@ -419,5 +421,121 @@ func TestSafeRepoLabelsDisambiguationAndCap(t *testing.T) {
 	}
 	if got := DedupeRepoTargets(many, nil, BloatMaxRepos); len(got) != BloatMaxRepos {
 		t.Fatalf("capped len = %d, want %d", len(got), BloatMaxRepos)
+	}
+}
+
+func TestAuditMemoryDirectoryWatermarksAndOrphans(t *testing.T) {
+	t.Run("below_75_percent_with_orphans_and_merge_report_exempt", func(t *testing.T) {
+		index := strings.Join([]string{
+			"- [Preferences](prefs.md) — tone",
+			`- [Deploy](./deploy.md "release notes") — pipeline`,
+			"- [Contacts](<contacts.md>) — team",
+		}, "\n") + "\n"
+		res := AuditMemoryDirectory([]MemoryFileInput{
+			NewMemoryFileInput("MEMORY.md", index),
+			NewMemoryFileInput("prefs.md", "ignored body"),
+			NewMemoryFileInput("deploy.md", "ignored body"),
+			NewMemoryFileInput("contacts.md", "ignored body"),
+			NewMemoryFileInput("orphan_one.md", "unlinked"),
+			NewMemoryFileInput("orphan_two.md", "unlinked"),
+			NewMemoryFileInput("memory-merge.md", "intentionally unindexed merge report"),
+			NewMemoryFileInput("notes.txt", "non-markdown ignored"),
+		})
+		if !res.HasIndex || res.CapBytes != MemoryIndexHardCapBytes || res.Severity != assistantwire.SelfCheckBloatOK {
+			t.Fatalf("unexpected audit result: %+v", res)
+		}
+		if res.TotalFiles != 5 || res.OrphanFiles != 2 {
+			t.Fatalf("TotalFiles=%d OrphanFiles=%d, want 5 and 2", res.TotalFiles, res.OrphanFiles)
+		}
+		bloat := AuditInstructionBloat(context.Background(), "", nil, nil, false, nil)
+		ApplyMemoryAudit(bloat, res, false)
+		if bloat.WarnCount != 0 || bloat.CriticalCount != 0 || bloat.MemoryOrphanFiles != 2 || bloat.MemoryTotalFiles != 5 {
+			t.Fatalf("unexpected bloat after ApplyMemoryAudit: %+v", bloat)
+		}
+		if len(bloat.Items) != 1 || bloat.Items[0].Kind != assistantwire.SelfCheckBloatMemoryIndex || bloat.Items[0].Target != "memory/MEMORY.md" {
+			t.Fatalf("unexpected bloat items: %+v", bloat.Items)
+		}
+	})
+
+	t.Run("over_75_percent_warns_and_surfaces_recommendation", func(t *testing.T) {
+		// 19 KiB is ~79% of 24 KiB (> 75% warn threshold, < 100% critical threshold).
+		body := "- [Alpha](alpha.md)\n" + strings.Repeat("x", 19*1024)
+		res := AuditMemoryDirectory([]MemoryFileInput{
+			NewMemoryFileInput("MEMORY.md", body),
+			NewMemoryFileInput("alpha.md", "linked"),
+		})
+		if res.Severity != assistantwire.SelfCheckBloatWarn || res.Percent < 75 || res.Percent >= 100 {
+			t.Fatalf("expected warn (75..99%%), got %+v", res)
+		}
+		bloat := AuditInstructionBloat(context.Background(), "", nil, nil, false, nil)
+		ApplyMemoryAudit(bloat, res, false)
+		if bloat.WarnCount != 1 || bloat.CriticalCount != 0 || bloat.MemoryIndexPercent != res.Percent {
+			t.Fatalf("unexpected warn bloat: %+v", bloat)
+		}
+		recs := AppendBloatRecommendation(i18n.En, nil, bloat)
+		if len(recs) != 1 || recs[0].Target != "memory/MEMORY.md" || !strings.Contains(recs[0].Message, "memory/MEMORY.md") {
+			t.Fatalf("expected memory/MEMORY.md in bloat recommendation, got %+v", recs)
+		}
+	})
+
+	t.Run("at_or_above_24KiB_hard_cap_is_critical", func(t *testing.T) {
+		body := strings.Repeat("a", int(MemoryIndexHardCapBytes))
+		res := AuditMemoryDirectory([]MemoryFileInput{NewMemoryFileInput("MEMORY.md", body)})
+		if res.Severity != assistantwire.SelfCheckBloatCritical || res.Percent != 100 {
+			t.Fatalf("expected critical at 100%%, got %+v", res)
+		}
+		bloat := AuditInstructionBloat(context.Background(), "", nil, nil, false, nil)
+		ApplyMemoryAudit(bloat, res, false)
+		if bloat.CriticalCount != 1 || bloat.WarnCount != 0 {
+			t.Fatalf("unexpected critical bloat: %+v", bloat)
+		}
+	})
+
+	t.Run("skipped_sets_flag_without_failing", func(t *testing.T) {
+		bloat := AuditInstructionBloat(context.Background(), "", nil, nil, false, nil)
+		ApplyMemoryAudit(bloat, MemoryAuditResult{}, true)
+		if !bloat.MemoryAuditSkipped || bloat.WarnCount != 0 || bloat.CriticalCount != 0 {
+			t.Fatalf("expected fail-open skipped bloat, got %+v", bloat)
+		}
+	})
+}
+
+func TestProbeLocalMemoryDirReadOnlyAndSymlinkSafe(t *testing.T) {
+	dir := t.TempDir()
+	outside := t.TempDir()
+	secretFile := filepath.Join(outside, "secret.md")
+	if err := os.WriteFile(secretFile, []byte("top-secret-content"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	indexContent := "- [Good](good.md)\n" + strings.Repeat("m", 18*1024)
+	if err := os.WriteFile(filepath.Join(dir, "MEMORY.md"), []byte(indexContent), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "good.md"), []byte("linked"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "orphan.md"), []byte("orphan"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(secretFile, filepath.Join(dir, "escape.md")); err != nil {
+		t.Fatal(err)
+	}
+
+	res, ok := ProbeLocalMemoryDir(context.Background(), dir)
+	if !ok {
+		t.Fatal("ProbeLocalMemoryDir returned ok=false")
+	}
+	if !res.HasIndex || res.Severity != assistantwire.SelfCheckBloatWarn || res.TotalFiles != 2 || res.OrphanFiles != 1 {
+		t.Fatalf("unexpected local memory probe result: %+v", res)
+	}
+	// Strictly read-only: orphan.md and all other files must still exist untouched.
+	for _, name := range []string{"MEMORY.md", "good.md", "orphan.md"} {
+		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
+			t.Fatalf("read-only probe altered %s: %v", name, err)
+		}
+	}
+	// Traversal path must fail closed.
+	if _, ok := ProbeLocalMemoryDir(context.Background(), dir+"/../"+filepath.Base(dir)); ok {
+		t.Fatal("expected traversal path to fail closed")
 	}
 }

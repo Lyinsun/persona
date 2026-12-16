@@ -64,6 +64,9 @@ func place(f *Facts, now time.Time) placement {
 
 // place is used when rendering a related row without its next change.
 func (r *reading) place() placement {
+	if p, ok := r.outsideExecuting(); ok {
+		return p
+	}
 	if wait := r.f.StartWait; wait != nil && !r.f.closed() {
 		p := r.at(assistantwire.TodoPhaseWaiting, assistantwire.TodoListSectionWaiting, assistantwire.TodoReasonParked)
 		p.wait, p.Since, p.boardSection = copyWait(*wait), wait.Since, "waiting"
@@ -143,8 +146,9 @@ func (r *reading) legacyOwn() placement {
 		return r.failedStart()
 	}
 	for _, row := range []func() (placement, bool){
-		r.runAsks,           // row 2
-		r.externalRunAsks,   // row 2, for a bound external run that waits on the owner
+		r.runAsks,         // row 2
+		r.externalRunAsks, // row 2, for a bound external run that waits on the owner
+		r.outsideExecuting,
 		r.ownerDecides,      // row 3
 		r.stoppedUnfinished, // row 2's unattended-stop fallback; explicit owner asks keep their own reason
 		r.canWait,           // row 4
@@ -1206,4 +1210,13 @@ func moments(f *Facts, now time.Time) []time.Time {
 func sameView(a, b assistantwire.TodoSummary) bool {
 	a.NextChangeAt, a.Rank, b.NextChangeAt, b.Rank = time.Time{}, 0, time.Time{}, 0
 	return reflect.DeepEqual(a, b)
+}
+
+func (r *reading) outsideExecuting() (placement, bool) {
+	if !r.f.OutsideExecuting || !outsideDecisionRow(*r.f) || r.f.DoneAt != nil {
+		return placement{}, false
+	}
+	p := r.at(assistantwire.TodoPhaseWorking, assistantwire.TodoListSectionWorking, assistantwire.TodoReasonAgentRunning)
+	p.Line = line(assistantwire.TodoLineOutsideDecidedExecuting, "option", r.f.OutsideOption)
+	return p, true
 }

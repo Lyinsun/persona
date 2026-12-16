@@ -1507,6 +1507,11 @@ export interface AssistantInfo extends TodoReadMetadata {
   owner_reply_approval?: boolean;
   persistent_owner_action_cards?: boolean;
   owner_reply_approval_phrases?: string[];
+  /** Opt-in needs-you & ask-todo lifecycle controls; all off (false / 0) by default. */
+  allow_oral_outside_decision_settle?: boolean;
+  ask_todo_ttl_hours?: number;
+  ask_todo_close_on_progress?: boolean;
+  ask_todo_supersede_same_root?: boolean;
   /** User-chosen ordinary conversation order (#12017), shared by every client; absent or empty means activity time. */
   conversation_order?: string[];
   /** Exact user-chosen tag filter entries (#12018); null or absent means the automatic all-in-use-tag row. */

@@ -387,5 +387,20 @@
   "task_workspace_enable_label": "Manage in Task Workspace",
   "task_workspace_enable_hint": "Turn on Task Workspace in Modules to manage direction notes, automatic task creation from messages, and task notifications together.",
   "task_attention_title": "Task attention",
-  "task_attention_footer": "Controls when task updates stay quiet, escalate to Needs you, batch into digests, or fold subtasks. Applies to this assistant across your devices."
+  "task_attention_footer": "Controls when task updates stay quiet, escalate to Needs you, batch into digests, or fold subtasks. Applies to this assistant across your devices.",
+  "needs_you_lifecycle_title": "Needs you & decision lifecycle",
+  "needs_you_lifecycle_footer": "All options below are off by default. Applies to this assistant across your devices.",
+  "allow_oral_outside_decision_settle": "Settle outside decisions from main-chat oral confirmation",
+  "allow_oral_outside_decision_settle_hint": "When on, the main chat can record your oral decision and immediately move an outside decision card into Decided · executing (out of Needs you) until external execution finishes and closes automatically. Only applies when the main chat explicitly quotes your exact words; does not replace final external execution.",
+  "ask_todo_ttl_hours_switch": "Auto-expire unanswered ordinary questions",
+  "ask_todo_ttl_hours_switch_hint": "Automatically closes unanswered ordinary question to-dos after the configured hours (defaults to 48 hours when enabled). Protected questions such as irreversible or external write actions are always exempt.",
+  "ask_todo_ttl_hours_input": "Expiration window (hours)",
+  "ask_todo_ttl_hours_input_hint": "Enter a whole number from 1 to 720 hours.",
+  "ask_todo_ttl_hours_save": "Save",
+  "ask_todo_ttl_hours_range": "Enter a whole number from 1 to 720 hours.",
+  "ask_todo_close_on_progress": "Close older questions when the same session progresses",
+  "ask_todo_close_on_progress_hint": "Automatically closes older open question to-dos when the same session on the same computer continues making progress.",
+  "ask_todo_supersede_same_root": "Supersede duplicate questions on the same root cause",
+  "ask_todo_supersede_same_root_hint": "Automatically merges and closes older duplicate question to-dos when a new decision or question declares the same root cause or explicit replacement.",
+  "needs_you_lifecycle_unconfirmed": "The assistant did not confirm this setting change. Reload and try again."
 }

@@ -320,12 +320,13 @@ const (
 	SelfCheckBloatAssistantNotes  SelfCheckBloatKind = "assistant_notes"
 	SelfCheckBloatDirectionNotes  SelfCheckBloatKind = "direction_notes"
 	SelfCheckBloatRepoInstruction SelfCheckBloatKind = "repo_instruction"
+	SelfCheckBloatMemoryIndex     SelfCheckBloatKind = "memory_index"
 )
 
 // Valid reports whether k is a supported instruction-bloat kind.
 func (k SelfCheckBloatKind) Valid() bool {
 	switch k {
-	case SelfCheckBloatAssistantNotes, SelfCheckBloatDirectionNotes, SelfCheckBloatRepoInstruction:
+	case SelfCheckBloatAssistantNotes, SelfCheckBloatDirectionNotes, SelfCheckBloatRepoInstruction, SelfCheckBloatMemoryIndex:
 		return true
 	default:
 		return false
@@ -347,12 +348,18 @@ type SelfCheckBloatItem struct {
 // and bound repository root instruction files (AGENTS.md / CLAUDE.md). It never exposes file contents and
 // never affects SelfCheckReport.Actionable().
 type SelfCheckInstructionBloat struct {
-	Unknown          bool                 `json:"unknown,omitempty"`
-	WarnCount        int                  `json:"warn_count"`
-	CriticalCount    int                  `json:"critical_count"`
-	RepoFilesChecked int                  `json:"repo_files_checked"`
-	RepoFilesSkipped int                  `json:"repo_files_skipped,omitempty"`
-	Items            []SelfCheckBloatItem `json:"items"`
+	Unknown             bool                 `json:"unknown,omitempty"`
+	WarnCount           int                  `json:"warn_count"`
+	CriticalCount       int                  `json:"critical_count"`
+	RepoFilesChecked    int                  `json:"repo_files_checked"`
+	RepoFilesSkipped    int                  `json:"repo_files_skipped,omitempty"`
+	MemoryIndexBytes    int64                `json:"memory_index_bytes,omitempty"`
+	MemoryIndexCapBytes int64                `json:"memory_index_cap_bytes,omitempty"`
+	MemoryIndexPercent  int                  `json:"memory_index_percent,omitempty"`
+	MemoryTotalFiles    int                  `json:"memory_total_files,omitempty"`
+	MemoryOrphanFiles   int                  `json:"memory_orphan_files,omitempty"`
+	MemoryAuditSkipped  bool                 `json:"memory_audit_skipped,omitempty"`
+	Items               []SelfCheckBloatItem `json:"items"`
 }
 
 // SelfCheckReport is the structured daily self-check payload and its localized summary lines.

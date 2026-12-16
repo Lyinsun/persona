@@ -292,6 +292,8 @@ func (r acceptResult) answered(out *assistantwire.TodoAskAnswered, ask ownAsk) e
 	switch {
 	case !r.taken:
 		return errAskStale
+	case r.stays:
+		out.Delivered = "stays"
 	case r.delivery == "blocked" && r.undelivered != nil:
 		return recordedRefusal{r.undelivered}
 	case r.delivery == "pending" || r.delivery == "blocked":

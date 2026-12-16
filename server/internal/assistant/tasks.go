@@ -1725,6 +1725,9 @@ func (s *Service) taskRoutes() {
 		} else if answered.Delivered == "pending" {
 			apierr.WriteJSON(w, map[string]any{"item": it, "delivered": "pending", "delivery_ref": answered.DeliveryRef})
 			return
+		} else if answered.Delivered == "stays" {
+			apierr.WriteJSON(w, map[string]any{"item": it, "delivered": "stays", "stays": true})
+			return
 		}
 		apierr.WriteJSON(w, map[string]any{"item": it})
 	})

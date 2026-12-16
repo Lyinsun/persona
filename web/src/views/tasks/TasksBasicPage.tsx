@@ -24,11 +24,13 @@ import {
   getCachedTaskDetail,
   getCachedTaskList,
   invalidateCachedTaskLists,
+  isOutsideExecutingTask,
   isTaskManagerOfflineError,
   isTaskSearchUnavailableError,
   isTasksContractsUnavailableError,
   isTerminalTaskPhase,
   listTasks,
+  outsideExecutingTaskLabel,
   parseCoreTaskPhase,
   resolveTargetTasksCapability,
   setCachedTaskList,
@@ -777,13 +779,18 @@ export function TasksBasicPage({ selectedId, manager: routeManager, onToggleSide
                       {visible.map((task) => {
                         const key = taskCompositeKey(task.manager, task.id);
                         const isSelected = selectedKey === key;
-                        const parsedPhase = parseCoreTaskPhase(task.phase);
-                        const isNeedsYou = parsedPhase === "needs_you";
+                        const outsideExecuting = isOutsideExecutingTask(task);
+                        const parsedPhase = outsideExecuting ? "working" : parseCoreTaskPhase(task.phase);
+                        const isNeedsYou = !outsideExecuting && parsedPhase === "needs_you";
                         const isTerminal = isTerminalTaskPhase(task.phase);
-                        const statusTone = isTerminal ? "muted" : taskPhaseTone(task.phase);
+                        const statusTone = isTerminal ? "muted" : outsideExecuting ? "green" : taskPhaseTone(task.phase);
                         const statusText = taskStatusLabel(task);
                         const rawWaitText = waitSummary(task);
-                        const waitText = rawWaitText && rawWaitText !== statusText ? rawWaitText : "";
+                        const waitText = rawWaitText && rawWaitText !== statusText
+                          ? rawWaitText
+                          : outsideExecuting
+                            ? outsideExecutingTaskLabel(task) ?? ""
+                            : "";
                         const cachedDetail = getCachedTaskDetail(task.manager, task.id);
                         const agentCount = cachedDetail?.detail.task.agents.length ?? 0;
                         const managerLabel = showManagerOnRows && task.manager ? managerNameOf(task.manager) : "";

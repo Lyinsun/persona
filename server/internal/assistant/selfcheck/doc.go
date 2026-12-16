@@ -35,6 +35,20 @@ const (
 	// RepoInstructionCriticalBytes is the critical size threshold for bound repository AGENTS.md / CLAUDE.md (32 KiB).
 	RepoInstructionCriticalBytes int64 = 32 * 1024
 
+	// MemoryIndexHardCapBytes is the 24 KiB hard truncation cap enforced when injecting memory/MEMORY.md.
+	MemoryIndexHardCapBytes int64 = 24 * 1024
+	// MemoryIndexWarnBytes is the 75% warning watermark (18 KiB) for memory/MEMORY.md.
+	MemoryIndexWarnBytes int64 = 18 * 1024
+	// MemoryIndexCriticalBytes is the 100% critical threshold (24 KiB) for memory/MEMORY.md.
+	MemoryIndexCriticalBytes int64 = MemoryIndexHardCapBytes
+
+	// MemoryIndexFileName is the assistant memory index filename.
+	MemoryIndexFileName = "MEMORY.md"
+	// MemoryMergeReportFileName is intentionally omitted from MEMORY.md and excluded from orphan counts.
+	MemoryMergeReportFileName = "memory-merge.md"
+	// BloatMemoryProbeTimeout caps the read-only memory directory audit budget.
+	BloatMemoryProbeTimeout = 2 * time.Second
+
 	// BloatMaxRepos caps deduplicated bound repositories probed per self-check call.
 	BloatMaxRepos = 20
 	// BloatRepoProbeTimeout caps the combined wall-clock budget for all repository instruction probes.

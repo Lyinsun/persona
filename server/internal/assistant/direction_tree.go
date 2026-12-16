@@ -576,7 +576,7 @@ func (tb *treeBuild) treeDeadlines() {
 	asks.mu.Lock()
 	tb.result.partial = tb.result.partial || !asks.loaded
 	for _, ask := range asks.list {
-		if !ask.ByDefault && ask.held(tb.now) {
+		if !ask.ByDefault && ask.Held(tb.now, askClaimHold) {
 			tb.noteTreeDeadline(ask.ClaimedAt.Add(askClaimHold))
 		}
 	}

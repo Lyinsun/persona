@@ -9,8 +9,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/askround"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
@@ -688,5 +690,124 @@ func TestOutsideDecisionValidation(t *testing.T) {
 	}
 	if w := e.doAs("answer", "POST", "/api/v1/decisions", `{}`); w.Code != http.StatusForbidden {
 		t.Fatalf("read-only role: %d, want 403", w.Code)
+	}
+}
+
+func TestOralOutsideNativeOptionAndIdempotentExecutionClose(t *testing.T) {
+	st := &memStore{}
+	e := newTodoEnv(t, st)
+	in := outsideFixture()
+	in.Options[1].ID = "hold"
+	d := raiseOutside(t, e, "nightly", in)
+	asked, _ := e.s.askCopy(string(d.AskTodoID))
+	proof := askround.OralProof{
+		VerifiedOwner: true,
+		DirectOwner:   true,
+		AskedAt:       asked.AskedAt,
+		QuoteAt:       asked.AskedAt.Add(time.Second),
+		QuoteText:     "Please hold",
+		Recommend:     asked.Recommend,
+	}
+	_, err := askround.OralOutside(context.Background(), string(d.AskTodoID), "main", "hold", "Please hold", asked.Options, true, true, proof, func(ctx context.Context, answer outsideAnswer) (bool, error) {
+		r, err := e.s.answerOutside(ctx, string(d.AskTodoID), asked.AskedAt.UTC().Format(timeKeyLayout), answer, false)
+		return r.taken, err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := pollOutside(t, e, "nightly", d.ID)
+	if got.State != assistantwire.OutsideDecisionAnswered || !got.OutsideExecuting || got.Answer == nil || got.Answer.OptionID != "hold" || got.Answer.Option != "Hold" || got.Answer.Text != "" || got.Answer.Response != "" || got.Answer.OralQuote != "Please hold" {
+		t.Fatalf("native option contract: %+v", got)
+	}
+	if row, ok := e.s.todoNow(string(d.AskTodoID)); !ok || row.DoneAt != nil {
+		t.Fatalf("execution backing row closed early: %+v", row)
+	}
+	for i := 0; i < 2; i++ {
+		code, out := outsideCall(t, e, "nightly", "POST", "/api/v1/decisions/"+string(d.ID)+"/withdraw", nil)
+		if code != http.StatusOK || out.Decision == nil || out.Decision.OutsideExecuting || out.Decision.State != assistantwire.OutsideDecisionAnswered || out.Decision.Answer == nil || out.Decision.Answer.OptionID != "hold" {
+			t.Fatalf("completion %d: %d %+v", i, code, out)
+		}
+	}
+	if row, ok := e.s.todoNow(string(d.AskTodoID)); !ok || row.DoneAt == nil {
+		t.Fatalf("backing row not closed: %+v", row)
+	}
+	if got := pollOutside(t, e, "nightly", d.ID); got.OutsideExecuting {
+		t.Fatalf("poll still executing: %+v", got)
+	}
+	restarted := newServiceOn(t, e.f, st)
+	if got := pollOutside(t, &todoEnv{t: t, s: restarted, f: e.f}, "nightly", d.ID); got.OutsideExecuting || got.Answer == nil || got.Answer.OralQuote != "Please hold" {
+		t.Fatalf("restart lost completion or quote: %+v", got)
+	}
+}
+
+func TestOralOutsideEndToEndThroughToolTaskDecidedAndResolveQuote(t *testing.T) {
+	st := &memStore{}
+	e := newTodoEnv(t, st)
+	setSettings(t, e.s, func(v *Settings) {
+		v.Main = "conv1"
+		v.AllowOralOutsideDecisionSettle = new(true)
+	})
+	in := outsideFixture()
+	in.Options[0].ID = "publish"
+	in.Options[1].ID = "hold"
+	d := raiseOutside(t, e, "nightly", in)
+	asked, _ := e.s.askCopy(string(d.AskTodoID))
+	postAskTS := asked.AskedAt.Add(2 * time.Second)
+	preAskTS := asked.AskedAt.Add(-2 * time.Minute)
+
+	// Serve real transcript items via DeviceSessionItems so toolTaskDecided exercises s.resolveQuote end-to-end.
+	e.f.answerNode(DeviceSessionItems, func(_ string, _ json.RawMessage) (any, error) {
+		return map[string]any{
+			"items": []proto.Item{
+				{ID: "msg_pre", ClientMsgID: "c_pre", Role: "user", Kind: proto.KindText, Text: "Please hold", TS: preAskTS},
+				{ID: "msg_defer", ClientMsgID: "c_defer", Role: "user", Kind: proto.KindText, Text: "I will review Hold after lunch", TS: postAskTS},
+				{ID: "msg_unrelated_yes", ClientMsgID: "c_yes", Role: "user", Kind: proto.KindText, Text: "Yes, the build finished", TS: postAskTS},
+				{ID: "msg_neg_excerpt", ClientMsgID: "c_neg", Role: "user", Kind: proto.KindText, Text: "Do not publish this build.", TS: postAskTS},
+				{ID: "msg_multi", ClientMsgID: "c_multi", Role: "user", Kind: proto.KindText, Text: "Choose Hold over Publish", TS: postAskTS},
+				{ID: "msg_ok", ClientMsgID: "c_ok", Role: "user", Kind: proto.KindText, Text: "Please hold", TS: postAskTS},
+			},
+		}, nil
+	})
+
+	// 1. Pre-ask historical quote must be rejected.
+	if _, isErr := tool(t, e.s, "task_decided", map[string]any{
+		"todo_id": string(d.AskTodoID), "option": "hold", "said": "Please hold", "quote": "msg_pre",
+	}); !isErr {
+		t.Fatal("pre-ask quote should be rejected")
+	}
+	// 2. Deferral quote mentioning option must be rejected.
+	if _, isErr := tool(t, e.s, "task_decided", map[string]any{
+		"todo_id": string(d.AskTodoID), "option": "hold", "said": "I will review Hold after lunch", "quote": "msg_defer",
+	}); !isErr {
+		t.Fatal("deferral quote should be rejected")
+	}
+	// 3. Unrelated affirmative must not settle recommended option.
+	if _, isErr := tool(t, e.s, "task_decided", map[string]any{
+		"todo_id": string(d.AskTodoID), "option": "Publish", "said": "Yes, the build finished", "quote": "msg_unrelated_yes",
+	}); !isErr {
+		t.Fatal("unrelated affirmative should be rejected")
+	}
+	// 4. Passage-selector excerpting ("publish" from "Do not publish this build.") must preserve full text and reject negation.
+	if _, isErr := tool(t, e.s, "task_decided", map[string]any{
+		"todo_id": string(d.AskTodoID), "option": "Publish", "said": "publish", "quote": "publish",
+	}); !isErr {
+		t.Fatal("passage excerpt from negated owner message should be rejected")
+	}
+	// 5. Comparative multi-option statement ("Choose Hold over Publish") must not settle Publish.
+	if _, isErr := tool(t, e.s, "task_decided", map[string]any{
+		"todo_id": string(d.AskTodoID), "option": "Publish", "said": "Choose Hold over Publish", "quote": "msg_multi",
+	}); !isErr {
+		t.Fatal("comparative multi-option statement should be rejected for Publish")
+	}
+	// 6. Direct post-ask owner quote settles cleanly through resolveQuote (where Via == [self]).
+	gotOut, isErr := tool(t, e.s, "task_decided", map[string]any{
+		"todo_id": string(d.AskTodoID), "option": "hold", "said": "Please hold", "quote": "msg_ok",
+	})
+	if isErr || !strings.Contains(gotOut, "Hold") {
+		t.Fatalf("direct post-ask owner quote should settle via toolTaskDecided: out=%q isErr=%v", gotOut, isErr)
+	}
+	got := pollOutside(t, e, "nightly", d.ID)
+	if got.State != assistantwire.OutsideDecisionAnswered || !got.OutsideExecuting || got.Answer == nil || got.Answer.Option != "Hold" || got.Answer.OralQuote != "Please hold" {
+		t.Fatalf("unexpected settled outside decision: %+v", got)
 	}
 }

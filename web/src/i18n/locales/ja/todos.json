@@ -229,5 +229,7 @@
   "acceptance_progress": "{count} 達成",
   "bulk_select": "選択",
   "detail_origin_label": "派生元チャット：{title}",
-  "detail_origin_fallback": "派生元チャット"
+  "detail_origin_fallback": "派生元チャット",
+  "outside_decided_executing": "決定済み・実行中（{option}）",
+  "outside_decided_executing_plain": "決定済み・実行中"
 }

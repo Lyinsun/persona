@@ -180,6 +180,15 @@ data class TaskSummary(
     val phase: CoreTaskPhase,
     @SerialName("updated_at") val updatedAt: String,
     /**
+     * The owner has decided and execution in the outside app is still in progress. Absent for older managers and
+     * other task states.
+     */
+    @SerialName("outside_executing") val outsideExecuting: Boolean? = null,
+    /**
+     * The selected outside decision option, while outside execution is in progress.
+     */
+    @SerialName("outside_option") val outsideOption: String? = null,
+    /**
      * The manager-selected wait when one is known.
      */
     val wait: CoreTaskWait? = null,

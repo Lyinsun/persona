@@ -2607,6 +2607,13 @@ export class AssistantFeedModel {
       const response = await repository.call(path, 'POST', body, opId, admit, false, undefined, false, undefined, headers);
       if (!this.current(run)) return false;
       const delivered = Wire.text(response, 'delivered');
+      if (delivered === 'stays') {
+        this.replyStates = this.replaceStringMap(this.replyStates, key, '');
+        this.replyDrafts = this.replaceStringMap(this.replyDrafts, key, '');
+        this.decisionBlockers = this.replaceBlockerMap(this.decisionBlockers, key, undefined);
+        await this.refreshTodos(run);
+        return true;
+      }
       const nextState = delivered === 'pending'
         ? 'pending'
         : delivered === 'none' || delivered === 'recorded'

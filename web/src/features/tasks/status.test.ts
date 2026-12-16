@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import { initI18n } from "../../i18n";
-import { taskIdleCue, taskIdleText, taskStatusLabel } from "./status";
+import { isOutsideExecutingTask, taskIdleCue, taskIdleText, taskStatusLabel } from "./status";
 
 beforeAll(async () => {
   await initI18n("en");
@@ -28,5 +28,24 @@ describe("task status words (#24266)", () => {
     expect(taskIdleCue({ phase: "idle", idle: { reason: "not_started" } })).toBeUndefined();
     expect(taskIdleCue({ phase: "idle" })).toBeUndefined();
     expect(taskIdleCue(undefined)).toBeUndefined();
+  });
+
+  it("renders decided-executing status for outside_executing tasks", () => {
+    const task = {
+      phase: "working" as const,
+      outside_executing: true,
+      outside_option: "Hold",
+      waiting_on: "Decided · executing (Hold)",
+      view: {
+        phase: "working" as const,
+        section: "working" as const,
+        reason: "agent_running" as const,
+        line: { key: "outside_decided_executing", args: { option: "Hold" } },
+      },
+    };
+    expect(isOutsideExecutingTask(task)).toBe(true);
+    expect(taskStatusLabel(task)).toBe("Decided · executing (Hold)");
+    expect(taskStatusLabel({ phase: "working", view: task.view })).toBe("Decided · executing (Hold)");
+    expect(isOutsideExecutingTask({ phase: "done", outside_executing: true })).toBe(false);
   });
 });

@@ -1721,3 +1721,6 @@ restarted it into the same crash. Resolve once and judge the guard and the choic
 with no agent to ask, the echo is unknown and the receipt stays pending, never a claim of a delivery nobody can prove.
 `pickTaskAgent` now returns the zero `proto.Session` for an empty list too: a caller that resolves none must get an
 answer it can refuse, not a dead process.
+
+- An oral outside-decision option answer must keep free text empty and preserve the owner quote separately, so polling callers see one answer dimension. Completion closes the backing row, clears execution metadata and preserves the answer for repeated polling and completion calls.
+- A notification lock-release assertion using `TryLock` is valid only without competing writers. In a concurrent lifecycle test, acquire the locks in the notification and verify one terminal winner; use a separate uncontended test to prove notification runs after unlock.

@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/nwverse/persona/server/internal/assistant/askround"
+	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -48,43 +49,7 @@ const (
 // variable for the tests.
 var askClaimHold = 5 * time.Minute
 
-// askTodo is the record of a question that became a to-do.
-type askTodo struct {
-	TodoID      string `json:"todo_id"`
-	Interaction string `json:"interaction_id"`
-	MachineID   string `json:"machine_id"`
-	SessionID   string `json:"session_id"`
-	// Questions are the questions as asked.
-	Questions       []string         `json:"questions"`
-	QuestionDetails []proto.Question `json:"question_details,omitempty"`
-	AskedAt         time.Time        `json:"asked_at"`
-	// ClaimedAt is when the owner's call was claimed for the conversation and is being sent; AnsweredAt when it went,
-	// DroppedAt when closing the to-do without one was told: each is told once. Zero until then. A claim that did not
-	// end in AnsweredAt within askClaimHold (the assistant restarted in between) no longer holds.
-	ClaimedAt time.Time `json:"claimed_at,omitzero"`
-	// ClaimedRun is the reopen/run identity captured when the answer was claimed; it never follows a later reopen.
-	ClaimedRun *db.TodoRun `json:"claimed_run,omitempty"`
-	AnsweredAt time.Time   `json:"answered_at,omitzero"`
-	DroppedAt  time.Time   `json:"dropped_at,omitzero"`
-	// Deadline, Reversible and Recommends are the question's deadline, whether it can be undone, and each question's
-	// recommended option (#3127, decision_deadline.go). DueAt only records deadline processing: an irreversible
-	// question is reminded, not answered, and still needs the owner's decision.
-	Deadline   time.Time `json:"deadline,omitzero"`
-	Reversible bool      `json:"reversible,omitempty"`
-	Recommends []string  `json:"recommends,omitempty"`
-	DueAt      time.Time `json:"due_at,omitzero"`
-	// ByDefault reserves recommendation delivery, including recovery after a lost claim. A failed default clears it
-	// (askDefaultFailed), returning the question to the owner even though DueAt stays set.
-	ByDefault bool `json:"by_default,omitempty"`
-	// CardSource preserves the originating ask_user card's ledger source (e.g. decision_irreversible) so overdue
-	// deadline reminders keep the owner decision class instead of falling back to category-0 cardDecisionDeadline.
-	CardSource string `json:"card_source,omitempty"`
-}
-
-// held: an answer of a's is being sent.
-func (a askTodo) held(now time.Time) bool {
-	return !a.ClaimedAt.IsZero() && now.Sub(a.ClaimedAt) < askClaimHold
-}
+type askTodo = askround.TodoRecord
 
 type askTodoBook struct {
 	mu     sync.Mutex
@@ -102,13 +67,7 @@ func isAskTodo(id string) bool              { return strings.HasPrefix(id, askTo
 // (proto.DismissedExpired, askOnPhone); a hub that keeps the cards itself sends a bare dismiss, which counts once the
 // card's time is up.
 func (s *Service) askExpiredResolution(ix proto.Interaction, r proto.Resolution) bool {
-	if !r.Dismiss || r.Cancel || len(r.Answers) > 0 || r.AnsweredBy != "" {
-		return false
-	}
-	if r.Reason == proto.DismissedExpired {
-		return true
-	}
-	return r.Reason == "" && !s.fleetOn() && !time.Now().Before(ix.ExpiresAt)
+	return askround.ExpiredResolution(ix, r, s.fleetOn(), time.Now())
 }
 
 // ownQuestionExpired: the assistant's question ix ended unanswered because its card expired (the history says so; with
@@ -148,9 +107,12 @@ func (s *Service) questionTodo(ctx context.Context, ix proto.Interaction, notes 
 	}
 	rec := askTodo{TodoID: id, Interaction: ix.ID, MachineID: ix.MachineID, SessionID: ix.SessionID,
 		Questions: questions, QuestionDetails: ix.Questions, AskedAt: ix.CreatedAt, CardSource: questionOwnerSource(ix)}
-	if d, ok := askDeadlineOf(ix); ok {
+	if d, ok := askround.DeadlineOf(ix); ok {
 		rec.Deadline, rec.Reversible, rec.Recommends = d.At, d.Reversible, d.Recommends
 	}
+	rec.Protected = ix.OutwardWrite || ix.DecisionClass == proto.DecisionIrreversible || ix.DecisionClass == proto.DecisionOutward || rec.CardSource == cardDecisionIrreversible || rec.CardSource == cardDecisionOutward || !rec.Deadline.IsZero() && !rec.Reversible
+	merge := askround.MergeInput(ix.ToolInput)
+	rec.RootKey = merge.Key()
 	if err := s.keepAskTodo(ctx, rec); err != nil {
 		return Todo{}, fmt.Errorf("keep its record: %w", err) // a to-do whose answer could go nowhere after a restart is not made
 	}
@@ -158,7 +120,7 @@ func (s *Service) questionTodo(ctx context.Context, ix proto.Interaction, notes 
 		return t, nil
 	}
 	title := clip(oneLine(questions[0]), askTitleRunes)
-	t, err := s.insertTodo(ctx, db.TodoRow{ID: id, Title: title, Notes: notes, CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC(), LifecycleProtected: ix.OutwardWrite || ix.DecisionClass == proto.DecisionIrreversible || ix.DecisionClass == proto.DecisionOutward || rec.CardSource == cardDecisionIrreversible || rec.CardSource == cardDecisionOutward || !rec.Deadline.IsZero() && !rec.Reversible}) // no origin: it is no task
+	t, err := s.insertTodo(ctx, db.TodoRow{ID: id, Title: title, Notes: notes, CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC(), LifecycleProtected: rec.Protected}) // no origin: it is no task
 	var pg *pgconn.PgError
 	if errors.As(err, &pg) && pg.Code == "23505" { // another assistant on the store made it a moment ago
 		return Todo{ID: id, Title: title}, nil
@@ -169,6 +131,7 @@ func (s *Service) questionTodo(ctx context.Context, ix proto.Interaction, notes 
 	if _, queued, _ := s.laterQueue(ctx, id, ix.MachineID, ix.SessionID, prompts.QuestionLine(ix), time.Now()); !queued {
 		s.logf("ask_user %s: to-do %s is not in the briefing's queue (it is full or can't be written)", ix.ID, id)
 	}
+	s.sweepAskLifecycle(ctx, time.Now(), askround.Trigger{MachineID: ix.MachineID, SessionID: ix.SessionID, NewID: id, Merge: merge})
 	s.logf("ask_user %s: now to-do %s", ix.ID, id)
 	return t, nil
 }
@@ -193,6 +156,26 @@ func (s *Service) loadAskTodosLocked(ctx context.Context) bool {
 			s.logf("ask_user to-dos: load: %v", err)
 			return false
 		}
+		rec, _ := st.(askround.Recorder)
+		for i := range list {
+			if askround.RecordProtected(list[i]) {
+				list[i].Protected = true
+				continue
+			}
+			if rec != nil && list[i].Interaction != "" && list[i].AnsweredAt.IsZero() && list[i].DroppedAt.IsZero() {
+				ir, err := rec.InteractionRecord(ctx, list[i].Interaction)
+				if err != nil {
+					s.logf("ask_user to-dos: verify legacy protection for %s: %v", list[i].TodoID, err)
+					return false
+				}
+				if ir != nil {
+					ix := ir.Interaction
+					if ix.OutwardWrite || ix.DecisionClass == proto.DecisionIrreversible || ix.DecisionClass == proto.DecisionOutward || (ix.Deadline != nil && ix.Reversible != nil && !*ix.Reversible) {
+						list[i].Protected = true
+					}
+				}
+			}
+		}
 	}
 	b.list, b.loaded = list, true
 	return true
@@ -202,11 +185,7 @@ func (s *Service) loadAskTodosLocked(ctx context.Context) bool {
 func (s *Service) saveAskTodosLocked(ctx context.Context) error {
 	b := &s.askTodos
 	now := time.Now()
-	b.list = slices.DeleteFunc(b.list, func(a askTodo) bool { return now.Sub(a.AskedAt) > askTodoKeep })
-	if n := len(b.list) - askTodoMax; n > 0 {
-		slices.SortStableFunc(b.list, func(x, y askTodo) int { return x.AskedAt.Compare(y.AskedAt) })
-		b.list = slices.Delete(b.list, 0, n)
-	}
+	b.list = askround.Prune(b.list, now, askTodoKeep, askTodoMax)
 	st := s.store()
 	if st == nil {
 		return nil
@@ -293,7 +272,7 @@ func (s *Service) claimAskTodoChecked(ctx context.Context, id string, answered, 
 	}
 	i := slices.IndexFunc(b.list, func(a askTodo) bool { return a.TodoID == id })
 	now := time.Now()
-	if i < 0 || !b.list[i].AnsweredAt.IsZero() || b.list[i].held(now) ||
+	if i < 0 || !b.list[i].AnsweredAt.IsZero() || b.list[i].Held(now, askClaimHold) ||
 		answered && b.list[i].ByDefault || (!answered || inline) && !b.list[i].DroppedAt.IsZero() {
 		return askTodo{}, false, nil
 	}
@@ -304,6 +283,7 @@ func (s *Service) claimAskTodoChecked(ctx context.Context, id string, answered, 
 	} else {
 		b.list[i].DroppedAt = now.UTC()
 	}
+	claimed := b.list[i]
 	if err := s.saveAskTodosLocked(ctx); err != nil {
 		s.logf("ask_user to-do %s: save: %v", id, err)
 		if j := slices.IndexFunc(b.list, func(a askTodo) bool { return a.TodoID == id }); j >= 0 {
@@ -313,6 +293,9 @@ func (s *Service) claimAskTodoChecked(ctx context.Context, id string, answered, 
 	}
 	s.snapshotStale() // the turn the answer starts must not read "still waiting for the user's call"
 	s.directionTreeSoon()
+	if answered {
+		return claimed, true, nil
+	}
 	return prev, true, nil
 }
 
@@ -512,18 +495,55 @@ func (s *Service) snapshotAsked(ctx context.Context) []prompts.SnapshotAsked {
 	list := slices.Clone(b.list)
 	b.mu.Unlock()
 	loc := s.location(ctx)
-	var out []prompts.SnapshotAsked
-	for _, a := range list {
-		t, ok := s.todoNow(a.TodoID)
-		if !ok || t.DoneAt != nil || !a.ClaimedAt.IsZero() || !a.AnsweredAt.IsZero() || !a.DroppedAt.IsZero() {
-			continue // over, or its answer is on its way (the to-do closes once it went)
-		}
-		out = append(out, prompts.SnapshotAsked{TodoID: a.TodoID, Question: clip(oneLine(strings.Join(a.Questions, " / ")), 160),
-			At: a.AskedAt.In(loc)})
+	return askround.Snapshot(list, loc, askSnapshotMax, func(id string) bool { t, ok := s.todoNow(id); return ok && t.DoneAt == nil }, func(s string) string { return clip(oneLine(s), 160) })
+}
+
+// SweepAskTodos performs a single owner-configured sweep, also used by the periodic scanner.
+func (s *Service) SweepAskTodos(ctx context.Context, now time.Time) (int, error) {
+	return s.sweepAskLifecycle(ctx, now, askround.Trigger{})
+}
+
+func (s *Service) sweepAskLifecycle(ctx context.Context, now time.Time, t askround.Trigger) (int, error) {
+	v := s.settings(ctx)
+	p := askround.Policy{TTLHours: settings.TTLHours(v.AskTodoTTLHours), CloseOnProgress: settings.Enabled(v.AskTodoCloseOnProgress), SupersedeSameRoot: settings.Enabled(v.AskTodoSupersedeSameRoot)}
+	if p.TTLHours == 0 && !p.CloseOnProgress && !p.SupersedeSameRoot {
+		return 0, nil
 	}
-	slices.SortStableFunc(out, func(x, y prompts.SnapshotAsked) int { return x.At.Compare(y.At) })
-	if len(out) > askSnapshotMax {
-		out = out[len(out)-askSnapshotMax:]
+	if err := s.ensureTodosLoaded(ctx); err != nil {
+		return 0, err
 	}
-	return out
+	st, ok := s.store().(askround.LifecycleStore)
+	if !ok {
+		return 0, errAcceptStore
+	}
+	var doneKeys [][2]string
+	var effects []func()
+	return askround.Sweep(ctx, askround.LifecycleHost{Writer: &s.todos.writing, Ask: &s.askTodos.mu, Relay: &s.relays.mu, Records: &s.askTodos.list,
+		Load: func() bool { return s.loadAskTodosLocked(ctx) },
+		Open: func(id string) (bool, bool) {
+			t, ok := s.todoNow(id)
+			return ok && t.DoneAt == nil, t.LifecycleProtected
+		},
+		Commit: func(ctx context.Context, records []askround.TodoRecord, ids []string, now time.Time) ([]db.TodoRow, error) {
+			return askround.CommitLifecycle(ctx, st, askTodosKey, records, ids, now)
+		},
+		Applied: func(rows []db.TodoRow) {
+			for _, row := range rows {
+				s.todos.mu.Lock()
+				_, keys, after, _ := s.setTodoRowLocked(row.ID, row, nil)
+				s.todos.mu.Unlock()
+				if after != nil {
+					effects = append(effects, after)
+				}
+				doneKeys = append(doneKeys, keys...)
+			}
+		},
+		Changed: func() {
+			for _, effect := range effects {
+				effect()
+			}
+			s.todoRowSet(ctx, doneKeys)
+			s.askChanged(ctx)
+		},
+	}, p, t, now, askClaimHold)
 }

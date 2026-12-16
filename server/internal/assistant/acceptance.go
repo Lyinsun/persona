@@ -22,6 +22,7 @@ const (
 )
 
 type acceptAsk struct {
+	OutsideExecuting bool `json:"outside_executing,omitempty"`
 	// prepared is the complete conclusion behind an in-flight claim. Saves keep it instead of the empty claim,
 	// while this process still excludes the claim from retries and duplicate initial posts.
 	prepared  *acceptAsk

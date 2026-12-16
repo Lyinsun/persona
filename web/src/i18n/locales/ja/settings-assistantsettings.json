@@ -376,5 +376,20 @@
   "task_workspace_enable_label": "タスクワークスペースで管理",
   "task_workspace_enable_hint": "モジュール設定でタスクワークスペースを有効にすると、方向メモ、メッセージからのタスク自動作成、タスク通知をまとめて管理できます。",
   "task_attention_title": "タスクの通知と表示",
-  "task_attention_footer": "タスク更新の自動既読、静観時間、ダイジェストまとめ、サブタスク折りたたみを設定します。このアシスタントの全デバイスに適用されます。"
+  "task_attention_footer": "タスク更新の自動既読、静観時間、ダイジェストまとめ、サブタスク折りたたみを設定します。このアシスタントの全デバイスに適用されます。",
+  "needs_you_lifecycle_title": "「要対応」と決定のライフサイクル",
+  "needs_you_lifecycle_footer": "以下の設定はすべて初期状態でオフです。このアシスタントの全デバイスに適用されます。",
+  "allow_oral_outside_decision_settle": "メインチャットの口頭決定で「決定済み・実行中」へ移行",
+  "allow_oral_outside_decision_settle_hint": "オンにすると、メインチャットがあなたの口頭決定を記録し、外部決定カードをすぐ「決定済み・実行中」に移して「要対応」件数から外し、外部実行の完了後に自動で閉じます。注意：メインチャットであなたの発言を明示的に引用した場合のみ有効で、外部の最終実行に代わるものではありません。",
+  "ask_todo_ttl_hours_switch": "未回答の通常質問を期限切れで自動クローズ",
+  "ask_todo_ttl_hours_switch_hint": "未回答の通常質問タスクが設定時間を過ぎると自動で期限切れクローズされます（オン時の初期値は 48 時間）。不可逆操作や外部書き込みなどの保護対象質問は常に除外されます。",
+  "ask_todo_ttl_hours_input": "期限（時間）",
+  "ask_todo_ttl_hours_input_hint": "1 から 720 までの整数で入力してください。",
+  "ask_todo_ttl_hours_save": "保存",
+  "ask_todo_ttl_hours_range": "1 から 720 までの整数で入力してください。",
+  "ask_todo_close_on_progress": "同じセッションが進行したら古い質問を自動で閉じる",
+  "ask_todo_close_on_progress_hint": "同じコンピューターの同じセッションがさらに進行したとき、古い未解決の質問タスクを自動で閉じます。",
+  "ask_todo_supersede_same_root": "同じ根本原因や明示的置換の重複質問を自動統合",
+  "ask_todo_supersede_same_root_hint": "新しい決定や質問が同じ根本原因または明示的な置き換えを宣言したとき、古い重複質問タスクを自動で統合して閉じます。",
+  "needs_you_lifecycle_unconfirmed": "アシスタントがこの設定変更を確認できませんでした。再読み込みしてやり直してください。"
 }

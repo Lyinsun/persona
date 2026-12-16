@@ -2912,6 +2912,14 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 			return nil, err
 		}
 		return n.assistantMemory(a)
+	case "assistant.memory.audit":
+		var a struct {
+			Cwd string `json:"cwd"`
+		}
+		if err := json.Unmarshal(params, &a); err != nil {
+			return nil, err
+		}
+		return n.auditMemoryDir(a.Cwd)
 	case "session.switch": // the switch picked a moment before, carried out now with no message (launcher_switch.go)
 		var to struct {
 			From string `json:"from"`

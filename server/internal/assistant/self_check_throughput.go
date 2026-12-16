@@ -869,5 +869,29 @@ func collectSelfCheckInstructionBloat(ctx context.Context, s *Service) *assistan
 		return measures, skipped
 	}
 
-	return selfcheck.AuditInstructionBloat(ctx, assistantNotes, dirInputs, repos, directionsUnknown, probe)
+	out := selfcheck.AuditInstructionBloat(ctx, assistantNotes, dirInputs, repos, directionsUnknown, probe)
+	// Strictly read-only memory/MEMORY.md 24 KiB watermark & orphan .md audit via dedicated
+	// assistant.memory.audit RPC (older nodes return unknown method without touching disk;
+	// never invokes assistant.memory / mergedMemoryDir; fail-open on error).
+	if s.hub == nil {
+		selfcheck.ApplyMemoryAudit(out, selfcheck.MemoryAuditResult{}, true)
+		return out
+	}
+	mctx, mcancel := context.WithTimeout(ctx, selfcheck.BloatMemoryProbeTimeout)
+	defer mcancel()
+	var auditRes struct {
+		HasIndex    bool  `json:"has_index"`
+		IndexBytes  int64 `json:"index_bytes"`
+		IndexLines  int   `json:"index_lines"`
+		TotalFiles  int   `json:"total_files"`
+		OrphanFiles int   `json:"orphan_files"`
+	}
+	if err := s.memoryAudit(mctx, &auditRes); err != nil {
+		selfcheck.ApplyMemoryAudit(out, selfcheck.MemoryAuditResult{}, true)
+	} else {
+		selfcheck.ApplyMemoryAudit(out, selfcheck.NewMemoryAuditFromMetrics(
+			auditRes.HasIndex, auditRes.IndexBytes, auditRes.IndexLines, auditRes.TotalFiles, auditRes.OrphanFiles,
+		), false)
+	}
+	return out
 }

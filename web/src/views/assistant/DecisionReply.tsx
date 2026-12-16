@@ -241,6 +241,11 @@ export function DecisionReply({
           isAuthContextCurrent: () => credentialOwner() === owner && isCurrent(),
         });
         if (!isCurrent()) return;
+        if (result.delivered === "stays") {
+          setDraft("");
+          void refreshTodos();
+          return;
+        }
         settled = true;
         if (ownedLock.current?.seq === runSeq) ownedLock.current.settled = true;
         setReceipt(answerReceipt(answerTaken(result.delivered)));
@@ -249,6 +254,11 @@ export function DecisionReply({
       } else {
         const delivered = await sendRoutedAnswer(target.conversation, text, { todoId: todo.id, askedAt: ask.asked_at, manager: todo.manager });
         if (!isCurrent()) return;
+        if (delivered === "stays") {
+          setDraft("");
+          void refreshTodos();
+          return;
+        }
         settled = true;
         if (ownedLock.current?.seq === runSeq) ownedLock.current.settled = true;
         setReceipt(answerReceipt(answerTaken(delivered)));

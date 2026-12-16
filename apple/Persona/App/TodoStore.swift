@@ -1160,19 +1160,22 @@ final class TodoStore {
     }
 
     /// A decision answered in the owner's own words (#24485): through the asks route with `text`, or the routed
-    /// conversation with its round, either with `opID`. True when it reached the Agent; false: recorded, and the
-    /// to-do's supervisor passes it on (`delivered: none`).
+    /// conversation with its round, either with `opID`. Returns the server's delivery disposition (`stays` keeps
+    /// the card open so the owner can still decide after clarification).
     func answerInWords(todo id: String, round: String, _ target: DecisionReplies.Target, text: String, opID: UUID,
-                       api injected: APIClient? = nil) async throws -> Bool {
+                       api injected: APIClient? = nil) async throws -> DecisionReplies.Delivery {
         guard let api = (injected ?? AppModel.shared.api)?.manager(managers.naming(byID[id]?.manager)) else {
             throw APIError(status: 0, message: String(localized: "Not connected to a hub [Todo Store 04f822]"))
         }
         switch target {
         case .ask(let ask):
-            return try await api.answerAsk(todo: id, ask: ask, TodoAskAnswer(text: text), opID: opID).delivered != "none"
+            let delivered = try await api.answerAsk(todo: id, ask: ask, TodoAskAnswer(text: text), opID: opID).delivered
+            if delivered == "stays" { return .stays }
+            return delivered == "none" ? .supervisorFallback : .delivered
         case .conversation(let conversation):
-            _ = try await api.route(conversation: conversation, todoID: id, text: text, askedAt: round, opID: opID)
-            return true
+            let res = try await api.routeWithDelivery(conversation: conversation, todoID: id, text: text, askedAt: round, opID: opID)
+            if res.delivered == "stays" { return .stays }
+            return res.delivered == "none" ? .supervisorFallback : .delivered
         }
     }
 

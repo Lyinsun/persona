@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/nwverse/persona/server/internal/assistant/askround"
 	"slices"
 	"strings"
 	"sync"
@@ -128,6 +129,7 @@ func (s *Service) laterQueue(ctx context.Context, todo, machine, session, text s
 // laterOpen are the questions still waiting, the oldest first. The ones that are over (older than laterKeep, or their
 // to-do closed or gone) are dropped on the way, and the queue written again.
 func (s *Service) laterOpen(ctx context.Context, now time.Time) []laterAsk {
+	s.sweepAskLifecycle(ctx, now, askround.Trigger{})
 	b := &s.later
 	b.mu.Lock()
 	if s.loadLaterLocked(ctx) != nil {

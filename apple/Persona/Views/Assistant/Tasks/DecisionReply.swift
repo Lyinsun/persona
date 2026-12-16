@@ -19,6 +19,13 @@ import SwiftUI
         case conversation(String)
     }
 
+    /// Delivery disposition returned by the hub for a typed decision reply.
+    enum Delivery: Equatable, Sendable {
+        case delivered
+        case supervisorFallback
+        case stays
+    }
+
     /// What became of a round's typed answer.
     enum State: Equatable, Sendable {
         case sending
@@ -38,14 +45,14 @@ import SwiftUI
     private(set) var opened: Set<String> = []
     /// The round whose field Other… just opened: it takes the focus once, as it appears (not each time it is drawn again).
     @ObservationIgnored private var focusRequest: String?
-    /// Sends the answer; true when it reached the Agent (false: recorded, and the to-do's supervisor passes it on).
+    /// Sends the answer and returns its delivery disposition (`stays` keeps the card open).
     @ObservationIgnored private let send: @MainActor (_ todo: String, _ round: String, _ target: Target, _ text: String,
-                                                      _ opID: UUID) async throws -> Bool
+                                                      _ opID: UUID) async throws -> Delivery
     /// After an answer was taken (or found already handled): the to-do's state changed on the hub.
     @ObservationIgnored private let taken: @MainActor () -> Void
 
     init(send: @escaping @MainActor (_ todo: String, _ round: String, _ target: Target, _ text: String,
-                                     _ opID: UUID) async throws -> Bool = { todo, round, target, text, opID in
+                                     _ opID: UUID) async throws -> Delivery = { todo, round, target, text, opID in
              try await TodoStore.shared.answerInWords(todo: todo, round: round, target, text: text, opID: opID)
          },
          taken: @escaping @MainActor () -> Void = { TasksStore.shared.reloadTodos() }) {
@@ -106,9 +113,16 @@ import SwiftUI
         let text = draft(key).trimmingCharacters(in: .whitespacesAndNewlines)
         states[key] = .sending
         do {
-            let reached = try await send(todo, round, target, text, UUID())
-            states[key] = .done(reached ? String(localized: "Answer recorded.")
-                                        : String(localized: "Recorded. It couldn't reach the Agent, so the supervisor will pass it on"))
+            let delivery = try await send(todo, round, target, text, UUID())
+            switch delivery {
+            case .stays:
+                // Clarifying question preserved: keep the reply control open so the owner can still decide.
+                states[key] = nil
+            case .delivered:
+                states[key] = .done(String(localized: "Answer recorded."))
+            case .supervisorFallback:
+                states[key] = .done(String(localized: "Recorded. It couldn't reach the Agent, so the supervisor will pass it on"))
+            }
             drafts[key] = nil
             Haptics.success()
             taken()

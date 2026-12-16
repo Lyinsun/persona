@@ -343,7 +343,7 @@ func ProbeLocalInstructionFiles(ctx context.Context, repoRoot string) ([]RepoFil
 			out = append(out, NewRepoFileMeasure(name, size, 0))
 			continue
 		}
-		f, err := dirRoot.Open(name)
+		f, err := openRootReadOnlyNoBlock(dirRoot, name)
 		if err != nil {
 			skipped++
 			continue
@@ -488,5 +488,260 @@ func bloatSeverityRank(s assistantwire.SelfCheckBloatSeverity) int {
 		return 1
 	default:
 		return 0
+	}
+}
+
+// MemoryFileInput holds one read-only memory directory entry for MEMORY.md watermark and orphan auditing.
+// File contents are inspected purely in memory to compute byte size, line count, and markdown index references;
+// contents are never returned, logged, or mutated, and no files are ever modified or deleted.
+type MemoryFileInput struct {
+	name    string
+	content string
+}
+
+// NewMemoryFileInput constructs an encapsulated read-only memory file audit input.
+func NewMemoryFileInput(name, content string) MemoryFileInput {
+	return MemoryFileInput{name: strings.TrimSpace(name), content: content}
+}
+
+// MemoryAuditResult captures size-only and orphan-count metrics for the assistant's memory directory.
+type MemoryAuditResult struct {
+	HasIndex    bool
+	IndexBytes  int64
+	IndexLines  int
+	CapBytes    int64
+	Percent     int
+	Severity    assistantwire.SelfCheckBloatSeverity
+	TotalFiles  int
+	OrphanFiles int
+}
+
+// NewMemoryAuditFromMetrics constructs a MemoryAuditResult from read-only size/count metrics
+// returned by the node's read-only memory audit op (zero file content crosses the wire).
+func NewMemoryAuditFromMetrics(hasIndex bool, indexBytes int64, indexLines, totalFiles, orphanFiles int) MemoryAuditResult {
+	res := MemoryAuditResult{
+		HasIndex:    hasIndex,
+		IndexBytes:  max(indexBytes, 0),
+		IndexLines:  max(indexLines, 0),
+		CapBytes:    MemoryIndexHardCapBytes,
+		Severity:    assistantwire.SelfCheckBloatOK,
+		TotalFiles:  max(totalFiles, 0),
+		OrphanFiles: max(orphanFiles, 0),
+	}
+	if res.HasIndex && res.CapBytes > 0 {
+		res.Percent = int((res.IndexBytes * 100) / res.CapBytes)
+		res.Severity = ClassifyBloatSeverity(res.IndexBytes, MemoryIndexWarnBytes, MemoryIndexCriticalBytes)
+	}
+	return res
+}
+
+// AuditMemoryDirectory performs a pure, read-only audit of the assistant's memory files:
+//   - Measures memory/MEMORY.md against the 24 KiB hard truncation cap (warn >= 75% / 18 KiB, critical >= 100% / 24 KiB).
+//   - Counts ordinary .md note files (excluding MEMORY.md and memory-merge.md) that are not linked from MEMORY.md.
+//
+// It never mutates or deletes files and never returns file contents or names.
+func AuditMemoryDirectory(files []MemoryFileInput) MemoryAuditResult {
+	res := MemoryAuditResult{
+		CapBytes: MemoryIndexHardCapBytes,
+		Severity: assistantwire.SelfCheckBloatOK,
+	}
+	var indexContent string
+	seenNotes := make(map[string]bool, len(files))
+	noteNames := make([]string, 0, len(files))
+	for _, f := range files {
+		name := strings.TrimSpace(f.name)
+		if name == "" {
+			continue
+		}
+		if name == MemoryIndexFileName {
+			res.HasIndex = true
+			indexContent = f.content
+			res.IndexBytes, res.IndexLines = MeasureText(f.content)
+			continue
+		}
+		if name == MemoryMergeReportFileName || !strings.HasSuffix(strings.ToLower(name), ".md") {
+			continue
+		}
+		if seenNotes[name] {
+			continue
+		}
+		seenNotes[name] = true
+		noteNames = append(noteNames, name)
+	}
+	res.TotalFiles = len(noteNames)
+	if res.HasIndex && res.CapBytes > 0 {
+		res.Percent = int((res.IndexBytes * 100) / res.CapBytes)
+		res.Severity = ClassifyBloatSeverity(res.IndexBytes, MemoryIndexWarnBytes, MemoryIndexCriticalBytes)
+	}
+	for _, name := range noteNames {
+		if !res.HasIndex || !memoryIndexReferencesFile(indexContent, name) {
+			res.OrphanFiles++
+		}
+	}
+	return res
+}
+
+// ProbeLocalMemoryDir performs a read-only, root-confined audit of a local memory directory
+// (MEMORY.md size/watermark + orphan .md file count). It never creates, edits, or removes files.
+func ProbeLocalMemoryDir(ctx context.Context, memoryDir string) (MemoryAuditResult, bool) {
+	if ctx.Err() != nil {
+		return MemoryAuditResult{}, false
+	}
+	root := strings.TrimSpace(memoryDir)
+	if root == "" || hasTraversalSegment(root) {
+		return MemoryAuditResult{}, false
+	}
+	if strings.HasPrefix(root, "~/") {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			root = filepath.Join(home, root[2:])
+		}
+	}
+	dirRoot, err := os.OpenRoot(root)
+	if err != nil {
+		return MemoryAuditResult{}, false
+	}
+	defer dirRoot.Close()
+
+	entries, err := fs.ReadDir(dirRoot.FS(), ".")
+	if err != nil {
+		return MemoryAuditResult{}, false
+	}
+	var inputs []MemoryFileInput
+	var oversizedIndexBytes int64
+	for _, ent := range entries {
+		if ctx.Err() != nil {
+			return MemoryAuditResult{}, false
+		}
+		name := ent.Name()
+		if ent.IsDir() || !strings.HasSuffix(strings.ToLower(name), ".md") {
+			continue
+		}
+		info, err := dirRoot.Lstat(name)
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		if name != MemoryIndexFileName {
+			// Only MEMORY.md content is needed to parse markdown links; other .md files are never read.
+			inputs = append(inputs, NewMemoryFileInput(name, ""))
+			continue
+		}
+		if info.Size() > BloatMaxReadBytes {
+			// Oversized MEMORY.md: record stat size without reading huge content into memory.
+			oversizedIndexBytes = info.Size()
+			continue
+		}
+		f, err := openRootReadOnlyNoBlock(dirRoot, name)
+		if err != nil {
+			return MemoryAuditResult{}, false
+		}
+		opened, statErr := f.Stat()
+		if statErr != nil || !opened.Mode().IsRegular() {
+			_ = f.Close()
+			continue
+		}
+		if opened.Size() > BloatMaxReadBytes {
+			_ = f.Close()
+			oversizedIndexBytes = opened.Size()
+			continue
+		}
+		buf, readErr := io.ReadAll(io.LimitReader(f, BloatMaxReadBytes+1))
+		_ = f.Close()
+		if readErr != nil {
+			return MemoryAuditResult{}, false
+		}
+		if int64(len(buf)) > BloatMaxReadBytes {
+			oversizedIndexBytes = max(opened.Size(), int64(len(buf)))
+			continue
+		}
+		inputs = append(inputs, NewMemoryFileInput(name, string(buf)))
+	}
+	res := AuditMemoryDirectory(inputs)
+	if oversizedIndexBytes > 0 {
+		res.HasIndex = true
+		res.IndexBytes = oversizedIndexBytes
+		res.IndexLines = 0
+		res.Percent = int((res.IndexBytes * 100) / res.CapBytes)
+		res.Severity = ClassifyBloatSeverity(res.IndexBytes, MemoryIndexWarnBytes, MemoryIndexCriticalBytes)
+		// Could not parse oversized MEMORY.md links; do not falsely report all notes as orphans.
+		res.OrphanFiles = 0
+	}
+	return res, true
+}
+
+// ApplyMemoryAudit merges read-only memory/MEMORY.md watermark and orphan .md counts into a
+// SelfCheckInstructionBloat report without ever modifying files or flipping Actionable().
+func ApplyMemoryAudit(out *assistantwire.SelfCheckInstructionBloat, audit MemoryAuditResult, skipped bool) {
+	if out == nil {
+		return
+	}
+	if skipped {
+		out.MemoryAuditSkipped = true
+		return
+	}
+	if !audit.HasIndex && audit.TotalFiles == 0 {
+		return
+	}
+	out.MemoryIndexCapBytes = audit.CapBytes
+	out.MemoryTotalFiles = audit.TotalFiles
+	out.MemoryOrphanFiles = audit.OrphanFiles
+	if !audit.HasIndex {
+		return
+	}
+	out.MemoryIndexBytes = audit.IndexBytes
+	out.MemoryIndexPercent = audit.Percent
+	sev := ClassifyBloatSeverity(audit.IndexBytes, MemoryIndexWarnBytes, MemoryIndexCriticalBytes)
+	out.Items = append(out.Items, assistantwire.SelfCheckBloatItem{
+		Kind:          assistantwire.SelfCheckBloatMemoryIndex,
+		Target:        "memory/" + MemoryIndexFileName,
+		Bytes:         audit.IndexBytes,
+		Lines:         audit.IndexLines,
+		WarnBytes:     MemoryIndexWarnBytes,
+		CriticalBytes: MemoryIndexCriticalBytes,
+		Severity:      sev,
+	})
+	switch sev {
+	case assistantwire.SelfCheckBloatCritical:
+		out.CriticalCount++
+	case assistantwire.SelfCheckBloatWarn:
+		out.WarnCount++
+	}
+	SortBloatItems(out.Items)
+}
+
+// memoryIndexReferencesFile matches markdown links ](name) in MEMORY.md using the same target
+// normalization as node/memory_merge.go (stripping <...>, ./, and optional markdown link titles).
+func memoryIndexReferencesFile(indexContent, name string) bool {
+	for _, line := range strings.Split(indexContent, "\n") {
+		if memoryIndexLineLinks(line, name) {
+			return true
+		}
+	}
+	return false
+}
+
+func memoryIndexLineLinks(line, name string) bool {
+	for rest := line; ; {
+		i := strings.Index(rest, "](")
+		if i < 0 {
+			return false
+		}
+		escapeStart := i
+		for escapeStart > 0 && rest[escapeStart-1] == '\\' {
+			escapeStart--
+		}
+		rest = rest[i+2:]
+		if (i-escapeStart)%2 != 0 {
+			continue
+		}
+		end := strings.IndexByte(rest, ')')
+		if end < 0 {
+			return false
+		}
+		target, _, _ := strings.Cut(strings.TrimSpace(rest[:end]), " ")
+		target = strings.TrimPrefix(strings.TrimSuffix(strings.TrimPrefix(target, "<"), ">"), "./")
+		if target == name {
+			return true
+		}
+		rest = rest[end+1:]
 	}
 }

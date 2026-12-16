@@ -80,6 +80,18 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		apierr.Write(w, http.StatusBadRequest, err)
 		return
 	}
+	if err := settings.ValidateAskTTL(in.AskTodoTTLHours); err != nil {
+		apierr.Write(w, http.StatusBadRequest, err)
+		return
+	}
+	if err := settings.ValidateBranchAskUserMode(in.BranchAskUserMode); err != nil {
+		apierr.Write(w, http.StatusBadRequest, err)
+		return
+	}
+	if err := settings.ValidateBranchAskUserGuidance(in.BranchAskUserGuidance); err != nil {
+		apierr.Write(w, http.StatusBadRequest, err)
+		return
+	}
 	if in.OwnerWordsTriagePatch != nil {
 		setting, ok := s.modules.Setting(modapi.OwnerWordsTriageEnabledKey)
 		if !ok {
@@ -108,7 +120,7 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		apierr.Write(w, http.StatusBadRequest, i18n.Err("assistant-schedule.bad_permission_mode", i18n.Args{"mode": strconv.Quote(in.DefaultPermissionMode)}))
 		return
 	}
-	if (in.Permission != nil || in.WorkGuide != nil || in.PromptRuntimeSlim != nil || in.ConversationTopicsContext != nil || in.ConversationTopicsAuto != nil ||
+	if (in.AllowOralOutsideDecisionSettle != nil || in.AskTodoTTLHours != nil || in.AskTodoCloseOnProgress != nil || in.AskTodoSupersedeSameRoot != nil || in.PreserveQuestionReplies != nil || in.BranchAskUserMode != "" || in.BranchAskUserGuidance != nil || in.Permission != nil || in.WorkGuide != nil || in.PromptRuntimeSlim != nil || in.ConversationTopicsContext != nil || in.ConversationTopicsAuto != nil ||
 		in.TodosV2 != nil || in.RestartAutoResume != nil || in.TasksKernel != nil || jsonHasKey(raw, "tasks_kernel") || in.SettingsV2.isSet() ||
 		in.TodosV2AutoSeen != "" || in.TodosV2PendingReviewSLAHours != nil ||
 		in.TodosV2CanWaitSLAHours != nil || in.TodosV2FoldChildren != nil ||
@@ -577,6 +589,32 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		if in.SupervisedTasksQuietUnread != nil {
 			v.SupervisedTasksQuietUnread = in.SupervisedTasksQuietUnread
+		}
+		if in.AllowOralOutsideDecisionSettle != nil {
+			v.AllowOralOutsideDecisionSettle = new(*in.AllowOralOutsideDecisionSettle)
+		}
+		if in.AskTodoCloseOnProgress != nil {
+			v.AskTodoCloseOnProgress = new(*in.AskTodoCloseOnProgress)
+		}
+		if in.AskTodoSupersedeSameRoot != nil {
+			v.AskTodoSupersedeSameRoot = new(*in.AskTodoSupersedeSameRoot)
+		}
+		if in.AskTodoTTLHours != nil {
+			v.AskTodoTTLHours = new(*in.AskTodoTTLHours)
+		}
+		if in.PreserveQuestionReplies != nil {
+			v.PreserveQuestionReplies = new(*in.PreserveQuestionReplies)
+		}
+		if in.BranchAskUserMode != "" {
+			v.BranchAskUserMode = settings.BranchAskUserMode(in.BranchAskUserMode)
+		}
+		if in.BranchAskUserGuidance != nil {
+			g := strings.TrimSpace(*in.BranchAskUserGuidance)
+			if g == "" {
+				v.BranchAskUserGuidance = nil
+			} else {
+				v.BranchAskUserGuidance = &g
+			}
 		}
 		if in.ApprovalPlainExplain != nil {
 			v.ApprovalPlainExplain = in.ApprovalPlainExplain

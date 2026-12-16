@@ -28,6 +28,8 @@ import (
 // manager's listedTodo) that the rules read, under the same names, so a listed row decodes straight into it; the
 // fields without JSON come from elsewhere.
 type Facts struct {
+	OutsideExecuting bool   `json:"outside_executing,omitempty"`
+	OutsideOption    string `json:"outside_option,omitempty"`
 	// Canonical is present once a writer has materialized the row's state axes.
 	Canonical         *assistantwire.TodoDisplayState `json:"-"`
 	CanonicalWaitTodo *BlockerTodo                    `json:"-"`

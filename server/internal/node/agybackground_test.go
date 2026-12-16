@@ -867,3 +867,58 @@ func TestAgyBackgroundTimerExpiryWithoutTranscriptUpdate(t *testing.T) {
 		t.Fatalf("expected only cron to stay running after both timers expire: %+v", tasks)
 	}
 }
+
+func TestAgyBackgroundDaemonAndMatchedTool(t *testing.T) {
+	const started = "2026-12-08T01:00:00Z"
+	planner := fmt.Sprintf(`{"step_index":0,"type":"PLANNER_RESPONSE","created_at":%q,"tool_calls":[`+
+		`{"name":"run_command","args":{"CommandLine":"head -n 55"}},`+
+		`{"name":"run_command","args":{"CommandLine":"npm run dev","IsDaemon":true}},`+
+		`{"name":"run_command","args":{"CommandLine":"watch","IsDaemon":"\"true\""}},`+
+		`{"name":"schedule","args":{"CronExpression":"*/5 * * * *","IsDaemon":true}},`+
+		`{"name":"run_workflow","args":{"Description":"wf"}},`+
+		`{"name":"invoke_subagent","args":{"Role":"helper"}}`+
+		`]}`, started) + "\n"
+	steps, _ := parseAgySteps([]byte(planner+
+		agyBackgroundStep(1, "RUNNING", started, 1, "Ordinary shell", "")+
+		agyBackgroundStep(2, "RUNNING", started, 2, "Daemon shell bool", "")+
+		agyBackgroundStep(3, "RUNNING", started, 3, "Daemon shell string", "")+
+		agyBackgroundStep(4, "RUNNING", started, 4, "Daemon schedule", "")+
+		agyBackgroundStep(5, "RUNNING", started, 5, "Workflow", "")+
+		agyBackgroundStep(6, "RUNNING", started, 6, "Subagent", "")+
+		agyBackgroundStep(9, "RUNNING", started, 9, "Unmatched fallback", "")), agyTestID)
+
+	tasks := agyBackground(steps, agyTestID, "", nil)
+	if len(tasks.running) != 7 {
+		t.Fatalf("expected 7 running tasks, got %d", len(tasks.running))
+	}
+
+	wantDaemon := map[string]bool{
+		agyTestID + "/task-1": false,
+		agyTestID + "/task-2": true,
+		agyTestID + "/task-3": true,
+		agyTestID + "/task-4": true,
+		agyTestID + "/task-5": false,
+		agyTestID + "/task-6": false,
+		agyTestID + "/task-9": false,
+	}
+	for id, want := range wantDaemon {
+		if got := tasks.daemons[id]; got != want {
+			t.Errorf("%s isDaemon = %v, want %v", id, got, want)
+		}
+	}
+
+	wantTool := map[string]string{
+		agyTestID + "/task-1": "run_command",
+		agyTestID + "/task-2": "run_command",
+		agyTestID + "/task-3": "run_command",
+		agyTestID + "/task-4": "schedule",
+		agyTestID + "/task-5": "run_workflow",
+		agyTestID + "/task-6": "invoke_subagent",
+		agyTestID + "/task-9": "",
+	}
+	for id, want := range wantTool {
+		if got := tasks.matchedTools[id]; got != want {
+			t.Errorf("%s matchedTool = %q, want %q", id, got, want)
+		}
+	}
+}

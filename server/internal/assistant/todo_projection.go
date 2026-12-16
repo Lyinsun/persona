@@ -696,6 +696,12 @@ func (s *Service) todoFactsOf(ctx context.Context, list []listedTodo, loc *time.
 		t := &list[i]
 		linked := hasParkInteractionLink(t.Supervision)
 		facts[i] = projectionFacts(*t, runs.sessions, loc)
+		if a, ok := s.askCopy(t.ID); ok {
+			facts[i].OutsideExecuting = a.OutsideExecuting
+			if a.OutsideAnswer != nil {
+				facts[i].OutsideOption = a.OutsideAnswer.Option
+			}
+		}
 		if t.DoneAt != nil && t.StartError == "" {
 			continue
 		}
