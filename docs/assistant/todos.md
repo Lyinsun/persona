@@ -1605,7 +1605,8 @@ Current-head changes requested can also return the task to review. Reference ass
 A PR the task only waits on (another task's PR in `evidence.url`, linked as `reference` or not linked at all) wakes it
 only on the requested event, and only through its supervisor. Its CI failures, merge conflicts, reviews and draft state
 belong to the task that delivers it (its current or an earlier stage PR): they never reach the waiting task's Agent and
-never end the wait (#33392).
+never end the wait (#33392). Inbox forwarding and Inbox signals hold to the same rule: a PR's comments, reviews and
+conflict notices go only to the task delivering it, and a wait on a PR event is left to the PR pass.
 
 The existing minute PR pass can add this exact source to its bounded sample even for a task with no stage PR.
 It uses the ten-minute attempt/fact throttle. Terminal state can be confirmed on the first fresh read.
@@ -1615,13 +1616,13 @@ The manager rechecks the task, captured park and latest observation before commi
 `pending_review` together. The review signal goes to the current supervisor, who still checks the task criteria.
 Failed writes can be retried. The watch recovers a committed wake after a restart, with one delivery per park.
 A merge wake changes the park to pending review. The acceptance gates still check the full delivery separately.
-A ready bound PR with no submitted review of its current head raises `park_pr_review_due` after 72 hours of observed
-readiness on that head. A new head or observed draft restarts the clock. A successful, recent source read must confirm
+A ready bound PR the task delivers with no submitted review of its current head raises `park_pr_review_due` after
+72 hours of observed readiness on that head; a PR the task only waits on is its owner's to get reviewed. A new head or observed draft restarts the clock. A successful, recent source read must confirm
 the PR is still ready and unreviewed before the supervisor is told, once per park and head.
 
 **Muted Inbox events for explicit waits (#19415).** With Inbox task forwarding enabled, a notification that
 matches a task's exact current waiting URL can notify its supervisor even when the ordinary Inbox item was
-automatically filed by a mute. The item stays muted. Ordinary task associations, bare object numbers, stale events,
+automatically filed by a mute. A wait on a PR event is not matched: the PR pass wakes it on that event alone. The item stays muted. Ordinary task associations, bare object numbers, stale events,
 background chat history, manually filed items and ambiguous task matches do not bypass a mute. Visibility exclusions,
 self-authored filtering and forwarding receipts still apply. The notification is untrusted evidence for the supervisor
 to verify, never proof of approval or permission to restart the worker.

@@ -266,16 +266,7 @@ func TestUnconfirmedSupervisionRetryLoopBoundsAndAlerts(t *testing.T) {
 		supervisionConfirmDelays = oldDelays
 	})
 
-	store := &memStore{}
-	s, f := newQuietServiceOn(t, store)
-	t.Cleanup(func() { stopRelayTimer(s, "conv2") })
-	s.superviseTimes = superviseTimings{gather: time.Hour, every: time.Hour, urgent: time.Hour}
-	ctx := context.Background()
-	conv2 := proto.Session{SessionID: "conv2", MachineID: "server", Assistant: true, Status: proto.StatusIdle}
-	f.setSessions("server",
-		proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle},
-		conv2,
-	)
+	_, s, f, ctx, conv2 := conv2RelayHub(t)
 	_, g := directSupervisionTask(t, s, f, "conv2", "Permanently unconfirmed supervision")
 	tries := relayTries(f, "conv2")
 	f.mu.Lock()
@@ -659,16 +650,7 @@ func TestBusyMainChatDeliversNonDecisionSupervisionInTurnGap(t *testing.T) {
 // (e.g. lost across a restart or compaction) must self-heal on the very first drain after hub restart: if its
 // supervision signals are already stale, it retires silently without resending, alerting, or leaving a poll timer.
 func TestDeliveryQueuedExpiredRestartStaleRetiresQuietly(t *testing.T) {
-	store := &memStore{}
-	s, f := newQuietServiceOn(t, store)
-	t.Cleanup(func() { stopRelayTimer(s, "conv2") })
-	s.superviseTimes = superviseTimings{gather: time.Hour, every: time.Hour, urgent: time.Hour}
-	ctx := context.Background()
-	idle := proto.Session{SessionID: "conv2", MachineID: "server", Assistant: true, Status: proto.StatusIdle}
-	f.setSessions("server",
-		proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle},
-		idle,
-	)
+	store, s, f, ctx, idle := conv2RelayHub(t)
 	task, g := directSupervisionTask(t, s, f, "conv2", "Zombie queued supervision task")
 	f.mu.Lock()
 	f.omitSentItems = true
@@ -760,16 +742,7 @@ func TestDeliveryQueuedPushedPastThreeTurnWindowUnsticks(t *testing.T) {
 	supervisionConfirmDelays = nil
 	t.Cleanup(func() { supervisionConfirmDelays = oldDelays })
 
-	store := &memStore{}
-	s, f := newQuietServiceOn(t, store)
-	t.Cleanup(func() { stopRelayTimer(s, "conv2") })
-	s.superviseTimes = superviseTimings{gather: time.Hour, every: time.Hour, urgent: time.Hour}
-	ctx := context.Background()
-	idle := proto.Session{SessionID: "conv2", MachineID: "server", Assistant: true, Status: proto.StatusIdle}
-	f.setSessions("server",
-		proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle},
-		idle,
-	)
+	store, s, f, ctx, idle := conv2RelayHub(t)
 	task, g := directSupervisionTask(t, s, f, "conv2", "Pushed past three turns")
 	tries := relayTries(f, "conv2")
 	f.mu.Lock()
@@ -862,16 +835,7 @@ func TestDeliveryQueuedExpiredLiveSignalResumesBoundedConfirmation(t *testing.T)
 	})
 
 	t.Run("late transcript settles after expiry without resend", func(t *testing.T) {
-		store := &memStore{}
-		s, f := newQuietServiceOn(t, store)
-		t.Cleanup(func() { stopRelayTimer(s, "conv2") })
-		s.superviseTimes = superviseTimings{gather: time.Hour, every: time.Hour, urgent: time.Hour}
-		ctx := context.Background()
-		idle := proto.Session{SessionID: "conv2", MachineID: "server", Assistant: true, Status: proto.StatusIdle}
-		f.setSessions("server",
-			proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle},
-			idle,
-		)
+		store, s, f, ctx, idle := conv2RelayHub(t)
 		_, g := directSupervisionTask(t, s, f, "conv2", "Late flush after long turn")
 		tries := relayTries(f, "conv2")
 		f.mu.Lock()
@@ -915,16 +879,7 @@ func TestDeliveryQueuedExpiredLiveSignalResumesBoundedConfirmation(t *testing.T)
 	})
 
 	t.Run("persistent queued retries bound and retire", func(t *testing.T) {
-		store := &memStore{}
-		s, f := newQuietServiceOn(t, store)
-		t.Cleanup(func() { stopRelayTimer(s, "conv2") })
-		s.superviseTimes = superviseTimings{gather: time.Hour, every: time.Hour, urgent: time.Hour}
-		ctx := context.Background()
-		idle := proto.Session{SessionID: "conv2", MachineID: "server", Assistant: true, Status: proto.StatusIdle}
-		f.setSessions("server",
-			proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle},
-			idle,
-		)
+		store, s, f, ctx, idle := conv2RelayHub(t)
 		_, g := directSupervisionTask(t, s, f, "conv2", "Perpetually queued runtime")
 		tries := relayTries(f, "conv2")
 		f.mu.Lock()
@@ -980,16 +935,7 @@ func TestDeliveryQueuedExpiredLiveSignalResumesBoundedConfirmation(t *testing.T)
 	})
 
 	t.Run("partially stale digest bounds via triedMismatch", func(t *testing.T) {
-		store := &memStore{}
-		s, f := newQuietServiceOn(t, store)
-		t.Cleanup(func() { stopRelayTimer(s, "conv2") })
-		s.superviseTimes = superviseTimings{gather: time.Hour, every: time.Hour, urgent: time.Hour}
-		ctx := context.Background()
-		idle := proto.Session{SessionID: "conv2", MachineID: "server", Assistant: true, Status: proto.StatusIdle}
-		f.setSessions("server",
-			proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle},
-			idle,
-		)
+		store, s, f, ctx, idle := conv2RelayHub(t)
 		task1, g1 := directSupervisionTask(t, s, f, "conv2", "Closed task in queued digest")
 		_, g2 := directSupervisionTask(t, s, f, "conv2", "Still open task in queued digest")
 		tries := relayTries(f, "conv2")

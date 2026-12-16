@@ -85,14 +85,15 @@ func (s *Service) dispatchPREvent(ctx context.Context, box todoruntime.Outbox, e
 	if d.Signal != nil {
 		return prRouteAnswer{}, nil
 	}
-	if d.Failure != "" {
-		if d.Event.isFeedback() {
-			if _, valid, err := s.prEventTarget(ctx, d); err != nil || !valid {
-				if err != nil {
-					return prRouteAnswer{}, err
-				}
-				return prRouteAnswer{}, box.Discard(ctx, e)
-			}
+	if d.Failure != "" { // a failed delivery falls back to the supervisor only for a PR the task still delivers
+		valid, err := s.stageDelivery(ctx, d.Event.TodoID, d.Event.PRURL)
+		if valid && d.Event.isFeedback() {
+			_, valid, err = s.prEventTarget(ctx, d)
+		}
+		if err != nil {
+			return prRouteAnswer{}, err
+		} else if !valid {
+			return prRouteAnswer{}, box.Discard(ctx, e)
 		}
 		return prRouteAnswer{fallback: e.Key(), cause: errors.New(d.Failure)}, nil
 	}
@@ -196,8 +197,7 @@ func (s *Service) prEventTarget(ctx context.Context, d prEventDelivery) (Todo, b
 		return t, false, nil
 	}
 	// Only a PR the task delivers takes an event to its Agent: a PR it only waits on wakes the park instead.
-	excluded, err := s.stagePRExclusions(ctx, t.ID)
-	if err != nil || excluded[normalizePRKey(ev.PRURL)] || !s.stageFollows(t.ID, ev.PRURL) {
+	if delivers, err := s.stageDelivery(ctx, t.ID, ev.PRURL); !delivers {
 		return t, false, err
 	}
 	if !d.ParkAt.IsZero() {

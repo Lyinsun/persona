@@ -556,9 +556,16 @@ func (s *Service) stagePRExclusions(ctx context.Context, todoID string) (map[str
 	return s.prExclusions(ctx, todoID, bound)
 }
 
-func (s *Service) stagePRDelivers(ctx context.Context, todoID, prURL string) bool {
-	excluded, err := s.stagePRExclusions(ctx, todoID)
-	return err == nil && !excluded[normalizePRKey(prURL)]
+// stagePRDelivers says task id delivers the PR at url: its stage follows the PR and no saved link role or removal receipt
+// excludes it. A PR the task only waits on or only references never qualifies, and neither does one whose roles are unread.
+func (s *Service) stagePRDelivers(ctx context.Context, id, url string) bool {
+	delivers, _ := s.stageDelivery(ctx, id, url)
+	return delivers
+}
+
+func (s *Service) stageDelivery(ctx context.Context, id, url string) (bool, error) {
+	excluded, err := s.stagePRExclusions(ctx, id)
+	return err == nil && !excluded[normalizePRKey(url)] && s.stageFollows(id, url), err
 }
 
 func prConflictSignal(todoID, url, head string) superviseSignal {
@@ -607,13 +614,8 @@ func (s *Service) applyPRStatus(ctx context.Context, t Todo, status TodoPRStatus
 		return err
 	}
 	in, roleErr := s.runtimeInputs(ctx, current.ID)
-	if in.excluded[normalizePRKey(status.URL)] || roleErr != nil && isExternalParkPR {
-		if isExternalParkPR {
-			return s.applyExternalParkOnlyPRStatus(ctx, current, held, status)
-		}
-		return nil
-	}
-	if current.PRURL != status.URL && !slices.Contains(current.PRs, status.URL) {
+	if in.excluded[normalizePRKey(status.URL)] || roleErr != nil && isExternalParkPR ||
+		current.PRURL != status.URL && !slices.Contains(current.PRs, status.URL) {
 		if isExternalParkPR {
 			if err := s.applyExternalParkOnlyPRStatus(ctx, current, held, status); err != nil {
 				return err

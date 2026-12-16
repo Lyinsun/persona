@@ -221,10 +221,10 @@ func (o externalPRObservation) detail(r *TaskReview) string {
 		switch {
 		case hasConflict && hasReview:
 			return fmt.Sprintf("The bound PR has merge conflicts at head %s and a new review (%s#pullrequestreview-%d). Reassess the task against its criteria.", o.HeadOID, o.URL, o.Review.ID)
-		case hasConflict:
-			return fmt.Sprintf("The bound PR has merge conflicts at head %s: %s. Reassess the task against its criteria.", o.HeadOID, o.URL)
-		default:
+		case hasReview:
 			return fmt.Sprintf("A new review was submitted on the bound PR: %s#pullrequestreview-%d. Reassess the task against its criteria.", o.URL, o.Review.ID)
+		default: // a conflict, also one recorded before an observation said whether the task delivers the PR
+			return fmt.Sprintf("The bound PR has merge conflicts at head %s: %s. Reassess the task against its criteria.", o.HeadOID, o.URL)
 		}
 	}
 	return fmt.Sprintf("The bound PR is %s: %s. Reassess the task against its criteria.", o.State, o.URL)

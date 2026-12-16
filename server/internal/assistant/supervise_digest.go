@@ -1323,8 +1323,7 @@ func (s *Service) digestEntryRecheck(ctx context.Context, g superviseSignal, web
 		}
 		draft = prFacts(t, g.PRURL)
 		if draft == nil || draft.State != "open" || !draft.Draft || !draft.Own || draft.HeadOID == "" ||
-			g.Key != draft.URL+"@"+draft.HeadOID || draft.CheckedAt.IsZero() || !s.stageFollows(t.ID, draft.URL) ||
-			!s.stagePRDelivers(ctx, t.ID, draft.URL) {
+			g.Key != draft.URL+"@"+draft.HeadOID || draft.CheckedAt.IsZero() || !s.stagePRDelivers(ctx, t.ID, draft.URL) {
 			return prompts.SuperviseEntry{}, false
 		}
 		if age := time.Since(draft.CheckedAt); age < 0 || age > triagePRStatusFreshFor {
@@ -1350,7 +1349,7 @@ func (s *Service) digestEntryRecheck(ctx context.Context, g superviseSignal, web
 		}
 		p := prFacts(t, prURL)
 		if p == nil || p.URL != prURL || p.State != "open" || !p.Conflicts || p.HeadOID == "" ||
-			g.Key != p.URL+"@"+p.HeadOID || !s.stageFollows(t.ID, p.URL) || !s.stagePRDelivers(ctx, t.ID, p.URL) ||
+			g.Key != p.URL+"@"+p.HeadOID || !s.stagePRDelivers(ctx, t.ID, p.URL) ||
 			v.externalPRConflictWoke(p.URL, p.HeadOID) {
 			return prompts.SuperviseEntry{}, false // resolved, closed, unfollowed, reference-only, or already woken by external PR park
 		}
@@ -1563,7 +1562,7 @@ func (s *Service) digestEntryRecheck(ctx context.Context, g superviseSignal, web
 		if g.Inbox == nil || !s.supervise.inboxReminders.remindersEnabled(ctx) {
 			return prompts.SuperviseEntry{}, false // switch went off meanwhile
 		}
-		if _, kind := inboxLinkRef(g.Inbox.URL); kind == "pull_request" && t.InboxItem != g.Inbox.Item && !s.stagePRDelivers(ctx, t.ID, g.Inbox.URL) {
+		if ref, kind := inboxLinkRef(g.Inbox.URL); kind == "pull_request" && t.InboxItem != g.Inbox.Item && !s.inboxTaskDeliversPR(ctx, t.ID, ref) {
 			return prompts.SuperviseEntry{}, false
 		}
 		if !s.supervise.inboxReminders.taskReceivesReminder(t, g.Inbox) {

@@ -32,6 +32,7 @@ func inboxRetryService(t *testing.T, st Store) (*Service, *fakeHub, Todo) {
 	turnInboxSignalsOn(t, s)
 	s.superviseTimes.gather = time.Hour
 	todo := startedTask(t, s, f)
+	s.setTaskStage(context.Background(), todo.ID, "review", linkedPRURL)
 	f.setSessions("box", turnRow(proto.StatusIdle, 1, ""))
 	return s, f, todo
 }

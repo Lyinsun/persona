@@ -1181,7 +1181,7 @@ func TestInboxTodoForwardMultiHostMRAndSelfAuthorSemantics(t *testing.T) {
 	const mrURL = "https://git.example.com/team/app/merge_requests/881"
 	const glURL = "https://gitlab.example.com/group/sub/app/-/merge_requests/42"
 	rows, err := repository.MergeTaskLinkDetails(nil, []repository.LinkInput{
-		{URL: mrURL, Role: repository.LinkRoleReference},
+		{URL: mrURL, Role: repository.LinkRoleDelivery},
 		{URL: glURL, Role: repository.LinkRoleDelivery},
 	}, repository.Catalog{}, repository.LinkProvenanceExplicit)
 	if err != nil {
@@ -1263,7 +1263,7 @@ func TestInboxTodoForwardMultiHostMRAndSelfAuthorSemantics(t *testing.T) {
 		t.Fatal("expected distinct second open todo")
 	}
 	const sharedMR = "https://git.example.com/team/app/merge_requests/878"
-	sharedRows, err := repository.MergeTaskLinkDetails(nil, []repository.LinkInput{{URL: sharedMR, Role: repository.LinkRoleReference}}, repository.Catalog{}, repository.LinkProvenanceExplicit)
+	sharedRows, err := repository.MergeTaskLinkDetails(nil, []repository.LinkInput{{URL: sharedMR, Role: repository.LinkRoleDelivery}}, repository.Catalog{}, repository.LinkProvenanceExplicit)
 	if err != nil {
 		t.Fatal(err)
 	}

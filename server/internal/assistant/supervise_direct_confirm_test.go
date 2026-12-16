@@ -13,6 +13,18 @@ import (
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
+// conv2RelayHub is a service whose second assistant conversation conv2 sits idle beside conv1 with every supervision
+// timing an hour away: the store, the service, its hub, a context and conv2's session.
+func conv2RelayHub(t *testing.T) (*memStore, *Service, *fakeHub, context.Context, proto.Session) {
+	store := &memStore{}
+	s, f := newQuietServiceOn(t, store)
+	t.Cleanup(func() { stopRelayTimer(s, "conv2") })
+	s.superviseTimes = superviseTimings{gather: time.Hour, every: time.Hour, urgent: time.Hour}
+	conv2 := proto.Session{SessionID: "conv2", MachineID: "server", Assistant: true, Status: proto.StatusIdle}
+	f.setSessions("server", proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle}, conv2)
+	return store, s, f, context.Background(), conv2
+}
+
 func directSupervisionTask(t *testing.T, s *Service, f *fakeHub, supervisor, title string) (Todo, superviseSignal) {
 	t.Helper()
 	ctx := context.Background()
@@ -80,16 +92,7 @@ func TestDirectSupervisionSendConfirmsMatchingTranscriptItemWithoutDuplicate(t *
 }
 
 func TestDirectSupervisionSendSuccessWithoutTranscriptItemQueuesAndRetriesUnderSameOnceID(t *testing.T) {
-	store := &memStore{}
-	s, f := newQuietServiceOn(t, store)
-	t.Cleanup(func() { stopRelayTimer(s, "conv2") })
-	s.superviseTimes = superviseTimings{gather: time.Hour, every: time.Hour, urgent: time.Hour}
-	ctx := context.Background()
-	conv2 := proto.Session{SessionID: "conv2", MachineID: "server", Assistant: true, Status: proto.StatusIdle}
-	f.setSessions("server",
-		proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle},
-		conv2,
-	)
+	store, s, f, ctx, conv2 := conv2RelayHub(t)
 	_, g := directSupervisionTask(t, s, f, "conv2", "Unconfirmed direct supervision")
 	tries := relayTries(f, "conv2")
 	f.mu.Lock()
@@ -337,16 +340,7 @@ func TestDirectSupervisionSendRestartRecoversThroughDurableQueue(t *testing.T) {
 			name = "late_item_settles_without_duplicate"
 		}
 		t.Run(name, func(t *testing.T) {
-			store := &memStore{}
-			s, f := newQuietServiceOn(t, store)
-			t.Cleanup(func() { stopRelayTimer(s, "conv2") })
-			s.superviseTimes = superviseTimings{gather: time.Hour, every: time.Hour, urgent: time.Hour}
-			ctx := context.Background()
-			conv2 := proto.Session{SessionID: "conv2", MachineID: "server", Assistant: true, Status: proto.StatusIdle}
-			f.setSessions("server",
-				proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle},
-				conv2,
-			)
+			store, s, f, ctx, conv2 := conv2RelayHub(t)
 			_, g1 := directSupervisionTask(t, s, f, "conv2", "First restarted task")
 			_, g2 := directSupervisionTask(t, s, f, "conv2", "Second restarted task")
 			firstTries := relayTries(f, "conv2")
@@ -455,16 +449,7 @@ func TestDirectSupervisionSendUnreadableTranscriptPreservesStateForRetry(t *test
 			name = "unreadable_then_present_settles_without_duplicate"
 		}
 		t.Run(name, func(t *testing.T) {
-			store := &memStore{}
-			s, f := newQuietServiceOn(t, store)
-			t.Cleanup(func() { stopRelayTimer(s, "conv2") })
-			s.superviseTimes = superviseTimings{gather: time.Hour, every: time.Hour, urgent: time.Hour}
-			ctx := context.Background()
-			conv2 := proto.Session{SessionID: "conv2", MachineID: "server", Assistant: true, Status: proto.StatusIdle}
-			f.setSessions("server",
-				proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle},
-				conv2,
-			)
+			store, s, f, ctx, conv2 := conv2RelayHub(t)
 			_, g := directSupervisionTask(t, s, f, "conv2", "Unreadable transcript task")
 			tries := relayTries(f, "conv2")
 			f.mu.Lock()

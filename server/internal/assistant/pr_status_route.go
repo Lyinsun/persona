@@ -356,13 +356,13 @@ func (s *Service) prEventSignalStillHolds(ctx context.Context, t Todo, g supervi
 		return g.PREventID != "" && g.Key == ev.supervisorKey() && s.prFeedbackBinding(t, g.PRURL) != nil &&
 			!needsUserWakeEligible(t)
 	}
-	if t.PRURL != g.PRURL && !slices.Contains(t.PRs, g.PRURL) || !s.stageFollows(t.ID, g.PRURL) {
+	if t.PRURL != g.PRURL && !slices.Contains(t.PRs, g.PRURL) {
 		return false
 	}
 	if p := todoParking(t); p != nil && externalParkPRURL(p) == triageNormalizePRURL(g.PRURL) && p.ExternalPR != nil {
-		f := p.ExternalPR
-		if strings.HasPrefix(g.Key, g.PRURL+"@"+f.HeadOID+":") && f.State == "open" {
-			return g.Report == prEventKindCIFailure || g.Report == prEventKindReview
+		f := p.ExternalPR // the park's observation has no checks: a CI failure is held by the PR's own facts below
+		if strings.HasPrefix(g.Key, g.PRURL+"@"+f.HeadOID+":") && f.State == "open" && g.Report != prEventKindCIFailure {
+			return g.Report == prEventKindReview
 		}
 	}
 	p := prFacts(t, g.PRURL)

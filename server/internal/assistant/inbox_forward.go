@@ -193,7 +193,11 @@ func newInboxForwardTodoIndex() *inboxForwardTodoIndex {
 
 func (idx *inboxForwardTodoIndex) add(t Todo, repos []repository.TaskRepository) {
 	idx.open[t.ID] = t
+	excluded := nonDeliveryPRKeys(repos) // a PR the task only references: its events belong to the task delivering it
 	addLink := func(raw string) {
+		if excluded[normalizePRKey(raw)] {
+			return
+		}
 		addInboxForwardLink(idx.registered, raw, t.ID)
 		canonical, kind, ok := normalizeTaskLinkURL(raw)
 		if !ok {
@@ -228,8 +232,11 @@ func (idx *inboxForwardTodoIndex) add(t Todo, repos []repository.TaskRepository)
 		}
 	}
 	if t.Supervision != nil {
+		waited := inboxForwardLink(externalParkPRURL(t.Supervision.parking()))
 		for _, r := range t.Supervision.Reviews {
-			addInboxForwardLink(idx.registered, r.Link, t.ID)
+			if link := inboxForwardLink(r.Link); link != waited && !excluded[normalizePRKey(r.Link)] {
+				addInboxForwardLink(idx.registered, r.Link, t.ID)
+			}
 		}
 	}
 	raw, _ := inboxForwardWait(t)
@@ -271,7 +278,8 @@ func inboxForwardSourceLinks(it *InboxItem) []string {
 func inboxForwardWait(t Todo) (string, time.Time) {
 	if t.Supervision != nil {
 		if p := t.Supervision.parking(); p != nil {
-			if p.Handoff != nil || p.Evidence == nil || p.WaitingOn == parkOwnerPriority {
+			// The PR sweep owns a wait on a PR event: it wakes the park on that event alone (park_external_pr.go).
+			if p.Handoff != nil || p.Evidence == nil || p.WaitingOn == parkOwnerPriority || externalParkPRURL(p) != "" {
 				return "", time.Time{}
 			}
 			if p.Evidence.URL != "" {

@@ -189,7 +189,7 @@ func (s *Service) inboxToAgent(ctx context.Context, g superviseSignal) {
 	in := *g.Inbox
 	g.Inbox = &in
 	if t, ok := s.todoNow(g.Todo); ok && taskOpen(t) {
-		if _, kind := inboxLinkRef(in.URL); kind == "pull_request" && t.InboxItem != in.Item && !s.stagePRDelivers(ctx, t.ID, in.URL) {
+		if ref, kind := inboxLinkRef(in.URL); kind == "pull_request" && t.InboxItem != in.Item && !s.inboxTaskDeliversPR(ctx, t.ID, ref) {
 			return
 		}
 		v := t.Supervision

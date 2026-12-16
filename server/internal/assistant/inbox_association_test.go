@@ -74,16 +74,10 @@ func TestInboxAssociationWaitLinkWakesAgent(t *testing.T) {
 			s.forwardInboxToTodos(ctx)
 			got := len(sentToAgent(f)) - before
 			if tc.mode != "" {
-				// A parked task's event is evidence for its supervisor to verify, not a restart of the worker, and it
-				// does not end the park (#19421, docs/assistant/inbox.md).
-				if got != 0 {
-					t.Fatalf("parked worker got %d messages before its supervisor verified the event", got)
-				}
-				if it.TodoForward == nil || it.TodoForward.TodoID != todo.ID || it.TodoForward.Status != TodoForwardFallback {
-					t.Fatalf("missing supervisor delivery receipt: %+v", it.TodoForward)
-				}
-				if todoNow(s, todo.ID).Supervision.parking() == nil {
-					t.Fatal("the event itself ended parking")
+				// The PR poll wakes a wait on a PR event on that event alone (park_external_pr.go): a comment on the PR
+				// reaches neither the worker nor the supervisor, and the park stays (#33392).
+				if got != 0 || it.TodoForward != nil || todoNow(s, todo.ID).Supervision.parking() == nil {
+					t.Fatalf("a comment on the waited PR was forwarded: %d to the worker, receipt %+v", got, it.TodoForward)
 				}
 				return
 			}

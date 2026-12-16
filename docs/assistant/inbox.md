@@ -105,7 +105,9 @@ association and the external binding's controls to pause or remove ongoing follo
 ### Move existing forwarding rules
 
 The Inbox forwarding option is saved as `inbox.todo_forward.enabled` in Assistant settings. Persona first matches a
-connector's exact object link to a registered task link, then to a task's current wait. A comment on a pull request
+connector's exact object link to a registered task link, then to a task's current wait. A pull request counts only for
+the task delivering it, not one that links it as a reference, and a wait on a pull request event is left to the PR
+status pass, which wakes it on that event alone. A comment on a pull request
 or a change from another connector reaches the supervisor for verification while the matched task is parked.
 It does not restart the worker or end parking. Active work may receive relevant updates directly; a stopped Agent
 or failed delivery falls back to the supervisor. If neither delivery can be arranged, the item stays in Needs you. Existing Lark topic links keep their verified topic routing.
