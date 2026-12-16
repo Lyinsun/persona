@@ -64,6 +64,7 @@ internal fun rememberChatPageTaskHost(
     val hasOpenTerminal = chrome.onOpenTerminal != null
     val currentOnOpenSetup by rememberUpdatedState(chrome.onOpenSetup)
     val hasOpenSetup = chrome.onOpenSetup != null
+    val currentOnAskDecisionInChat by rememberUpdatedState(chrome.onAskDecisionInChat)
     val namespace = GroupKeys.namespaceOf(key.machineId)
     val hostSessions = remember(tasks != null, namespace, sessionList, taskAgentSessions) {
         if (tasks == null) emptyList()
@@ -94,7 +95,7 @@ internal fun rememberChatPageTaskHost(
     val taskHost = remember(
         tasks, key, namespace, hostSessions, hostMachines, machineDisplayNames, hostPending,
         manager, backgroundRecords, hasOpenSetup, hasOpenTerminal, scope, res, sender, taskSheet, backgroundOpenState, feedback, chrome.review,
-        chrome.collaborationRolesEnabled,
+        chrome.collaborationRolesEnabled, currentOnAskDecisionInChat,
     ) {
         tasks?.let { store ->
             AssistantTaskHost(
@@ -129,6 +130,7 @@ internal fun rememberChatPageTaskHost(
                 review = chrome.review,
                 collaborationRolesEnabled = chrome.collaborationRolesEnabled,
                 onOpenTerminal = if (hasOpenTerminal) { k: SessionKey -> currentOnOpenTerminal?.invoke(GroupKeys.key(k, namespace)) } else null,
+                onAskDecisionInChat = currentOnAskDecisionInChat,
             )
         }
     }

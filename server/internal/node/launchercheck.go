@@ -297,10 +297,7 @@ var agyRuntimeGOOS = runtime.GOOS
 // request. It only short-circuits when local credentials are definitely absent; unknown/ambiguous states fail open to
 // the normal check.
 func (n *Node) nativeLoginPrecheck(ctx context.Context, name string, o launcherCheckOpts) (proto.LauncherCheck, bool) {
-	if o.assistantTurn {
-		return proto.LauncherCheck{}, false
-	}
-	if _, managed := n.managedLauncher(name); managed {
+	if _, managed := n.managedLauncher(name); o.assistantTurn || managed {
 		return proto.LauncherCheck{}, false
 	}
 	switch name {
@@ -310,6 +307,15 @@ func (n *Node) nativeLoginPrecheck(ctx context.Context, name string, o launcherC
 			return proto.LauncherCheck{OK: false, Agent: "claude", NotLoggedIn: true, Error: "not logged in"}, true
 		}
 	case "codex":
+		// `codex login status` knows only OpenAI sign-ins (auth.json, the keyring): on a model provider of the config's
+		// own that asks for none (no requires_openai_auth), whose key env_key or an auth command gives per request, it
+		// says "Not logged in" all the same (Codex 0.177, #32720). A config this cannot read fails open too.
+		config, err := codexSourceConfig([]string{"codex"}, []string{"HOME=" + n.home, "CODEX_HOME=" + n.codexHome()}, n.home, n.home)
+		provider, _ := config["model_provider"].(string)
+		providers, _ := config["model_providers"].(map[string]any)
+		if selected, _ := providers[provider].(map[string]any); err != nil || provider != "" && provider != "openai" && selected["requires_openai_auth"] != true {
+			break
+		}
 		st, missing := codexLoginStatusDetail(ctx, proto.OwnServiceState{Agent: "codex"})
 		if st.Known && !st.Own && !missing {
 			return proto.LauncherCheck{OK: false, Agent: "codex", NotLoggedIn: true, Error: "not logged in"}, true

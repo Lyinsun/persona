@@ -7,7 +7,7 @@ import { useRpgRoleIcons } from "../../ui/RpgRoleIcon";
 import { createContext, lazy, Suspense, useEffect } from "react";
 import { openAgent, openTask } from "../../lib/handoff";
 import { collaborationAgentName, isMarked, markId, providerAgent, sessionAgent } from "../../lib/agent-kind";
-import { roleMention } from "../../lib/collaboration-roles";
+import { roleMention } from "../../lib/collaboration-role-reads";
 import { useCollaborationRole } from "../../lib/use-collaboration-role";
 import { sameManager, useShownManager } from "../../lib/manager-choice";
 import { field, sentByPersona, startFailure, type DisplayLine, type FeedItem, type TaskPlan } from "../../lib/feed";

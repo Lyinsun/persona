@@ -348,6 +348,7 @@ const SHARED_INDEX: SearchGroup[] = [
   { tab: "notifications", group: t("settings-notifications.quiet"), hint: words(t("settings-notifications.quiet_start"), t("settings-notifications.quiet_end")), anchor: "notify-quiet" },
   // the hub's switch (#8157), by its group, which it draws on any hub and while it loads (LowDistractionSettings.tsx)
   { tab: "notifications", group: t("settings-notifications.low_distraction"), hint: t("settings-notifications.low_distraction_hint"), anchor: "low-distraction" },
+  { tab: "notifications", group: t("settings-notifications.decay_title"), hint: words(t("settings-notifications.decay_toggle"), t("settings-notifications.decay_toggle_hint")), anchor: "attention-decay" },
   { tab: "notifications", group: t("settings-notifications.extension_alerts_title"), hint: t("settings-notifications.extension_alerts_footer"), anchor: "extension-alerts" },
   // Shortcuts: each command by its name
   { tab: "shortcuts", group: t("settings-shortcutsettings.enable_all"), anchor: "shortcuts-all" },
@@ -357,6 +358,7 @@ const SHARED_INDEX: SearchGroup[] = [
   // Labs: each module's settings by their names and choices (Labs.tsx; the form marks a field's row
   // configuration-<document>-<field>)
   { tab: "labs", group: t("settings-nav.tab_labs"), hint: t("settings-labs.trial"), anchor: "labs" },
+  { tab: "labs", group: path(t("settings-labs.health_workspace_area"), t("settings-labs.health_main_chat_title")), hint: t("settings-labs.health_main_chat_hint"), anchor: "health-main-chat-lab" },
   { tab: "labs", group: path(t("settings-labs.health_workspace_area"), t("settings-labs.health_workspace_title")), anchor: "health-workspace-lab" },
   { tab: "labs", group: path(t("settings-labs.health_workspace_area"), t("settings-labs.health_dashboard_title")), anchor: "health-dashboard-lab" },
   { tab: "labs", group: path(t("tasks-core.title"), t("settings-labs.task_tabs_title")), hint: t("settings-labs.task_tabs_hint"), anchor: "task-detail-tabs-lab" },
@@ -366,6 +368,7 @@ const SHARED_INDEX: SearchGroup[] = [
   { tab: "labs", group: path(t("settings-labs.work_area"), t("settings-labs.session_insights_title")), hint: t("settings-labs.session_insights_hint"), anchor: "session-insights-lab" },
   { tab: "labs", group: path(t("settings-labs.work_area"), t("settings-labs.timeline_highlights_title")), anchor: "configuration-assistant-timeline-highlights-timeline_highlights" },
   { tab: "labs", group: path(t("settings-labs.work_area"), t("settings-labs.main_context_menu_title")), hint: t("settings-labs.main_context_menu_hint"), anchor: "configuration-assistant-main-context-menu-main_context_menu" },
+  { tab: "labs", group: path(t("settings-labs.work_area"), t("settings-labs.hide_leader_view_bar_title")), hint: t("settings-labs.hide_leader_view_bar_hint"), anchor: "configuration-hide-leader-view-bar-hide_leader_view_bar" },
   { tab: "labs", group: path(t("settings-labs.work_area"), t("settings-labs.readable_work_rows_title")), hint: t("settings-labs.readable_work_rows_hint"), anchor: "readable-work-rows-lab" },
   { tab: "labs", group: path(t("settings-labs.work_area"), t("settings-labs.collaboration_workspace_title")), hint: words(t("settings-labs.collaboration_roles_title"), t("settings-labs.checkpoint_rewind_title"), t("settings-labs.worktree_build_cache_title")), anchor: "collaboration-workspace-lab" },
   { tab: "labs", group: path(t("settings-labs.area_agents"), t("settings-labs.agents_highlights_title")), anchor: "configuration-assistant-agents-highlights-agents_highlights" },
@@ -374,6 +377,7 @@ const SHARED_INDEX: SearchGroup[] = [
   { tab: "labs", group: path(t("settings-labs.area_agents"), t("settings-labs.terminal_renderer")), hint: words(t("settings-labs.terminal_renderer_standard"), t("settings-labs.terminal_renderer_webgl")), anchor: "configuration-terminal-renderer" },
   { tab: "labs", group: path(t("settings-labs.area_agents"), t("settings-labs.terminal_local_output_title")), hint: t("settings-labs.terminal_local_output_hint"), anchor: "configuration-terminal-local-output-local_output" },
   { tab: "labs", group: path(t("settings-labs.area_sidebar"), t("settings-labs.sidebar_derived_nav_title")), hint: t("settings-labs.sidebar_derived_nav_hint"), anchor: "configuration-sidebar-derived-nav-derived_nav" },
+  { tab: "labs", group: path(t("settings-labs.leader_timeline_area"), t("settings-labs.leader_timeline_title")), hint: t("settings-labs.leader_timeline_hint"), anchor: "leader-timeline-lab" },
   // This hub
   { tab: "hub", group: t("settings-hubsettings.sharing_title"), hint: words(t("settings-hubsettings.sharing_address"), t("settings-hubsettings.sharing_address_hint")), anchor: "hub-sharing-site" },
   { tab: "hub", group: t("settings-recovery.title"), hint: t("settings-recovery.entry_hint"), anchor: "hub-recovery" },
@@ -403,6 +407,12 @@ const SHARED_INDEX: SearchGroup[] = [
     group: t("settings-park-watch.auto_approve"),
     hint: t("settings-park-watch.hint"),
     anchor: "park-watch-auto-approve",
+  },
+  {
+    tab: "persona",
+    group: t("settings-watch-stall.enable"),
+    hint: t("settings-watch-stall.hint"),
+    anchor: "watch-stall-guard",
   },
 ];
 

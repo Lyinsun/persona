@@ -110,6 +110,10 @@ todo_split
 todo_merge
 todo_external_run
 todo_evidence_add
+bgjob_register
+bgjob_update
+bgjob_status
+bgjob_ack
 task_list
 task_get
 task_create

@@ -112,6 +112,9 @@ type PositionAnchor struct {
 	Pos  int64     `json:"pos"`
 	At   time.Time `json:"at,omitzero"`
 	Mine bool      `json:"mine,omitempty"`
+	// MentionChecked records that the full message passed the mention exclusions.
+	// A covered position alone cannot establish this for a later search hit.
+	MentionChecked bool `json:"mention_checked,omitempty"`
 }
 
 // Finished: the import of the chat is over and is not taken up again by itself.

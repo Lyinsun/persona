@@ -73,12 +73,16 @@ type LarkxDMGuestTurn struct {
 	SenderID  LarkxDMSenderID      `json:"sender_id"`
 	Question  string               `json:"question"`
 
-	Mode              string   `json:"mode"`
-	ProjectSlugs      []string `json:"project_slugs,omitempty"`
-	TopicSlugs        []string `json:"topic_slugs,omitempty"`
-	MemoryFiles       []string `json:"memory_files,omitempty"`
-	MainSummaries     []string `json:"main_summaries,omitempty"`
-	OwnerNote         string   `json:"owner_note,omitempty"`
+	Mode          string   `json:"mode"`
+	ProjectSlugs  []string `json:"project_slugs,omitempty"`
+	TopicSlugs    []string `json:"topic_slugs,omitempty"`
+	MemoryFiles   []string `json:"memory_files,omitempty"`
+	MainSummaries []string `json:"main_summaries,omitempty"`
+	OwnerNote     string   `json:"owner_note,omitempty"`
+	// VisitorRules is the exact sender+chat visitor-specific rules text. It wins over OwnerNote when non-empty.
+	VisitorRules string `json:"visitor_rules,omitempty"`
+	// ReadOnlyTools opens the curated standard read-only hub tool tier (KB/task/todo/agent reads).
+	ReadOnlyTools     bool     `json:"readonly_tools,omitempty"`
 	Review            string   `json:"review,omitempty"`
 	OnReviewError     string   `json:"on_review_error,omitempty"`
 	MaxAnswer         int      `json:"max_answer,omitempty"`

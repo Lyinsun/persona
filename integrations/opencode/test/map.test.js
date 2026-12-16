@@ -1,11 +1,15 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  COMPACTED_NOTICE,
+  COMPACT_NOTICE,
   acpPermissionCard,
+  compactionNotice,
   contextTokens,
   fromRow,
   hydrateSessionParts,
   imageOf,
+  isCompactCommand,
   lastText,
   liveText,
   loadBackgroundShells,
@@ -72,8 +76,15 @@ test('failures, interruptions, compactions and user shell commands', () => {
   assert.deepEqual(messageItems({ type: 'assistant', content: [{ type: 'text', text: 'done' }], finish: 'stop' }, 3).map((i) => i.text), ['done'])
   assert.deepEqual(messageItems({ type: 'idle', outcome: 'interrupted' }, 4).map((i) => i.text), ['已中断'])
   assert.deepEqual(messageItems({ type: 'idle', outcome: 'succeeded' }, 4), [])
-  assert.deepEqual(messageItems({ type: 'compaction', status: 'completed' }, 5).map((i) => i.text), ['已压缩上下文'])
+  const cmp = messageItems({ type: 'compaction', status: 'completed' }, 5)
+  assert.deepEqual(cmp.map((i) => [i.role, i.kind, i.text, i.compact]), [['system', 'notice', COMPACTED_NOTICE, {}]])
+  const cmpManual = messageItems({ type: 'compaction', status: 'completed', reason: 'manual' }, 5)
+  assert.deepEqual(cmpManual.map((i) => [i.role, i.kind, i.text, i.compact]), [['system', 'notice', COMPACTED_NOTICE, { trigger: 'manual' }]])
+  const cmpAuto = messageItems({ type: 'compaction', status: 'completed', reason: 'auto' }, 5)
+  assert.deepEqual(cmpAuto.map((i) => [i.role, i.kind, i.text, i.compact]), [['system', 'notice', COMPACTED_NOTICE, { trigger: 'auto' }]])
   assert.deepEqual(messageItems({ type: 'compaction', status: 'pending' }, 5), [])
+  const cmpFailed = messageItems({ type: 'compaction', status: 'failed', error: { message: 'template mismatch' } }, 5)
+  assert.deepEqual(cmpFailed.map((i) => [i.role, i.kind, i.text, i.compact]), [['system', 'notice', '出错了：template mismatch', undefined]])
   const sh = messageItems({ id: 'msg_x', type: 'shell', command: 'echo hi', status: 'completed', exit: 1, output: { output: 'hi\n' } }, 6)
   assert.deepEqual(sh.map((i) => [i.kind, i.tool_name ?? i.text, i.is_error]), [['tool_use', 'Bash', undefined], ['tool_result', 'hi\n', true]])
   for (const type of ['system', 'synthetic', 'model-switched', 'agent-switched', 'location-switched']) assert.deepEqual(messageItems({ type, text: 'x' }, 1), [])
@@ -372,4 +383,65 @@ test('loadBackgroundShells maps OpenCode 2.x job rows, enforces 24h cutoff and c
   assert.equal(capped.get('ses_cap').ended.length, 20)
   assert.equal(capped.get('ses_cap').ended[0].id, 'sh_e_5')
   assert.equal(capped.get('ses_cap').ended[19].id, 'sh_e_24')
+})
+
+test('isCompactCommand and v1/v2 compaction mapping follow the cross-client divider contract', () => {
+  for (const cmd of ['/compact', '  /compact  ', '/COMPACT focus on tests', '/compact\nkeep open tasks']) {
+    assert.equal(isCompactCommand(cmd), true, `expected compact command: ${JSON.stringify(cmd)}`)
+  }
+  for (const plain of ['', ' ', '/compactfoo', '/compaction', '/compact-other', 'please run /compact']) {
+    assert.equal(isCompactCommand(plain), false, `must not match as compact command: ${JSON.stringify(plain)}`)
+  }
+  assert.deepEqual(compactionNotice({ auto: true }), { role: 'system', kind: 'notice', text: COMPACTED_NOTICE, compact: { trigger: 'auto' } })
+  assert.deepEqual(compactionNotice({ auto: false }), { role: 'system', kind: 'notice', text: COMPACTED_NOTICE, compact: { trigger: 'manual' } })
+  assert.deepEqual(compactionNotice({ reason: 'unknown' }), { role: 'system', kind: 'notice', text: COMPACTED_NOTICE, compact: {} })
+
+  // v2 user rows containing raw /compact without files become COMPACT_NOTICE; context-wrapped /compact and /compactfoo stay user text bubbles.
+  const v2Cmd = messageItems({ type: 'user', time: { created: T }, text: '/compact preserve tasks' }, 10)
+  assert.deepEqual(v2Cmd.map((i) => [i.role, i.kind, i.text]), [['system', 'notice', COMPACT_NOTICE]])
+  const v2Wrapped = messageItems({ type: 'user', time: { created: T }, text: promptWithContext('/compact preserve tasks', 'ctx') }, 11)
+  assert.deepEqual(v2Wrapped.map((i) => [i.role, i.kind, i.text]), [['user', 'text', '/compact preserve tasks']])
+  const v2Foo = messageItems({ type: 'user', time: { created: T }, text: '/compactfoo' }, 12)
+  assert.deepEqual(v2Foo.map((i) => [i.role, i.kind, i.text]), [['user', 'text', '/compactfoo']])
+
+  // v1 compaction parts on both assistant and user rows map to the standard compaction divider without incrementing userCount,
+  // while context-wrapped /compact user rows remain ordinary user messages and keep userOrdinal aligned.
+  const messages = [
+    { id: 'u1', time_created: T, data: JSON.stringify({ role: 'user', time: { created: T } }) },
+    { id: 'c1', time_created: T + 1, data: JSON.stringify({ role: 'user', time: { created: T + 1 } }) },
+    { id: 'a1', time_created: T + 2, data: JSON.stringify({ role: 'assistant', time: { created: T + 2 } }) },
+    { id: 'u2', time_created: T + 3, data: JSON.stringify({ role: 'user', time: { created: T + 3 } }) },
+    { id: 'u3', time_created: T + 4, data: JSON.stringify({ role: 'user', time: { created: T + 4 } }) },
+  ]
+  const parts = new Map([
+    ['u1', [{ data: JSON.stringify({ type: 'text', text: 'first' }) }]],
+    ['c1', [{ data: JSON.stringify({ type: 'compaction', auto: false }) }]],
+    ['a1', [
+      { data: JSON.stringify({ type: 'compaction', auto: true }) },
+      { data: JSON.stringify({ type: 'compaction' }) },
+      { data: JSON.stringify({ type: 'text', text: 'summary done' }) },
+    ]],
+    ['u2', [{ data: JSON.stringify({ type: 'text', text: promptWithContext('/compact\nmultiline', 'ctx') }) }]],
+    ['u3', [{ data: JSON.stringify({ type: 'text', text: 'third' }) }]],
+  ])
+  const v1 = v1SessionItems(messages, parts, {
+    clientMsgIdFor: (ordinal, txt) => (
+      ordinal === 2 && txt === '/compact\nmultiline' ? 'cm_v1_2'
+        : ordinal === 3 && txt === 'third' ? 'cm_v1_3'
+          : undefined
+    ),
+  })
+  assert.equal(v1.userCount, 3)
+  assert.deepEqual(
+    v1.items.map((i) => [i.role, i.kind, i.text, i.compact, i.client_msg_id]),
+    [
+      ['user', 'text', 'first', undefined, undefined],
+      ['system', 'notice', COMPACTED_NOTICE, { trigger: 'manual' }, undefined],
+      ['system', 'notice', COMPACTED_NOTICE, { trigger: 'auto' }, undefined],
+      ['system', 'notice', COMPACTED_NOTICE, {}, undefined],
+      ['assistant', 'text', 'summary done', undefined, undefined],
+      ['user', 'text', '/compact\nmultiline', undefined, 'cm_v1_2'],
+      ['user', 'text', 'third', undefined, 'cm_v1_3'],
+    ],
+  )
 })

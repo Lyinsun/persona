@@ -382,15 +382,15 @@ func TestInboxRuntimeOmitsMemoryDirInstructionsAndRemoteMemoryTools(t *testing.T
 		t.Errorf("runtimeInstructionsWithTools without memDir or gates = %q, want empty", got)
 	}
 	n.mu.Lock()
-	n.larkCfg = proto.AssistantLark{
+	n.setPolicy(proto.AssistantLark{
 		Gates: []proto.CommandGate{{
 			Title:   "Example Gate",
 			Command: "excmd",
 			Script:  "example/run.sh",
 			Tool:    &proto.GateTool{Name: "example_tool", Description: "run example"},
 		}},
-	}
-	n.larkCfgAt = time.Now().Add(time.Hour)
+	}, n.policy.Snapshot().FetchedAt())
+	n.setPolicy(n.policyConfig(), time.Now().Add(time.Hour))
 	n.mu.Unlock()
 	gateScript := filepath.Join(cwd, ".agents", "skills", "example", "run.sh")
 	if err := os.MkdirAll(filepath.Dir(gateScript), 0o700); err != nil {

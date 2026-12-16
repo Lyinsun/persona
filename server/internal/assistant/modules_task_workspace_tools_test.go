@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistant/autonomy"
 	"github.com/nwverse/persona/server/internal/assistant/repositorystore"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -273,8 +272,6 @@ func TestTaskWorkspaceConfigToolWritesAwaitTheOwnerPostgres(t *testing.T) {
 		}
 	}
 
-	// A turn that read external data needs owner approval even for reversible direction notes.
-	ctx = autonomy.WithExternalDataTurnContext(ctx)
 	const notes = `{"id":"dir_release","notes":"Review the evidence."}`
 	other := e.s.Tool(ctx, ToolCall{Name: "workspace_directions", MachineID: "server", SessionID: "another", Arguments: json.RawMessage(notes)})
 	if !other.IsError || len(e.s.pendingQuestions()) != 0 {

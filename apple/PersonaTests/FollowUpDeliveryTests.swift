@@ -104,4 +104,80 @@ struct FollowUpDeliveryTests {
         #expect(request["steer"] as? Bool == true)
         #expect(request["client_msg_id"] as? String == id.uuidString)
     }
+
+    private func checkReplay(_ hub: FakeHub, steer: Bool?, id: UUID? = nil) throws {
+        let posts = hub.sent("POST", path)
+        try #require(posts.count == 2)
+        let bodies = try posts.map { post in
+            let data = try #require(post.body)
+            return try #require(JSONSerialization.jsonObject(with: data) as? NSDictionary)
+        }
+        let firstID = try #require(bodies[0]["client_msg_id"] as? String)
+        if let id { #expect(firstID == id.uuidString) }
+        #expect(posts.allSatisfy { $0.headers[OpRetry.header] == firstID.lowercased() })
+        #expect(bodies[0]["steer"] as? Bool == steer)
+        if steer == nil { #expect(bodies[0]["steer"] == nil) }
+        #expect(bodies[0] == bodies[1])
+    }
+
+    @Test(arguments: [true, false, nil] as [Bool?])
+    func lostReplyKeepsTheFirstDispatchAcrossRelaunch(_ steer: Bool?) async throws {
+        let (app, hub) = try fixture(steer)
+        // Selected while working. A card or an older hub can still veto it before the first POST.
+        let pending = PendingMessage(text: "Update", images: [], steer: true)
+        app.chat(key).pending = [pending]
+        let card = Interaction(id: "decision", machineID: "m", sessionID: key.sessionID, kind: .question)
+        if steer == false { app.replaceInteractions("", [card]) }
+        hub.on("POST", path) { _ in throw URLError(.timedOut) }
+        #expect(await app.sendPending(key, pending) == .waiting)
+
+        let restored = AppModel(stateFolder: app.stateFolder)
+        restored.apiForTests = hub.client
+        restored.applySessions(app.sessionsByMachine)
+        restored.assistantSettingsSaved(try settings(true))
+        restored.replaceInteractions("", steer == true ? [card] : [])
+        restored.restoreOutbox()
+        let retry = try #require(restored.chat(key).pending.first)
+        hub.on("POST", path, json: "{}")
+        #expect(await restored.sendPending(key, retry) == .sent)
+        try checkReplay(hub, steer: steer, id: pending.id)
+    }
+
+    @Test(arguments: [true, false, nil] as [Bool?], [true, false])
+    func directRetryKeepsTheFirstDispatch(_ steer: Bool?, explicitID: Bool) async throws {
+        let (app, hub) = try fixture(steer)
+        let id = explicitID ? UUID() : nil
+        hub.on("POST", path) { _ in throw URLError(.timedOut) }
+        #expect(await !app.send(key, text: "Update", clientMsgID: id))
+        app.assistantSettingsSaved(try settings(steer != true))
+        if steer == true { app.patchListedSession(key) { $0.state = .idle } }
+        app.assistantModels[key] = "next-model"
+        hub.on("POST", path, json: "{}")
+        #expect(await app.send(key, text: "Update", clientMsgID: id))
+        try checkReplay(hub, steer: steer, id: id)
+    }
+
+    @Test func aRefusedSendRechecksGuardsOnlyAfterGettingANewID() async throws {
+        let (app, hub) = try fixture(true)
+        let pending = PendingMessage(text: "Update", images: [], steer: true)
+        app.chat(key).pending = [pending]
+        hub.on("POST", path) { _ in throw URLError(.timedOut) }
+        #expect(await app.sendPending(key, pending) == .waiting)
+        app.replaceInteractions("", [Interaction(id: "decision", machineID: "m", sessionID: key.sessionID, kind: .permission)])
+        hub.on("POST", path) { _ in
+            throw APIError(status: 409, message: "Draft", fields: ["code": "input_draft", "delivered": "none"])
+        }
+        #expect(await app.sendPending(key, pending) == .failed)
+        try checkReplay(hub, steer: true, id: pending.id)
+
+        app.retry(key, pending)
+        let renewed = try #require(app.chat(key).pending.first)
+        #expect(renewed.id != pending.id)
+        hub.on("POST", path, json: "{}")
+        #expect(await app.sendPending(key, renewed) == .sent)
+        let last = try #require(hub.sent("POST", path).last)
+        #expect(last.headers[OpRetry.header] == renewed.id.uuidString.lowercased())
+        let data = try #require(last.body)
+        #expect(try (JSONSerialization.jsonObject(with: data) as? [String: Any])?["steer"] as? Bool == false)
+    }
 }

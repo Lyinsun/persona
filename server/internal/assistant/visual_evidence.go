@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/cardreport"
 	"github.com/nwverse/persona/server/internal/assistant/localimage"
 	"github.com/nwverse/persona/server/internal/assistant/visualevidence"
 	"github.com/nwverse/persona/server/internal/botcard"
@@ -264,26 +265,7 @@ func (ve *visualEvidence) ToTodoView() *todoVisualEvidence {
 			out.Metrics = append(out.Metrics, row)
 		}
 	}
-	seenLinks := map[string]bool{}
-	for _, lk := range ve.Links {
-		if len(out.Links) >= visualEvidenceMaxLinks {
-			break
-		}
-		u, ok := botcard.NormalizeVisualURL(strings.TrimSpace(lk.URL))
-		if !ok || seenLinks[u] {
-			continue
-		}
-		seenLinks[u] = true
-		label := clipWordSafe(oneLine(lk.Label), visualEvidenceLabelMaxRunes)
-		if label == "" {
-			label = visualevidence.LinkFallbackLabel(u)
-		}
-		out.Links = append(out.Links, visualLink{
-			Label: label,
-			URL:   u,
-			Kind:  visualevidence.NormalizeLinkKind(lk.Kind),
-		})
-	}
+	out.Links = cardreport.ToViewLinks(ve.Links)
 	if len(out.Screenshots) == 0 && len(out.Metrics) == 0 && len(out.Links) == 0 {
 		return nil
 	}
@@ -359,35 +341,11 @@ func validateVisualEvidence(in *visualEvidence) (*visualEvidence, error) {
 		})
 	}
 
-	seenURLs := map[string]bool{}
-	for idx, lk := range in.Links {
-		if len(out.Links) >= visualEvidenceMaxLinks {
-			break
-		}
-		rawURL := strings.TrimSpace(lk.URL)
-		normURL, ok := botcard.NormalizeVisualURL(rawURL)
-		if !ok {
-			return nil, fmt.Errorf("visual_evidence.links[%d].url: must be a valid http(s) URL without whitespace or control characters", idx)
-		}
-		rawKind := lk.Kind
-		kind := visualevidence.NormalizeLinkKind(rawKind)
-		if strings.TrimSpace(string(rawKind)) != "" && kind == "" {
-			return nil, fmt.Errorf("visual_evidence.links[%d].kind: must be one of preview, recording, report, dashboard, diff", idx)
-		}
-		if seenURLs[normURL] {
-			continue
-		}
-		seenURLs[normURL] = true
-		label := clipWordSafe(oneLine(lk.Label), visualEvidenceLabelMaxRunes)
-		if label == "" {
-			label = visualevidence.LinkFallbackLabel(normURL)
-		}
-		out.Links = append(out.Links, visualLink{
-			Label: label,
-			URL:   normURL,
-			Kind:  kind,
-		})
+	validLinks, err := cardreport.ValidateEvidenceLinks(in.Links)
+	if err != nil {
+		return nil, err
 	}
+	out.Links = validLinks
 
 	if !out.HasAny() {
 		return nil, nil

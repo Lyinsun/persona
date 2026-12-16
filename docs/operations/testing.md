@@ -2741,7 +2741,7 @@ iOS shell and regular-width card inputs retain their original tree: single-lineâ
 
 ### Performance UI tests for every page (the previous tracker's #5730)
 
-`./scripts/app/perf-test.sh [launch|agents|assistant|composer|inbox|settings|machines|sidebar â€¦]` runs with an optimized Debug build, an independent mock per suite and a shared simulator lock. Point `PERF_SIM` at an existing dedicated simulator; `PERF_ONLY=PerfMachinesTests/testMachineDetailScroll` runs a single case; use `PERF_SKIP_BUILD=1` only after confirming DerivedData matches the current source. Both compilation and execution go through `xcode-slot`; the script refuses to overwrite an existing output directory.
+`./scripts/app/perf-test.sh [launch|agents|assistant|composer|inbox|settings|machines|quotas|sidebar â€¦]` runs with an optimized Debug build, an independent mock per suite and a shared simulator lock. Point `PERF_SIM` at an existing dedicated simulator; `PERF_ONLY=PerfMachinesTests/testMachineDetailScroll` runs a single case; use `PERF_SKIP_BUILD=1` only after confirming DerivedData matches the current source. Both compilation and execution go through `xcode-slot`; the script refuses to overwrite an existing output directory.
 
 | Test file (`apple/PersonaUITests/`) | Entry points and main navigation |
 | --- | --- |
@@ -2751,6 +2751,7 @@ iOS shell and regular-width card inputs retain their original tree: single-lineâ
 | `PerfInboxTests.swift` | Inbox scroll/search/idle under live pushes, Lark and mail detail round trips, group chat/topic/thread/message pages |
 | `PerfSettingsTests.swift` | Settings scroll and push/pop, extensions/market/details/search, scheduled tasks and run history |
 | `PerfMachinesTests.swift` | Machines grid, detail push/pop, full-history scroll, point scrubbing and range switching, idle under live pushes on both pages and metric polling |
+| `PerfQuotasTests.swift` | Resources â€º Subscription Quotas with `MOCK_USAGE=pool MOCK_USAGE_ACCOUNTS=300`, idle across countdown ticks and a verified scroll glide |
 
 `PerfTestCase.swift` centralizes `launchPinned()`, pairing, handling simulator system prompts, raw frame attachments and the measurement entry points. Performance tests that need a mock are skipped in ordinary UI test runs; a skip does not count as a successful measurement. The current list covers the main scenarios in this review pass and does not mean every Settings leaf page of the App already has its own performance measurement.
 

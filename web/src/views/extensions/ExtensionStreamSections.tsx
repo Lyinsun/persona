@@ -88,7 +88,8 @@ function AvailableSections(props: ExtensionStreamSectionsProps & { session: Exte
     }
     const initialValue = (item: { type: string; name: string; key?: string; value?: string }) => item.type === "composer" ? item.value ?? "" : defaults.get(item.key!) ?? "";
     const slots = before ? nativeStreamSlots(before) : [];
-    const send = async (key: string, action: UIAction, preferred: "press" | "change" | "submit", extra: Record<string, string> = {}): Promise<UIStreamEvent | null> => {
+    const send = async (key: string, action: UIAction, preferred: "press" | "change" | "submit", extra: Record<string, string> = {}, picked?: () => void): Promise<UIStreamEvent | null> => {
+      picked?.();
       if (action.copy) {
         await runCopyAction(action.copy);
         return null;
@@ -150,7 +151,7 @@ function AvailableSections(props: ExtensionStreamSectionsProps & { session: Exte
         busy: enabled ? "" : "stream-pending", locked: !enabled,
         canPress: (a) => Boolean(a.copy) || (!!enabled && slots.some((s) => s.key === key && s.action.id === a.id)),
         setValue: (_name, v) => { if (enabled && session.getState().snapshot === before && !(item?.type === "field" && item.kind === "secret")) session.setDraft(key, v); },
-        onPress: (a) => { if (a.copy) { void runCopyAction(a.copy); return; } void send(key, a, "press"); },
+        onPress: (a, _destructive, picked) => { if (a.copy && !picked) { void runCopyAction(a.copy); return; } void send(key, a, "press", {}, picked); },
         onChoose: (it, v) => { if (it.action && enabled && session.getState().snapshot === before) { session.setDraft(key, v); void send(key, it.action, "change", { [it.name ?? "value"]: v }); } },
         onMore: (more) => { void send(key, more.action, "press"); },
         onObserveMore: (more) => { if (before && session.getState().snapshot === before && enabled && !session.getState().pending && session.observeMore(key)) { void send(key, more.action, "press"); return true; } return false; },

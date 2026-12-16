@@ -73,6 +73,13 @@ func (p *codexParser) Line(line []byte) (Record, bool) {
 	if !bytes.Contains(line, tokenCountMark) && !bytes.Contains(line, turnContextMark) {
 		return Record{}, false
 	}
+	if rec, ok, handled := codexLineFast(p, line); handled {
+		return rec, ok
+	}
+	return codexLineSlow(p, line)
+}
+
+func codexLineSlow(p *codexParser, line []byte) (Record, bool) {
 	var l struct {
 		Timestamp time.Time `json:"timestamp"`
 		Type      string    `json:"type"`
@@ -85,13 +92,17 @@ func (p *codexParser) Line(line []byte) (Record, bool) {
 	if json.Unmarshal(line, &l) != nil {
 		return Record{}, false
 	}
-	if l.Type == "turn_context" {
-		if l.Payload.Model != "" {
-			p.model = l.Payload.Model
+	return finishCodex(p, l.Timestamp, l.Type, l.Payload.Type, l.Payload.Model, l.Payload.Info)
+}
+
+func finishCodex(p *codexParser, ts time.Time, outerType, payloadType, payloadModel string, info *CodexInfo) (Record, bool) {
+	if outerType == "turn_context" {
+		if payloadModel != "" {
+			p.model = payloadModel
 		}
 		return Record{}, false
 	}
-	if l.Payload.Type != "token_count" || l.Payload.Info == nil || !p.total.Grew(l.Payload.Info.Total.Total) {
+	if payloadType != "token_count" || info == nil || !p.total.Grew(info.Total.Total) {
 		return Record{}, false
 	}
 	model := p.model
@@ -99,6 +110,273 @@ func (p *codexParser) Line(line []byte) (Record, bool) {
 		model = "codex"
 	}
 	// The time and the running total name the request: a fork's copy of it has both.
-	key := "codex:" + l.Timestamp.UTC().Format(time.RFC3339Nano) + ":" + strconv.FormatInt(l.Payload.Info.Total.Total, 10)
-	return Record{Time: l.Timestamp, Agent: p.agent, Model: model, Key: key, Tokens: l.Payload.Info.Last.Tokens()}, true
+	var buf [96]byte
+	kb := append(buf[:0], "codex:"...)
+	kb = ts.UTC().AppendFormat(kb, time.RFC3339Nano)
+	kb = append(kb, ':')
+	kb = strconv.AppendInt(kb, info.Total.Total, 10)
+	return Record{Time: ts, Agent: p.agent, Model: model, Key: string(kb), Tokens: info.Last.Tokens()}, true
+}
+
+func codexLineFast(p *codexParser, line []byte) (Record, bool, bool) {
+	i, okObj := jsonEnterObject(line, 0)
+	if !okObj {
+		return Record{}, false, false
+	}
+	var (
+		ts           time.Time
+		outerTypeRaw []byte
+		payloadType  []byte
+		payloadModel []byte
+		hasInfo      bool
+		info         CodexInfo
+	)
+	first := true
+	for {
+		key, next, more, okKey := jsonNextKey(line, i, &first)
+		if !okKey {
+			return Record{}, false, false
+		}
+		i = next
+		if !more {
+			break
+		}
+		switch string(key) {
+		case "timestamp":
+			raw, n, isNull, ok := jsonReadPlainString(line, i)
+			if !ok {
+				return Record{}, false, false
+			}
+			i = n
+			if isNull {
+				ts = time.Time{}
+			} else {
+				parsed, okTS := parseRFC3339Fast(raw)
+				if !okTS {
+					return Record{}, false, false
+				}
+				ts = parsed
+			}
+		case "type":
+			raw, n, isNull, ok := jsonReadPlainString(line, i)
+			if !ok {
+				return Record{}, false, false
+			}
+			i = n
+			if !isNull {
+				outerTypeRaw = raw
+			}
+		case "payload":
+			if n, isNull := jsonIsNullAt(line, i); isNull {
+				i = n
+				continue
+			}
+			n, ok := scanCodexPayload(line, i, &payloadType, &payloadModel, &hasInfo, &info)
+			if !ok {
+				return Record{}, false, false
+			}
+			i = n
+		default:
+			n, ok := jsonSkipValue(line, i)
+			if !ok {
+				return Record{}, false, false
+			}
+			i = n
+		}
+	}
+	if !jsonFinish(line, i) {
+		return Record{}, false, false
+	}
+	if string(outerTypeRaw) == "turn_context" {
+		if len(payloadModel) > 0 {
+			p.model = string(payloadModel)
+		}
+		return Record{}, false, true
+	}
+	if string(payloadType) != "token_count" || !hasInfo {
+		return Record{}, false, true
+	}
+	rec, ok := finishCodex(p, ts, "", "token_count", "", &info)
+	return rec, ok, true
+}
+
+func scanCodexPayload(b []byte, i int, payloadType, payloadModel *[]byte, hasInfo *bool, info *CodexInfo) (int, bool) {
+	var ok bool
+	i, ok = jsonEnterObject(b, i)
+	if !ok {
+		return i, false
+	}
+	first := true
+	for {
+		key, next, more, okKey := jsonNextKey(b, i, &first)
+		if !okKey {
+			return next, false
+		}
+		i = next
+		if !more {
+			return i, true
+		}
+		switch string(key) {
+		case "type":
+			raw, n, isNull, okRead := jsonReadPlainString(b, i)
+			if !okRead {
+				return n, false
+			}
+			i = n
+			if !isNull {
+				*payloadType = raw
+			}
+		case "model":
+			raw, n, isNull, okRead := jsonReadPlainString(b, i)
+			if !okRead {
+				return n, false
+			}
+			i = n
+			if !isNull {
+				*payloadModel = raw
+			}
+		case "info":
+			if n, isNull := jsonIsNullAt(b, i); isNull {
+				i = n
+				*hasInfo = false
+				*info = CodexInfo{}
+				continue
+			}
+			n, okInfo := scanCodexInfo(b, i, info)
+			if !okInfo {
+				return n, false
+			}
+			i = n
+			*hasInfo = true
+		default:
+			n, okSkip := jsonSkipValue(b, i)
+			if !okSkip {
+				return n, false
+			}
+			i = n
+		}
+	}
+}
+
+func scanCodexInfo(b []byte, i int, info *CodexInfo) (int, bool) {
+	var ok bool
+	i, ok = jsonEnterObject(b, i)
+	if !ok {
+		return i, false
+	}
+	first := true
+	for {
+		key, next, more, okKey := jsonNextKey(b, i, &first)
+		if !okKey {
+			return next, false
+		}
+		i = next
+		if !more {
+			return i, true
+		}
+		switch string(key) {
+		case "total_token_usage":
+			n, okC := scanCodexCounts(b, i, &info.Total)
+			if !okC {
+				return n, false
+			}
+			i = n
+		case "last_token_usage":
+			n, okC := scanCodexCounts(b, i, &info.Last)
+			if !okC {
+				return n, false
+			}
+			i = n
+		default:
+			n, okSkip := jsonSkipValue(b, i)
+			if !okSkip {
+				return n, false
+			}
+			i = n
+		}
+	}
+}
+
+func scanCodexCounts(b []byte, i int, c *CodexCounts) (int, bool) {
+	if n, isNull := jsonIsNullAt(b, i); isNull {
+		return n, true
+	}
+	var ok bool
+	i, ok = jsonEnterObject(b, i)
+	if !ok {
+		return i, false
+	}
+	first := true
+	for {
+		key, next, more, okKey := jsonNextKey(b, i, &first)
+		if !okKey {
+			return next, false
+		}
+		i = next
+		if !more {
+			return i, true
+		}
+		switch string(key) {
+		case "input_tokens":
+			v, n, isNull, okRead := jsonReadInt64(b, i)
+			if !okRead {
+				return n, false
+			}
+			i = n
+			if !isNull {
+				c.Input = v
+			}
+		case "cached_input_tokens":
+			v, n, isNull, okRead := jsonReadInt64(b, i)
+			if !okRead {
+				return n, false
+			}
+			i = n
+			if !isNull {
+				c.Cached = v
+			}
+		case "cache_write_input_tokens":
+			v, n, isNull, okRead := jsonReadInt64(b, i)
+			if !okRead {
+				return n, false
+			}
+			i = n
+			if !isNull {
+				c.CacheWrite = v
+			}
+		case "output_tokens":
+			v, n, isNull, okRead := jsonReadInt64(b, i)
+			if !okRead {
+				return n, false
+			}
+			i = n
+			if !isNull {
+				c.Output = v
+			}
+		case "reasoning_output_tokens":
+			v, n, isNull, okRead := jsonReadInt64(b, i)
+			if !okRead {
+				return n, false
+			}
+			i = n
+			if !isNull {
+				c.Reasoning = v
+			}
+		case "total_tokens":
+			v, n, isNull, okRead := jsonReadInt64(b, i)
+			if !okRead {
+				return n, false
+			}
+			i = n
+			if !isNull {
+				c.Total = v
+			}
+		default:
+			n, okSkip := jsonSkipValue(b, i)
+			if !okSkip {
+				return n, false
+			}
+			i = n
+		}
+	}
 }

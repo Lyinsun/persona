@@ -63,3 +63,24 @@ func DeltaMessage(machine string, upsert []json.RawMessage, remove []string) []b
 	}
 	return append(b, `]}`...)
 }
+
+// SessionsMessage builds the whole-list sessions JSON frame from already-encoded
+// session rows without re-encoding each row through json.Marshal.
+func SessionsMessage(machine string, count int, row func(int) []byte) []byte {
+	id, _ := json.Marshal(machine)
+	size := len(`{"machine_id":,"sessions":[],"type":"sessions"}`) + len(id) + count
+	for i := range count {
+		size += len(row(i))
+	}
+	b := make([]byte, 0, size)
+	b = append(b, `{"machine_id":`...)
+	b = append(b, id...)
+	b = append(b, `,"sessions":[`...)
+	for i := range count {
+		if i > 0 {
+			b = append(b, ',')
+		}
+		b = append(b, row(i)...)
+	}
+	return append(b, `],"type":"sessions"}`...)
+}

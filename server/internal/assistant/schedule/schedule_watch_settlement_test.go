@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -136,6 +138,347 @@ func newLaggingHost(t *testing.T, session proto.Session) *laggingTurnHost {
 		},
 		newestReads: make(chan struct{}, 64),
 	}
+}
+
+type watchExtensionGate struct {
+	*transientTestHost
+	deadline  time.Time
+	checking  chan struct{}
+	release   chan struct{}
+	readDelay time.Duration
+}
+
+func (h watchExtensionGate) Session(ctx context.Context, machine, sid string) (proto.Session, bool) {
+	if time.Now().Before(h.deadline) {
+		return h.transientTestHost.Session(ctx, machine, sid)
+	}
+	select {
+	case h.checking <- struct{}{}:
+	default:
+	}
+	select {
+	case <-h.release:
+	case <-ctx.Done():
+		return proto.Session{}, false
+	}
+	if !h.waitRead(ctx) {
+		return proto.Session{}, false
+	}
+	return h.transientTestHost.Session(ctx, machine, sid)
+}
+
+func (h watchExtensionGate) Call(ctx context.Context, machine, method string, params any, out any) error {
+	if p, ok := params.(map[string]any); ok && method == assistantwire.DeviceSessionItems && p["limit"] == 1 && !h.waitRead(ctx) {
+		return ctx.Err()
+	}
+	return h.transientTestHost.Call(ctx, machine, method, params, out)
+}
+
+func (h watchExtensionGate) waitRead(ctx context.Context) bool {
+	if h.readDelay == 0 || time.Now().Before(h.deadline) {
+		return true
+	}
+	select {
+	case <-time.After(h.readDelay):
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+func TestWatchScheduledRunLongTurn(t *testing.T) {
+	const firstWindow = 4 * time.Second
+	for _, tc := range []struct {
+		name        string
+		advance     bool
+		offline     bool
+		pauseCheck  bool
+		staleRead   bool
+		readDelay   time.Duration
+		legacyStart bool
+		rebuiltAge  time.Duration
+		cap         time.Duration
+		quiet       time.Duration
+	}{
+		{name: "turn ends during the extension check", advance: true, pauseCheck: true},
+		{name: "terminal grace survives slow reads", advance: true, pauseCheck: true, readDelay: 1100 * time.Millisecond},
+		{name: "stalled fails at first deadline"},
+		{name: "stale revision and timestamp do not count as progress", staleRead: true},
+		{name: "quiet step extends until progress is too old", advance: true, quiet: 6 * time.Second},
+		{name: "offline fails despite progress", advance: true, offline: true},
+		{name: "progress stops at cap from run start", advance: true, cap: 8 * time.Second},
+		{name: "rebuilt at 40 minutes saves staged state", advance: true, rebuiltAge: 40 * time.Minute},
+		{name: "rebuilt just before the initial deadline", advance: true, rebuiltAge: 30*time.Minute - time.Second},
+		{name: "rebuilt from a legacy dispatch start", advance: true, rebuiltAge: 40 * time.Minute, legacyStart: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				now := time.Now()
+				at := now.Add(-time.Second)
+				rebuilt := tc.rebuiltAge > 0
+				if rebuilt {
+					at = now.Add(-tc.rebuiltAge)
+				}
+				sess := proto.Session{MachineID: "mac", SessionID: "chat-1", Assistant: true,
+					Status: proto.StatusWorking, State: proto.StateWorking, Rev: 42, UpdatedAt: at}
+				task := Task{ID: "job", Title: "Routine", Prompt: "Check status", Repeat: RepeatInterval,
+					EveryMinutes: 60, Enabled: true, MachineID: sess.MachineID, SessionID: sess.SessionID}
+				c, host, base := newTransientHarness(t, task.ID, ctx, sess)
+				run := ScheduleRun{ID: "run-long", Kind: task.Kind(), RefID: task.ID, Title: task.Title,
+					At: at, Due: at, Of: at, Status: RunOK, Phase: assistantwire.ScheduleAccepted,
+					MachineID: sess.MachineID, SessionID: sess.SessionID}
+				if tc.legacyStart {
+					run.At = time.Time{}
+				}
+				c.watchCap = tc.cap
+				task.StateRunKey = c.OpenTaskStateDraft()
+				task.promptRunID = run.ID
+				c.sched.Tasks = []Task{task}
+				c.RecordRun(run)
+				prompt := settlementPrompt(task, task.StateRunKey, at)
+				host.setItems(prompt)
+				machine := assistantwire.Device{ID: sess.MachineID, Name: "Example computer", Online: true}
+				if rebuilt {
+					w := NewScheduledDispatchWait(task, at, at, at)
+					w.Claim = "interrupted"
+					w.Dispatch.SetWatching(run, machine.Name, task.promptRunID, task.QuietOK, task.StateRunKey, 0)
+					if err := c.PersistScheduledDispatches(ctx, []DelayedWait{w}); err != nil {
+						t.Fatal(err)
+					}
+					c = NewWithFeatures(host, nil, nil, host.PushRoutine)
+				}
+				c.SetTurnPoll(time.Second)
+				if tc.readDelay > 0 {
+					c.SetTurnPoll(TurnPollInterval)
+				}
+				c.watchStep, c.watchQuiet = firstWindow, tc.quiet
+				var gate watchExtensionGate
+				if tc.pauseCheck {
+					gate = watchExtensionGate{transientTestHost: host, deadline: now.Add(firstWindow), checking: make(chan struct{}, 1), release: make(chan struct{}), readDelay: tc.readDelay}
+					c.host = gate
+				}
+				var watchDone chan struct{}
+				if rebuilt {
+					if !c.RestoreDelayedWaits(ctx) {
+						t.Fatal("failed to recover the durable watch")
+					}
+					c.sched.Mu.Lock()
+					deadline := c.sched.StateDrafts[task.StateRunKey].deadline
+					c.sched.Mu.Unlock()
+					if want := at.Add(runWatchCap); !deadline.Equal(want) {
+						t.Fatalf("recovered draft deadline = %v, want run cap %v", deadline, want)
+					}
+				} else {
+					watchDone = make(chan struct{})
+					go func(machine assistantwire.Device) {
+						defer close(watchDone)
+						c.WatchScheduledRun(run, task, machine, ScheduledRunWatch{Timeout: firstWindow})
+					}(machine)
+				}
+				<-time.After(2 * time.Second)
+				synctest.Wait()
+				if tc.staleRead {
+					stale := sess
+					stale.Rev, stale.UpdatedAt = 0, time.Time{}
+					base.SetSessions(machine.ID, stale)
+					<-time.After(time.Second + time.Millisecond)
+					synctest.Wait()
+					base.SetSessions(machine.ID, sess)
+				}
+				if tc.advance {
+					if rebuilt {
+						sess.UpdatedAt = time.Now()
+					} else {
+						sess.Rev++
+					}
+					base.SetSessions(machine.ID, sess)
+				}
+				if tc.offline {
+					machine.Online = false
+					base.SetDevices(machine)
+				}
+				<-time.After(time.Until(now.Add(firstWindow + time.Millisecond)))
+				synctest.Wait()
+				finishTurn := func() {
+					host.setItems(prompt,
+						proto.Item{ID: "answer", Role: "assistant", Kind: proto.KindText, Text: "All done."},
+						proto.Item{ID: "end", Kind: TurnDurationKind, TS: time.Now()},
+					)
+					sess.Status, sess.State = proto.StatusDone, proto.StateIdle
+					base.SetSessions(machine.ID, sess)
+				}
+				if tc.advance && !tc.offline {
+					_, runs := scheduleState(c)
+					if got := runs[0].Phase; got != assistantwire.ScheduleRunning {
+						t.Fatalf("phase after the first window = %s, want running", got)
+					}
+					if tc.pauseCheck {
+						select {
+						case <-gate.checking:
+						default:
+							t.Fatal("watch did not reach the extension check at the first deadline")
+						}
+					}
+					if _, err := c.ToolScheduleStateSet(ctx, machine.ID, sess.SessionID, stateSetArgs(task.StateRunKey, "cursor")); err != nil {
+						t.Fatalf("watch refused state after its first deadline: %v", err)
+					}
+					if tc.pauseCheck {
+						finishTurn()
+						close(gate.release)
+						synctest.Wait()
+					}
+					if rebuilt {
+						if doc, err := c.ReadDelayedWaits(ctx); err != nil || len(doc.Waits) != 1 || doc.Waits[0].Dispatch == nil || doc.Waits[0].Dispatch.RunID != run.ID {
+							t.Fatalf("active rebuilt watch lost its durable record: %+v, %v", doc.Waits, err)
+						}
+					}
+					switch {
+					case tc.quiet > 0:
+						// The row stays unchanged across both extended windows. Its last progress is still recent
+						// at the first extension deadline, and too old at the next one.
+						<-time.After(firstWindow)
+						synctest.Wait()
+						_, runs = scheduleState(c)
+						if got := runs[0]; got.Status != RunOK || got.Phase != assistantwire.ScheduleRunning || len(host.pushList()) != 0 {
+							t.Fatalf("watch did not extend across a quiet step: %+v", got)
+						}
+						<-time.After(firstWindow)
+					case tc.cap > 0:
+						sess.UpdatedAt = time.Now() // progress without a new transcript revision
+						base.SetSessions(machine.ID, sess)
+						<-time.After(at.Add(tc.cap).Sub(time.Now()) + time.Millisecond)
+					default:
+						if !tc.pauseCheck {
+							finishTurn()
+						}
+						if tc.readDelay > 0 {
+							<-time.After(20 * time.Second)
+						} else {
+							<-time.After(3 * time.Second)
+						}
+					}
+				}
+				synctest.Wait()
+				if rebuilt {
+					// Recovery owns this goroutine. Check the effects of its final settlement before reading the outcome.
+					if doc, err := c.ReadDelayedWaits(ctx); err != nil || len(doc.Waits) != 0 {
+						t.Fatalf("completed watch remains durable: %+v, %v", doc.Waits, err)
+					}
+					if _, live := c.LiveRound(machine.ID, sess.SessionID, time.Now()); live {
+						t.Fatal("rebuilt watcher did not end its live round")
+					}
+				} else {
+					select {
+					case <-watchDone:
+					default:
+						t.Fatal("watcher did not finish at the expected settlement")
+					}
+				}
+
+				tasks, runs := scheduleState(c)
+				got := runs[0]
+				pushes := host.pushList()
+				note := tasks[0].StateNote
+				if tc.advance && !tc.offline && tc.cap == 0 && tc.quiet == 0 {
+					if got.Status != RunOK || got.Phase != assistantwire.ScheduleSucceeded || len(pushes) != 0 || note == nil || note.Text != "cursor" {
+						t.Fatalf("settled run = %+v, pushes = %+v, saved state = %+v", got, pushes, note)
+					}
+				} else {
+					unknown := i18n.T(host.Lang(ctx), "assistant-schedule.watch_unknown")
+					if got.Status != RunFailed || got.Phase != assistantwire.ScheduleUnconfirmed || got.Error != unknown ||
+						len(pushes) != 1 || pushes[0].Body != unknown || note != nil {
+						t.Fatalf("expected unknown failure, got run = %+v, pushes = %+v, saved state = %+v", got, pushes, note)
+					}
+				}
+				if _, err := c.ToolScheduleStateSet(ctx, machine.ID, sess.SessionID, stateSetArgs(task.StateRunKey, "late")); err == nil ||
+					!strings.Contains(err.Error(), "no longer accepting state") {
+					t.Fatalf("state after watch ended: %v", err)
+				}
+				if times, _ := host.sendRecords(); len(times) != 0 {
+					t.Fatalf("watch resent the run: %v", times)
+				}
+			})
+		})
+	}
+}
+
+func TestExtendedSettlementLeavesNewerRoundLive(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const firstWindow = 6 * time.Second
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		now := time.Now()
+		at := now.Add(firstWindow - RunWatchTimeout)
+		machine := assistantwire.Device{ID: "mac", Online: true}
+		row := proto.Session{MachineID: machine.ID, SessionID: "chat-1", Assistant: true,
+			Status: proto.StatusWorking, State: proto.StateWorking, Rev: 1}
+		task := Task{ID: "job", Title: "Routine", Repeat: RepeatInterval, EveryMinutes: 30, Enabled: true, promptRunID: "run-old"}
+		c, host, base := newTransientHarness(t, task.ID, ctx, row)
+		c.SetTurnPoll(time.Second)
+		c.watchStep = 5 * time.Second
+		task.StateRunKey = c.OpenTaskStateDraft()
+		c.sched.Tasks = []Task{task}
+		old := ScheduleRun{ID: task.promptRunID, RefID: task.ID, At: at, Of: at,
+			MachineID: machine.ID, SessionID: row.SessionID, Status: RunOK, Phase: assistantwire.ScheduleAccepted}
+		c.RecordRun(old)
+		c.noteRunRound(machine.ID, row.SessionID, task.ID, "", old.ID, at)
+		prompt := settlementPrompt(task, task.StateRunKey, at)
+		host.setItems(prompt)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			c.WatchScheduledRun(old, task, machine, ScheduledRunWatch{Timeout: firstWindow})
+		}()
+		<-time.After(time.Second)
+		synctest.Wait()
+		row.Status, row.State, row.Rev = proto.StatusDone, proto.StateIdle, 2
+		host.setItems(prompt,
+			proto.Item{ID: "launch", Role: "user", Kind: proto.KindToolResult, ToolUseID: "bg", Text: "Async agent launched successfully.\nagentId: a1"},
+			proto.Item{ID: "waiting", Role: "assistant", Kind: proto.KindText, Text: "Waiting for the background task."},
+			proto.Item{ID: "end", Kind: TurnDurationKind},
+		)
+		base.SetSessions(machine.ID, row)
+		<-time.After(firstWindow)
+		synctest.Wait()
+		_, runs := scheduleState(c)
+		if runs[0].Phase != assistantwire.ScheduleRunning || !runs[0].WatchExtendedUntil.After(time.Now()) {
+			t.Fatalf("old run did not reach extended settlement: %+v", runs[0])
+		}
+
+		newer := old
+		newer.ID, newer.At, newer.Of = "run-new", time.Now(), time.Now()
+		c.RecordRun(newer)
+		c.noteRunRound(machine.ID, row.SessionID, task.ID, "", newer.ID, newer.At)
+		c.NoteCleanRound(row.SessionID, task.ID)
+		newTask := task
+		newTask.promptRunID = newer.ID
+		host.setItems(settlementPrompt(newTask, "new-key", newer.At))
+		<-time.After(3 * time.Second)
+		synctest.Wait()
+		select {
+		case <-done:
+		default:
+			t.Fatal("old watcher did not settle after its prompt was superseded")
+		}
+		if live, ok := c.LiveRound(machine.ID, row.SessionID, time.Now()); !ok || live.runID != newer.ID || !c.CleanRoundSession(row.SessionID) {
+			t.Fatalf("the newer round or its clean mark was lost: %+v", live)
+		}
+		c.sched.Mu.Lock()
+		ended := c.sched.EndedRounds[RoundKey(machine.ID, row.SessionID)]
+		c.sched.Mu.Unlock()
+		if !ended.IsZero() {
+			t.Fatalf("old cleanup marked the newer round ended at %v", ended)
+		}
+		var stored []ScheduleRun
+		if found, err := base.MemStore().Setting(ctx, RunsKey, &stored); err != nil || !found || len(stored) != 2 {
+			t.Fatalf("stored runs = %+v, found = %v, err = %v", stored, found, err)
+		}
+		if got := stored[0]; got.ID != old.ID || !got.WatchExtendedUntil.After(at.Add(RunWatchTimeout)) || got.WatchExtendedUntil.After(time.Now()) {
+			t.Fatalf("settled watch did not persist its actual bound: %+v", got)
+		}
+	})
 }
 
 func TestWatchScheduledRunUnknownFirstPageKeepsRoundAndDraft(t *testing.T) {
@@ -450,7 +793,7 @@ func TestWaitRunBackgroundBoundsPersistentUnknownPrompt(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
 	start := time.Now()
-	items, _, ok, why := c.waitRunBackground(ctx, "server", "chat-unknown", "missing-key")
+	items, _, ok, why := c.waitRunBackground(&scheduledWatchWindow{ctx: ctx}, "server", "chat-unknown", "missing-key")
 	if ok || why != "prompt_unknown_limit" {
 		t.Fatalf("waitRunBackground = (ok=%v, why=%q), want false/prompt_unknown_limit", ok, why)
 	}
@@ -474,7 +817,7 @@ func TestFinishTaskStateRunAcceptsFreshPromptReplacement(t *testing.T) {
 	c := New(host)
 	c.SetTurnPoll(5 * time.Millisecond)
 	run := ScheduleRun{ID: "run-old", SessionID: "chat-next", MachineID: "server"}
-	_, decision := c.finishTaskStateRun(t.Context(), task, run, "server", host.session)
+	_, decision := c.finishTaskStateRun(t.Context(), &scheduledWatchWindow{ctx: t.Context()}, task, run, "server", host.session)
 	if decision.exitReason != "prompt_superseded" || decision.promptStatus != promptStatusSuperseded {
 		t.Fatalf("decision = %+v, want prompt_superseded", decision)
 	}
@@ -495,7 +838,7 @@ func TestFinishTaskStateRunExitsForHardStops(t *testing.T) {
 			host := newLaggingHost(t, tc.sess)
 			c := New(host)
 			task := Task{StateRunKey: "key"}
-			_, decision := c.finishTaskStateRun(t.Context(), task, ScheduleRun{}, "server", tc.sess)
+			_, decision := c.finishTaskStateRun(t.Context(), &scheduledWatchWindow{ctx: t.Context()}, task, ScheduleRun{}, "server", tc.sess)
 			if decision.exitReason != tc.want {
 				t.Fatalf("exit reason = %q, want %q", decision.exitReason, tc.want)
 			}
@@ -514,7 +857,7 @@ func TestFinishTaskStateRunWithoutPendingInteractionKeepsWaiting(t *testing.T) {
 	c.SetTurnPoll(5 * time.Millisecond)
 	ctx, cancel := context.WithTimeout(t.Context(), 120*time.Millisecond)
 	defer cancel()
-	_, decision := c.finishTaskStateRun(ctx, task, ScheduleRun{SessionID: "chat-ny"}, "server", sess)
+	_, decision := c.finishTaskStateRun(t.Context(), &scheduledWatchWindow{ctx: ctx}, task, ScheduleRun{SessionID: "chat-ny"}, "server", sess)
 	if decision.exitReason == "needs_you" {
 		t.Fatal("an unconfirmed needs-you state ended state settlement immediately")
 	}
@@ -535,7 +878,7 @@ func TestWaitRunBackgroundHistoryReadFailuresDoNotSettle(t *testing.T) {
 	c.SetTurnPoll(5 * time.Millisecond)
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
-	items, _, ok, why := c.waitRunBackground(ctx, "server", "chat-history", "key")
+	items, _, ok, why := c.waitRunBackground(&scheduledWatchWindow{ctx: ctx}, "server", "chat-history", "key")
 	if !ok || why != "answered" {
 		t.Fatalf("waitRunBackground = (ok=%v, why=%q), want true/answered after history reads recover", ok, why)
 	}
@@ -552,7 +895,7 @@ func TestWaitRunBackgroundTurnErrorWithMissingPromptExitsPromptly(t *testing.T) 
 	c.SetTurnPoll(5 * time.Millisecond)
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
-	_, _, ok, why := c.waitRunBackground(ctx, "server", "chat-error", "missing-key")
+	_, _, ok, why := c.waitRunBackground(&scheduledWatchWindow{ctx: ctx}, "server", "chat-error", "missing-key")
 	if ok || why != "turn_error" {
 		t.Fatalf("waitRunBackground = (ok=%v, why=%q), want false/turn_error", ok, why)
 	}

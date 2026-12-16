@@ -48,6 +48,7 @@ func taskHandoffTestFixture(t *testing.T, agent string) (*Service, *fakeHub, *ta
 	t.Helper()
 	f := newFakeHub().withMachine()
 	f.sessions["box"] = nil
+	f.setItems(proto.Item{Role: "user", Kind: proto.KindText, Text: "Proceed"})
 	f.launcherList = []proto.Launcher{{Name: "test-runner", Agent: agent, Source: "zshrc"}}
 	h := &taskHandoffTestHub{Hub: f, info: map[string]proto.NodeInfo{
 		"box": {OS: "linux", Executable: "/opt/task tools/persona-node"},
@@ -69,6 +70,9 @@ func taskHandoffTestStart(t *testing.T, s *Service, f *fakeHub, tool string) str
 
 func taskHandoffTestCall(t *testing.T, s *Service, f *fakeHub, tool string, args json.RawMessage) string {
 	t.Helper()
+	if tool == "task_plan" {
+		seedVerifiedOwnerTurn(t, s, f, "server", "conv1", "Inspect the regression")
+	}
 	if _, err := s.runTool(context.Background(), "server", "conv1", tool, args); err != nil {
 		t.Fatal(err)
 	}

@@ -246,8 +246,8 @@ func TestVoiceManifest(t *testing.T) {
 		`{"url":"ws://gateway.example.com:8080/v1/live"}`,
 		`{"url":"http://127.0.0.1:11434/v1","dialect":"pipeline","stt_url":"http://127.0.0.1:8000/v1","stt_model":"Systran/faster-whisper-small","tts_url":"http://127.0.0.1:8880"}`,
 		`{"url":"https://llm.example.com/v1/chat/completions","dialect":"pipeline","stt_url":"https://stt.example.com/v1/audio/transcriptions"}`,
-		`{"tts_url":"https://tts.example.com","tts_model":"default","tts_default_voice":"af_heart","tts_sample_rate":24000}`,
-		`{"tts_url":"http://127.0.0.1:8880/prefix/v1/audio/speech","tts_model":"org/model-v1","tts_sample_rate":8000}`,
+		`{"tts_url":"https://tts.example.com","tts_model":"default","tts_default_voice":"af_heart","tts_sample_rate":24000,"tts_send_language":false}`,
+		`{"tts_url":"http://127.0.0.1:8880/prefix/v1/audio/speech","tts_model":"org/model-v1","tts_sample_rate":8000,"tts_send_language":true}`,
 		`{"tts_url":"http://[::1]:8880","tts_sample_rate":48000}`,
 		`{"avatar_url":"https://avatar.example.com/launch","avatar_dialect":"generic","avatar_id":"anna","avatar_room_url":"wss://rooms.example.com","avatar_video":"720@25"}`,
 		`{"avatar_video":"448x768@25"}`,
@@ -263,7 +263,7 @@ func TestVoiceManifest(t *testing.T) {
 		`{"stt_url":"https://stt.example.com?k=1"}`, `{"stt_model":"has space"}`,
 		`{"tts_url":"wss://tts.example.com"}`, `{"tts_url":"https://"}`, `{"tts_url":"https://user:pass@tts.example.com"}`,
 		`{"tts_url":"https://tts.example.com?k=1"}`, `{"tts_model":"has space"}`,
-		`{"tts_default_voice":"has space"}`, `{"tts_sample_rate":7999}`, `{"tts_sample_rate":48001}`,
+		`{"tts_default_voice":"has space"}`, `{"tts_sample_rate":7999}`, `{"tts_sample_rate":48001}`, `{"tts_send_language":"no"}`,
 		`{"avatar_url":"wss://avatar.example.com"}`, `{"avatar_url":"https://user:pass@avatar.example.com"}`,
 		`{"avatar_dialect":"acme"}`, `{"avatar_id":"has space"}`, `{"avatar_room_url":"https://rooms.example.com"}`,
 		`{"avatar_video":"720p"}`, `{"avatar_video":"448x768"}`, `{"avatar_video":"448*768@25"}`, `{"avatar_key":"in the config"}`, `{"avatar_room_api_secret":"in the config"}`} {
@@ -285,7 +285,7 @@ func TestVoiceManifest(t *testing.T) {
 			}
 		}
 		loc := ts.Schema(l, schema)
-		var foundSTTURL, foundSTTModel, foundPipelineChoice, foundTTSURL, foundAvatarURL bool
+		var foundSTTURL, foundSTTModel, foundPipelineChoice, foundTTSURL, foundTTSSendLanguage, foundAvatarURL bool
 		for _, f := range loc.Fields {
 			switch f.Name {
 			case "dialect":
@@ -300,13 +300,15 @@ func TestVoiceManifest(t *testing.T) {
 				foundSTTModel = f.Title == i18n.T(l, "hub-voice_extension.manifest_stt_model_title")
 			case "tts_url":
 				foundTTSURL = f.Title == i18n.T(l, "hub-voice_extension.manifest_tts_url_title")
+			case "tts_send_language":
+				foundTTSSendLanguage = f.Title == i18n.T(l, "hub-voice_extension.manifest_tts_send_language_title")
 			case "avatar_url":
 				foundAvatarURL = f.Title == i18n.T(l, "hub-voice_extension.manifest_avatar_url_title")
 			}
 		}
-		if !foundSTTURL || !foundSTTModel || !foundPipelineChoice || !foundTTSURL || !foundAvatarURL {
-			t.Errorf("%s field translation missing: stt_url=%v stt_model=%v pipeline=%v tts_url=%v avatar_url=%v",
-				l, foundSTTURL, foundSTTModel, foundPipelineChoice, foundTTSURL, foundAvatarURL)
+		if !foundSTTURL || !foundSTTModel || !foundPipelineChoice || !foundTTSURL || !foundTTSSendLanguage || !foundAvatarURL {
+			t.Errorf("%s field translation missing: stt_url=%v stt_model=%v pipeline=%v tts_url=%v tts_send_language=%v avatar_url=%v",
+				l, foundSTTURL, foundSTTModel, foundPipelineChoice, foundTTSURL, foundTTSSendLanguage, foundAvatarURL)
 		}
 	}
 	if m := voiceManifest(h, v, "talk", "语音"); m.ID != "talk" || m.Name != "语音" || m.Items("voice")[0] != "talk" {

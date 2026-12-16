@@ -241,7 +241,7 @@ func TestRuntimeAssistantAlwaysKeysSecurityBoundaries(t *testing.T) {
 		assistantHub(hub)
 		_ = prepareRuntimeAssistantEnvironment(t, n, true)
 		n.mu.Lock()
-		n.larkCfg.Gates[0].Env["EXAMPLE_BASE"] = api.URL
+		n.editPolicy(func(c *proto.AssistantLark) { c.Gates[0].Env["EXAMPLE_BASE"] = api.URL })
 		n.mu.Unlock()
 		host := dialRuntime(t, n, agyKeepAlwaysHello())
 		sid := startedAGYAssistant(t, n, host)
@@ -281,7 +281,7 @@ func TestRuntimeAssistantAlwaysKeysSecurityBoundaries(t *testing.T) {
 		assistantHub(hub)
 		_ = prepareRuntimeAssistantEnvironment(t, n, true)
 		n.mu.Lock()
-		n.larkCfg.Gates[0].Env["EXAMPLE_BASE"] = api.URL
+		n.editPolicy(func(c *proto.AssistantLark) { c.Gates[0].Env["EXAMPLE_BASE"] = api.URL })
 		n.mu.Unlock()
 		healthDir := filepath.Join(n.home, ".persona", "health")
 		if err := os.MkdirAll(healthDir, 0o755); err != nil {

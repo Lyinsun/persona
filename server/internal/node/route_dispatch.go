@@ -24,7 +24,6 @@ var errCodexMultipleOwners = errors.New("仅查看：多个 app-server 声称运
 const codeRouteUnavailable = "route_unavailable"
 
 type sessionRouteKey struct{}
-type routeEpochCheckedKey struct{}
 
 func withSessionRoute(ctx context.Context, route proto.SessionRouteRef) context.Context {
 	return context.WithValue(ctx, sessionRouteKey{}, route)
@@ -33,15 +32,6 @@ func withSessionRoute(ctx context.Context, route proto.SessionRouteRef) context.
 func sessionRouteFrom(ctx context.Context) (proto.SessionRouteRef, bool) {
 	route, ok := ctx.Value(sessionRouteKey{}).(proto.SessionRouteRef)
 	return route, ok && route.Valid()
-}
-
-func withRouteEpochChecked(ctx context.Context) context.Context {
-	return context.WithValue(ctx, routeEpochCheckedKey{}, true)
-}
-
-func routeEpochChecked(ctx context.Context) bool {
-	checked, _ := ctx.Value(routeEpochCheckedKey{}).(bool)
-	return checked
 }
 
 func routeUnavailable(route proto.SessionRouteRef) error {
@@ -168,27 +158,6 @@ func (n *Node) advanceRouteFence(sessionID string, route proto.SessionRouteRef, 
 	}
 }
 
-// checkRouteEpochForCall verifies an optional manager-supplied route_epoch before any write side effects run.
-// Calls without route_epoch (single-route writes or older managers) take a zero-allocation fast path (#12604).
-func (n *Node) checkRouteEpochForCall(sessionID string, params json.RawMessage) error {
-	if !bytes.Contains(params, []byte(`"route_epoch"`)) {
-		return nil
-	}
-	var p struct {
-		Route      *proto.SessionRouteRef  `json:"route"`
-		RouteEpoch proto.SessionRouteEpoch `json:"route_epoch"`
-	}
-	if json.Unmarshal(params, &p) != nil || p.RouteEpoch == "" {
-		return nil
-	}
-	var route proto.SessionRouteRef
-	hasRoute := false
-	if p.Route != nil && p.Route.Valid() {
-		route, hasRoute = *p.Route, true
-	}
-	return n.checkRouteEpoch(sessionID, route, hasRoute, p.RouteEpoch)
-}
-
 func (n *Node) checkRouteEpoch(sessionID string, route proto.SessionRouteRef, hasRoute bool, epoch proto.SessionRouteEpoch) error {
 	prefix, seq, ok := parseRouteEpoch(epoch)
 	if !ok {
@@ -258,25 +227,6 @@ func parseRouteParam(params json.RawMessage) (proto.SessionRouteRef, bool) {
 		return proto.SessionRouteRef{}, false
 	}
 	return *p.Route, true
-}
-
-// cleanRuntimeRouteParams strips the manager's `route` and `route_epoch` fields before forwarding to an external
-// runtime and rewrites `session_id` when the leased runtime knows the session under targetSID.
-func cleanRuntimeRouteParams(params json.RawMessage, targetSID string) json.RawMessage {
-	var m map[string]any
-	if json.Unmarshal(params, &m) != nil {
-		return params
-	}
-	delete(m, "route")
-	delete(m, "route_epoch")
-	if targetSID != "" {
-		m["session_id"] = targetSID
-	}
-	raw, err := json.Marshal(m)
-	if err != nil {
-		return params
-	}
-	return raw
 }
 
 func remoteRouteID(c *codexRemote) proto.SessionRouteID {

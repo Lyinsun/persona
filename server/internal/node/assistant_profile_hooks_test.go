@@ -48,6 +48,7 @@ func cliProfileTest(t *testing.T) *cliFixture {
 	t.Setenv("CLI_FAKE_DIR", dir)
 	n := codexTestNode(t)
 	n.dir = t.TempDir()
+	writeNodeClaudeSettings(t, n.dir, n.bin)
 	buf := &syncBuffer{}
 	n.logger = log.New(buf, "", 0)
 	fh := withFakeHub(t, n)

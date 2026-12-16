@@ -60,8 +60,6 @@ const (
 	reworkLowROIEdge     = "low_roi_edge"
 )
 
-func validReworkKind(kind string) bool { return taskapp.ValidReworkKind(kind) }
-
 // Supervision is a supervised task's ledger, as the apps get it on the todo (supervision).
 type Supervision struct {
 	AcceptanceRecheck *acceptanceRecheckStatus `json:"acceptance_recheck,omitempty"`
@@ -149,6 +147,7 @@ type TaskReview struct {
 	By                  string           `json:"by,omitempty"`                    // "reviewer": the independent reviewer's rework (#2173); "judge": the done judge's own acceptance (#3128); "" the supervisor's
 	Round               int              `json:"round,omitempty"`                 // the total rework round it started (rework)
 	ReworkKind          string           `json:"rework_kind,omitempty"`           // external_input, substantive_new, repeated_error, low_roi_edge (rework)
+	QualityDefect       bool             `json:"quality_defect,omitempty"`        // substantive_new attributed to an in-scope defect
 	StalledReworkRounds int              `json:"stalled_rework_rounds,omitempty"` // consecutive stalled/low-ROI rework rounds after this rework
 	Checks              []ReviewCheck    `json:"checks,omitempty"`
 	Note                string           `json:"note,omitempty"`

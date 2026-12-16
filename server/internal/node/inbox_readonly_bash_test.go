@@ -75,7 +75,7 @@ func newInboxReadOnlyFixture(t *testing.T, enabled bool, mode string) inboxReadO
 	fh := withFakeHub(t, n)
 	n.home = home
 	n.dir = personaDir
-	n.larkCfg, n.larkCfgAt = cfg, time.Now().Add(time.Hour)
+	n.setPolicy(cfg, time.Now().Add(time.Hour))
 	n.larkRisks = map[string]string{
 		"\x00im +messages-send":               "write",
 		"\x00im +chat-messages-list":          "read",
@@ -566,7 +566,7 @@ func TestInboxLocalReadOnlyBashRuntimesAndNoAlwaysBash(t *testing.T) {
 
 		cfg := olCfg()
 		cfg.Policy = proto.CommandGatePolicy{AllowInboxLocalReadOnlyBash: true}
-		n.larkCfg, n.larkCfgAt = cfg, time.Now().Add(time.Hour)
+		n.setPolicy(cfg, time.Now().Add(time.Hour))
 
 		hello := dshHello()
 		hello["runtime"] = agyRuntimeID
@@ -656,9 +656,9 @@ func TestInboxLocalReadOnlyBashSecurityReviewRegressions(t *testing.T) {
 	f := newInboxReadOnlyFixture(t, true, proto.ModeDefault)
 
 	// Clean directories (no credential-named files or dangerous symlinks).
-	cleanDir := filepath.Join(f.home, "clean_proj")
+	cleanDir := filepath.ToSlash(filepath.Join(f.home, "clean_proj")) // Bash lines spell paths with / (a \ is an escape)
 	cleanSub := filepath.Join(cleanDir, "pkg")
-	cleanDir2 := filepath.Join(f.home, "clean_proj_2")
+	cleanDir2 := filepath.ToSlash(filepath.Join(f.home, "clean_proj_2"))
 	for _, d := range []string{cleanSub, cleanDir2} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			t.Fatal(err)
@@ -695,7 +695,7 @@ func TestInboxLocalReadOnlyBashSecurityReviewRegressions(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		return dir
+		return filepath.ToSlash(dir)
 	}
 	dirtyEnvDir := mkDirty("dirty_env", map[string]string{
 		"src/app.go": "package src\n",
@@ -740,7 +740,7 @@ func TestInboxLocalReadOnlyBashSecurityReviewRegressions(t *testing.T) {
 		{"diff -r on clean dirs", "diff -r " + cleanDir + " " + cleanDir2, cleanDir},
 		{"git grep untracked on clean cwd", "git grep --untracked --no-exclude-standard ''", cleanDir},
 		{"git -C clean grep untracked", "git -C " + cleanDir + " grep --untracked --no-exclude-standard ''", f.repo},
-		{"git grep clean subdir when repo root has env", "git -C " + f.repo + " grep foo -- server/internal/node", f.repo},
+		{"git grep clean subdir when repo root has env", "git -C " + filepath.ToSlash(f.repo) + " grep foo -- server/internal/node", f.repo},
 		{"strings plain local file", "strings " + filepath.ToSlash(filepath.Join(cleanDir, "plain_bin.data")), cleanDir},
 		{"jq inline filter on clean json", "jq -r '.name' " + filepath.ToSlash(filepath.Join(cleanDir, "sample.json")), cleanDir},
 	}
@@ -799,21 +799,21 @@ func TestInboxLocalReadOnlyBashSecurityReviewRegressions(t *testing.T) {
 		{"ls -RL rejected", "ls -RL " + cleanDir, cleanDir},
 		{"du -L rejected", "du -L " + cleanDir, cleanDir},
 		// P2-2: jq --from-file / -f / -L / --library-path / import / include rejected
-		{"jq -f filter file", "jq -f " + filepath.Join(cleanDir, "filter.jq") + " " + filepath.Join(cleanDir, "sample.json"), cleanDir},
-		{"jq --from-file space", "jq --from-file " + filepath.Join(cleanDir, "filter.jq") + " " + filepath.Join(cleanDir, "sample.json"), cleanDir},
-		{"jq --from-file=file", "jq --from-file=" + filepath.Join(cleanDir, "filter.jq") + " " + filepath.Join(cleanDir, "sample.json"), cleanDir},
-		{"jq -L library path", "jq -L " + cleanDir + " '.' " + filepath.Join(cleanDir, "sample.json"), cleanDir},
-		{"jq --library-path", "jq --library-path " + cleanDir + " '.' " + filepath.Join(cleanDir, "sample.json"), cleanDir},
-		{"jq inline import module", `jq 'import "evil" as e; .' ` + filepath.Join(cleanDir, "sample.json"), cleanDir},
-		{"jq inline include module", `jq 'include "evil"; .' ` + filepath.Join(cleanDir, "sample.json"), cleanDir},
+		{"jq -f filter file", "jq -f " + filepath.ToSlash(filepath.Join(cleanDir, "filter.jq")) + " " + filepath.ToSlash(filepath.Join(cleanDir, "sample.json")), cleanDir},
+		{"jq --from-file space", "jq --from-file " + filepath.ToSlash(filepath.Join(cleanDir, "filter.jq")) + " " + filepath.ToSlash(filepath.Join(cleanDir, "sample.json")), cleanDir},
+		{"jq --from-file=file", "jq --from-file=" + filepath.ToSlash(filepath.Join(cleanDir, "filter.jq")) + " " + filepath.ToSlash(filepath.Join(cleanDir, "sample.json")), cleanDir},
+		{"jq -L library path", "jq -L " + cleanDir + " '.' " + filepath.ToSlash(filepath.Join(cleanDir, "sample.json")), cleanDir},
+		{"jq --library-path", "jq --library-path " + cleanDir + " '.' " + filepath.ToSlash(filepath.Join(cleanDir, "sample.json")), cleanDir},
+		{"jq inline import module", `jq 'import "evil" as e; .' ` + filepath.ToSlash(filepath.Join(cleanDir, "sample.json")), cleanDir},
+		{"jq inline include module", `jq 'include "evil"; .' ` + filepath.ToSlash(filepath.Join(cleanDir, "sample.json")), cleanDir},
 		// P2-3: GNU strings @response-file and @-prefixed path operands rejected fail-closed
 		{"strings @list relative", "strings @paths.list", cleanDir},
-		{"strings @list absolute", "strings @" + filepath.Join(cleanDir, "paths.list"), cleanDir},
-		{"strings @protected absolute", "strings @" + filepath.Join(f.home, ".bash_history"), cleanDir},
-		{"strings -- @list", "strings -- @" + filepath.Join(cleanDir, "paths.list"), cleanDir},
-		{"strings flag value @list", "strings -s @" + filepath.Join(cleanDir, "paths.list") + " " + filepath.Join(cleanDir, "plain_bin.data"), cleanDir},
-		{"cat @file operand", "cat @" + filepath.Join(cleanDir, "paths.list"), cleanDir},
-		{"head @file operand", "head -n 5 @" + filepath.Join(cleanDir, "paths.list"), cleanDir},
+		{"strings @list absolute", "strings @" + filepath.ToSlash(filepath.Join(cleanDir, "paths.list")), cleanDir},
+		{"strings @protected absolute", "strings @" + filepath.ToSlash(filepath.Join(f.home, ".bash_history")), cleanDir},
+		{"strings -- @list", "strings -- @" + filepath.ToSlash(filepath.Join(cleanDir, "paths.list")), cleanDir},
+		{"strings flag value @list", "strings -s @" + filepath.ToSlash(filepath.Join(cleanDir, "paths.list")) + " " + filepath.ToSlash(filepath.Join(cleanDir, "plain_bin.data")), cleanDir},
+		{"cat @file operand", "cat @" + filepath.ToSlash(filepath.Join(cleanDir, "paths.list")), cleanDir},
+		{"head @file operand", "head -n 5 @" + filepath.ToSlash(filepath.Join(cleanDir, "paths.list")), cleanDir},
 	}
 	for _, tc := range rejectedCases {
 		t.Run("reject/"+tc.name, func(t *testing.T) {

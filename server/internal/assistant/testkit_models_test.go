@@ -479,13 +479,7 @@ func storeProfiles(t *testing.T, st *downStore, profiles ...models.ModelProfile)
 		t.Fatal(err)
 	}
 }
-func rpcCode(err error) string {
-	var re *rpc.Error
-	if errors.As(err, &re) {
-		return re.Code
-	}
-	return ""
-}
+func rpcCode(err error) string { return codeOf(err) }
 
 // usageStore keeps the counted calls in memory, added up by purpose as db.DB does.
 type usageStore struct {

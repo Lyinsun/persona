@@ -582,9 +582,10 @@ var Routes = []string{
 	"DELETE /api/v1/task-trust",
 	// The todos (the assistant's todos.go, docs/assistant/todos.md).
 	"GET /api/v1/todos",
-	"GET /api/v1/todos/places",              // the To-dos places and counts (todo_view_routes.go, #10226); the literal wins over {id}
-	"GET /api/v1/todos/{id}",                // one to-do as the list has it, with its view
-	"GET /api/v1/todos/{id}/images/{image}", // one attached picture's exact bytes (todo_images.go, #11084)
+	"GET /api/v1/todos/places",                // the To-dos places and counts (todo_view_routes.go, #10226); the literal wins over {id}
+	"GET /api/v1/todos/{id}",                  // one to-do as the list has it, with its view
+	"GET /api/v1/todos/{id}/images/{image}",   // one attached picture's exact bytes (todo_images.go, #11084)
+	"GET /api/v1/todos/{id}/reports/{report}", // one card report's exact Markdown/text bytes (todo_reports_http.go, #32747)
 	"GET /api/v1/todos/{id}/repositories",
 	"GET /api/v1/todos/{id}/backend-workspace",
 	"GET /api/v1/todos/{id}/backend-workspace/operations/{operation_id}",

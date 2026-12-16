@@ -304,7 +304,8 @@ func (s *Service) triageTurn(ctx context.Context, v *workView, machine string, c
 		tried.read = was.read // the turn as an attempt before read it: not read again (triageRead)
 	}
 	s.work.tried[k] = tried
-	if had && sameTurn(c, prev.TurnAt) && (prev.Work.Phase != "" || prev.Work.By != "") {
+	if had && sameTurn(c, prev.TurnAt) && (prev.Work.Phase != "" || prev.Work.By != "") &&
+		!turnrecovery.PrematureDoneForLateTransient(c, &prev.Work, turnErrorTransient(c)) {
 		retired, recovered := retiredRetry(c, *prev)
 		s.work.mu.Unlock()
 		if recovered {
@@ -576,7 +577,7 @@ func triageRules(c proto.Session, loc *time.Location, l i18n.Lang) (w *proto.Wor
 				Wait: clip(oneLine(e), 200)}, "rule", false
 		}
 		if upstreamInvalidArgument(c) {
-			w := invalidArgumentStoppedWork(l, e, time.Time{}, time.Time{})
+			w := turnrecovery.InvalidArgumentStoppedWork(l, e, answerLabel(l, answerHandled), answerLabel(l, answerSkip), time.Time{}, time.Time{})
 			return &w, "rule", false
 		}
 		return &proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitUser, Line: clip(oneLine(workT(l, "model_error", i18n.Args{"error": e})), 60),

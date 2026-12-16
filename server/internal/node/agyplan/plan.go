@@ -415,3 +415,15 @@ func (p *StepPairing) Resolve(
 func (p *StepPairing) Plan() *proto.PlanInfo {
 	return p.plan.Clone()
 }
+
+// Fresher returns a clone of candidate when current is nil or candidate is strictly newer.
+// Otherwise it returns current unchanged.
+func Fresher(current, candidate *proto.PlanInfo) *proto.PlanInfo {
+	if candidate == nil {
+		return current
+	}
+	if current == nil || candidate.At.After(current.At) {
+		return candidate.Clone()
+	}
+	return current
+}

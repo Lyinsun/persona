@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/hooks/hookwire"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -267,7 +268,7 @@ func TestRestoreModelWaitsOutPermissionRequest(t *testing.T) {
 	}
 	e.fh.mu.Unlock()
 	raw, _ := json.Marshal(hookInput{HookEventName: "PermissionRequest", SessionID: rsID, ToolName: "Bash",
-		ToolUseID: "toolu_synthetic", ToolInput: json.RawMessage(`{"command":"true"}`)})
+		ToolUseID: "toolu_synthetic", ToolInput: hookwire.Payload(`{"command":"true"}`)})
 	done := make(chan error, 1)
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

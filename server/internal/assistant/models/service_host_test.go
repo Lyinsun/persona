@@ -34,7 +34,6 @@ import (
 	"github.com/nwverse/persona/server/internal/devices"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/extension"
-	"github.com/nwverse/persona/server/internal/extmgr"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/quota"
@@ -1275,12 +1274,17 @@ type fakeLauncherSecrets struct {
 
 func keptName(ref, launcher, machine string) string { return ref + "|" + launcher + "|" + machine }
 
+func vaultResolutionError(code string) error {
+	message := i18n.Err("hub-extension_secrets."+code, i18n.Args{"provider": "Example Vault"})
+	return NewSecretResolutionError(code, 0, message, message)
+}
+
 // resolve is the provider's answer for ref, as extmgr's resolveSecret takes it (f.mu held): a revoking failure drops
 // what is kept of ref.
 func (f *fakeLauncherSecrets) resolve(ref, launcher, machine string) (string, error) {
 	f.resolved = append(f.resolved, keptName(ref, launcher, machine))
 	if f.away[ref] {
-		return "", extmgr.NewSecretError("not_signed_in", i18n.Args{"provider": "Example Vault"})
+		return "", vaultResolutionError("not_signed_in")
 	}
 	if v, ok := f.values[ref]; ok {
 		return v, nil
@@ -1290,7 +1294,7 @@ func (f *fakeLauncherSecrets) resolve(ref, launcher, machine string) (string, er
 			delete(f.kept, k)
 		}
 	}
-	return "", extmgr.NewSecretError("not_found", i18n.Args{"provider": "Example Vault"})
+	return "", vaultResolutionError("not_found")
 }
 
 func (f *fakeLauncherSecrets) keep(ref, launcher, machine, v string) {
@@ -1370,8 +1374,8 @@ func (f *fakeLauncherSecrets) SecretProviderOf(ref string) (extension.SecretProv
 	return extension.SecretProvider{Extension: "example-vault", Contribution: "vault", Name: "Example Vault"}, true
 }
 
-func (f *fakeLauncherSecrets) SecretReference(_ context.Context, ref string) *extmgr.SecretReferenceView {
-	return &extmgr.SecretReferenceView{Provider: "example-vault", ProviderName: "Example Vault", Reference: ref, Title: "Item › " + ref[strings.LastIndex(ref, "/")+1:]}
+func (f *fakeLauncherSecrets) SecretReference(_ context.Context, ref string) *SecretReferenceView {
+	return &SecretReferenceView{Provider: "example-vault", ProviderName: "Example Vault", Reference: ref, Title: "Item › " + ref[strings.LastIndex(ref, "/")+1:]}
 }
 
 // setSettings is the root's setSettings: fn applied to the root's own settings and saved, then what the root does when

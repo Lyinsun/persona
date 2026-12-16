@@ -38,6 +38,8 @@ Use `phase: waiting` with `wait_state` only for unmet criteria awaiting an actor
           "machine": {"type": "string"}, "command": {"type": "string", "maxLength": 4096},
           "interval_s": {"type": "integer", "minimum": 60, "default": 300},
           "timeout_s": {"type": "integer", "minimum": 1, "maximum": 120, "default": 30},
+          "max_wait_s": {"type": "integer", "minimum": -1, "maximum": 2592000, "description": "Independent stall bound shorter than until; wake your supervisor if the wait lasts this long without a hit. 0 uses the hub default (4h); -1 disables."},
+          "stall_after_s": {"type": "integer", "minimum": -1, "maximum": 2592000, "description": "Wake early when successive readings have the same output hash for this long. 0 uses the hub default (90m); -1 disables."},
           "trigger": {"type": "string", "enum": ["exit_code", "changed", "match", "match_any", "match_regex"]},
           "exit_code": {"type": "integer", "enum": [0, 1]}, "match": {"type": "string", "maxLength": 2048, "description": "{{template "shared/watch_match" .}}"},
           "match_any": {"type":"array","items":{"type":"string"}},
@@ -92,7 +94,7 @@ Use `phase: waiting` with `wait_state` only for unmet criteria awaiting an actor
     },
     "findings": {
       "type":"array",
-      "description":"multi_issue_report only: findings on done/blocked, or [] if none new; stable IDs.",
+      "description":"Required on done for read-only or multi-issue tasks. Use [] for no findings. Keep stable IDs on updates.",
       "maxItems":30,
       "items":{
         "type":"object",

@@ -2,7 +2,7 @@ package models
 
 import (
 	"context"
-	"encoding/json"
+	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -137,57 +137,31 @@ func (c *Component) registerTerminalCooldownRoutes() {
 			apierr.Write(w, http.StatusForbidden, i18n.Err("http-status.forbidden"))
 			return
 		}
-		var req terminalCooldownSetting
-		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<10))
-		dec.DisallowUnknownFields()
-		if err := dec.Decode(&req); err != nil {
-			apierr.Write(w, http.StatusBadRequest, err)
-			return
-		}
-		if raw := strings.TrimSpace(req.Cooldown); raw != "" {
-			d, err := time.ParseDuration(raw)
-			if err != nil {
-				apierr.Write(w, http.StatusBadRequest, err)
-				return
-			}
-			if d < modelTerminalCooldownMin || d > modelTerminalCooldownMax {
-				apierr.Write(w, http.StatusBadRequest, i18n.Err("assistant-models.err_invalid_terminal_cooldown"))
-				return
-			}
-		}
-		if m := strings.TrimSpace(req.Match); m != "" && m != terminalCooldownMatchStrict && m != terminalCooldownMatchBroad {
-			apierr.Write(w, http.StatusBadRequest, i18n.Err("assistant-models.err_invalid_terminal_cooldown_match"))
-			return
-		}
-		st := c.host.Store()
-		if st == nil {
+		if c.host.Store() == nil {
 			apierr.Write(w, http.StatusServiceUnavailable, i18n.Err("assistant-models.err_no_database"))
 			return
 		}
-		// Merge against the stored value (or defaults) so an old client updating only cooldown keeps the
-		// enabled/match/notify choices the owner already made.
-		base := defaultTerminalCooldownConfig()
-		var saved terminalCooldownSetting
-		if found, err := st.Setting(r.Context(), ModelTerminalCooldownKey, &saved); err == nil && found {
-			base = mergeTerminalCooldownSetting(base, saved)
-		}
-		cfg := mergeTerminalCooldownSetting(base, req)
-		persisted := terminalCooldownSetting{
-			Cooldown: cfg.Duration.String(),
-			Enabled:  &cfg.Enabled,
-			Match:    cfg.Match,
-			Notify:   &cfg.Notify,
-		}
-		if err := st.PutSetting(r.Context(), ModelTerminalCooldownKey, persisted); err != nil {
-			apierr.Write(w, http.StatusInternalServerError, err)
+		// The persona_settings binding shares this exact preparation so the HTTP route and the tool cannot
+		// drift in validation, merge or persistence.
+		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<10))
+		if err != nil {
+			apierr.Write(w, http.StatusBadRequest, err)
 			return
 		}
-		c.terminalCfgMu.Lock()
-		c.terminalCfgAt = time.Time{}
-		c.terminalCfg = terminalCooldownConfig{}
-		c.terminalCfgMu.Unlock()
-		c.applyTerminalCooldownConfig(cfg)
-		apierr.WriteJSON(w, terminalCooldownResponse(cfg))
+		change, err := c.PrepareTerminalCooldown(r.Context(), body)
+		if err != nil {
+			apierr.Write(w, http.StatusBadRequest, err)
+			return
+		}
+		if !change.Unchanged() {
+			if _, err := change.Apply(r.Context()); err != nil {
+				apierr.Write(w, http.StatusInternalServerError, err)
+				return
+			}
+		}
+		// Respond with the persisted resolved config, not a fresh snapshot: the operator env override wins only for
+		// the trigger term and must not rewrite the PUT body, matching the route's original response.
+		apierr.WriteJSON(w, terminalCooldownResponse(change.Config()))
 	})
 }
 

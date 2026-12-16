@@ -53,6 +53,7 @@ import persona.core.contracts.api.StandingMemoryBytes
 import persona.core.designsystem.AppStyle
 import persona.core.designsystem.LocalManagerRoster
 import persona.core.designsystem.PersonaTheme
+import persona.feature.assistant.R
 
 /**
  * Compose UI regression tests for automatic supervision mode (#16475) and standing memory budget (#17862)
@@ -166,15 +167,17 @@ class AssistantHubPreferencesTest {
         rule.onAllNodesWithText("Enable Full autonomy?").assertCountEquals(0)
         assertEquals(OrchestrationPolicy.Guided, values.getValue("assistant").orchestrationPolicy)
 
-        // Follow-up behavior: Queue (default) -> Send immediately
+        // Follow-up behavior: Queue (default) -> Steer
+        val steerLabel = ApplicationProvider.getApplicationContext<Context>()
+            .getString(R.string.assistant_settings_follow_up_behavior_immediate)
         rule.onNodeWithTag("assistant-follow-up-behavior").performScrollTo()
         rule.onNodeWithText("Queue (default)").assertExists()
         rule.onNodeWithTag("assistant-follow-up-behavior").performClick()
         rule.waitForIdle()
-        rule.onNodeWithText("Send immediately").performClick()
+        rule.onNodeWithText(steerLabel).performClick()
         rule.waitForIdle()
         assertEquals(true, values.getValue("assistant").interjectBackground)
-        rule.onNodeWithText("Send immediately").assertExists()
+        rule.onNodeWithText(steerLabel).assertExists()
     }
 
     @Test fun legacyHubOffersTwoSupervisionChoicesAndHidesStandingMemory() {

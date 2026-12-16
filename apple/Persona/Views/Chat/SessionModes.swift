@@ -757,6 +757,7 @@ struct SessionModesMenu: View, Equatable {
         s.work = nil
         s.compaction = nil
         s.queued = nil
+        s.queuedUnconfirmed = nil
         s.queuedRelayed = nil
         s.undelivered = nil
         s.background = nil

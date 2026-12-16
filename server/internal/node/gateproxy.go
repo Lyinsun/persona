@@ -26,6 +26,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona/server/internal/execpolicy"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/noderunner"
@@ -56,12 +57,8 @@ import (
 // passed on. What the command gets is what the API sent, as it came and when it came.
 
 const (
-	// gateGrantFor: how long a call larkCheck let through may take to be sent.
-	gateGrantFor = 10 * time.Minute
 	// gateBodyMax: the most of a JSON body read to match it to the rules and to what was confirmed.
 	gateBodyMax = 4 << 20
-	// gateGrantsMax: grants kept at most (the oldest go first).
-	gateGrantsMax = 256
 	// gateTextMost: the most of a write's words (characters) told to the manager for the ledger.
 	gateTextMost = 4000
 	// gateReplyMax: the most of an answer's body copied to read the message id from; an answer longer than that (or,
@@ -84,7 +81,7 @@ type gateProxy struct {
 	ln            net.Listener
 	keys          map[string]gateKey        // key → the gate's command and the conversation its process was started for
 	sessionLeases map[gateSessionKey]string // (session, command) → active key in keys for runtime assistant sessions
-	grants        []gateGrant
+	grants        execpolicy.GrantStore
 	// spaces: the conversations known to be in a space (markSpace). A conversation does not change space, so one
 	// stays in it, and only the ones in a space are kept.
 	spaces map[string]struct{}
@@ -112,20 +109,6 @@ type gateKey struct {
 	space bool
 	// remote: the conversation carries the remote-runtime confirm-writes posture.
 	remote bool
-}
-
-// gateGrant is a call larkCheck let through, to go once.
-type gateGrant struct {
-	command, method, path, query string
-	account                      string
-	body                         any    // the JSON body confirmed, numbers as json.Number, when bodyBound (nil there is JSON null)
-	bodyBound                    bool   // false: any body (not JSON, cut short, an upload, a shell expansion in it)
-	rewriteBody                  []byte // when set, proxy forwards these JSON bytes instead of the matched original body
-	until                        time.Time
-	// session is the conversation larkCheck decided for, and through how it let the call through: what the ledger says
-	// of the write once it has gone out.
-	session string
-	through proto.LarkLetThrough
 }
 
 func newGateProxy() *gateProxy {
@@ -494,10 +477,11 @@ func (p *gateProxy) close() {
 	}
 	clear(p.keys)
 	clear(p.sessionLeases)
+	p.grants.Clear()
 }
 
 func gateAgentToken(g proto.CommandGate) (string, bool) {
-	if g.PathPrefix != "/agent/v1" || g.Auth == nil || !strings.EqualFold(g.Auth.Header, "Authorization") {
+	if execpolicy.GatePathPrefix(g.PathPrefix) != "/agent/v1" || g.Auth == nil || !strings.EqualFold(g.Auth.Header, "Authorization") {
 		return "", false
 	}
 	token, ok := strings.CutPrefix(gateAuthValue(g.Auth.Value, g.Env), "Bearer ")
@@ -549,85 +533,48 @@ func gateAgentRequestAccount(g proto.CommandGate, r *http.Request) string {
 	return normalizeAgentAccount(account)
 }
 
-// grant lets c, which larkCheck let through for session and the way through says, go once through command's gate.
-func (p *gateProxy) grant(command, session string, c larkCall, through proto.LarkLetThrough) {
-	g := gateGrant{command: command, method: strings.ToUpper(c.Method), path: c.Path, query: gateQueryKey(c.Query), account: c.Account, until: time.Now().Add(gateGrantFor),
-		session: session, through: through}
-	// A $ the shell expands is filled in when the command runs, so the body sent is not the one on the card: it goes
-	// with any body. A $ the parser proved literal (single quotes, \$, a file's content: bodyLiteral) is part of the
-	// confirmed body like any other character (#22201).
+// The adapter knows which shell bodies are literal. Pin every inspectable
+// JSON value and never downgrade ambiguous JSON to a wildcard.
+func (p *gateProxy) issue(snapshot execpolicy.Snapshot, gate proto.CommandGate, session string, c larkCall, through proto.LarkLetThrough, now time.Time) {
+	var match func([]byte) bool
 	if c.bodyLiteral || !strings.Contains(c.Body, "$") {
 		if c.fileBodyAmbiguous {
-			g.body, g.bodyBound = unmatchableGateBody{}, true
-		} else if v, ok := decodeGateJSON([]byte(c.Body)); ok {
-			g.body, g.bodyBound = v, true
+			return
+		}
+		if v, ok := decodeGateJSON([]byte(c.Body)); ok {
+			match = matchGateBody(v)
 		} else if !c.fileBodyTruncated && isAmbiguousJSONPayload([]byte(c.Body)) {
-			// Ambiguous or non-canonical JSON (duplicate/case-folded keys, depth > gateJSONDepthMax, BOM/Cf prefix,
-			// invalid UTF-8, lone UTF-16 surrogates, or trailing JSON tokens) must fail closed rather than falling
-			// back to an unbound wildcard grant.
-			g.body, g.bodyBound = unmatchableGateBody{}, true
+			return
 		}
 	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.pruneLocked()
-	p.grants = append(p.grants, g)
-	if len(p.grants) > gateGrantsMax {
-		p.grants = p.grants[len(p.grants)-gateGrantsMax:]
+	p.grants.Issue(snapshot, approvedTarget(gate, session, c), match, nil, through, now)
+}
+
+// Rules use the path relative to a gate. The one-use grant covers the
+// complete route that the script is expected to send to the proxy.
+func approvedTarget(gate proto.CommandGate, session string, c larkCall) execpolicy.Target {
+	path := execpolicy.GatePathPrefix(gate.PathPrefix) + c.Path
+	return execpolicy.NewTarget(gate.Command, session, c.Method, path, c.Query, c.Account)
+}
+
+func matchGateBody(confirmed any) func([]byte) bool {
+	return func(body []byte) bool {
+		sent, ok := decodeGateJSON(body)
+		return ok && gateJSONEqual(confirmed, sent)
 	}
 }
 
-// gateQueryKey binds a grant to the confirmed query's semantics. Distinct keys may be reordered, and equivalent
-// escaping may differ; values of a repeated key keep their order, which an API may treat as significant. If either
-// query is malformed, only the same raw bytes match: ParseQuery can return a partial map together with an error.
-func gateQueryKey(raw string) string {
-	q, err := url.ParseQuery(raw)
-	if err != nil {
-		return "raw\x00" + raw
+func (p *gateProxy) take(store *execpolicy.PolicyStore, snapshot execpolicy.Snapshot, k gateKey, c larkCall, body []byte, isJSON bool) (string, proto.LarkLetThrough, []byte, bool) {
+	if !isJSON {
+		body = nil
 	}
-	return "parsed\x00" + q.Encode()
-}
-
-// take uses up a grant for a request at the address k stands for: its command's gate, the method, path and query, and
-// the body confirmed if one was. A grant of one conversation is not for another's request: when both are known and
-// differ, it stays for its own. A space conversation's address takes only a grant of its own conversation: not one made
-// for no conversation, nor any when it has none. It returns the grant.
-func (p *gateProxy) take(k gateKey, method, path, query, account string, body []byte, isJSON bool) (gateGrant, bool) {
-	var sent any
-	parsed := false
-	if isJSON {
-		sent, parsed = decodeGateJSON(body)
-	}
-	query = gateQueryKey(query)
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.pruneLocked()
-	for i, g := range p.grants {
-		if g.command != k.command || g.method != method || g.path != path || g.query != query || g.account != account {
-			continue
-		}
-		if (k.space || k.remote) && (k.session == "" || g.session != k.session) {
-			continue
-		}
-		if g.session != "" && k.session != "" && g.session != k.session {
-			continue
-		}
-		if g.bodyBound && (!parsed || !gateJSONEqual(g.body, sent)) {
-			continue
-		}
-		p.grants = slices.Delete(p.grants, i, i+1)
-		return g, true
-	}
-	return gateGrant{}, false
+	return p.grants.Consume(store, snapshot, execpolicy.NewTarget(k.command, k.session, c.Method, c.Path, c.Query, c.Account), k.space || k.remote, body, time.Now())
 }
 
 // gateJSONExponentMax bounds the exponent a JSON number in a compared body may be written with. Past it a number
 // matches nothing, not even itself: no message the phone confirms needs one, and the bound keeps an exponent the
 // sender chose from deciding how much work a comparison is.
 const gateJSONExponentMax = 1000
-
-// unmatchableGateBody is a sentinel bound body that never matches any request body in gateJSONEqual.
-type unmatchableGateBody struct{}
 
 // gateJSONDepthMax bounds nesting while decoding JSON bodies for grant matching and rule inspection.
 const gateJSONDepthMax = 256
@@ -947,11 +894,6 @@ func gateJSONDecimalOf(s string) (gateJSONDecimal, bool) {
 	return gateJSONDecimal{negative: negative, digits: significant, exponent: exponent}, true
 }
 
-func (p *gateProxy) pruneLocked() {
-	now := time.Now()
-	p.grants = slices.DeleteFunc(p.grants, func(g gateGrant) bool { return now.After(g.until) })
-}
-
 // ServeHTTP is a request of a gated command's (or anything else the assistant runs) to its API.
 func (p *gateProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	key, rest, _ := strings.Cut(strings.TrimPrefix(r.URL.EscapedPath(), "/"), "/")
@@ -968,8 +910,9 @@ func (p *gateProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		n.serveLarkCLIApproval(w, r, gk, rest)
 		return
 	}
-	cfg := n.assistantLarkForGate(r.Context(), command)
-	if n.assistantLarkInvalid() {
+	snapshot := n.gatePolicy(r.Context(), command)
+	cfg := snapshot.Config()
+	if !snapshot.Verified() {
 		gateRefuse(w, http.StatusServiceUnavailable, i18n.T(i18n.From(r.Context()), "node-larkgate.refresh_unavailable"))
 		return
 	}
@@ -1003,11 +946,8 @@ func (p *gateProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The call as larkCheck reads `<command> METHOD PATH`: the path past the base, without the gate's prefix.
-	c := larkCall{Gate: gi, Method: strings.ToUpper(r.Method), Path: strings.TrimPrefix(restPath, g.PathPrefix), Query: r.URL.RawQuery,
+	c := larkCall{Gate: gi, Method: strings.ToUpper(r.Method), Path: execpolicy.GateRelativePath(restPath, g.PathPrefix), Query: r.URL.RawQuery,
 		Account: gateAgentRequestAccount(g, r)}
-	if !strings.HasPrefix(c.Path, "/") {
-		c.Path = "/" + c.Path
-	}
 	var body []byte
 	isJSON := false
 	hasEncoding := hasNonIdentityContentEncoding(r.Header.Values("Content-Encoding"))
@@ -1069,7 +1009,18 @@ func (p *gateProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			r.Body = gateBody{gateRest(r, 0), r.Body}
 		}
 	}
+	// Reading a request body can outlive a lease, transport or policy.
+	n.observeAssistantLarkTransport()
+	p.mu.Lock()
+	live, leased := p.keys[key]
+	p.mu.Unlock()
+	if !leased || live != gk || p.cur.Load() != n || n.policy.Snapshot().Generation() != snapshot.Generation() {
+		gateRefuse(w, http.StatusServiceUnavailable, i18n.T(i18n.From(r.Context()), "node-larkgate.refresh_unavailable"))
+		return
+	}
 	// How the call was let through, for the ledger once the API has taken it.
+	actual := c
+	actual.Path = restPath
 	session, through := gk.session, proto.LarkLetThrough{}
 	var rewriteBody []byte
 	switch larkDecision(cfg, c) {
@@ -1077,8 +1028,8 @@ func (p *gateProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// A call larkCheck confirmed and a rule allows too (a space or remote runtime conversation confirms what a rule allows)
 		// was let through by the card: it uses up its grant, as a confirmed call does. In a space or remote runtime conversation
 		// a write goes only so: a rule's allow is not the phone's yes.
-		if gr, ok := p.take(gk, c.Method, c.Path, c.Query, c.Account, body, isJSON); ok {
-			session, through, rewriteBody = firstNonEmpty(gr.session, session), gr.through, gr.rewriteBody
+		if owner, proof, rewrite, ok := p.take(&n.policy, snapshot, gk, actual, body, isJSON); ok {
+			session, through, rewriteBody = firstNonEmpty(owner, session), proof, rewrite
 		} else if (gk.space || gk.remote || n.isRemoteRuntimeSession(session)) && !larkGateRead(g, c) {
 			gateNeedsPhone(w, command, c)
 			return
@@ -1089,12 +1040,12 @@ func (p *gateProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		gateRefuse(w, http.StatusForbidden, "这个操作按配置不允许（"+c.Method+" "+c.Path+"）。")
 		return
 	default:
-		gr, ok := p.take(gk, c.Method, c.Path, c.Query, c.Account, body, isJSON)
+		owner, proof, rewrite, ok := p.take(&n.policy, snapshot, gk, actual, body, isJSON)
 		if !ok {
 			gateNeedsPhone(w, command, c)
 			return
 		}
-		session, through, rewriteBody = firstNonEmpty(gr.session, session), gr.through, gr.rewriteBody
+		session, through, rewriteBody = firstNonEmpty(owner, session), proof, rewrite
 	}
 	if len(rewriteBody) > 0 {
 		body = rewriteBody

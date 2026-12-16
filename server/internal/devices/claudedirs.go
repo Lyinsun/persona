@@ -162,7 +162,7 @@ func (m *Machine) configureNode(ctx context.Context, peer *rpc.Peer, hub *device
 		params["manager_id"] = m.d.opts.ManagerID
 	}
 	if m.d.config().PrivateNetwork {
-		params["private_network"] = true // office network mode: the node stops its tailcat endpoint (node/tailcat.go)
+		params["private_network"] = true // office network mode: the node stops its tailcat endpoint (node/tailcatnode/tailcat.go)
 	}
 	// The sessions it lists however quiet are the assistant's to say (its profile); before it said, the node keeps
 	// what it has.

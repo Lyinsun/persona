@@ -23,7 +23,8 @@ type VoiceInstructions struct {
 	ToneCard string
 	// Tools is which of the plugin's function tools (mcp/voice) the session declares: "all"; "ask_persona" (only that
 	// one: another extension calling, docs/assistant/voice.md "Permissions"); "bound" (a call bound to a conversation, protocol 2:
-	// search_knowledge, list_agents and delegate_task, which hands work to it); "" none, the model delegates.
+	// the quick read-only tools, the bound conversation's controls and delegate_task, which hands work to it); "" none,
+	// the model delegates.
 	Tools string
 	// History: what was said before the connection dropped (a reconnected session, a call picked up again), oldest
 	// first.
@@ -73,7 +74,18 @@ type VoiceTarget struct {
 	Recent          []VoiceLine
 	Cards           []VoiceCard
 	Agents          []VoiceAgent // the agents on the user's computers (only when bound to the main conversation)
+	// MainRecent is the Persona main conversation's last lines when the call is bound to another conversation (an
+	// agent, another Persona conversation): what the user was just talking about with Persona (#33179).
+	MainRecent []VoiceLine
+	// Todos are the user's open to-dos, newest first, and Topics the knowledge base's topics, each a short title: a
+	// few of each, so the model can answer "what is on my list" without a tool call (#33179).
+	Todos  []VoiceTodo
+	Topics []string
 }
+
+// VoiceTodo is one of the user's to-dos as the voice model is told it: its title, whether it waits on the user
+// (State: "waiting" or ""), and when it is due, in the user's words for the time ("" none).
+type VoiceTodo struct{ Title, State, Due string }
 
 // VoiceCard is a card waiting on the user in the bound conversation, by its kind: question (Text: its first
 // question; none in voice/needs_you), plan, permission (Tool: command, edit, web, mcp, other), screen, elicitation.
@@ -376,6 +388,33 @@ type VoiceHit struct{ Path, Line string }
 type VoiceAgent struct{ ID, Title, State, Last string }
 
 func RenderVoiceToolResult(d VoiceToolResult) string { return render("voice/tool_result", d) }
+
+// VoiceReadResult is what one of the voice model's quick read-only tools answers it (voice/read_result, #33179):
+// kb_get (Entry), todo_list (Todos) and schedule_list (Followups). Everything read from the user's data sits inside
+// <agent_output> after the measured framing (docs/lessons/voice.md row 5).
+type VoiceReadResult struct {
+	Tool string // kb_get | todo_list | schedule_list
+	// Code: "" it worked; bad_args; not_found (kb_get); failed (Reason: the hub's words, when it said).
+	Code, Reason string
+	Entry        *VoiceEntry
+	Todos        []VoiceTodo
+	Followups    []VoiceFollowup
+}
+
+// VoiceEntry is a knowledge base entry read in full: its kind, title, summary and the start of its text.
+type VoiceEntry struct{ Kind, Title, Summary, Text string }
+
+// VoiceFollowup is something Persona has scheduled: its title and when it runs next, in the user's words for the time.
+type VoiceFollowup struct{ Title, At string }
+
+func RenderVoiceReadResult(d VoiceReadResult) string { return render("voice/read_result", d) }
+
+// RenderVoiceSnapshotRefresh is the bound conversation's snapshot told again within a session (voice/snapshot_refresh,
+// #33179): on a dialect that takes context without answering it (quietContextWire), after a result was told. d is the
+// session's instructions with the new Target.
+func RenderVoiceSnapshotRefresh(d VoiceInstructions) string {
+	return render("voice/snapshot_refresh", d)
+}
 
 // agentOutputTag is anything a reader could take for the start or end of an <agent_output> block.
 var agentOutputTag = lazyre.New(`(?i)<\s*/?\s*agent_output\b[^>]*>`)

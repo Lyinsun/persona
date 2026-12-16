@@ -352,8 +352,16 @@ func TestHistoryErrorIsNotCompletion(t *testing.T) {
 		return history.HistoryPage{More: true, Older: "stuck"}, nil, true
 	}
 	ht.run()
+	ht.src.info.History = false
+	ht.run()
+	ht.src.info.History = true
+	// A scheduler restart drops the in-memory cache.
+	ht.d = NewDriver(testHost{ht.src, ht}, "restart").newRun(ht.data)
 	ht.run()
 	ss := readStatus(ht.data)[testSource]
+	if len(ht.notices) != 1 {
+		t.Fatalf("expected one error notice, got %v", ht.notices)
+	}
 	if ht.src.pages != 2 || ss.State != "error" || ss.ErrorChats != 1 || !strings.Contains(retryStatus(ht), "source:chat state:state_error") {
 		t.Fatalf("%+v %s", ss, retryStatus(ht))
 	}

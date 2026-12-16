@@ -81,6 +81,8 @@ func (s *Service) ReplyCall(ctx context.Context, k, session, name string, args j
 	if questionreview := reviewRules(question); questionreview.Action == "confirm" && review.Action == "allow" {
 		review = reviewDecision{Action: "confirm", Reason: "sensitive_question_" + questionreview.Reason}
 	}
+	// reviewPolicy "rules" is the configurable no-model path: regex rules remain the floor. "model_and_rules" also
+	// runs the cheap review model; the phase-two small-model output filter hooks into reviewModel below.
 	if mode == "auto" && review.Action == "allow" && reviewPolicy == "model_and_rules" {
 		modelreview, err := s.reviewModel(ctx, question, text)
 		if err != nil {

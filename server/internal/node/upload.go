@@ -15,12 +15,12 @@ import (
 	"runtime"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -304,10 +304,10 @@ func (n *Node) beginIntoWithPolicy(dir, cwd, name, conflict string, size, limit 
 		return "", err
 	}
 	clean := cleanName(name)
-	if _, err := os.Lstat(filepath.Join(real, clean)); errors.Is(err, syscall.ENAMETOOLONG) {
+	if _, err := os.Lstat(filepath.Join(real, clean)); osproc.NameTooLong(err, clean) {
 		stem, ext := splitName(clean)
 		clean = cleanName(stem + ext)
-		if _, err := os.Lstat(filepath.Join(real, clean)); errors.Is(err, syscall.ENAMETOOLONG) {
+		if _, err := os.Lstat(filepath.Join(real, clean)); osproc.NameTooLong(err, clean) {
 			return "", err // still too long for this file system (a lower limit, or the whole path)
 		}
 	}
@@ -502,7 +502,7 @@ func (n *Node) beginAttachment(name string, size int64, now time.Time) (string, 
 		return "", err
 	}
 	clean := cleanName(name)
-	if _, err := os.Lstat(filepath.Join(dir, clean)); errors.Is(err, syscall.ENAMETOOLONG) {
+	if _, err := os.Lstat(filepath.Join(dir, clean)); osproc.NameTooLong(err, clean) {
 		stem, ext := splitName(clean)
 		clean = cleanName(stem + ext)
 	}

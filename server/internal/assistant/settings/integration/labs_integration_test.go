@@ -95,7 +95,7 @@ func TestLabsToolCatalogAndReversibleRestore(t *testing.T) {
 		switch id {
 		case "visual_answers_density":
 			value, before, effective = `"compact"`, `""`, `"auto"`
-		case "visual_answers_lane2b", "workspace_checkpoint_rewind":
+		case "visual_answers_lane2b", "workspace_checkpoint_rewind", "health_main_chat":
 			tier, reversible = 2, false
 		}
 		want := fmt.Sprintf("Current: %s. Default: %s. Tier: %d. Reversible: %t.", effective, effective, tier, reversible)
@@ -251,6 +251,18 @@ func labResultText(r proto.ToolResult) string {
 type labsTestHub struct {
 	*batchTestHub
 	events []string
+}
+
+func (h *labsTestHub) DeviceCall(ctx context.Context, call assistant.DeviceCall) (json.RawMessage, error) {
+	if call.Method == "session.items" {
+		var p struct {
+			SessionID string `json:"session_id"`
+		}
+		if json.Unmarshal(call.Params, &p) == nil && p.SessionID == "conv1" {
+			return json.RawMessage(`{"items":[{"role":"user","kind":"text","text":"Toggle this lab setting"}]}`), nil
+		}
+	}
+	return h.batchTestHub.DeviceCall(ctx, call)
 }
 
 func (h *labsTestHub) Broadcast(_ context.Context, b assistant.Broadcast) {

@@ -101,7 +101,10 @@ export function PlanEditDialog({ plan, original, coveredIndices, ultracode, onCl
           }
           const id = `plan-${plan.id}-${i}`;
           const origTask = original.tasks[i];
-          const mergedTask = origTask ? { ...origTask, ...task } : task;
+          // The hub treats any workspace sent by the editor as an explicit override, so the old inferred flag no longer applies.
+          const mergedTask = origTask
+            ? { ...origTask, ...task, ...(task.workspace !== undefined ? { workspace_inferred: false } : {}) }
+            : task;
           const localBound = isTaskMachineLocal(mergedTask) && !isAutoMachineValue(origTask?.machine);
           const autoSelected = isAutoMachineValue(task.machine);
           const recState = taskRecommendations[i];

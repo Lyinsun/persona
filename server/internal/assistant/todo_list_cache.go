@@ -27,10 +27,6 @@ type todoListQuery struct {
 	language            i18n.Lang
 }
 
-type todoListSourceStore interface {
-	TodoListSourceVersion(context.Context) (string, error)
-}
-
 func observeTodoListInput[Value any](ctx context.Context, observed Value, read func(context.Context) Value) {
 	todolist.ObserveInput(ctx, observed, read)
 }
@@ -153,7 +149,7 @@ func (cache *todoListResponseCache) replace(key todoListQuery, reply *todoListRe
 	cache.size += len(reply.body)
 }
 
-func (s *Service) todoListVersion(ctx context.Context, store todoListSourceStore) (todolist.Version, error) {
+func (s *Service) todoListVersion(ctx context.Context, store todolist.SourceStore) (todolist.Version, error) {
 	revision := s.trevision.listRevision()
 	view := s.todoViewGen()
 	storeVersion, err := store.TodoListSourceVersion(ctx)
@@ -168,7 +164,7 @@ func (s *Service) todoListVersion(ctx context.Context, store todoListSourceStore
 // cold means no entry at lookup: the cache keeps no evicted query tombstone, so evictions
 // are counted separately instead of being attributed to a later request whose key is gone.
 
-func (s *Service) cachedTodoListCurrent(ctx context.Context, store todoListSourceStore, cached *todoListReply) string {
+func (s *Service) cachedTodoListCurrent(ctx context.Context, store todolist.SourceStore, cached *todoListReply) string {
 	var cachedVersion todolist.Version
 	if cached != nil {
 		cachedVersion = cached.version
@@ -196,13 +192,17 @@ func (s *Service) cachedTodoListCurrent(ctx context.Context, store todoListSourc
 
 func (s *Service) serveCachedTodoList(w http.ResponseWriter, r *http.Request, key todoListQuery, build func(http.ResponseWriter, context.Context)) {
 	ctx := r.Context()
-	store, versioned := s.store().(todoListSourceStore)
-	if _, scoped := ctx.Value(extensionReaderKey{}).(extensionGrant); scoped || !fullRole(r) || !versioned {
+	store, versioned := s.store().(todolist.SourceStore)
+	cache := &s.todoListResponses
+	_, extensionScoped := ctx.Value(extensionReaderKey{}).(extensionGrant)
+	if skip := todolist.CacheSkipReason(r.Header.Get(RoleHeader), extensionScoped, versioned); skip != "" {
 		build(w, ctx)
+		if line := cache.stats.RecordSkip(time.Now(), skip); line != "" {
+			s.logf("%s", line)
+		}
 		return
 	}
 	key.language = i18n.From(ctx)
-	cache := &s.todoListResponses
 	cached, finish := cache.begin(ctx, key)
 	if finish == nil {
 		return
@@ -213,9 +213,7 @@ func (s *Service) serveCachedTodoList(w http.ResponseWriter, r *http.Request, ke
 		if finish != nil {
 			finish(keep)
 		}
-		cache.mu.Lock()
 		line := cache.stats.Record(time.Now(), lookupReason, storeReason)
-		cache.mu.Unlock()
 		if line != "" {
 			s.logf("%s", line)
 		}

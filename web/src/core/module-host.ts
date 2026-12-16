@@ -596,7 +596,7 @@ export const CORE_PATHS: ReadonlySet<string> = new Set([
   "s", "t", "persona", "j", "workspace-board", "requests", "overview", "history", "tracks", "assistant", "inbox", "messages",
   "starred", "published", "artifacts", "notifications", "routines", "kb", "space", "machines", "terminal", "shell", "a", "agents", "compare", "settings",
   "subscriptions", "extension", "plugin", "todos", "tasks", "review-center", "lark-oauth", "authorize-browser", "api", "login", "share", "admin",
-  "assets", "split", "file",
+  "assets", "split", "file", "report",
 ]);
 /** Core addresses whose deeper paths a module may take as an alias: `/tracks/<slug>` of a space it has its own page for. */
 const ALIASABLE: ReadonlySet<string> = new Set(["tracks"]);

@@ -482,6 +482,9 @@ Start from a reproduction, measure the base, change one thing, measure again.
    `PerfAssistantTests`, `PerfComposerTests`, …) do this with `XCTHitchMetric` and report through
    `scripts/app/perf_report.py`.
 
+   `scripts/app/perf-test.sh quotas` measures Resources › Subscription Quotas at rest across countdown ticks and during
+   a scroll glide with 300 mock accounts. Use `-perfCounts YES` to inspect `UsageAccountBlock` and `UsageTimelineRow` redraws.
+
    The reporter's `--compare` directory must contain a saved report or raw results with at least one test ID in common
    with the current run. A missing or unrelated baseline is an input error and leaves the output directory untouched.
 

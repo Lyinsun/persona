@@ -205,10 +205,20 @@
     },
     {
       "client": "web",
+      "surface": "conversation-row",
+      "adapter": "react",
+      "binding": {
+        "web/src/views/SidebarRows.tsx": {"bindings": ["SessionRow", "AgentRow", "PersonaRow"]},
+        "web/src/views/assistant/AllChatsPopover.tsx": {"containers": ["AllChatsPopover"]}
+      }
+    },
+    {
+      "client": "web",
       "surface": "row-actions",
       "adapter": "react",
       "binding": {
-        "web/src/views/SidebarRows.tsx": {"bindings": ["AgentRow", "PersonaRow", "NavRow"]},
+        "web/src/views/SidebarRows.tsx": {"bindings": ["AgentRow", "PersonaRow", "NavRow", "link"]},
+        "web/src/views/assistant/AllChatsPopover.tsx": {"bindings": ["AllChatsPopover"]},
         "web/src/views/SidebarTree.tsx": {"bindings": ["ConversationAgentRow", "RepoWorktreeRows", "TreeTodoRows"]},
         "web/src/views/SidebarSpaces.tsx": {"bindings": ["SidebarSpaceItem"]},
         "web/src/views/SidebarRowHoverCard.tsx": {"builders": ["items"]},
@@ -300,6 +310,15 @@
         "web/src/views/palette/FilesSection.tsx": {"bindings": ["FileResultRow"]},
         "web/src/views/TodoRequestGraph.tsx": {"bindings": ["TreeLine"]},
         "web/src/views/TodosLinkPages.tsx": {"bindings": ["TodoLinkList"]}
+      }
+    },
+    {
+      "client": "apple",
+      "surface": "conversation-row",
+      "adapter": "swiftui",
+      "binding": {
+        "apple/Persona/Views/Assistant/AssistantSidebar.swift": {"bindings": ["row"]},
+        "apple/Persona/Views/Assistant/AutoConversationsView.swift": {"bindings": ["row"]}
       }
     },
     {
@@ -413,6 +432,14 @@
         },
         "apple/Persona/Views/Chat/ComposerParts.swift": {"containers": ["ComposerRow"]},
         "apple/Persona/Views/Chat/SessionReviewMenu.swift": {"containers": ["SessionReviewMenu"]}
+      }
+    },
+    {
+      "client": "macos",
+      "surface": "conversation-row",
+      "adapter": "loom",
+      "binding": {
+        "apple/Mac/Sources/PersonaMacLoom/Screens/sidebar.loom": {"bindings": ["ConversationRow"]}
       }
     },
     {
@@ -543,10 +570,22 @@
     },
     {
       "client": "android",
+      "surface": "conversation-row",
+      "adapter": "compose",
+      "binding": {
+        "android/feature/assistant/src/main/kotlin/persona/feature/assistant/AssistantScreen.kt": {"bindings": ["ConversationRow"]}
+      }
+    },
+    {
+      "client": "android",
       "surface": "navigation",
       "adapter": "compose",
       "binding": {
         "android/app/src/main/java/persona/android/ui/Root.kt": {"containers": ["ShellTopNavigationPages"], "builders": ["navigationItems"]},
+        "android/feature/assistant/src/main/kotlin/persona/feature/assistant/AssistantScreen.kt": {
+          "containers": ["AssistantDrawer"],
+          "bindings": ["ConversationRow"]
+        },
         "android/feature/assistant/src/main/kotlin/persona/feature/assistant/SidebarPageSections.kt": {"builders": ["buildSidebarPageEntries"], "bindings": ["sidebarPageSections"]},
         "android/feature/assistant/src/main/kotlin/persona/feature/assistant/SidebarDrawerHeader.kt": {
           "containers": ["SidebarDrawerTopBar"],
@@ -725,12 +764,25 @@
     },
     {
       "client": "harmony",
+      "surface": "conversation-row",
+      "adapter": "arkui",
+      "binding": {
+        "harmony/entry/src/main/ets/components/AssistantChatMarks.ets": {"bindings": ["AssistantChatTitle"]},
+        "harmony/entry/src/main/ets/components/SidebarDirectionEntry.ets": {"bindings": ["SidebarConversationLabel"]}
+      }
+    },
+    {
+      "client": "harmony",
       "surface": "navigation",
       "adapter": "arkui",
       "binding": {
+        "harmony/entry/src/main/ets/components/AssistantChatMarks.ets": {"bindings": ["AssistantChatTitle"]},
+        "harmony/entry/src/main/ets/components/SidebarDirectionEntry.ets": {"bindings": ["SidebarConversationLabel"]},
+        "harmony/entry/src/main/ets/components/PhoneAllChats.ets": {"builders": ["chat"]},
+        "harmony/entry/src/main/ets/components/AutoConversationsSheet.ets": {"builders": ["chatCard"]},
         "harmony/entry/src/main/ets/pages/Index.ets": {
-          "containers": ["personaRail", "phoneHeader", "slimSessionHeader"],
-          "builders": ["collectChatActions", "destinationMenuItems", "menus", "pinnedChatActions", "placedChatMenuActions"],
+          "containers": ["allChatsSheet", "autoChatsSheetContent", "personaRail", "phoneHeader", "sidebarChatTile", "slimSessionHeader"],
+          "builders": ["collectChatActions", "destinationMenuItems", "drawerNarrowTile", "menus", "pinnedChatActions", "placedChatMenuActions", "showDirectionBadges"],
           "bindings": [
             "chatActionsMenu",
             "compactPlaces",

@@ -1,7 +1,7 @@
 import { useId, useMemo, useRef, useState } from "react";
 import { t } from "../../i18n";
 import { collaborationAgentName } from "../../lib/agent-kind";
-import { fallbackDiversityIssue, roleDelegationMode, roleFallbackPolicy } from "../../lib/collaboration-roles";
+import { fallbackDiversityIssue, roleDelegationMode, roleFallbackPolicy, rolePipelineDefaults } from "../../lib/collaboration-roles";
 import { sameManager } from "../../lib/manager-choice";
 import { useStore } from "../../lib/store";
 import { launcherBindingState, useCanonicalLauncherBinding } from "../../lib/launcher-model-binding";
@@ -98,6 +98,8 @@ export function CollaborationRoleEditor({ manager, id, role, configuredDefault, 
   const uncovered = !system && !inherit && availableOn !== undefined && machines.some((machine) =>
     machine.online && sameManager(machine.manager, manager) && !availableOn.includes(machine.id));
 
+  const pipelineDefaults = rolePipelineDefaults(cleanHandle || id, { pipeline_kind: pipelineKind, pipeline_worktree: pipelineWorktree, readonly });
+  const worktreeLocked = pipelineDefaults.readonly || pipelineDefaults.kind === "review" || pipelineDefaults.kind === "verify";
   const patchBinding = (key: number, patch: Partial<ModelProfileTierCandidate>) => {
     setBindings((current) => current.map((binding) => binding.key === key ? { ...binding, fields: { ...binding.fields, ...patch } } : binding));
   };
@@ -161,7 +163,7 @@ export function CollaborationRoleEditor({ manager, id, role, configuredDefault, 
       // server's inferred stage defaults instead of freezing them.
       ...(labsOn && !system ? {
         ...(pipelineTouched.kind ? { pipeline_kind: pipelineKind ?? "" } : {}),
-        ...(pipelineTouched.worktree ? { pipeline_worktree: pipelineWorktree === true } : {}),
+        ...(pipelineTouched.worktree ? { pipeline_worktree: pipelineDefaults.worktree } : {}),
         ...(pipelineTouched.contract ? { pipeline_contract: pipelineContract ?? {} } : {}),
       } : {}),
     });
@@ -340,11 +342,11 @@ export function CollaborationRoleEditor({ manager, id, role, configuredDefault, 
                     <span className="block text-label text-ink">{t("settings-collaborationroles.pipeline_worktree")}</span>
                     <span className="block text-submeta text-ink-2">{t("settings-collaborationroles.pipeline_worktree_hint")}</span>
                   </div>
-                  <Switch label={t("settings-collaborationroles.pipeline_worktree")} on={pipelineWorktree === true}
+                  <Switch label={t("settings-collaborationroles.pipeline_worktree")} on={pipelineDefaults.worktree}
                     onChange={(on) => {
                       setPipelineTouched((current) => ({ ...current, worktree: true }));
                       setPipelineWorktree(on);
-                    }} disabled={busy || readonly || pipelineKind === "review" || pipelineKind === "verify"} />
+                    }} disabled={busy || worktreeLocked} />
                 </div>
                 <div className="mt-2">
                   <span className={fieldTitle}>{t("settings-collaborationroles.pipeline_contract")}</span>

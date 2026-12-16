@@ -1,5 +1,7 @@
 // Pure runtime projection for `core/conversation.chrome` (#28869 Phase 8-2).
-// Unadopted entries default to `pinned` (shown) so upgrades have zero unexpected UI change.
+// Entries default per `conversationChromePlacementBinding.entries[*].defaultVisibility`:
+// - Default `pinned` entries stay shown when unadopted so upgrades keep existing chrome unchanged.
+// - Default `hidden` binary entries (e.g. `core/conversation.leader-timeline`) stay off unless explicitly `pinned` with a `web` binding.
 import type { PublicPlacements } from "../../lib/ui-placements-client";
 import { effectiveUIPlacements } from "../../lib/ui-placements-effective";
 import { webUIPlacementScope, type UIPlacementFormFactor } from "../../lib/ui-placements-projection";
@@ -15,6 +17,7 @@ export const CONVERSATION_PINNED_ANCHOR_BAR = "core/conversation.pinned-anchor-b
 export const CONVERSATION_GOAL_BAR = "core/conversation.goal-bar" satisfies WebUIPlacementEntryID;
 export const CONVERSATION_RUNNING_STATUS_BAR = "core/conversation.running-status-bar" satisfies WebUIPlacementEntryID;
 export const CONVERSATION_QUEUE_STRIP = "core/conversation.queue-strip" satisfies WebUIPlacementEntryID;
+export const CONVERSATION_LEADER_TIMELINE = "core/conversation.leader-timeline" satisfies WebUIPlacementEntryID;
 
 export const conversationChromePlacementBinding = {
   region: CONVERSATION_CHROME_REGION,
@@ -26,6 +29,7 @@ export const conversationChromePlacementBinding = {
     [CONVERSATION_GOAL_BAR]: { defaultVisibility: "pinned" as UIPlacementVisibility },
     [CONVERSATION_RUNNING_STATUS_BAR]: { defaultVisibility: "pinned" as UIPlacementVisibility },
     [CONVERSATION_QUEUE_STRIP]: { defaultVisibility: "pinned" as UIPlacementVisibility },
+    [CONVERSATION_LEADER_TIMELINE]: { defaultVisibility: "hidden" as UIPlacementVisibility },
   },
 } as const;
 
@@ -39,6 +43,7 @@ export interface ProjectedConversationChrome {
   showGoalBar: boolean;
   showRunningStatusBar: boolean;
   showQueueStrip: boolean;
+  showLeaderTimeline: boolean;
 }
 
 export const DEFAULT_CONVERSATION_CHROME: ProjectedConversationChrome = {
@@ -49,6 +54,7 @@ export const DEFAULT_CONVERSATION_CHROME: ProjectedConversationChrome = {
   showGoalBar: true,
   showRunningStatusBar: true,
   showQueueStrip: true,
+  showLeaderTimeline: false,
 };
 
 export function projectConversationChrome(
@@ -60,20 +66,29 @@ export function projectConversationChrome(
   if (!bucket?.entries?.length) return DEFAULT_CONVERSATION_CHROME;
 
   const hidden = new Set<string>();
+  const pinned = new Set<string>();
   for (const entry of bucket.entries) {
     if (entry.binding?.hosts.includes("web") && entry.visibility === "hidden") {
       hidden.add(entry.id);
+    } else if (entry.binding?.hosts.includes("web") && entry.visibility === "pinned") {
+      pinned.add(entry.id);
     }
   }
-  if (!hidden.size) return DEFAULT_CONVERSATION_CHROME;
+  if (!hidden.size && !pinned.size) return DEFAULT_CONVERSATION_CHROME;
+
+  const shown = (id: ConversationChromeEntryID): boolean =>
+    conversationChromePlacementBinding.entries[id].defaultVisibility === "hidden"
+      ? pinned.has(id)
+      : !hidden.has(id);
 
   return {
-    showNavRail: !hidden.has(CONVERSATION_NAV_RAIL),
-    showRelationBar: !hidden.has(CONVERSATION_RELATION_BAR),
-    showTopicsBar: !hidden.has(CONVERSATION_TOPICS_BAR),
-    showPinnedAnchorBar: !hidden.has(CONVERSATION_PINNED_ANCHOR_BAR),
-    showGoalBar: !hidden.has(CONVERSATION_GOAL_BAR),
-    showRunningStatusBar: !hidden.has(CONVERSATION_RUNNING_STATUS_BAR),
-    showQueueStrip: !hidden.has(CONVERSATION_QUEUE_STRIP),
+    showNavRail: shown(CONVERSATION_NAV_RAIL),
+    showRelationBar: shown(CONVERSATION_RELATION_BAR),
+    showTopicsBar: shown(CONVERSATION_TOPICS_BAR),
+    showPinnedAnchorBar: shown(CONVERSATION_PINNED_ANCHOR_BAR),
+    showGoalBar: shown(CONVERSATION_GOAL_BAR),
+    showRunningStatusBar: shown(CONVERSATION_RUNNING_STATUS_BAR),
+    showQueueStrip: shown(CONVERSATION_QUEUE_STRIP),
+    showLeaderTimeline: shown(CONVERSATION_LEADER_TIMELINE),
   };
 }

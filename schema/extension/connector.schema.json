@@ -1415,6 +1415,7 @@
         "newer": {"type": "string"},
         "more": {"type": "boolean"},
         "unreadable": {"type": "boolean"},
+        "cached_anchors_allowed": {"type": "boolean", "description": "On an unreadable page only, true certifies that no visibility or exclusion policy restricts reuse of cached search hits for this account and chat. Omit or return false when restricted or uncertain."},
         "deferred": {"type": "boolean", "description": "The range cannot be read in the current history mode; the caller keeps its cursor and does not mark the conversation done."},
         "deferred_reason": {"type": "string", "description": "Stable machine code for a deferred page, for example local_gap."},
         "fill": {"type": "string", "description": "The history read mode that produced this page, when reported."},

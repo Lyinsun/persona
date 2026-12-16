@@ -122,6 +122,12 @@ func voiceConfigSchema() json.RawMessage {
 		"minimum":     8000,
 		"maximum":     48000,
 	})
+	ttsSendLanguage, _ := json.Marshal(field{
+		"type":        "boolean",
+		"title":       t("tts_send_language_title"),
+		"description": t("tts_send_language_description"),
+		"default":     true,
+	})
 	return json.RawMessage(`{"type":"object","properties":{` + voiceBasePropertiesSchema() +
 		`,"stt_url":` + string(sttURL) +
 		`,"stt_model":` + string(sttModel) +
@@ -129,6 +135,7 @@ func voiceConfigSchema() json.RawMessage {
 		`,"tts_model":` + string(ttsModel) +
 		`,"tts_default_voice":` + string(ttsDefaultVoice) +
 		`,"tts_sample_rate":` + string(ttsSampleRate) +
+		`,"tts_send_language":` + string(ttsSendLanguage) +
 		voiceAvatarPropertiesSchema() + `}}`)
 }
 
@@ -188,6 +195,7 @@ func voiceTranslations() extension.Translations {
 				"tts_model":         {Title: t("tts_model_title"), Description: t("tts_model_description")},
 				"tts_default_voice": {Title: t("tts_default_voice_title"), Description: t("tts_default_voice_description")},
 				"tts_sample_rate":   {Title: t("tts_sample_rate_title"), Description: t("tts_sample_rate_description")},
+				"tts_send_language": {Title: t("tts_send_language_title"), Description: t("tts_send_language_description")},
 				"avatar_url":        {Title: t("avatar_url_title"), Description: t("avatar_url_description")},
 				"avatar_dialect":    {Title: t("avatar_dialect_title"), Description: t("avatar_dialect_description"), Choices: map[string]string{"generic": t("avatar_dialect_choice_generic")}},
 				"avatar_id":         {Title: t("avatar_id_title"), Description: t("avatar_id_description")},

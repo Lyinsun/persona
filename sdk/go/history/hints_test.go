@@ -10,6 +10,7 @@ func TestHistoryHintJSON(t *testing.T) {
 		raw string
 		dst any
 	}{
+		{`{"unreadable":true,"cached_anchors_allowed":true}`, &HistoryPage{}},
 		{`{"local_only":true}`, &HistoryPage{}},
 		{`{"monotonic_order":"desc"}`, &HistoryAnchors{}},
 		{`{"id":"","history_page_limit":90}`, &ArchiveSource{}},

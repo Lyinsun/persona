@@ -2433,6 +2433,13 @@ nonisolated enum ChatCache {
     }
 }
 
+/// The live choices that affect follow-up delivery. Even an omitted steer is part of the hub's receipt.
+nonisolated struct FollowUpDelivery: Hashable, Codable, Sendable {
+    let steer: Bool?
+    let launcher: String?
+    let model: String?
+}
+
 /// A message on its way: shown at once, the request runs in the background.
 nonisolated struct PendingMessage: Identifiable, Hashable, Codable, Sendable {
     /// waiting: no network or no hub; it goes by itself once the app is connected and caught up (AppModel.flushOutbox).
@@ -2446,7 +2453,9 @@ nonisolated struct PendingMessage: Identifiable, Hashable, Codable, Sendable {
         var sourcePairing: String? = nil
         var filed = false
     }
-    var id = UUID()
+    var id = UUID() {
+        didSet { if id != oldValue { delivery = nil } }
+    }
     var text: String
     var images: [ImagePayload]
     var state: State = .sending
@@ -2473,8 +2482,10 @@ nonisolated struct PendingMessage: Identifiable, Hashable, Codable, Sendable {
     /// It was written while the agent worked (the composer's queue mode): the queue strip draws it, not the chat
     /// (`QueuePlacement`, #1461). nil for one written while the agent was idle, and in outboxes saved before this.
     var queuedMode: Bool?
-    /// The follow-up choice at send time, kept with its message ID across outbox retries.
+    /// The composer's choice, subject to live guards until the first dispatch.
     var steer: Bool?
+    /// Absent until dispatch. A new ID after refusal gets its own decision.
+    var delivery: FollowUpDelivery?
     /// The latest effort choice seen while this message waited. Kept across app and node restarts.
     var requiredEffort: String?
     /// In-place edit branch group returned by Phase-1 rewind (`edit_group_id`, #18238). Preserved across retries.
@@ -2491,7 +2502,7 @@ nonisolated struct PendingMessage: Identifiable, Hashable, Codable, Sendable {
     var switchDispatched: Bool? = nil
 
     private enum CodingKeys: String, CodingKey {
-        case id, text, images, state, failure, failureCode, inboxHandOff, createdAt, mayHaveArrived, refused, via, queuedMode, steer, requiredEffort
+        case id, text, images, state, failure, failureCode, inboxHandOff, createdAt, mayHaveArrived, refused, via, queuedMode, steer, delivery, requiredEffort
         case editGroupID, reuseImagesFromItemID, editClearDraft
         case switchIntent, waitsForSwitch, switchDispatched
     }

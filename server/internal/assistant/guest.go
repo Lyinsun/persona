@@ -17,7 +17,6 @@ import (
 
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
-	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // Guest conversations (docs/assistant/assistant.md ("Guest conversations"), #5195): a conversation an extension opens to answer someone else
@@ -493,11 +492,6 @@ func larkxComponent(s *Service) *larkxdm.Service {
 // startLarkxDMGuest accepts one manager-admitted private-DM request.
 func startLarkxDMGuest(s *Service, ctx context.Context, turn assistantwire.LarkxDMGuestTurn) error {
 	return larkxComponent(s).Start(ctx, turn)
-}
-
-// larkxDMReplyCall dispatches the guest's reply/workspace tool after the root resolved its session key.
-func larkxDMReplyCall(s *Service, ctx context.Context, key, session, name string, args json.RawMessage) proto.ToolResult {
-	return larkxComponent(s).ReplyCall(ctx, key, session, name, args)
 }
 
 // larkxDMDecisionDecided delivers or drops an approved draft.

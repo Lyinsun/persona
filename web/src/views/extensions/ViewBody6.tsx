@@ -11,7 +11,7 @@ import {
   type UIGauge, type UIImageSource, type UIRowAction, type UIRowControl, type UISpark, type UITile,
 } from "../../lib/extension-ui-v6";
 import { t } from "../../i18n";
-import { useSignedURL } from "../../lib/url-sign";
+import { useSignedURL } from "../../lib/url-sign-reads";
 import { Button, cx, Dialog, Menu, Pill, Spinner, Switch } from "../../ui/atoms";
 import { SignedImg } from "../../ui/SignedImg";
 import { Icon, type IconName } from "../../ui/icons";

@@ -80,6 +80,12 @@ type AssistantClaudeMD struct {
 	// memory and to propose the user's own collaboration rules for lasting preferences instead.
 	AutoMemoryOff bool
 
+	// CompactInstructions selects the compaction block embedded in CLAUDE.md (#32648). Empty mode renders the shipped
+	// template; Custom uses CompactCustom verbatim; None emits no block (the runtime's built-in compact prompt).
+	CompactMode       string
+	CompactCustom     string
+	CompactSizeClause string
+
 	// LarkCLI: hub.json configures lark-cli (docs/plans/plan-lark-cli.md), on the assistant's PATH.
 	LarkCLI bool
 	// Language is the language the user reads, by its own name ("English", or Japanese written in Japanese); "" is Chinese, as before i18n.
@@ -144,6 +150,14 @@ func UrgentRuleBuiltinIn(id, language string) string {
 func RenderAssistantClaudeMD(d AssistantClaudeMD) string {
 	if d.Direct {
 		return render("assistant/direct_claude_md", d)
+	}
+	// Callers that build the struct directly (tests, other render paths) get the historical 4 KB clause; the
+	// assistant service always supplies the configured clause explicitly (#32648).
+	if d.CompactMode == "" {
+		d.CompactMode = CompactModeDefault
+	}
+	if d.CompactMode == CompactModeDefault && d.CompactSizeClause == "" {
+		d.CompactSizeClause = CompactSizeClause(d.Language, DefaultCompactMaxBytes)
 	}
 	return render("assistant/claude_md", d)
 }
@@ -418,6 +432,7 @@ type SnapshotTier struct {
 
 // Snapshot is the live context a starting assistant gets in its system prompt.
 type Snapshot struct {
+	MatterHealth       []MatterObservation `json:"-"` // restricted to the main conversation after a fresh visibility check
 	Language           string
 	CollaborationRoles bool
 	Roles              []SnapshotRole
@@ -1155,12 +1170,6 @@ func RenderSuperviseReviewRework(r SuperviseReviewRework) string {
 // RenderTaskDoneWhen is what follows a supervised task's prompt: what done means, and that the agent shows it.
 func RenderTaskDoneWhen(criteria []string) string {
 	return render("assistant/task_done_when", struct{ Criteria []string }{criteria})
-}
-
-// RenderTaskGoal is a task's done_when as one checkable condition, for the Claude Code or Codex /goal typed after the
-// task's first message (docs/integrations/agent-goal.md "A goal set at the start"): one line, trimmed.
-func RenderTaskGoal(criteria []string) string {
-	return strings.TrimSpace(render("assistant/task_goal", struct{ Criteria []string }{criteria}))
 }
 
 // Relay is a message one assistant conversation sends another (conversation_send / conversation_new): what was

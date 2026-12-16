@@ -3,6 +3,8 @@ package node
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"hash"
@@ -12,6 +14,11 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/localpath"
+	"github.com/nwverse/persona/server/internal/node/agyfulltext"
+	"github.com/nwverse/persona/server/internal/node/transcriptindex"
+	"github.com/nwverse/persona/server/internal/transcript/diskindex"
 )
 
 const (
@@ -26,15 +33,16 @@ const (
 var errAgyExportChanged = errors.New("Antigravity export changed during read")
 
 type agyParsed struct {
-	file             os.FileInfo
-	length           int // complete lines only
-	digest           hash.Hash
-	digestSum        [32]byte
-	fold             agyFold
-	head, tail       [32]byte
-	hasData          bool
-	verifiedAt       time.Time
-	unverifiedAppend bool
+	file                          os.FileInfo
+	length                        int // complete lines only
+	digest                        hash.Hash
+	digestSum                     [32]byte
+	fold                          agyFold
+	head, tail                    [32]byte
+	hasData                       bool
+	verifiedAt                    time.Time
+	unverifiedAppend              bool
+	restored, grown, resumeAppend bool
 }
 
 type agyPaneSnapshot struct {
@@ -132,6 +140,14 @@ func (n *Node) agyReadSnapshot(root *os.Root, key, conversation string, previous
 	} else if cached != nil {
 		n.agyForgetSnapshot(key)
 	}
+	if lastPrimary == nil && lastFull == nil {
+		if p, f, cpRev := agyLoadCheckpoint(root, key, source, conversation, info, fullFile, now); p != nil {
+			lastPrimary, lastFull = p, f
+			if cpRev != nil {
+				old, hasOld = *cpRev, true
+			}
+		}
+	}
 	primary, prefixChanged, primaryUnchanged, err := readAgyExport(root, source, info, conversation, lastPrimary, old, now, allowAppend)
 	if err != nil {
 		return empty, nil, err
@@ -221,6 +237,7 @@ func (n *Node) agyReadSnapshot(root *os.Root, key, conversation string, previous
 	n.agyRevisions.put(revisionKey, rev)
 	n.agyRememberSnapshot(key, files, primary, full, h)
 	n.mu.Unlock()
+	agySaveCheckpoint(root, key, source, conversation, info, primary, files.full, full, rev)
 	return h, files, nil
 }
 
@@ -261,7 +278,8 @@ func (n *Node) agyForgetSnapshot(key string) {
 }
 
 func readAgyExport(root *os.Root, source string, info os.FileInfo, conversation string, last *agyParsed, old agyRevision, now time.Time, allowAppend bool) (*agyParsed, bool, bool, error) {
-	if last != nil && sameAgyExport(info, last.file) && agyExportReusable(info, now) && !last.unverifiedAppend {
+	if last != nil && !last.grown && !last.unverifiedAppend && sameAgyExport(info, last.file) &&
+		(last.restored || agyExportReusable(info, now)) {
 		return last, false, true, nil
 	}
 	f, err := root.Open(source)
@@ -286,7 +304,7 @@ func readAgyExport(root *os.Root, source string, info os.FileInfo, conversation 
 		raw = parsed.readAppend(f, info.Size(), last)
 	}
 	if raw == nil {
-		raw, err = agyReadAt(f, 0, info.Size())
+		raw, err = agytext.ReadAt(f, 0, info.Size())
 		if errors.Is(err, io.EOF) {
 			return nil, false, false, errAgyExportChanged
 		}
@@ -353,6 +371,10 @@ func readAgyExport(root *os.Root, source string, info os.FileInfo, conversation 
 }
 
 func (p *agyParsed) appendable(info os.FileInfo, now time.Time) bool {
+	if p != nil && p.resumeAppend && os.SameFile(info, p.file) && info.Size() > int64(p.length) &&
+		now.Sub(p.verifiedAt) < agyAppendVerifyInterval {
+		return info.Size()-int64(p.length) <= agyPartialLineLimit
+	}
 	age := now.Sub(info.ModTime())
 	return p != nil && p.length > 0 && os.SameFile(info, p.file) && info.Size() > p.file.Size() &&
 		!info.ModTime().Before(p.file.ModTime()) && age >= 0 && age <= agyExportSettle &&
@@ -371,11 +393,11 @@ func (p *agyParsed) readAppend(f *os.File, size int64, last *agyParsed) []byte {
 		return nil
 	}
 	anchor := min(last.length, agyAppendAnchor)
-	head, err := agyReadAt(f, 0, int64(anchor))
+	head, err := agytext.ReadAt(f, 0, int64(anchor))
 	if err != nil || sha256.Sum256(head) != last.head {
 		return nil
 	}
-	raw, err := agyReadAt(f, int64(last.length-anchor), size)
+	raw, err := agytext.ReadAt(f, int64(last.length-anchor), size)
 	if err != nil || sha256.Sum256(raw[:anchor]) != last.tail {
 		return nil
 	}
@@ -391,12 +413,212 @@ func (p *agyParsed) readAppend(f *os.File, size int64, last *agyParsed) []byte {
 	return raw[anchor:]
 }
 
-func agyReadAt(f *os.File, start, end int64) ([]byte, error) {
-	size := end - start
-	if size < 0 || int64(int(size)) != size {
-		return nil, errors.New("invalid Antigravity export size")
+const agyCkptVersion = 1
+
+type agyCkpt struct {
+	Version  int            `json:"version"`
+	Source   string         `json:"source"`
+	Primary  *agyCkptParsed `json:"primary,omitempty"`
+	Full     *agyCkptParsed `json:"full,omitempty"`
+	FullMeta *agyCkptMeta   `json:"full_meta,omitempty"`
+	Rev      *agyCkptRev    `json:"rev,omitempty"`
+}
+
+type agyCkptParsed struct {
+	Length  int           `json:"length"`
+	Digest  []byte        `json:"digest,omitempty"`
+	Sum     [32]byte      `json:"sum"`
+	Steps   []agyStep     `json:"steps"`
+	Meta    []agyCkptStep `json:"meta"`
+	Branch  string        `json:"branch,omitempty"`
+	Native  string        `json:"native,omitempty"`
+	Head    [32]byte      `json:"head"`
+	Tail    [32]byte      `json:"tail"`
+	HasData bool          `json:"has_data,omitempty"`
+}
+
+type agyCkptStep struct {
+	Seq        int
+	Key        string
+	Branch     string
+	Rendered   [32]byte
+	Background string
+}
+
+type agyCkptRev struct {
+	Length  int           `json:"length"`
+	Hash    [32]byte      `json:"hash"`
+	Branch  string        `json:"branch,omitempty"`
+	Native  string        `json:"native,omitempty"`
+	Rewrite string        `json:"rewrite,omitempty"`
+	Steps   []agyCkptMemo `json:"steps,omitempty"`
+}
+
+type agyCkptMemo struct {
+	Seq      int
+	Key      string
+	Rendered [32]byte
+	Running  bool
+}
+
+type agyCkptMeta struct {
+	Ino    uint64
+	Size   int64
+	Mtime  int64
+	Ctime  int64
+	Sample uint32
+}
+
+func agyTime(ns int64) time.Time {
+	if ns == 0 {
+		return time.Time{}
 	}
-	raw := make([]byte, int(size))
-	_, err := f.ReadAt(raw, start)
-	return raw, err
+	return time.Unix(0, ns).UTC()
+}
+
+func agyUnix(t time.Time) int64 {
+	if t.IsZero() {
+		return 0
+	}
+	return t.UnixNano()
+}
+
+func agyCkptStore() *transcriptindex.Store {
+	dir, err := localpath.PrivateCacheDir("transcript-index")
+	if err != nil {
+		return nil
+	}
+	store, err := transcriptindex.Default(filepath.Join(dir, "antigravity"))
+	if err != nil {
+		return nil
+	}
+	return store
+}
+
+func agyEncodeParsed(p *agyParsed) *agyCkptParsed {
+	cp := &agyCkptParsed{Length: p.length, Sum: p.digestSum, Steps: p.fold.steps,
+		Branch: p.fold.branch, Native: p.fold.native, Head: p.head, Tail: p.tail, HasData: p.hasData}
+	if m, ok := p.digest.(encoding.BinaryMarshaler); ok {
+		cp.Digest, _ = m.MarshalBinary()
+	}
+	cp.Meta = make([]agyCkptStep, len(p.fold.steps))
+	for i, s := range p.fold.steps {
+		cp.Meta[i] = agyCkptStep{Seq: s.seq, Key: s.key, Branch: s.branch, Rendered: s.rendered, Background: s.backgroundStart}
+	}
+	return cp
+}
+
+func agyEncodeRev(rev agyRevision) *agyCkptRev {
+	cp := &agyCkptRev{Length: rev.length, Hash: rev.hash, Branch: rev.branch, Native: rev.native,
+		Rewrite: rev.rewrite, Steps: make([]agyCkptMemo, len(rev.steps))}
+	for i, s := range rev.steps {
+		cp.Steps[i] = agyCkptMemo{Seq: s.seq, Key: s.key, Rendered: s.rendered, Running: s.running}
+	}
+	return cp
+}
+
+func agyDecodeParsed(cp *agyCkptParsed, conversation string, info os.FileInfo, now time.Time) *agyParsed {
+	if cp == nil || len(cp.Steps) != len(cp.Meta) {
+		return nil
+	}
+	h := sha256.New()
+	u, ok := h.(encoding.BinaryUnmarshaler)
+	if len(cp.Digest) == 0 || !ok || u.UnmarshalBinary(cp.Digest) != nil {
+		return nil
+	}
+	steps := cp.Steps
+	for i := range steps {
+		m := cp.Meta[i]
+		steps[i].seq, steps[i].key, steps[i].branch, steps[i].rendered, steps[i].backgroundStart =
+			m.Seq, m.Key, m.Branch, m.Rendered, m.Background
+	}
+	return &agyParsed{file: info, length: cp.Length, digest: h, digestSum: cp.Sum,
+		fold: agyFold{conversation: conversation, steps: steps, branch: cp.Branch, native: cp.Native},
+		head: cp.Head, tail: cp.Tail, hasData: cp.HasData, verifiedAt: now}
+}
+
+func agyLoadCheckpoint(root *os.Root, key, source, conversation string, info, fullFile os.FileInfo, now time.Time) (*agyParsed, *agyParsed, *agyRevision) {
+	store := agyCkptStore()
+	if store == nil {
+		return nil, nil, nil
+	}
+	data, meta, ok := store.Load(key)
+	if !ok {
+		return nil, nil, nil
+	}
+	reject := func() (*agyParsed, *agyParsed, *agyRevision) {
+		store.Delete(key)
+		return nil, nil, nil
+	}
+	var cp agyCkpt
+	if json.Unmarshal(data, &cp) != nil || cp.Version != agyCkptVersion || cp.Source != source || cp.Primary == nil {
+		return reject()
+	}
+	if !transcriptindex.Validate(meta, root, source, info, int64(cp.Primary.Length)) {
+		return reject()
+	}
+	primary := agyDecodeParsed(cp.Primary, conversation, info, now)
+	if primary == nil {
+		return reject()
+	}
+	primary.restored = true
+	if info.Size() != meta.Size() {
+		primary.grown, primary.resumeAppend = true, true
+	}
+	var full *agyParsed
+	if cp.Full != nil && cp.FullMeta != nil && fullFile != nil {
+		fm := cp.FullMeta
+		fmeta := diskindex.NewMeta(fm.Ino, fm.Size, agyTime(fm.Mtime), agyTime(fm.Ctime), fm.Sample, []byte{1})
+		if transcriptindex.Validate(fmeta, root, agyFullTranscriptPath, fullFile, int64(cp.Full.Length)) {
+			if full = agyDecodeParsed(cp.Full, conversation, fullFile, now); full != nil {
+				full.restored = true
+				if fullFile.Size() != fmeta.Size() {
+					full.grown, full.resumeAppend = true, true
+				}
+			}
+		}
+	}
+	var rev *agyRevision
+	if cp.Rev != nil {
+		r := &agyRevision{length: cp.Rev.Length, hash: cp.Rev.Hash, branch: cp.Rev.Branch, native: cp.Rev.Native,
+			rewrite: cp.Rev.Rewrite, steps: make([]agyStepMemo, len(cp.Rev.Steps))}
+		for i, s := range cp.Rev.Steps {
+			r.steps[i] = agyStepMemo{seq: s.Seq, key: s.Key, rendered: s.Rendered, running: s.Running}
+		}
+		if full != nil {
+			r.full = fullFile
+		}
+		rev = r
+	}
+	return primary, full, rev
+}
+
+func agySaveCheckpoint(root *os.Root, key, source, conversation string, info os.FileInfo, primary *agyParsed, fullFile os.FileInfo, full *agyParsed, rev agyRevision) {
+	if root == nil || primary == nil {
+		return
+	}
+	store := agyCkptStore()
+	if store == nil {
+		return
+	}
+	meta, ok := transcriptindex.Stamp(root, source, info, int64(primary.length))
+	if !ok {
+		return
+	}
+	cp := agyCkpt{Version: agyCkptVersion, Source: source, Primary: agyEncodeParsed(primary), Rev: agyEncodeRev(rev)}
+	if full != nil {
+		if fullFile == nil {
+			fullFile = full.file
+		}
+		if fm, ok := transcriptindex.Stamp(root, agyFullTranscriptPath, fullFile, int64(full.length)); ok {
+			cp.Full = agyEncodeParsed(full)
+			cp.FullMeta = &agyCkptMeta{Ino: fm.Inode(), Size: fm.Size(), Mtime: agyUnix(fm.ModTime()),
+				Ctime: agyUnix(fm.ChangeTime()), Sample: fm.Sample()}
+		}
+	}
+	data, err := json.Marshal(cp)
+	if err != nil {
+		return
+	}
+	_ = store.Save(key, meta, data)
 }

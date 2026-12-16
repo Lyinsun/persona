@@ -8,7 +8,7 @@ import { api, credentialOwner, enc, getToken, onCredentialChange } from "./api";
 import { formatDate, t } from "../i18n";
 import { parseAPIError } from "./api-errors";
 import { getState, onHubEvent, todosPushed } from "./store";
-import { applySnapshot, clearConversationCardSnapshot } from "./assistant-views";
+import { applySnapshot, clearConversationCardSnapshot } from "./assistant-view-store";
 import type { AssistantView, ViewAction } from "./extension-wire";
 import { afterFirstMessages, isMainFirstScreenPending } from "./first-screen-gate";
 import { isResumed } from "./reconnect";
@@ -1096,7 +1096,23 @@ export function setRoute(conversation: string, todoId: string | null, askedAt?: 
   set({ routes });
 }
 
-/** Sends text straight to a task, loading the mutation path only when the owner uses it. */
+/** Keep the lazy module so a warmed reply starts its request in the Send handler (#33046). */
+let feedActions: typeof import("./feed-actions") | undefined;
+let feedActionsLoad: Promise<typeof import("./feed-actions")> | undefined;
+
+/** Load the route while the owner can compose a reply. Send can retry a failed preload. */
+export function preloadRoutedAnswer() {
+  if (!feedActionsLoad) {
+    feedActionsLoad = import("./feed-actions");
+    void feedActionsLoad.then(
+      (actions) => { feedActions = actions; },
+      () => { feedActionsLoad = undefined; },
+    );
+  }
+  return feedActionsLoad;
+}
+
+/** Sends text straight to a task. */
 export async function sendRouted(conversation: string, text: string, decision?: { todoId: string; askedAt: string; manager?: string; verification?: boolean }): Promise<boolean> {
   return (await sendRoutedAnswer(conversation, text, decision)) !== undefined;
 }
@@ -1111,7 +1127,8 @@ export function sendRoutedAnswer(conversation: string, text: string, decision?: 
     setRoute(conversation, null);
     return Promise.resolve(undefined);
   }
-  return import("./feed-actions").then((m) => m.sendRoutedAnswer(conversation, text, decision, route, owner, token));
+  if (feedActions) return feedActions.sendRoutedAnswer(conversation, text, decision, route, owner, token);
+  return preloadRoutedAnswer().then((m) => m.sendRoutedAnswer(conversation, text, decision, route, owner, token));
 }
 
 export function feedItemManager(card: FeedItem): string | undefined {

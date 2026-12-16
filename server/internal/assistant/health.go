@@ -1,6 +1,7 @@
 package assistant
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"github.com/nwverse/persona/server/internal/assistant/outboundonce"
@@ -342,10 +343,7 @@ func (s *Service) ownedAgentFollowUp(ctx context.Context, machine, self string, 
 	if !open || task.Origin == "" {
 		return false
 	}
-	if task.Supervision != nil && task.Supervision.Supervisor != "" {
-		return task.Supervision.Supervisor == self
-	}
-	return task.Origin == self
+	return cmp.Or(supervisorOf(task), task.Origin) == self
 }
 
 // sameOwnerInternalAgentSend reports whether an agent_send from (machine, self) to (target, agent)

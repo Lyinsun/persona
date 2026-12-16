@@ -106,7 +106,7 @@ func assembleEntries(entries []proto.AssistantEntry, f assembleFor, info func(pr
 			*left -= size
 		}
 		out.Entries = append(out.Entries, e)
-		if u.sensitive() {
+		if u.Sensitive() {
 			out.Sensitive = append(out.Sensitive, string(e.ID))
 		}
 	}

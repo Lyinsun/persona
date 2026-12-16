@@ -6,7 +6,7 @@
 // first screen, so nothing here may import it.
 import { lazy, memo, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, Component, type ErrorInfo, type ReactNode } from "react";
 import { assistantEntries, entryStatus } from "../../lib/assistant-entries";
-import { withTrayRunning } from "../../lib/conversation-tray";
+import { withTrayFinished, withTrayRunning } from "../../lib/conversation-tray";
 import { tellHubOfKeptRestores } from "../../lib/todo-restore";
 import {  type TaskCardMetadata } from "../../lib/task-cards";
 import { directUserInteraction, directUserWaiting, projectDirectWaiting, takeDirectWaitingRequest } from "../../lib/direct-waiting";
@@ -42,7 +42,7 @@ import { navigate } from "../../lib/router";
 import { plainMarkdown } from "../../lib/plain-markdown";
 import { sameManager } from "../../lib/manager-choice";
 import { LiveCard } from "../../ui/AssistantCard";
-import { conversationCards, useCards } from "../../lib/assistant-views";
+import { conversationCards, useCards } from "../../lib/assistant-view-store";
 import { onSummaryTrayRequest, openedSummary, requestSummaryTray, summaryCard, summaryCount, summaryIsNew } from "../../lib/summary-card";
 import { pinnedInk } from "../extensions/pinned-look";
 import type { AssistantView } from "../../lib/extension-wire";
@@ -709,7 +709,20 @@ export const AssistantActionBar = memo(function AssistantActionBar({ conversatio
     // eslint-disable-next-line react-hooks/exhaustive-deps -- tick: re-read the clock once a minute
     [conversation, main, backgroundSupervisor, manager, todos, sessionRows, interactions, answered, plans, feed, metadata, deferred, lookup, restored, clearedFinished, tick],
   );
-  const { entries, running: runningCount } = useMemo(() => withTrayRunning(own, hubTray), [own, hubTray]);
+  const { entries, running: runningCount, finished: finishedCount, unknown: unknownFinished } = useMemo(() => {
+    const ran = withTrayRunning(own, hubTray);
+    return { ...ran, ...withTrayFinished(ran.entries, hubTray) };
+  }, [own, hubTray]);
+  // a Finished row the hub lists whose to-do the bounded list lacks (closed today, made long ago) reads its own row
+  // once (lib/todo-lookup.ts, #32793), loaded off the first screen as the hand-off cards' reads are
+  const missingFinished = useMemo(() => {
+    const known = new Set(todos.map((todo) => todo.id));
+    return unknownFinished.filter((id) => !known.has(id)).join(" ");
+  }, [unknownFinished, todos]);
+  useEffect(() => {
+    if (!missingFinished) return;
+    void import("../../lib/todo-lookup").then(({ lookUpTodo }) => { for (const id of missingFinished.split(" ")) lookUpTodo(id); }, () => {});
+  }, [missingFinished]);
   const directWaiting = main === conversation;
   const waiting = useMemo(() => directWaiting ? directUserWaiting(entries.needsYou, deferred) : entries.needsYou, [directWaiting, entries.needsYou, deferred]);
   const direct = useMemo(() => directWaiting ? projectDirectWaiting(waiting, ownAsks) : undefined, [directWaiting, waiting, ownAsks]);
@@ -729,7 +742,7 @@ export const AssistantActionBar = memo(function AssistantActionBar({ conversatio
   // chips drew over the composer, now the Wrap up entry's own, so the capsule row is the one row of entries
   const scope = useScope("installed");
   const wrapUp = useInbox((s) => conversationWrapUps(s.items, s.history, scope, conversation));
-  const counts: Record<AssistantTray, number> = { needs: direct?.count ?? (countedOwnAsks.length + badgeOf(waiting)), verify: entries.verify.length, running: runningCount ?? 0, parked: parkedCount, review: badgeOf(entries.review), finished: entries.finished.filter((item) => item.fresh).length, wrapup: wrapUp.length, summary: summaryCount(summary) };
+  const counts: Record<AssistantTray, number> = { needs: direct?.count ?? (countedOwnAsks.length + badgeOf(waiting)), verify: entries.verify.length, running: runningCount ?? 0, parked: parkedCount, review: badgeOf(entries.review), finished: finishedCount ?? entries.finished.filter((item) => item.fresh).length, wrapup: wrapUp.length, summary: summaryCount(summary) };
   const openOwn = (id: string, keepBar = false) => {
     setTray(null);
     if (revealDecision.current?.(id)) return;

@@ -322,7 +322,7 @@ func TestScheduledMergedTurnNonRunSpoofingRefused(t *testing.T) {
 	}
 }
 
-// Test 4: Finished runs and expired runs (past runWatchTimeout / roundTTL) cannot stage state or end quietly;
+// Test 4: Finished runs and expired runs (past the watch cap / roundTTL) cannot stage state or end quietly;
 // while a run waiting on background work keeps both its draft and live round until settled.
 func TestScheduledMergedTurnFinishedAndExpiredRefused(t *testing.T) {
 	t.Run("finished run rejects late state and quiet", func(t *testing.T) {
@@ -409,11 +409,15 @@ func TestScheduledMergedTurnFinishedAndExpiredRefused(t *testing.T) {
 			prompt := prompts.MessageSourceText(schedule.TaskPrompt(task, now, now, time.UTC, false, false, true), schedule.TaskMessageSource(task))
 			node.setItems(proto.Item{ID: "u1", Role: "user", Kind: proto.KindText, Text: prompt, Source: schedule.TaskMessageSource(task), TS: now})
 
+			// The first watch window can expire while the draft still accepts state (#33234).
 			<-time.After(schedule.RunWatchTimeout + time.Second)
+			if _, err := s.schedule().ToolScheduleStateSet(t.Context(), "server", "s1", mergedRunArgs(key, "before cap")); err != nil {
+				t.Fatalf("draft expired at the first window: %v", err)
+			}
+			<-time.After(schedule.RoundTTL - schedule.RunWatchTimeout)
 			if _, err := s.schedule().ToolScheduleStateSet(t.Context(), "server", "s1", mergedRunArgs(key, "expired")); err == nil || !strings.Contains(err.Error(), "no longer accepting state") {
 				t.Fatalf("expired draft accepted state: %v", err)
 			}
-			<-time.After(schedule.RoundTTL)
 			if err := runQuietTool(s, "server", "s1", "expired round"); err == nil || !strings.Contains(err.Error(), "not one") {
 				t.Fatalf("expired round accepted quiet: %v", err)
 			}
@@ -455,22 +459,32 @@ func TestScheduledMergedTurnBackgroundAndSettleKeepsQuietAndState(t *testing.T) 
 		<-time.After(2 * s.schedule().TurnPoll())
 
 		// First turn pauses while background agent runs.
-		items = append(items, proto.Item{ID: "a1", Role: "assistant", Kind: proto.KindText, Text: "Waiting on subagent."})
+		items = append(items,
+			proto.Item{ID: "a1", Role: "assistant", Kind: proto.KindText, Text: "Waiting on subagent."},
+			proto.Item{ID: "end-pause", Kind: schedule.TurnDurationKind},
+		)
 		node.setItems(items...)
 		node.setSessions("server", proto.Session{SessionID: sess.SessionID, MachineID: "server", Assistant: true, Status: proto.StatusDone, State: proto.StateIdle, Rev: 2, UpdatedAt: now.Add(time.Second)})
 		<-time.After(5 * s.schedule().TurnPoll())
 		synctest.Wait()
+		<-time.After(schedule.RunWatchTimeout)
+		synctest.Wait()
 
-		// A conversation_send relay and the background notice arrive, waking the conversation to finish.
+		// The background notice wakes the conversation to finish.
 		items = append(items,
-			proto.Item{ID: "rel1", Role: "user", Kind: proto.KindText, TS: now.Add(2 * time.Second),
-				Text: prompts.MessageSourceText("fyi from sibling", &proto.MessageSource{Kind: proto.SourceConversation, ConversationID: "sib", Title: "Sibling"})},
 			proto.Item{ID: "note1", Role: "system", Kind: proto.KindNotice, Wake: true, Text: "subagent done",
 				Task: &proto.TaskNote{Kind: "agent", Status: "completed", TaskID: "a1", ToolUseID: "toolu_bg1"}},
 		)
 		node.setItems(items...)
 		node.setSessions("server", proto.Session{SessionID: sess.SessionID, MachineID: "server", Assistant: true, Status: proto.StatusWorking, State: proto.StateWorking, Rev: 3, UpdatedAt: now.Add(3 * time.Second)})
 		synctest.Wait()
+		// Pass another extension deadline with the resumed foreground work still running.
+		<-time.After(16 * time.Minute)
+		synctest.Wait()
+		// A relay joins after the last extension, while settlement can still accept the original draft.
+		items = append(items, proto.Item{ID: "rel1", Role: "user", Kind: proto.KindText, TS: time.Now(),
+			Text: prompts.MessageSourceText("fyi from sibling", &proto.MessageSource{Kind: proto.SourceConversation, ConversationID: "sib", Title: "Sibling"})})
+		node.setItems(items...)
 
 		if _, err := s.runTool(t.Context(), "server", sess.SessionID, "schedule_state_set", mergedRunArgs(key, "cursor-bg")); err != nil {
 			t.Fatalf("schedule_state_set failed after background wake + relay: %v", err)
@@ -494,7 +508,7 @@ func TestScheduledMergedTurnBackgroundAndSettleKeepsQuietAndState(t *testing.T) 
 			t.Fatalf("state note not saved after settlement: %+v", got.StateNote)
 		}
 		_, runs := scheduleState(s)
-		if r := runs[len(runs)-1]; !r.Quiet || r.QuietRev != 4 || r.Summary != "background check clean" {
+		if r := runs[len(runs)-1]; r.Status != schedule.RunOK || !r.Quiet || r.QuietRev != 4 || r.Summary != "background check clean" {
 			t.Fatalf("quiet run not recorded on settled session: %+v", r)
 		}
 	})

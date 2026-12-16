@@ -120,6 +120,11 @@ type KeptMessage struct {
 	// (assistantwire.CodeConversationCompacting). A session list that shows it still compacting does not wake it;
 	// one that shows compaction ended (done, failed, or cleared) wakes it at once.
 	WaitCompaction bool `json:"wait_compaction,omitempty"`
+	// WaitAvailable: the latest try was refused before anything ran because the model cannot run on the account now
+	// (unavailableRefusal: an unknown model, a sign-in or account verification needed, a usage limit). Every such try
+	// flips the conversation's row to working and back, which is not news that the model or the account changed, so a
+	// session list never wakes it: the backoff does, or the owner's Retry, or a move to another computer (#33276).
+	WaitAvailable bool `json:"wait_available,omitempty"`
 	// WaitBehind: never tried yet because earlier messages were already queued ahead of it (CodeUndeliveredAhead).
 	WaitBehind           bool                           `json:"wait_behind,omitempty"`
 	Blocker              proto.UndeliveredBlocker       `json:"blocker,omitempty"`
@@ -526,6 +531,9 @@ func (c *Component) Seen(d assistantwire.DeviceSessions) {
 			continue
 		}
 		for i := range q {
+			if q[i].WaitAvailable {
+				continue // the list says nothing about the model or the account (#33276)
+			}
 			var didWake bool
 			q[i].WaitCompaction, q[i].WaitBackground, q[i].NextAt, didWake = undeliveredbg.WakeWait(
 				q[i].WaitIdle, q[i].WaitBackground, q[i].WaitCompaction, q[i].inDoubt(),
@@ -561,6 +569,7 @@ func (c *Component) WakeFor(machine, sid string) {
 			q[i].WaitIdle = false
 			q[i].WaitBackground = false
 			q[i].WaitCompaction = false
+			q[i].WaitAvailable = false // another computer, maybe another account
 			woke = true
 		}
 	}
@@ -723,6 +732,7 @@ func (c *Component) undeliveredSend(ctx context.Context, id string) string {
 			compacting := code == assistantwire.CodeConversationCompacting
 			blocker, bgTasks, bgCount := undeliveredbg.ErrBackgroundTasks(err)
 			waitBackground := code == assistantwire.CodeConversationBusy && blocker == proto.UndeliveredBlockerBackgroundTasks
+			unavailable := unavailableRefusal(err)
 			now := time.Now().UTC()
 			saveErr = c.updateKeptLocked(id, k.ID, func(m *KeptMessage) {
 				if compacting {
@@ -739,6 +749,7 @@ func (c *Component) undeliveredSend(ctx context.Context, id string) string {
 					m.Error = undeliveredbg.Reason(i18n.Lang(m.Lang), code)
 				}
 				m.WaitIdle, m.WaitBackground, m.WaitCompaction, m.WaitBehind = code == assistantwire.CodeConversationBusy, waitBackground, compacting, false
+				m.WaitAvailable = unavailable
 				// Nothing typed: the mark is as before the try. A first try's is cleared (the next need not look
 				// first); an owner's Retry after a try in doubt still has that try to look for, and stays a Retry.
 				m.TriedAt, m.OwnerRetry = k.TriedAt, k.OwnerRetry
@@ -757,6 +768,27 @@ func (c *Component) undeliveredSend(ctx context.Context, id string) string {
 		}
 	}
 	return machine
+}
+
+// unavailableRefusal: err is a refusal the conversation's runtime made before anything ran because the model it was
+// given cannot run on its account now: Antigravity's session/set_model refused (-32602, not executed) and its send
+// then said "Unknown model ID", or the account must sign in again, be verified, or wait for its limit. Trying again
+// does not change that, and neither does a change of the conversation's status (#33276). A computer that is away, a
+// busy or compacting conversation, or a session its runtime cannot read are not such refusals.
+func unavailableRefusal(err error) bool {
+	switch undeliveredbg.ErrCode(err) {
+	case "machine_offline", "node_closed", assistantwire.CodeConversationBusy, assistantwire.CodeConversationCompacting:
+		return false
+	}
+	text := err.Error()
+	if strings.Contains(strings.ToLower(text), "model_not_found") { // the Antigravity runtime's own marker (acp.js)
+		return true
+	}
+	switch models.ClassifyLauncherError(text) {
+	case models.ErrKindModelRoute, models.ErrKindAuth, models.ErrKindNotLoggedIn, models.ErrKindUsageLimit, models.ErrKindUpstream:
+		return true
+	}
+	return false
 }
 
 var (
@@ -995,6 +1027,7 @@ func (c *Component) Routes() {
 					err = c.updateKeptLocked(sid, mid, func(m *KeptMessage) {
 						m.State, m.At, m.NextAt, m.Attempts, m.OwnerRetry = proto.UndeliveredWaiting, now, now, 0, true
 						m.LookUntil, m.Looks, m.WaitIdle, m.WaitBackground, m.WaitCompaction, m.WaitBehind = time.Time{}, 0, false, false, false, false
+						m.WaitAvailable = false
 					})
 				}
 			}

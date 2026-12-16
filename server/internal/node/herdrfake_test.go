@@ -390,6 +390,7 @@ func herdrNode(t *testing.T, concurrent ...bool) (*Node, *fakeHerdr, string) {
 			t.Fatal(err)
 		}
 	}
+	writeNodeClaudeSettings(t, n.dir, n.bin) // its hooks name this node's personad
 	resetGlobalCaches := func() {
 		offlineCache.Lock()
 		offlineCache.at, offlineCache.list = time.Time{}, nil

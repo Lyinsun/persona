@@ -585,6 +585,12 @@ type ChannelConfig struct {
 	// Aliases (read-only) are the launcher names the hub gives the channel's runtimes and direct APIs, for older
 	// clients, older computers and `personad launch <alias>`.
 	Aliases []LauncherAlias `json:"aliases,omitempty"`
+	// RuntimeSettings are the launch settings of the runtimes and direct APIs it runs (ChannelRuntimeSettings): a view
+	// lists one for each that runs; a save changes only the ones it names, and of those only the fields it names.
+	RuntimeSettings []ChannelRuntimeSettings `json:"runtime_settings,omitempty"`
+	// RemovedModels (read-only) are models its model discovery lists that the owner removed from Models: a refresh
+	// leaves them out until a save offers one again by sending it in Models.
+	RemovedModels []ChannelModel `json:"removed_models,omitempty"`
 	// ReplaceLaunchers (write-only): managed launchers folded into this channel by this save, each of a runtime that
 	// speaks one of its protocols, or a direct API it serves; their key and scope seed the channel's when it has none,
 	// and the launchers themselves go, their names living on as the aliases of their runtimes.
@@ -600,6 +606,43 @@ type ChannelConfig struct {
 	Rev string `json:"rev,omitempty"`
 	// Updated is when it was last saved.
 	Updated time.Time `json:"updated,omitzero"`
+}
+
+// ChannelRuntimeSettings are the launch settings of one runtime (or direct API) a managed channel runs: what its
+// launcher alias starts with (docs/assistant/execution-spec.md "Runtime settings"). The fields are
+// ManagedLauncher's of the same names. A view names every field that is set. A save changes only the fields it
+// names: one left out (an older client) keeps what is stored, and "", 0, false or [] clears it.
+type ChannelRuntimeSettings struct {
+	// Runtime is the runtime ("claude", "codex"); empty for a direct API.
+	Runtime string `json:"runtime,omitempty"`
+	// API is the direct API ("messages", "responses", "chat"); empty for a runtime.
+	API string `json:"api,omitempty"`
+	// Alias (read-only) is the launcher name it runs under.
+	Alias string `json:"alias,omitempty"`
+	// Model is the default model; empty: the runtime's own.
+	Model *string `json:"model,omitempty"`
+	// Effort is the default thinking level; empty: the model's.
+	Effort *string `json:"effort,omitempty"`
+	// SmallModel is Claude Code's model for background requests (ANTHROPIC_SMALL_FAST_MODEL).
+	SmallModel *string `json:"small_model,omitempty"`
+	// SubagentModel is the model of Claude Code's subagents (CLAUDE_CODE_SUBAGENT_MODEL); SubagentForce makes it win
+	// over a subagent's own model (CLAUDE_CODE_SUBAGENT_MODEL_FORCE).
+	SubagentModel *string      `json:"subagent_model,omitempty"`
+	SubagentForce OptionalBool `json:"subagent_force,omitempty"`
+	// OpusModel, SonnetModel, HaikuModel and FableModel are the model of each Claude Code tier
+	// (ANTHROPIC_DEFAULT_*_MODEL); empty: the default model.
+	OpusModel   *string `json:"opus_model,omitempty"`
+	SonnetModel *string `json:"sonnet_model,omitempty"`
+	HaikuModel  *string `json:"haiku_model,omitempty"`
+	FableModel  *string `json:"fable_model,omitempty"`
+	// CompactWindow is Claude Code's auto-compact window (CLAUDE_CODE_AUTO_COMPACT_WINDOW) and MaxContext its context
+	// size (CLAUDE_CODE_MAX_CONTEXT_TOKENS), in tokens; 0: from the default model's context window.
+	CompactWindow *int `json:"compact_window,omitempty"`
+	MaxContext    *int `json:"max_context,omitempty"`
+	// DisableOneMillionSuffix keeps model ids bare: no "[1m]" marker, for a gateway that does not route it.
+	DisableOneMillionSuffix OptionalBool `json:"disable_one_million_suffix,omitempty"`
+	// Args go before the caller's arguments, each starting with "-".
+	Args *[]string `json:"args,omitempty"`
 }
 
 // ChannelRevision is one point of the channel ledger a rollback returns to.

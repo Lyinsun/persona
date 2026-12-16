@@ -17,6 +17,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/cardburst"
 	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
 	"github.com/nwverse/persona/server/internal/assistant/cardreceipt"
+	"github.com/nwverse/persona/server/internal/assistant/cardreport"
 	"github.com/nwverse/persona/server/internal/assistant/decisionbrief"
 	"github.com/nwverse/persona/server/internal/assistant/ownercard"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -1181,7 +1182,11 @@ func parseAskEscalateArgs(args json.RawMessage) (askEscalateArgs, error) {
 	if reason == "" {
 		return askEscalateArgs{}, errors.New("reason is required: in a sentence, what the user is to decide")
 	}
-	return askEscalateArgs{RawTodoID: a.TodoID, TodoID: todoID, InteractionID: interactionID, Reason: reason, Recommend: recommend, PriorDecision: priorDecision, NewContext: newContext, Links: normalizedCardLinks(a.Link, a.Links), WhyOwner: a.WhyOwner, P0: a.P0}, nil
+	links, linkErr := cardreport.HTTPOnly(a.Link, a.Links)
+	if linkErr != nil {
+		return askEscalateArgs{}, linkErr
+	}
+	return askEscalateArgs{RawTodoID: a.TodoID, TodoID: todoID, InteractionID: interactionID, Reason: reason, Recommend: recommend, PriorDecision: priorDecision, NewContext: newContext, Links: links, WhyOwner: a.WhyOwner, P0: a.P0}, nil
 }
 
 // toolAskEscalate hands the user a task's waiting cards or one taskless card held by the caller.

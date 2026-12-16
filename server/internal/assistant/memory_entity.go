@@ -53,7 +53,7 @@ func (s *Service) nonSensitiveExtensionEntries(ctx context.Context, session stri
 			continue
 		}
 		u := info(ae)
-		if !u.Known || u.sensitive() {
+		if !u.Known || u.Sensitive() {
 			continue
 		}
 		rule := usage(u, entryScene(u, f), extensionGrant{})

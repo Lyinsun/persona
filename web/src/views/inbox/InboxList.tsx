@@ -929,16 +929,19 @@ export function InboxList({ selected, routed, picked = null, onPicked, listBesid
       ]} />
     )}
     {picking && toolbarPlacement.showSelectionActions && (
-      <div role="toolbar" aria-label={t("inbox-inboxlist.selection")} data-pick-bar data-ui-placement={INBOX_SELECTION_ACTIONS} className="shrink-0 border-t border-line bg-inset px-3 py-2.5 sm:px-4 max-sm:pb-[calc(10px+env(safe-area-inset-bottom))]">
-        <div className="mx-auto flex max-w-[760px] items-center gap-2">
+      <div role="toolbar" aria-label={t("inbox-inboxlist.selection")} data-pick-bar data-ui-placement={INBOX_SELECTION_ACTIONS} className="@container/pick-bar shrink-0 border-t border-line bg-inset px-3 py-2.5 sm:px-4 max-sm:pb-[calc(10px+env(safe-area-inset-bottom))]">
+        <div className="mx-auto flex max-w-[760px] items-center gap-2 @max-2xl/pick-bar:gap-1.5">
           {/* changes the current Inbox selection */}
           <Button tone="quiet" onClick={pickAll} disabled={!shownOpen.length || fullPending}>{allChosen ? t("inbox-inboxlist.deselect_all") : t("inbox-inboxlist.select_all")}</Button>
           <span className="min-w-0 flex-1 truncate text-label text-ink-3 tabular-nums" aria-live="polite">{chosenElsewhere ? t("inbox-inboxlist.picked_hidden", { count: chosen.length, hidden: chosenFolded }) : chosenFolded ? t("inbox-inboxlist.picked_folded", { count: chosen.length, folded: chosenFolded }) : t("inbox-inboxlist.selected_count", { count: chosen.length })}</span>
-          {/* Merge, Link task and Add to to-dos: a label on a wide bar, only the icon on a phone */}
+          {/* Merge, Link task and Add to to-dos: a label where the bar has room for every label, only the icon on a
+              narrower bar. By the bar's own width, not the window's: beside an item the bar is the list column's
+              width (380 px) in a wide window, and labels there pushed Mark as done past the column's edge, under
+              the item's pane, where a click did nothing. */}
           {/* merges items in the active Inbox selection */}
-          <Button tone="secondary" icon="merge" disabled={!mergeable} onClick={mergeChosen} className="max-sm:hidden">{t("inbox-inboxlist.merge")}</Button>
+          <Button tone="secondary" icon="merge" disabled={!mergeable} onClick={mergeChosen} className="@max-2xl/pick-bar:hidden">{t("inbox-inboxlist.merge")}</Button>
           {/* merges selected Inbox items on narrow screens */}
-          <IconButton icon="merge" label={t("inbox-inboxlist.merge")} disabled={!mergeable} onClick={mergeChosen} size={32} className="sm:hidden" />
+          <IconButton icon="merge" label={t("inbox-inboxlist.merge")} disabled={!mergeable} onClick={mergeChosen} size={32} className="@2xl/pick-bar:hidden" />
           {offerTaskLinkBulk && <>
             {/* opens task actions for the current selection */}
             <Button
@@ -951,7 +954,7 @@ export function InboxList({ selected, routed, picked = null, onPicked, listBesid
                 preloadInboxTaskDialogs();
                 taskBulkMenu.open(e);
               }}
-              className="max-sm:hidden"
+              className="@max-2xl/pick-bar:hidden"
             >
               {t("inbox-task-link.action_short")}
               <Icon name="chevron" size={11} className="-mr-0.5 text-ink-3" />
@@ -967,7 +970,7 @@ export function InboxList({ selected, routed, picked = null, onPicked, listBesid
                 taskBulkMenu.open(e);
               }}
               size={32}
-              className="sm:hidden"
+              className="@2xl/pick-bar:hidden"
             />
             {taskBulkMenu.anchor && (
               // task choices for the current Inbox selection
@@ -983,9 +986,9 @@ export function InboxList({ selected, routed, picked = null, onPicked, listBesid
           </>}
           {offerTodo && <>
             {/* creates a to-do from the current selection */}
-            <Button tone="secondary" icon="todo" disabled={!chosen.length} onClick={todoChosen} className="max-sm:hidden">{t("inbox-inboxlist.todo_add_short")}</Button>
+            <Button tone="secondary" icon="todo" disabled={!chosen.length} onClick={todoChosen} className="@max-2xl/pick-bar:hidden">{t("inbox-inboxlist.todo_add_short")}</Button>
             {/* creates a to-do from the current selection on narrow screens */}
-            <IconButton icon="todo" label={t("inbox-inboxlist.todo_add_short")} disabled={!chosen.length} onClick={todoChosen} size={32} className="sm:hidden" />
+            <IconButton icon="todo" label={t("inbox-inboxlist.todo_add_short")} disabled={!chosen.length} onClick={todoChosen} size={32} className="@2xl/pick-bar:hidden" />
           </>}
           {/* completes the active Inbox selection */}
           <Button tone="primary" icon="check" disabled={!chosen.length} onClick={markChosenDone}>{t("inbox-inboxlist.mark_done_title")}</Button>

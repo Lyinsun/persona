@@ -155,6 +155,7 @@ func TestTaskPlanRememberCoversTheRepositoryAcrossWorktrees(t *testing.T) {
 	ctx := context.Background()
 	st := &profileTaskStore{memStore: &memStore{}, plans: map[string]db.TaskPlanRow{}}
 	s, f := newTaskServiceOn(t, st)
+	seedInteractiveTurn(t, s, f, s.mainMachine(ctx), "side1", "修登录崩溃")
 	repoMachine(f, nil)
 	plan := func(cwd string, extra map[string]any) string {
 		t.Helper()
@@ -239,6 +240,7 @@ func TestTaskTrustRemembersTheRepositoryOfTheExistingWorkspaceThatRuns(t *testin
 	ctx := context.Background()
 	st := &profileTaskStore{memStore: &memStore{}, plans: map[string]db.TaskPlanRow{}}
 	s, f := newTaskServiceOn(t, st)
+	seedInteractiveTurn(t, s, f, s.mainMachine(ctx), "side1", "修登录崩溃")
 	repoMachine(f, nil)
 
 	id, out := repoPlan(t, s, "/wt/app/fix-a", nil)

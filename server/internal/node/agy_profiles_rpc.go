@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/node/agyprofile"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -26,7 +27,7 @@ func init() {
 }
 
 func agyProfilesRefusal(code, message string) error {
-	return &rpc.Error{Code: code, Message: message}
+	return agyprofile.Refusal(code, message)
 }
 
 func (n *Node) agyProfilesCall(method string, raw json.RawMessage) (any, error) {
@@ -36,7 +37,10 @@ func (n *Node) agyProfilesCall(method string, raw json.RawMessage) (any, error) 
 			change.DisplayName != nil && !validAgyProfileName(*change.DisplayName) {
 			return nil, agyProfilesRefusal("invalid_request", "Invalid Antigravity profile ID or display name.")
 		}
-		if err := n.changeAgyProfiles(method, change); err != nil {
+		if err := agyprofile.MapError(n.changeAgyProfiles(method, change)); err != nil {
+			if errors.Is(err, agyprofile.ErrDrainAfterCommit) && n.peer != nil {
+				_ = n.peer.Notify("launchers.changed", map[string]any{})
+			}
 			var refusal *rpc.Error
 			if errors.As(err, &refusal) {
 				return nil, refusal
@@ -55,22 +59,16 @@ func (n *Node) agyProfilesCall(method string, raw json.RawMessage) (any, error) 
 }
 
 func (n *Node) changeAgyProfiles(method string, change assistantwire.AgyProfileChange) error {
-	if change.PoolMode != "" {
-		if method != assistantwire.AgyProfilesPatchRPC || change.ID != "" || change.DisplayName != nil || change.Enabled != proto.BoolUnset ||
-			(change.PoolMode != assistantwire.AgyPoolExplicit && !change.PoolMode.CrossAccount()) {
-			return agyProfilesRefusal("invalid_request", "Invalid Antigravity scheduling mode change.")
-		}
-		if change.PoolMode.CrossAccount() && !change.ConfirmNonIsolated {
-			return agyProfilesRefusal("confirmation_required", "Confirm the risks of cross-account scheduling.")
-		}
+	if err := agyprofile.ValidateChange(method, change, validAgyProfileID); err != nil {
+		return err
 	}
 	switch method {
 	case assistantwire.AgyProfilesAddRPC:
-		return AddAgyProfile(n.home, string(change.ID), agyProfileLabel(change.DisplayName), 0)
+		return AddAgyProfile(n.home, string(change.ID), agyprofile.Label(change.DisplayName), 0)
 	case assistantwire.AgyProfilesPatchRPC:
-		return patchAgyProfiles(n.home, change)
+		return patchAgyProfiles(n.home, change, n.drainAgyProfile)
 	case assistantwire.AgyProfilesDeleteRPC:
-		return removeAgyProfile(n.home, string(change.ID), n.drainAgyProfile, clearAgyProfileSignInAndIndex)
+		return removeAgyProfile(n.home, string(change.ID), n.drainAgyProfile, clearAgyProfileSignInAndIndex, false)
 	default:
 		return agyProfilesRefusal("invalid_request", "Unknown Antigravity profile operation.")
 	}
@@ -101,15 +99,11 @@ func clearAgyProfileSignInAndIndex(root *os.Root, id string) error {
 	return nil
 }
 
-func agyProfileLabel(label *string) string {
-	if label == nil {
-		return ""
-	}
-	return strings.TrimSpace(*label)
-}
-
-func patchAgyProfiles(home string, change assistantwire.AgyProfileChange) error {
+func patchAgyProfiles(home string, change assistantwire.AgyProfileChange, drain func(string) error) error {
 	root, err := openAgyProfileRegistry(home, change.PoolMode != "")
+	if change.PoolMode == "" && errors.Is(err, os.ErrNotExist) {
+		return agyprofile.ErrNotFound
+	}
 	if err != nil {
 		return err
 	}
@@ -126,17 +120,14 @@ func patchAgyProfiles(home string, change assistantwire.AgyProfileChange) error 
 	if err != nil {
 		return err
 	}
-	idx := slices.IndexFunc(profiles, func(p agyProfile) bool { return p.ID == string(change.ID) })
-	if idx < 0 {
-		return agyProfilesRefusal("not_found", "Antigravity profile not found.")
-	}
-	if change.DisplayName != nil {
-		profiles[idx].DisplayName = cmp.Or(agyProfileLabel(change.DisplayName), string(change.ID))
-	}
-	if change.Enabled != proto.BoolUnset {
-		profiles[idx].Enabled = change.Enabled == proto.BoolTrue
-	}
-	return writeAgyProfiles(root, profiles)
+	return agyprofile.ApplyPatch(
+		profiles, change,
+		func(p agyProfile) string { return p.ID },
+		func(p *agyProfile, name string) { p.DisplayName = name },
+		func(p *agyProfile, enabled bool) { p.Enabled = enabled },
+		func(next []agyProfile) error { return writeAgyProfiles(root, next) },
+		drain,
+	)
 }
 
 func (n *Node) agyProfilesView() (assistantwire.AgyProfiles, error) {

@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { extractBackground } from '../lib/background.js'
-import { createWorkProgress, exportProgress, ownedTasks, unknownOutcomeText } from '../lib/work-progress.js'
+import { createWorkProgress, exportProgress, ownedTasks, parseStaleWorking, unknownOutcomeText } from '../lib/work-progress.js'
 
 const SESSION = '11111111-2222-4333-8444-555555555555'
 
@@ -92,4 +92,39 @@ test('read-only inspectOnly sessions never own tasks or protect workers', (t) =>
   }
   assert.deepEqual(ownedTasks(inspectWorker, SESSION, inventory), [])
   assert.equal(work.protectsWorker(inspectWorker, SESSION, new Map([[child, { status: 'RUNNING' }]]), inventory, true), false)
+})
+
+test('parseStaleWorking parses step marks and owner records and rejects malformed values', () => {
+  assert.deepEqual(parseStaleWorking('0'), { kind: 'step', mark: 0 })
+  assert.deepEqual(parseStaleWorking(' 12\n'), { kind: 'step', mark: 12 })
+  assert.deepEqual(parseStaleWorking('-1'), { kind: 'step', mark: -1 })
+  assert.deepEqual(parseStaleWorking('p:1234:5678'), { kind: 'owner', pid: 1234, childPid: 5678 })
+  for (const bad of [undefined, '', '   ', '-2', '1.5', 'NaN', 'p:', 'p:1234', 'p:0:5678', 'p:1234:-1', 'p:1:2:3', 'garbage']) {
+    assert.equal(parseStaleWorking(bad), undefined, `reject ${JSON.stringify(bad)}`)
+  }
+})
+
+test('work.activityAt considers conversation files and active task logs before marking a session quiet', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-activity-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const work = createWorkProgress(dir, state => state?.status === 'RUNNING', {}, () => {})
+  const now = Date.now()
+  const oldMs = now - 30 * 60_000
+  const freshMs = now - 5_000
+  const logsDir = join(dir, 'brain', SESSION, '.system_generated', 'logs')
+  const tasksDir = join(dir, 'brain', SESSION, '.system_generated', 'tasks')
+  mkdirSync(logsDir, { recursive: true })
+  mkdirSync(tasksDir, { recursive: true })
+  const transcript = join(logsDir, 'transcript_full.jsonl')
+  writeFileSync(transcript, '{}\n')
+  utimesSync(transcript, new Date(oldMs), new Date(oldMs))
+
+  const quietAt = work.activityAt(SESSION, oldMs, dir, 16 * 60_000, now)
+  assert.ok(quietAt > 0 && now - quietAt >= 16 * 60_000, 'old transcript and summary stay quiet')
+
+  const taskLog = join(tasksDir, 'task-1.log')
+  writeFileSync(taskLog, 'building...\n')
+  utimesSync(taskLog, new Date(freshMs), new Date(freshMs))
+  const activeAt = work.activityAt(SESSION, oldMs, dir, 16 * 60_000, now)
+  assert.ok(now - activeAt < 60_000, 'fresh task log keeps activity timestamp fresh')
 })

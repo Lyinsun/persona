@@ -23,6 +23,68 @@ func (d *historyDriver) log(l logLine) {
 	}
 }
 
+// historyAlerts spans scheduler rounds and tool calls, including when the
+// archive cannot persist status. A connector outage does not start a new run.
+type historyAlerts struct {
+	mu   sync.Mutex
+	seen map[alertKey]bool
+}
+
+type alertKey struct{ data, source, state, code string }
+
+func (a *historyAlerts) clear(data, source string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for key := range a.seen {
+		if key.data == data && key.source == source {
+			delete(a.seen, key)
+		}
+	}
+}
+
+// A withdrawn plan becomes not_approved on the next poll. A missing plan
+// likewise becomes no_plan. Keep the more specific cause in LastStop.
+func blockState(code string) string {
+	switch code {
+	case "plan_changed":
+		return "not_approved"
+	case "plan_gone":
+		return "no_plan"
+	case "plan_save_failed":
+		return "stopped"
+	}
+	return code
+}
+
+func (d *historyDriver) recordBlock(source string, why historyReason) bool {
+	a := d.alerts
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	state := blockState(why.Code)
+	key := alertKey{d.data, source, state, why.Code}
+	if a.seen == nil {
+		a.seen = make(map[alertKey]bool)
+	}
+	repeated := a.seen[key]
+	a.seen[key] = true
+	// Suppress the less specific follow-up even when status cannot be saved.
+	if state == "not_approved" || state == "no_plan" {
+		a.seen[alertKey{d.data, source, state, state}] = true
+	}
+	st := d.status(source)
+	if st.State == state && st.LastStop != nil && (st.LastStop.Code == why.Code || why.Code == state && blockState(st.LastStop.Code) == state) {
+		return false
+	}
+	err := updateStatus(d.data, source, func(st *sourceStatus) {
+		st.State, st.Until = state, time.Time{}
+		st.LastStop = &statusEvent{At: d.now().UTC(), historyReason: why}
+	})
+	if err != nil && !repeated {
+		d.logf("kb history: save blocked status: %v", err)
+	}
+	return !repeated
+}
+
 // sourceStatus is a source's line of history/status.json.
 type sourceStatus struct {
 	State     string       `json:"state,omitempty"` // running, resting, quiet, paused, stopped, retry_wait, deferred, error, done, idle, unavailable

@@ -305,7 +305,7 @@ func (s *Component) recoverScheduledLimitRetry(ctx context.Context, w DelayedWai
 		sc.Mu.Unlock()
 	}
 	if !streak {
-		// the lock screen does not name a task whose name says something sensitive (usage.go, scene 4)
+		// the lock screen does not name a task whose name says something sensitive (sceneuse, scene 4)
 		if s.host.ExitRedact(ctx, text, run.SessionID, space) {
 			name, _ = s.host.RedactedNotice(ctx, s.host.Lang(ctx), space)
 		}

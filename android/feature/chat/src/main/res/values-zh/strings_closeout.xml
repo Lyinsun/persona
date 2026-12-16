@@ -27,6 +27,9 @@
     <string name="chat_decision_cost">暂缓的影响：%1$s</string>
     <string name="chat_decision_other">其他…</string>
     <string name="chat_decision_more">更多回复</string>
+    <string name="chat_decision_ask_direction">在方向对话中询问</string>
+    <string name="chat_decision_ask_direction_detail">先去负责这项任务的方向对话里聊聊</string>
+    <string name="chat_decision_discussion_context">用户正在询问这项待定决策。请说明背景或影响，并保持该决策处于待定状态，直到用户在后续消息或卡片中明确作出决定。</string>
     <string name="chat_decision_decide_yourself">由你决定</string>
     <string name="chat_decision_decide_yourself_detail">由 Persona 自行决定，并记录相关假设。</string>
     <string name="chat_decision_not_what_i_asked">不符合我的要求</string>

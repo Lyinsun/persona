@@ -1,6 +1,9 @@
 package reworkescalation
 
-import "context"
+import (
+	"context"
+	"errors"
+)
 
 // NewFuncHost builds a Host from root closures over the existing Service continuation/dispatch/event primitives.
 // The implementation and its dependency fields stay unexported so this new component adds no exported-field record
@@ -28,11 +31,11 @@ func (h funcHost) ReworkDispatch(ctx context.Context, todoID string) (string, st
 	return h.dispatch(ctx, todoID)
 }
 
-func (h funcHost) ReworkContinuation(ctx context.Context, todoID, machine, launcher, model, effort, tier, prompt, action string, nextIndex, round int) error {
+func (h funcHost) ReworkContinuation(ctx context.Context, todoID, machine, launcher, model, effort, tier, prompt, action string, nextIndex, round int) (string, string, error) {
 	if h.continueFn == nil {
-		return nil
+		return "", "", errors.New("rework continuation is unavailable")
 	}
-	return h.continueFn(ctx, todoID, machine, launcher, model, effort, tier, prompt, action, nextIndex, round)
+	return model, effort, h.continueFn(ctx, todoID, machine, launcher, model, effort, tier, prompt, action, nextIndex, round)
 }
 
 func (h funcHost) ReworkEmit(ctx context.Context, detail map[string]any) {

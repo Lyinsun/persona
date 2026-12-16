@@ -27,6 +27,8 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/extension"
+	"github.com/nwverse/persona/server/internal/node/displays"
+	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -314,7 +316,7 @@ func browserStatus(ctx context.Context) proto.Browser {
 		b.Note = browserNote(b, b.Note)
 	}
 	b.ScreenSharing = screenSharing(ctx)
-	b.Displays = screenDisplays(ctx, b.ScreenSharing)
+	b.Displays = displays.ScreenDisplays(ctx, b.ScreenSharing)
 	b.ScreenVideo = screenVideoStatus(ctx) // #3954: nil until advertiseScreenVideo
 	b.ScreenInput = screenInputStatus(ctx) // #7775: nil without Persona Input
 	b.PhoneScreen = phoneScreenStatus(ctx) // #9314: nil without a Persona Input that has it
@@ -667,7 +669,7 @@ func browserCall(ctx context.Context, params json.RawMessage) (*proto.ComputerRe
 	cmd := exec.CommandContext(cctx, bin, "nodejs")
 	cmd.Stdin = strings.NewReader(wrapped) // not in the process list, no length limit
 	cmd.Dir = dir
-	out := &keptOutput{headMost: browserHeadMost, tailMost: browserTailMost}
+	out := osproc.NewBoundedOutput(browserHeadMost, browserTailMost)
 	cmd.Stdout, cmd.Stderr = out, out // the same writer: exec calls its Write from one goroutine at a time
 	runErr := cmd.Run()
 	var cleared int
@@ -748,62 +750,6 @@ const (
 	browserHeadMost = 64 << 10
 	browserTailMost = 16 << 20
 )
-
-// keptOutput keeps the first headMost bytes written to it and the last tailMost; what is between is counted, not
-// kept.
-type keptOutput struct {
-	headMost, tailMost int
-	head, tail         []byte
-	dropped            int64
-}
-
-func (k *keptOutput) Write(p []byte) (int, error) {
-	n := len(p)
-	if room := k.headMost - len(k.head); room > 0 {
-		take := min(room, len(p))
-		k.head = append(k.head, p[:take]...)
-		p = p[take:]
-	}
-	if len(k.tail)+len(p) > 2*k.tailMost { // slide now and then, not on every write
-		cut := max(0, len(k.tail)+len(p)-k.tailMost)
-		if cut >= len(k.tail) {
-			k.dropped += int64(len(k.tail))
-			cut -= len(k.tail)
-			k.tail = k.tail[:0]
-			k.dropped += int64(cut)
-			p = p[cut:]
-		} else {
-			k.dropped += int64(cut)
-			k.tail = k.tail[:copy(k.tail, k.tail[cut:])]
-		}
-	}
-	if need := len(k.tail) + len(p); need > cap(k.tail) { // doubling, up to what the tail ever holds
-		grown := make([]byte, len(k.tail), min(max(need, 2*cap(k.tail), 4<<10), 2*k.tailMost))
-		copy(grown, k.tail)
-		k.tail = grown
-	}
-	k.tail = append(k.tail, p...)
-	return n, nil
-}
-
-// String is what was kept, with a line saying how much was left out between the start and the end.
-func (k *keptOutput) String() string {
-	tail, dropped := k.tail, k.dropped
-	if len(tail) > k.tailMost {
-		dropped += int64(len(tail) - k.tailMost)
-		tail = tail[len(tail)-k.tailMost:]
-	}
-	gap := ""
-	if dropped > 0 {
-		gap = fmt.Sprintf("\n… (%d bytes left out)\n", dropped)
-	}
-	var b strings.Builder
-	b.Grow(len(k.head) + len(gap) + len(tail))
-	b.Write(k.head)
-	b.WriteString(gap)
-	b.Write(tail)
-	return b.String()
-}
 
 // browserMark starts the line the wrapped script prints its result on.
 const browserMark = "@@persona-browser@@"

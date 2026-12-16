@@ -61,10 +61,7 @@ func (s *Service) conclusionQuestion(ctx context.Context, ev *botcard.MessageEve
 	}
 	cfg := s.settings(ctx)
 	target := botTarget{Kind: targetMain, TodoID: id}
-	supervisor := cfg.Main
-	if todo.Supervision != nil && todo.Supervision.Supervisor != "" {
-		supervisor = todo.Supervision.Supervisor
-	}
+	supervisor := cmp.Or(supervisorOf(todo), cfg.Main)
 	if supervisor == cfg.Main {
 		supervisor = s.ownSupervisor(cfg)
 	}

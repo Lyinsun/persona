@@ -282,7 +282,24 @@ func newDraftServiceHarness(t *testing.T, owner, locale, reply string, cfg w.Inb
 		Modules: []modapi.Module{},
 		Logf:    func(string, ...any) {},
 	})
+	stopAssistant(t, svc)
 	return svc, kbStore, st, capLLM
+}
+
+// stopAssistant stops svc when the test ends, before kbDir is removed: cleanups run last-registered first, and this
+// one is registered after kbDir's t.TempDir(). The knowledge base holds <kbDir>/.lock open while it is open, and
+// Windows does not let t.TempDir()'s cleanup delete an open file (#33275). It is the manager's own shutdown:
+// BusHub.Serve stops the service's modules as it returns, and the knowledge module's stop hook ends the knowledge
+// base. The context has ended already, so Serve dials nothing and returns at once.
+func stopAssistant(t *testing.T, svc *assistant.Service) {
+	t.Helper()
+	t.Cleanup(func() {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		if err := assistant.NewBusHub(assistant.BusOptions{}).Serve(ctx, svc); !errors.Is(err, context.Canceled) {
+			t.Errorf("stop the assistant: Serve = %v, want context.Canceled", err)
+		}
+	})
 }
 
 func seedInboxItem(t *testing.T, st *draftServiceMemStore, it *assistant.InboxItem) {
@@ -807,6 +824,7 @@ func TestServiceDraftFallbackOwnerStyleWithoutLedger(t *testing.T) {
 		Modules: []modapi.Module{},
 		Logf:    func(string, ...any) {},
 	})
+	stopAssistant(t, svc)
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/inbox/"+it.ID+"/draft", strings.NewReader(`{}`))
 	req.Header.Set(assistant.RoleHeader, "full")
 	rec := httptest.NewRecorder()

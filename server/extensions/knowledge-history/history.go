@@ -57,6 +57,7 @@ type historyDriver struct {
 	rng       *mrand.Rand
 	logf      func(string, ...any)
 	notify    func(ctx context.Context, source string, why historyReason)
+	alerts    *historyAlerts
 	calls     *sync.Mutex
 	instance  string
 	running   *atomic.Pointer[string]
@@ -178,6 +179,7 @@ type Reason = historyReason
 type Driver struct {
 	host     Host
 	instance string
+	alerts   historyAlerts
 	calls    sync.Mutex
 	running  atomic.Pointer[string]
 }
@@ -192,7 +194,7 @@ func (s *Driver) newRun(data string) *historyDriver {
 		data: data, src: h, assets: h.Assets, cfg: h.History, connected: h.Connected,
 		now: time.Now, sleep: sleepCtx,
 		rng:  mrand.New(mrand.NewPCG(mrand.Uint64(), mrand.Uint64())),
-		logf: h.Logf, notify: h.Stopped, calls: &s.calls, instance: s.instance, running: &s.running,
+		logf: h.Logf, notify: h.Stopped, alerts: &s.alerts, calls: &s.calls, instance: s.instance, running: &s.running,
 		timeout: CallTimeout,
 	}
 }

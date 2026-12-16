@@ -17,7 +17,7 @@ import { ENGINE_SWITCH_KIND, legacyEngineSwitch } from "../../lib/engine-switch"
 import { isApprovalResult } from "../../lib/injected";
 import { parseInternalCardReview } from "../../lib/internal-card-review";
 import { planCardStep, spawnedChild, turnWorkId, workBlocks, type ToolStep, type WorkNode } from "../../lib/work-groups";
-import { NO_WORKFLOW_CALLS } from "../../lib/workflows";
+import { NO_WORKFLOW_CALLS } from "../../lib/workflow-reads";
 import { channelOf, useChannels } from "../../lib/channel-source";
 import { splitQuotes } from "../../lib/drafts";
 import { cx, EASE } from "../../ui/atoms";
@@ -799,7 +799,7 @@ export const SegmentView = memo(function SegmentView({
           ? <InjectedHint msg={seg.user} mid={mid} sid={sid} />
           : seg.user.source ? (
             <Suspense fallback={<div aria-hidden="true" className={seg.user.promotedRelay ? "h-10" : "h-24"} />}>
-              <SourceMessage msg={seg.user} mid={mid} sid={sid} roleActivity={collaborationRoles && seg.user.source.kind === "supervision" ? {
+              <SourceMessage msg={seg.user} mid={mid} sid={sid} roleActivity={collaborationRoles && seg.user.source.kind === "supervision" && !seg.user.compactAutomated ? {
                 live, failed: seg.cut === true, launcher: seg.engineSwitch?.to ?? launcher, model: seg.replyModel?.answered,
               } : undefined} />
             </Suspense>
@@ -809,7 +809,7 @@ export const SegmentView = memo(function SegmentView({
           : seg.user.parts ? <MergedBubble msg={seg.user} mid={mid} sid={sid} lineId={resolvedLineId} />
           : seg.user.from ? <PeerMessage msg={seg.user} mid={mid} sid={sid} />
           : isLoopTick(seg.user) ? <LoopTick msg={seg.user} />
-          : <UserBubble msg={seg.user} mid={mid} sid={sid} lineId={resolvedLineId} turnLive={!turnDone} />))}
+          : <UserBubble msg={seg.user} mid={mid} sid={sid} lineId={resolvedLineId} turnLive={(live || seg.turnWaiting === true) && !seg.steps.length && !seg.answer} />))}
       {/* the reply below came from another model than the one before it (cindy: after the message that started it) */}
       {/* a Persona conversation's upstream refusal says why on this line, its notice drawing nothing (#23233) */}
       {seg.modelChange?.refusal && <ModelChangeDivider from={seg.modelChange.from} to={seg.modelChange.to} refusal={seg.modelChange.refusal} />}

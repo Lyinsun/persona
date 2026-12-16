@@ -86,3 +86,9 @@ func ObserveJourneyRuns(ctx context.Context, in *assistantwire.TodoJourneyInput,
 		agent.ObservedActive = active[[2]string{string(agent.MachineID), string(agent.SessionID)}]
 	}
 }
+
+// CarriesWork rejects an idle binding and an apparently busy session
+// whose activity has stalled or is just a repeated poll.
+func CarriesWork(session proto.Session, progressRecent, spinning bool) bool {
+	return !spinning && (session.Starting || progressRecent && SessionActive(session))
+}

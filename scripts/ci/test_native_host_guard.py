@@ -134,7 +134,17 @@ class NativeHosts(unittest.TestCase):
         self.assertEqual(set(sources) - covered, set())
 
     def test_production_bindings_without_page_discovery(self):
+        assistant = 'android/feature/assistant/src/main/kotlin/persona/feature/assistant/AssistantScreen.kt'
         cases = [
+            (assistant, 'if (showDirectionMark) {', 'JIcon(extra, null)\nif (showDirectionMark) {', 'ConversationRow'),
+            (assistant, 'isLeader && showDirectionBadges', 'isLeader', 'showDirectionBadges'),
+            (assistant, '.pinned(SecondaryAction.ConversationDirectionMark)', '', 'secondary placement'),
+            (ETS + 'components/AssistantChatMarks.ets', 'this.showDirectionBadges && this.isDirection',
+             'this.isDirection', 'showDirectionBadges'),
+            (ETS + 'components/SidebarDirectionEntry.ets', 'SymbolGlyph(this.showsDirectionBadge',
+             'SymbolGlyph(extra)\nSymbolGlyph(this.showsDirectionBadge', 'SidebarConversationLabel'),
+            (ETS + 'components/SidebarDirectionEntry.ets', 'this.showsDirectionBadge ?', 'true ?', 'showsDirectionBadge'),
+            (INDEX, 'showDirectionBadges: this.showDirectionBadges', 'showDirectionBadges: true', 'showDirectionBadges'),
             (SCREEN, 'onFiles = chrome.onFiles', 'onFiles = null', 'ChatPageTopBar'),
             (TASKS + 'CoreTasksPanes.kt', 'onClick = onToggle', 'onClick = open', 'TasksSessionPaneToggle'),
             (ETS + 'components/ShellHoverDeck.ets', "'fold.hover.prev'", "'fold.hover.jump'", 'hoverDeckPill'),
@@ -158,6 +168,46 @@ class NativeHosts(unittest.TestCase):
                 self.assertIn(old, source)
                 failures = guard.compare({path: source}, {path: source.replace(old, new, 1)}, discover=set())
                 self.assertIn(expected, '\n'.join(failures))
+
+    def test_registered_row_icons_ignore_artwork_but_count_an_extra_mount(self):
+        path = ETS + 'components/AssistantChatMarks.ets'
+        before = read(path)
+        icon = "SymbolGlyph($r('sys.symbol.compass'))"
+        self.assertIn(icon, before)
+        after = before.replace(icon, 'SymbolGlyph(otherSymbol)')
+        self.assertEqual(guard.compare({path: before}, {path: after}, discover=set()), [])
+        self.mutate(path, icon, '\nSymbolGlyph(otherSymbol)', 'AssistantChatTitle')
+
+    def test_conversation_row_marks_use_the_host_and_condition_not_an_icon_name(self):
+        android = 'android/feature/assistant/src/main/kotlin/persona/feature/assistant/AssistantScreen.kt'
+        for path, anchor, mark in (
+            (guard.VIEWS + 'Assistant/AssistantSidebar.swift', 'if directionMarkVisible {',
+             'DirectionRowIndicator(tinted: selected)'),
+            (guard.VIEWS + 'Assistant/AutoConversationsView.swift', 'if directionMarkVisible {',
+             'DirectionRowIndicator()'),
+            (android, 'if (showDirectionMark) {', 'JIcon(extra, null)'),
+            (ETS + 'components/AssistantChatMarks.ets', 'if (this.showDirectionBadges && this.isDirection)',
+             "SymbolGlyph($r('sys.symbol.compass'))"),
+        ):
+            source = read(path)
+            self.assertEqual(source.count(anchor), 1)
+            for replacement in (anchor + ' ' + mark + '\n', 'PrioritySignal()\n' + anchor):
+                with self.subTest(path=path, replacement=replacement):
+                    self.blocked(path, source, source.replace(anchor, replacement), 'conversation-row')
+
+    def test_loom_conversation_symbol_tracks_selection_and_extra_mounts(self):
+        path = LOOM + 'sidebar.loom'
+        source = read(path)
+        for old, new in (
+            ('displaySymbol(row, "pin")', 'row.isDirection == true ? "compass" : "pin"'),
+            ('WorkIcon(symbol: symbol,', 'WorkIcon(symbol: row.isDirection ? "compass" : symbol,'),
+            ('row.external == true || directionMarkVisible', 'true'),
+            ('WorkIcon(symbol: symbol,', 'Image("star")\nWorkIcon(symbol: symbol,'),
+        ):
+            self.assertIn(old, source)
+            self.blocked(path, source, source.replace(old, new), 'conversation-row')
+        edited = source.replace('"pin"', '"other"').replace('spacing: 6', 'spacing: 9')
+        self.assertEqual(guard.compare({path: source}, {path: edited}), [])
 
     def test_outer_chat_and_assistant_top_bars_and_page_content(self):
         for path in (SCREEN, 'android/feature/assistant/src/main/kotlin/persona/feature/assistant/AssistantScreen.kt'):
@@ -394,6 +444,8 @@ class NativeHosts(unittest.TestCase):
             (CHAT, toolbar, 'let regex = #/\nButton()\n[")]\n/#'),
             (SCREEN, app_bar, 'val title = """ }\nIconButton(onClick = {}) { } """ // }\n'),
             (INDEX, collection, "let title = `} \n Button().onClick(f)`; /* sheets.push({ action: f }) */"),
+            (INDEX, collection, r"""const p = /['"`({]Button()\/[^/]*\/\*|$/g; /* glob foo/* Button() */"""),
+            (INDEX, collection, r'''const q = `x ${/["`}]Button()/.test(y) ? a / b : /^[a-z]:\//i.test(z)}`;'''),
             (CHAT, toolbar, r'let title = "\(localized("Button { action() }") )"'),
             (SCREEN, app_bar, 'val title = "${localized("IconButton(onClick = run)")}"'),
             (INDEX, collection, 'const copy = `text ${format(`Button().onClick(run)`)}`;'),
@@ -405,6 +457,32 @@ class NativeHosts(unittest.TestCase):
             guard.compare({}, {SCREEN: 'TopAppBar(actions = { IconButton() }) {'})
         with self.assertRaisesRegex(ValueError, 'unterminated regex'):
             guard.Source('let regex = ##/missing/#', 'swift')
+
+    def test_harmony_sources_parse_with_js_regex_literals_and_non_nested_comments(self):
+        # Division stays division while regex literals in expression positions skip quotes, backticks,
+        # escaped slashes, character-class slashes, and /* sequences cleanly.
+        division = guard.Source('const ratio = total / count + (a + b) / c;', 'ets')
+        self.assertEqual(division.words.count('/'), 2)
+        for sample in (
+            r'''const tok = /(?:[\w./]+|'[^']*'|"[^"\\$`]*")+/gy;''',
+            r"const path = !v.startsWith('//') && (/^[a-z]:\//i.test(v) || !/^[^/]+:/.test(v));",
+            r"/* matches glob foo/* cleanly */ const cleaned = raw.replace(/^\.\//, '');",
+            r"if (ok) { run(); } /[\"'`]/.test(text);",
+        ):
+            with self.subTest(sample=sample):
+                guard.Source(sample, 'ets')
+        root = ROOT / 'harmony' / 'entry' / 'src' / 'main' / 'ets'
+        failures = []
+        count = 0
+        for path in sorted(root.rglob('*')):
+            if path.suffix in ('.ts', '.ets'):
+                count += 1
+                try:
+                    guard.Source(path.read_text(encoding='utf-8'), path.suffix.lstrip('.'))
+                except ValueError as error:
+                    failures.append(f'{path.relative_to(ROOT)}: {error}')
+        self.assertGreater(count, 0)
+        self.assertEqual(failures, [])
 
     def test_conditional_content_controls_31079_and_31324(self):
         form = ETS + 'components/InteractionDecisionForm.ets'

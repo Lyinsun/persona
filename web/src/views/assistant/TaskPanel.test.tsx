@@ -4,6 +4,13 @@ import { act, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 
+const placementsState = vi.hoisted(() => ({ value: undefined as PublicPlacements | undefined }));
+
+vi.mock("../../lib/ui-placements-client", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../lib/ui-placements-client")>();
+  return { ...actual, usePublicUIPlacements: () => placementsState.value };
+});
+
 vi.hoisted(() => {
   globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
   globalThis.IntersectionObserver ??= class { observe() {} unobserve() {} disconnect() {} takeRecords() { return []; } } as unknown as typeof IntersectionObserver;
@@ -20,8 +27,14 @@ import { TODO_STATUS_INFO, isOverdue, todoDueText, type Todo } from "../../lib/t
 import type { Session } from "../../lib/types";
 import { loadFeed, type TaskPlan } from "../../lib/feed";
 import { defaultManager } from "../../lib/manager-choice";
+import type { PublicPlacements } from "../../lib/ui-placements-client";
+import {
+  uIPlacementID, uIPlacementManagerID, uIPlacementRegionID, uIPlacementRevision, uIPlacementScope,
+  type UIPlacementVisibility,
+} from "../../lib/ui-placements-wire";
 import { SidePanel } from "../SidePanel";
 import { Toasts } from "../../ui/atoms";
+import { TASKS_DETAIL_TOOLBAR_REGION, TASKS_ROLE_PIPELINE } from "../tasks/tasks-detail-toolbar-placements";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const at = "2026-11-10T08:00:00Z";
@@ -30,6 +43,18 @@ const second: Session = { ...first, machine_id: "example-other", session_id: "ot
 const task = (sessions = [first]): Todo => ({
   id: "example-task", title: "Example task", origin: "example-conversation", created_at: at, updated_at: at,
   agents: sessions.map((s) => ({ machine_id: s.machine_id, session_id: s.session_id, title: s.title, linked_at: at })),
+});
+const detailPlacementSnapshot = (visibility: UIPlacementVisibility): PublicPlacements => ({
+  layout: {
+    owner: { kind: "hub_public", hub_scope: "hub-test", manager_id: uIPlacementManagerID("default") },
+    revision: uIPlacementRevision("rev-1"), baseline: [], overrides: [],
+  },
+  recommendation: { digest: "digest-1", baseline: [] },
+  effective: [{
+    scope: uIPlacementScope("web:regular"),
+    region_id: uIPlacementRegionID(TASKS_DETAIL_TOOLBAR_REGION),
+    entries: [{ id: uIPlacementID(TASKS_ROLE_PIPELINE), visibility, binding: { hosts: ["web"] } }],
+  }],
 });
 let servedTodo: Todo;
 let servedListRow: Todo | undefined;
@@ -49,6 +74,7 @@ beforeAll(async () => {
 beforeEach(() => {
   servedPlans = {};
   servedListRow = undefined;
+  placementsState.value = undefined;
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
     if (servedTodo.pr_url && String(url).endsWith(`/todos/${servedTodo.id}/repositories`)) {
       return new Response("not found", { status: 404 });
@@ -671,9 +697,19 @@ describe("collaboration-role pipeline upgrade (Labs)", () => {
     expect(host.textContent).not.toContain(t("role-pipeline.start_title"));
   });
 
-  it("offers the upgrade in ⋯ and opens the composer in a dialog", async () => {
+  it("keeps the upgrade hidden until its placement is visible", async () => {
     Object.assign(getState(), { assistant: { manager: "assistant", collaboration_roles: true, conversations: [] } });
     await act(async () => { patchAssistant({ collaboration_roles: true }); });
+    await open({ kind: "task", todo: "example-task" }, task([]), []);
+    await clickMore();
+    const labels = [...document.querySelectorAll('[role="menuitem"]')].map((row) => row.querySelector("span")?.textContent);
+    expect(labels).not.toContain(t("assistant-taskpanel.start_role_pipeline"));
+  });
+
+  it.each(["more", "pinned"] as const)("offers the upgrade in ⋯ when its placement is %s and opens the composer in a dialog", async (visibility) => {
+    Object.assign(getState(), { assistant: { manager: "assistant", collaboration_roles: true, conversations: [] } });
+    await act(async () => { patchAssistant({ collaboration_roles: true }); });
+    placementsState.value = detailPlacementSnapshot(visibility);
     await open({ kind: "task", todo: "example-task" }, task([]), []);
     await clickMore();
     await clickMenu(t("assistant-taskpanel.start_role_pipeline"));

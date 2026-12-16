@@ -124,6 +124,7 @@ DOMAINS = [
     "reply_table_mock",  # a long reply with a table mid-reply whose cells wrap on a phone (#21184), MOCK_REPLY_TABLE
     "reply_files_mock",  # answers naming files on the computer: pictures as thumbnails, the rest folded (#25541), MOCK_REPLY_FILES
     "direction_clear_mock",  # iOS direction /clear and its earlier transcript (#20862)
+    "agent_autoname_mock",  # Auto Rename on request (POST …/autoname, GET /mock/agent-autoname), MOCK_AGENT_AUTONAME (#32843)
     "schedule_outcomes_mock",  # scheduled runs in every phase from the start (#31885, #32067), MOCK_SCHEDULE_OUTCOMES
     "quiet_run_mock",  # a scheduled run that ended as nothing to report (#20495), MOCK_QUIET_RUN
     "inbox_scopes_mock",  # connector items with channels and an extension's Inbox scopes (#21259), MOCK_INBOX_SCOPES
@@ -132,6 +133,7 @@ DOMAINS = [
     "watches_mock",  # Watching for You: list, pause, resume and delete (/api/v1/assistant/watches…, #21594), MOCK_WATCHES
     "usage_models_mock",  # Resources › usage from a hub before By model (#23284), MOCK_USAGE_MODELS=none
     "usage_today_mock",  # Resources › today's usage: no pace (MOCK_PACE=none) and a fixed hour (MOCK_USAGE_HOUR) (#23628)
+    "usage_windows_mock",  # Resources › quotas: a large account pool (MOCK_USAGE=pool, #32560)
     "answered_via_mock",  # answered cards saying where each was answered, in the card history (#22663), MOCK_ANSWERED_VIA
     "turn_changes_mock",  # the Changed files card's switch, GET / PUT /api/v1/agents/turn-changes/settings (#23287), MOCK_TURN_CHANGES
     "message_pictures_mock",  # a message of yours with n pictures, drawn as one block (#23286), MOCK_MESSAGE_PICTURES

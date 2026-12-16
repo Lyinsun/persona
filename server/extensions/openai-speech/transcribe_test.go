@@ -418,3 +418,65 @@ func TestReplayModeWindowsKeptAndRetries(t *testing.T) {
 		}
 	})
 }
+
+// Dictation (the hub's dictation socket, a held mic on the iPhone): an app's start language is a hint the service never
+// locks to, so mixed-language speech keeps Whisper's automatic detection, and speech cut off by the end with no pause
+// after it is still transcribed before done. Only the owner's own language setting sends one.
+func TestLiveDictationKeepsAutomaticLanguageDetection(t *testing.T) {
+	for _, tc := range []struct {
+		name, setting, startLang, want string
+	}{
+		{"no hint", "", "", ""},
+		{"app hint is not a lock", "", "zh-CN", ""},
+		{"owner setting", "zh", "", "zh"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var (
+				mu    sync.Mutex
+				langs []string
+				had   []bool
+			)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_ = r.ParseMultipartForm(4 << 20)
+				_, ok := r.MultipartForm.Value["language"]
+				mu.Lock()
+				langs = append(langs, r.FormValue("language"))
+				had = append(had, ok)
+				mu.Unlock()
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"text":"帮我 review 一下这个 PR"}`)) // i18n-ignore: mixed-language speech
+			}))
+			defer srv.Close()
+
+			pl := newPlugin(settingsForm{STTURL: srv.URL + "/v1", Advanced: advancedSettings{Language: tc.setting}}, "", "en", nil)
+			conn, closeWS := dialTestWS(t, pl)
+			defer closeWS()
+
+			sendFrame(t, conn, wire.TranscriptionFrame{Type: wire.TFStart, Mode: wire.TranscriptionLive, Language: tc.startLang})
+			if f := readFrame(t, conn); f.Type != wire.TFReady {
+				t.Fatalf("expected ready, got %+v", f)
+			}
+			sendAudio(t, conn, makeTonePCM(800*time.Millisecond, 2500))
+			sendFrame(t, conn, wire.TranscriptionFrame{Type: wire.TFEnd})
+
+			var got []string
+			for {
+				f := readFrame(t, conn)
+				if f.Type == wire.TFSentence {
+					got = append(got, *f.Text)
+				}
+				if f.Type == wire.TFDone {
+					break
+				}
+			}
+			if len(got) != 1 || got[0] != "帮我 review 一下这个 PR" { // i18n-ignore
+				t.Fatalf("sentences %q", got)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if len(langs) != 1 || langs[0] != tc.want || had[0] != (tc.want != "") {
+				t.Fatalf("language fields %q (sent %v), want %q", langs, had, tc.want)
+			}
+		})
+	}
+}

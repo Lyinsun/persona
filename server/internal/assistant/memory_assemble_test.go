@@ -109,7 +109,7 @@ func TestMemoryEntryStaysSensitiveWithoutTagging(t *testing.T) {
 		t.Fatal(err)
 	}
 	info = s.memoryEntryUses(ctx, src.entries)
-	if u := info(entryQAUntagged); strings.Join(u.Categories, ",") != "finance" || !u.sensitive() {
+	if u := info(entryQAUntagged); strings.Join(u.Categories, ",") != "finance" || !u.Sensitive() {
 		t.Errorf("said in a conversation tagged finance, no tagging: %+v, want finance", u)
 	}
 }

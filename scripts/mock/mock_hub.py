@@ -3,6 +3,7 @@
 
     python3 scripts/mock/mock_hub.py            # listens on 127.0.0.1:18760 (PORT=… to change)
 
+MOCK_USAGE=pool serves an account pool for quota performance tests (MOCK_USAGE_ACCOUNTS defaults to 300).
 Pair the app with it: -pairURL "persona://pair?url=http%3A%2F%2F127.0.0.1%3A18760&token=mock" (any token works).
 It serves machines, agents, conversations, interactions and the inbox, enough for the main screens; requests it
 does not know are logged to stderr as MISSING. Timestamps are relative to when it starts. See docs/operations/testing.md.
@@ -24990,8 +24991,11 @@ def clipboard_call(method, path, body):
     return {"error": "method not allowed"}, 405
 
 def mock_usage_windows():
-    """GET /api/v1/usage/windows (#2432): two Codex / Claude accounts relative to now; MOCK_USAGE=none has none,
-    MOCK_USAGE=stale has the Claude account read two hours ago and out of date (#1906: ultracode's quota line says so)."""
+    """GET /api/v1/usage/windows (#2432): example Claude and Codex accounts relative to now.
+
+    MOCK_USAGE=none returns no accounts, stale gives an old Claude sample, and gateways mixes local and gateway accounts.
+    The usage_windows_mock domain supplies MOCK_USAGE=pool with MOCK_USAGE_ACCOUNTS accounts (default 300).
+    """
     if os.environ.get("MOCK_USAGE") == "none":
         return {"accounts": []}
     now = time.time()

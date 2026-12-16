@@ -77,6 +77,7 @@ import { taskDetailHeaderTools, useTaskDetailHeaderBridge, type TaskDetailTool }
 import { initI18n, t } from "../../i18n";
 import { settleRosterDefault } from "../../lib/manager-choice";
 import { setRoster } from "../../lib/managers";
+import { getState, patchAssistant } from "../../lib/store";
 import TaskDeliverables from "../assistant/TaskDeliverables";
 import { TaskWatchInfo } from "../assistant/TaskWatchInfo";
 import { TaskDetailView } from "./TaskDetailView";
@@ -96,6 +97,7 @@ import {
   TASKS_OPEN_DELIVERABLES,
   TASKS_QUIET,
   TASKS_REFRESH,
+  TASKS_ROLE_PIPELINE,
   TASKS_WATCH_INFO,
 } from "./tasks-detail-toolbar-placements";
 
@@ -133,6 +135,7 @@ const defaultDetailBucket: UIPlacementBucket = {
     webEntry(TASKS_OPEN_DELIVERABLES, "pinned"),
     webEntry(TASKS_HANDOFF, "pinned"),
     webEntry(TASKS_WATCH_INFO, "pinned"),
+    webEntry(TASKS_ROLE_PIPELINE, "hidden"),
   ],
 };
 
@@ -216,6 +219,18 @@ describe("Tasks board & detail toolbar projections", () => {
     expect(regular.moreHeader.filter(id => released.includes(id))).toEqual([]);
     expect([...regular.pinnedHeader, ...regular.moreHeader].filter(id => tools.has(id))).toEqual([]);
     expect(projectTasksDetailToolbar(snapshot, "compact").moreHeader.slice(0, released.length)).toEqual(released);
+  });
+
+  it("keeps core/tasks.role-pipeline hidden until an override makes it visible", () => {
+    const hidden = projectTasksDetailToolbar(undefined, "regular");
+    expect(hidden.visibility[TASKS_ROLE_PIPELINE]).toBe("hidden");
+    expect([...hidden.pinnedHeader, ...hidden.moreHeader]).not.toContain(TASKS_ROLE_PIPELINE);
+    const shown = projectTasksDetailToolbar(makeSnapshot([{
+      scope: uIPlacementScope("web:regular"),
+      region_id: uIPlacementRegionID(TASKS_DETAIL_TOOLBAR_REGION),
+      entries: [webEntry(TASKS_ROLE_PIPELINE, "more")],
+    }]), "regular");
+    expect(shown.moreHeader).toContain(TASKS_ROLE_PIPELINE);
   });
 
   it("projects core/tasks.detail-toolbar defaults, pins, hides, and reorders", () => {
@@ -415,6 +430,53 @@ describe("Tasks runtime placement wiring", () => {
     act(() => moreWrap!.querySelector("button")!.click());
     await flush();
     expect(document.body.textContent).toContain(t("tasks-core.action_hand_over"));
+  });
+
+  it.each(["more", "pinned"] as const)("shows the role-pipeline action in task detail when its placement is %s", async (visibility) => {
+    stubTaskDetail();
+    Object.assign(getState(), { assistant: { manager: "assistant", collaboration_roles: true, conversations: [] } });
+    act(() => patchAssistant({ collaboration_roles: true }));
+    placementsState.value = makeSnapshot([{
+      scope: uIPlacementScope("web:regular"),
+      region_id: uIPlacementRegionID(TASKS_DETAIL_TOOLBAR_REGION),
+      entries: [webEntry(TASKS_ROLE_PIPELINE, visibility)],
+    }]);
+    act(() => root.render(<TaskDetailView taskId="todo_p53" manager="assistant" canWrite />));
+    await flush();
+    const bar = host.querySelector<HTMLElement>('[data-testid="task-detail-sticky-actions"]')!;
+    if (visibility === "pinned") {
+      const pinned = bar.querySelector<HTMLElement>(`[data-ui-placement="${TASKS_ROLE_PIPELINE}"]`);
+      expect(pinned).not.toBeNull();
+      await act(async () => pinned!.querySelector<HTMLButtonElement>("button")!.click());
+      await flush();
+    } else {
+      expect(bar.querySelector(`[data-ui-placement="${TASKS_ROLE_PIPELINE}"]`)).toBeNull();
+      await act(async () => bar.querySelector<HTMLButtonElement>('[data-testid="task-detail-more-menu"] button')!.click());
+      await flush();
+      const item = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) => el.textContent?.includes(t("assistant-taskpanel.start_role_pipeline")));
+      expect(item).toBeDefined();
+      await act(async () => item!.click());
+      await flush();
+    }
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
+    expect(dialog?.textContent).toContain(t("role-pipeline.start_title"));
+    expect(dialog?.textContent).toContain(t("role-pipeline.start_hint"));
+    act(() => patchAssistant({ collaboration_roles: false }));
+  });
+
+  it("hides the role-pipeline action in task detail by default", async () => {
+    stubTaskDetail();
+    Object.assign(getState(), { assistant: { manager: "assistant", collaboration_roles: true, conversations: [] } });
+    act(() => patchAssistant({ collaboration_roles: true }));
+    act(() => root.render(<TaskDetailView taskId="todo_p53" manager="assistant" canWrite />));
+    await flush();
+    const bar = host.querySelector<HTMLElement>('[data-testid="task-detail-sticky-actions"]')!;
+    expect(bar.querySelector(`[data-ui-placement="${TASKS_ROLE_PIPELINE}"]`)).toBeNull();
+    act(() => bar.querySelector<HTMLButtonElement>('[data-testid="task-detail-more-menu"] button')!.click());
+    await flush();
+    const labels = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].map((el) => el.textContent?.trim() ?? "");
+    expect(labels.some((label) => label.includes(t("assistant-taskpanel.start_role_pipeline")))).toBe(false);
+    act(() => patchAssistant({ collaboration_roles: false }));
   });
 
   it("governs TaskDeliverables and TaskWatchInfo via core/tasks.open-deliverables and core/tasks.watch-info", async () => {

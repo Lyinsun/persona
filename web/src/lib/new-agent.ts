@@ -161,6 +161,7 @@ export async function deliverLaunch(id: string, clearDraft?: string) {
 
 /** What "New agent" opens with when another page opens it ("Knowledge"'s "Start agent"): the first message, and where if known. */
 export interface NewAgentPreset {
+  accountIntent?: import("./model-switch").ModelPickerIntent;
   /** Open the work-session picker from the main conversation. */
   workSession?: boolean;
   prompt?: string;

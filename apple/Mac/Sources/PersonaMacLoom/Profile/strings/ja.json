@@ -127,6 +127,8 @@
   "Layout.Customize": "カスタマイズ",
   "Layout.MoveToMore": "「その他」に移動",
   "Layout.Hide": "非表示",
+  "Layout.ConversationRows": "会話の行",
+  "Layout.Secondary.core/navigation.conversation-row-direction-badge": "方向バッジ",
   "Layout.Secondary.core/inbox.history": "履歴",
   "Layout.Secondary.core/agents.directory-search": "検索",
   "Layout.Secondary.core/agents.directory-filters": "絞り込み",

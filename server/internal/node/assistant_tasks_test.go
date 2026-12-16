@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/hooks"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -607,9 +608,9 @@ func TestCodexAdoptedTasksPersistAfterStateReload(t *testing.T) {
 
 func testCodexAdoptedTasksReload(t *testing.T, observe bool) {
 	t.Helper()
-	previousWait := replayRetryAfter
-	replayRetryAfter = []time.Duration{time.Millisecond}
-	t.Cleanup(func() { replayRetryAfter = previousWait })
+	previousWait := hooks.ReplayRetryAfter
+	hooks.ReplayRetryAfter = []time.Duration{time.Millisecond}
+	t.Cleanup(func() { hooks.ReplayRetryAfter = previousWait })
 	old, next := codexTestNode(t), codexTestNode(t)
 	old.keeper = newAssistantKeeper()
 	next.keeper = old.keeper

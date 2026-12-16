@@ -9,7 +9,7 @@ import { Button, cx, Dialog, EASE, IconButton, Loading, Menu, Spinner, toast, us
 import { Icon } from "../../ui/icons";
 import { Group, Pill } from "./SettingsParts";
 import { MODELS_VIEW_PARAM } from "./models-pages";
-import { ChannelAliasNote, ChannelAliasPill, launcherWriteFailed } from "./ChannelAliasNote";
+import { ChannelAliasNote, ChannelAliasPill, editInChannels, launcherWriteFailed } from "./ChannelAliasNote";
 import { LauncherQuota } from "./LauncherQuota";
 import { hubHasExt } from "../../lib/extension-api";
 import { hostOf, type ProviderView } from "../../lib/providers";
@@ -24,6 +24,8 @@ import { builtinRows, loadLaunchers, rcFilesOf, rcGroups, syncStateText, type La
 import { lazyDialog, lazyOverlay, useOpened } from "../LazyOverlay";
 import { lazyPage } from "../../lib/lazy-page";
 import { AgyProfilesSection } from "../machines/AgyProfilesSection";
+import { isAgyAccount } from "../../lib/agy-account-group";
+import { href, navigate, routePath } from "../../lib/router";
 import { formatDate, formatList, t } from "../../i18n";
 
 // ── types (docs/integrations/launchers.md) ───────────────────────────
@@ -163,6 +165,8 @@ export function Models() {
     }
     if (!l) return toast(t("settings-providerpaste.provider_missing", { name }), "error");
     setLink(null);
+    // a channel's alias is edited on its channel: the wizard would only be refused (err_alias_read_only)
+    if (l.channel) return (closeWizard(), editInChannels(l.channel));
     setEditDraft(draft);
     setEditing(l);
   };
@@ -293,7 +297,8 @@ export function Models() {
         onChanged={() => void load()}
         onEdit={(l) => {
           setOpen(null);
-          setEditing(l);
+          if (l.channel) editInChannels(l.channel);
+          else setEditing(l);
         }}
         onCopyLink={(l) => {
           setOpen(null);
@@ -674,8 +679,8 @@ export function LauncherDetailDialog({ name, onClose, onChanged, onEdit, onCopyL
                 ))}
             </div>
           )}
-          {l.name === "agy" && !managedProvider(l.source) && testOn.length > 0 && (
-            <AgyProfilesOnMachine machines={testOn} machineName={mname} />
+          {isAgyAccount(l.name) && !managedProvider(l.source) && Boolean(l.machines?.length) && (
+            <AgyProfilesOnMachine machines={l.machines!} machineName={mname} onClose={onClose} />
           )}
         </div>
       )}
@@ -683,9 +688,11 @@ export function LauncherDetailDialog({ name, onClose, onChanged, onEdit, onCopyL
   );
 }
 
-function AgyProfilesOnMachine({ machines, machineName }: { machines: string[]; machineName: (id: string) => string }) {
+function AgyProfilesOnMachine({ machines, machineName, onClose }: { machines: string[]; machineName: (id: string) => string; onClose: () => void }) {
   const [selected, setSelected] = useState("");
   const machine = machines.includes(selected) ? selected : machines[0];
+  const online = useStore(state => state.machines.find(item => item.id === machine)?.online);
+  const management = { name: "machine", mid: machine, subview: "management" } as const;
   return (
     <div>
       {machines.length > 1 && (
@@ -696,9 +703,13 @@ function AgyProfilesOnMachine({ machines, machineName }: { machines: string[]; m
           </select>
         </label>
       )}
-      <AgyProfilesSection key={machine} mid={machine} heading={
+      <AgyProfilesSection key={machine} mid={machine} online={online} machineName={machineName(machine)} heading={
         <h3 id="agy-profiles-heading" className="mb-2 text-meta font-medium text-ink">{t("machines-machinedetail.agy_profiles")}</h3>
       } />
+      <a href={`${href(management)}#agy-accounts`} className="mt-3 inline-block text-meta text-accent-ink hover:underline"
+        onClick={event => { event.preventDefault(); onClose(); navigate(`${routePath(management)}#agy-accounts`); }}>
+        {t("agy-profiles.on_machine", { machine: machineName(machine) })}
+      </a>
     </div>
   );
 }

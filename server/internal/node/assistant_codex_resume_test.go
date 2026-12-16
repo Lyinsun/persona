@@ -70,7 +70,7 @@ func TestCodexApprovalSurvivesReconnect(t *testing.T) {
 				k := newAssistantKeeper()
 				a.keeper = k
 				b.keeper = k
-				a.larkCfg, a.larkCfgAt = olCfg(), time.Now().Add(time.Hour)
+				a.setPolicy(olCfg(), time.Now().Add(time.Hour))
 				// Default mode: Full access would let the connector send through without a card (#25228).
 				a.noteModes(testThread, "default", "")
 				p := keptProc(t, a, testThread, "codex")

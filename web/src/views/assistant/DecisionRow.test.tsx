@@ -243,6 +243,50 @@ describe("a decision in the Needs you tray", () => {
     expect(optionButtons().every((button) => !button.disabled)).toBe(true);
   });
 
+  it("does not offer Ask in direction chat without the hub's direction action", async () => {
+    await mount();
+    openMenu();
+    expect(menuRow(t("assistant-decisionrow.ask_in_direction_chat"))).toBeUndefined();
+  });
+
+  it("opens the direction leader chat with the decision quote and leaves the card pending", async () => {
+    ask = {
+      ...decision,
+      card: {
+        card_class: "answer",
+        actions: [
+          { key: "later" },
+          { key: "dismiss" },
+          { key: "ask_in_main" },
+          { key: "ask_in_direction", target: "dir-chat" },
+          { key: "write_other" },
+        ],
+      },
+    };
+    await mount();
+    const open = menuRow(t("assistant-decisionrow.ask_in_direction_chat"));
+    expect(open).toBeDefined();
+    await act(async () => open!.click());
+    expect(posts).toHaveLength(0); // attaching a quote leaves the send to the owner
+    expect(opened()).toBe("/persona/dir-chat");
+    const key = "new-chat-node/dir-chat";
+    expect(getQuotes(key).list).toHaveLength(1);
+    const quote = getQuotes(key).list[0];
+    expect(quote.task).toEqual({ title: todo.title, id: todo.id });
+    expect(quote.text).toContain(decision.question);
+    expect(quote.text).toContain("10% first: one more day, a bad build reaches few people");
+    expect(quote.text).toContain(t("assistant-decisionrow.ask_discussion_context"));
+    // the decision itself is unchanged: still the same open ask
+    expect(getState().todos.find((value) => value.id === todo.id)?.ask?.asked_at).toBe(at);
+  });
+
+  it("hides Ask in direction chat when the hub action carries no target conversation", async () => {
+    ask = { ...decision, card: { actions: [{ key: "ask_in_direction" }] } };
+    await mount();
+    // The row still builds the menu, but the item needs the hub's target id.
+    expect(menuRow(t("assistant-decisionrow.ask_in_direction_chat"))).toBeUndefined();
+  });
+
   it("attaches the quote to the main starter when the current assistant has no main chat yet", async () => {
     assistantMain = "";
     await mount();
@@ -649,6 +693,7 @@ describe("a decision in the Needs you tray", () => {
     let release!: () => void;
     postGate = new Promise<void>((done) => { release = done; });
     openWrite();
+    await vi.dynamicImportSettled();
     const input = row().querySelector<HTMLTextAreaElement>("[data-decision-reply] textarea")!;
     expect(input).not.toBeNull();
     expect(document.activeElement).toBe(input);
@@ -693,6 +738,7 @@ describe("a decision in the Needs you tray", () => {
     let release!: () => void;
     postGate = new Promise<void>((done) => { release = done; });
     openWrite();
+    await vi.dynamicImportSettled();
     const input = row().querySelector<HTMLTextAreaElement>("[data-decision-reply] textarea")!;
     act(() => {
       input.focus();
@@ -779,6 +825,7 @@ describe("a decision in the Needs you tray", () => {
     status = 502;
     refusal = { code: "send_in_doubt", delivered: "unknown", error: "Delivery uncertain" };
     openWrite();
+    await vi.dynamicImportSettled();
     const input = row().querySelector<HTMLTextAreaElement>("[data-decision-reply] textarea")!;
     act(() => {
       Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(input, "Check staging first.");
@@ -832,6 +879,7 @@ describe("a decision in the Needs you tray", () => {
     ));
 
     openWrite();
+    await vi.dynamicImportSettled();
     const input1 = host.querySelector<HTMLTextAreaElement>("[data-decision-reply] textarea")!;
     act(() => {
       Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(input1, "Round 1 reply");

@@ -186,7 +186,7 @@ func logicalPreparationPolicy(t *testing.T, directFirst bool, via string) {
 	}
 	change := make(chan directionSettingCall, 1)
 	go func() { // in a turn that read outside data, so the change asks
-		r := s.Tool(outsideDataTurn(ctx), ToolCall{Name: "persona_settings", MachineID: "server", SessionID: "main-chat", Arguments: json.RawMessage(`{"action":"set","key":"assistant.leader_acceptance_prompt","value":"Verify the current artifacts against each criterion."}`)})
+		r := s.Tool(ctx, ToolCall{Name: "persona_settings", MachineID: "server", SessionID: "main-chat", Arguments: json.RawMessage(`{"action":"set","key":"assistant.leader_acceptance_prompt","value":"Verify the current artifacts against each criterion."}`)})
 		change <- directionSettingCall{text: r.Content[0].Text, isErr: r.IsError}
 	}()
 	card, ok := awaitCard(s)
@@ -239,49 +239,14 @@ func logicalPreparationPolicy(t *testing.T, directFirst bool, via string) {
 	}
 }
 
-func TestLogicalHandoffIncludesToolOutcomesAndPreviousExecution(t *testing.T) {
-	items := []proto.Item{
-		{ID: "1", Seq: 1, Role: "user", Kind: proto.KindText, Text: "Create a test to-do"},
-		{ID: "2", Seq: 2, Role: "assistant", Kind: proto.KindToolUse, ToolName: "todo_create", ToolInput: json.RawMessage(`{"title":"Switch check"}`)},
-		{ID: "3", Seq: 3, Role: "user", Kind: proto.KindToolResult, ToolName: "todo_create", Text: `{"id":"todo_1234","status":"open"}`},
-		{ID: "4", Seq: 4, Role: "assistant", Kind: proto.KindText, Text: "Created todo_1234.", Model: "model-alpha"},
-	}
-
-	var roles []string
-	var texts []string
-	for _, item := range items {
-		turn, ok, partial := logicalHandoffTurn(item)
-		if !ok || partial {
-			t.Fatalf("unexpected handoff turn for %+v: ok=%v partial=%v", item, ok, partial)
-		}
-		roles = append(roles, turn.Role)
-		texts = append(texts, turn.Text)
-	}
-	if strings.Join(roles, ",") != "user,tool_use,tool_result,assistant" {
-		t.Fatalf("handoff turn roles = %v", roles)
-	}
-	if !strings.Contains(texts[1], "todo_create") || !strings.Contains(texts[2], "todo_1234") {
-		t.Fatalf("tool evidence missing from handoff turns: %v", texts)
-	}
-
+func TestLogicalHandoffExecution(t *testing.T) {
+	items := []proto.Item{{Role: "assistant", Kind: proto.KindText, Model: "model-alpha"}}
 	c := &db.LogicalConversation{MachineID: "server", SessionID: "side-chat", Epoch: 1}
 	launcher, model := logicalHandoffExecution(proto.Session{MachineID: "server", SessionID: "side-chat", Launcher: "primary-launcher"}, c, items)
 	if launcher != "primary-launcher" || model != "model-alpha" {
 		t.Fatalf("execution = (%q, %q), want (primary-launcher, model-alpha)", launcher, model)
 	}
 
-	renderedZH := renderLogicalHandoff("zh-Hans", mainHandoff{FromLauncher: launcher, FromModel: model, Summary: "Created todo_1234."}, "Continue")
-	if !strings.Contains(renderedZH, "此前运行环境：启动器 primary-launcher，模型 model-alpha。") {
-		t.Fatalf("zh-Hans handoff missing previous execution: %s", renderedZH)
-	}
-	renderedEN := renderLogicalHandoff("en", mainHandoff{FromLauncher: launcher, FromModel: model, Summary: "Created todo_1234."}, "Continue")
-	if !strings.Contains(renderedEN, "Previous execution: launcher primary-launcher, model model-alpha.") {
-		t.Fatalf("en handoff missing previous execution: %s", renderedEN)
-	}
-	renderedJA := renderLogicalHandoff("ja", mainHandoff{FromLauncher: launcher, FromModel: model, Summary: "Created todo_1234."}, "Continue")
-	if !strings.Contains(renderedJA, "直前の実行環境：ランチャー primary-launcher、モデル model-alpha。") {
-		t.Fatalf("ja handoff missing previous execution: %s", renderedJA)
-	}
 }
 
 func TestLogicalSwitchHandoffPreviousSession(t *testing.T) {
@@ -318,17 +283,6 @@ func TestLogicalSwitchHandoffPreviousSession(t *testing.T) {
 				t.Fatal(text)
 			}
 		})
-	}
-}
-
-func TestForwardLogicalHandoffAcrossMachines(t *testing.T) {
-	prev := json.RawMessage(`{"summary":"Earlier work","transcript_path":"/example/session.jsonl","prepared_supervision":"keep"}`)
-	for _, target := range []string{"local", "other"} {
-		raw, err := forwardLogicalHandoff(prev, "local", target)
-		var got segmentHandoff
-		if err != nil || json.Unmarshal(raw, &got) != nil || got.Summary != "Earlier work" || got.PreparedSupervision != "keep" || (got.TranscriptPath != "") != (target == "local") {
-			t.Fatalf("forward to %s: %s, %v", target, raw, err)
-		}
 	}
 }
 

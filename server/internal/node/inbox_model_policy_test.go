@@ -1146,7 +1146,7 @@ func TestInboxLarkOutboundDeniedOrdinaryBypassPreserved(t *testing.T) {
 			cfg.CLI = &proto.LarkCLI{Bin: "/nonexistent/lark-cli"}
 			n.larkRisks = map[string]string{"\x00docs +fetch": "read", "\x00docs +create": "write"}
 			n.mu.Lock()
-			n.larkCfg, n.larkCfgAt = cfg, time.Now().Add(time.Hour)
+			n.setPolicy(cfg, time.Now().Add(time.Hour))
 			n.procs[sid] = &assistantProc{id: sid, agent: "claude", origin: tc.origin, exited: make(chan struct{})}
 			n.mu.Unlock()
 			n.persistModes(sid, proto.ModeBypass, "")

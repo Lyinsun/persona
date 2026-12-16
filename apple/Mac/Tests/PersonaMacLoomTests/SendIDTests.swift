@@ -61,15 +61,24 @@ final class SendIDTests: XCTestCase {
     @MainActor
     func testBothChatsSendOneExplicitBooleanOrOmitTheKey() throws {
         let profile = try loadBundledProfile()
+        let cases: [(text: String, preference: Value, expected: Value)] = [
+            ("follow up", .bool(false), .bool(false)), ("follow up", .bool(true), .bool(true)),
+            ("follow up", .null, .null), ("/clear", .bool(true), .null), ("/compact", .bool(true), .null),
+            ("/clearer", .bool(true), .bool(true))
+        ]
         for screen in ["persona", "session"] {
-            for choice in [Value.bool(false), .bool(true), .null] {
+            for (text, preference, choice) in cases {
                 let libs = profile.libraries()
                 var posts: [Value] = []
                 libs.implement("hub.clientID") { _ in .string("one") }
                 let hasQuestion = screen == "session" && choice == .bool(false)
+                let roster = ConversationSidebar.AssistantRoster(.record(["interject_background": preference]))
+                let row: Value = .record(["machine_id": .string("m"), "session_id": .string("s"), "state": .string("working"),
+                                          "assistant": .bool(screen == "persona")])
                 libs.implement("hub.followUpSteer") { args in
-                    XCTAssertEqual(args, [.string("m"), .string("s"), .bool(hasQuestion)])
-                    return choice
+                    XCTAssertEqual(args, [.string("m"), .string("s"), .string(text), .bool(hasQuestion)])
+                    return roster.followUpSteer(machine: "m", session: "s", text: args[2].asString ?? "",
+                                                sessions: [row], cardWaits: args[3] == .bool(true))
                 }
                 libs.implementAsync("hub.post") { args, call in
                     XCTAssertEqual(args.first, .string("/api/v1/sessions/m/s/messages"))
@@ -87,10 +96,10 @@ final class SendIDTests: XCTestCase {
                     rt.set("params", .record(["mid": .string("m"), "sid": .string("s")]))
                 }
                 if hasQuestion { rt.set("cards", .list([.record(["kind": .string("question")])])) }
-                rt.set("draft", .string("follow up"))
+                rt.set("draft", .string("  \(text) \n"))
                 XCTAssertTrue(rt.handle("send"))
                 spin { !posts.isEmpty && rt.value(of: "sending") == .bool(false) }
-                var body: LoomRecord = ["text": .string("follow up"), "client_msg_id": .string("one")]
+                var body: LoomRecord = ["text": .string(text), "client_msg_id": .string("one")]
                 if !choice.isNull { body["steer"] = choice }
                 XCTAssertEqual(posts, [.record(body)], screen)
             }
@@ -103,7 +112,7 @@ final class SendIDTests: XCTestCase {
             var row = working
             for (key, field) in extra { row[key] = field }
             let settings = ConversationSidebar.AssistantRoster(.record(["interject_background": preference]))
-            return settings.followUpSteer(machine: "m", session: "s", sessions: [.record(row)], cardWaits: card)
+            return settings.followUpSteer(machine: "m", session: "s", text: "Update", sessions: [.record(row)], cardWaits: card)
         }
         XCTAssertEqual(steer([:]), .bool(true))
         XCTAssertEqual(steer(["assistant": .bool(true)], preference: .bool(false)), .bool(false))

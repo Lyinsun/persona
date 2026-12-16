@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/localpath"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -550,13 +551,13 @@ func (i *codexHomeIndex) scan(home string, deadline time.Time, fn func(*codexHom
 	}
 	run := s.run
 	i.mu.Unlock()
-	if !waitCodexScanWithin(run.done, run.started, deadline, scanWait) {
+	if !localpath.WaitWithin(run.done, run.started, deadline, scanWait) {
 		return false, false, codexHomeFailure{reason: codexHomeWaitFailure(run, deadline, scanWait), scan: run}
 	}
 	// The caller that started a cold scan can see its initial title within the same
 	// budget. This wait never changes the verified home result.
 	if firstTitles != nil {
-		waitCodexScanWithin(firstTitles, run.started, deadline, scanWait)
+		localpath.WaitWithin(firstTitles, run.started, deadline, scanWait)
 	}
 	return run.ok, run.absent, codexCompletedHomeFailure(run.ok)
 }
@@ -610,7 +611,7 @@ func (i *codexHomeIndex) probeWithFailure(home string, deadline time.Time, fn fu
 	if s := i.homes[home]; s != nil && s.run != nil {
 		run := s.run
 		i.mu.Unlock()
-		if !waitCodexScanWithin(run.done, run.started, deadline, scanWait) {
+		if !localpath.WaitWithin(run.done, run.started, deadline, scanWait) {
 			return nil, codexHomeFailure{reason: codexHomeWaitFailure(run, deadline, scanWait), scan: run}
 		}
 		if !run.ok {
@@ -649,35 +650,14 @@ func (i *codexHomeIndex) probeWithFailure(home string, deadline time.Time, fn fu
 		close(run.done)
 		i.mu.Unlock()
 	}()
-	if !waitCodexScanWithin(run.done, run.started, deadline, scanWait) {
+	if !localpath.WaitWithin(run.done, run.started, deadline, scanWait) {
 		return nil, codexHomeFailure{reason: codexHomeWaitFailure(run, deadline, scanWait), probe: run}
 	}
 	return out, codexHomeFailure{}
 }
 
 func waitCodexScan(done <-chan struct{}, started, deadline time.Time) bool {
-	return waitCodexScanWithin(done, started, deadline, codexHomeScanWait)
-}
-
-func waitCodexScanWithin(done <-chan struct{}, started, deadline time.Time, scanWait time.Duration) bool {
-	now := time.Now()
-	wait := min(scanWait-now.Sub(started), deadline.Sub(now))
-	if wait <= 0 {
-		select {
-		case <-done:
-			return true
-		default:
-			return false
-		}
-	}
-	timer := time.NewTimer(wait)
-	defer timer.Stop()
-	select {
-	case <-done:
-		return true
-	case <-timer.C:
-		return false
-	}
+	return localpath.WaitWithin(done, started, deadline, codexHomeScanWait)
 }
 
 // A home which is slow to scan retains the identity and context the node last confirmed.

@@ -85,6 +85,7 @@ func (c *conversation) newCallTTSBridge(tts TTSEndpoint, outRate int) *ttsBridge
 		model:       tts.Model(),
 		voice:       tts.DefaultVoice(),
 		defaultRate: tts.SampleRate(),
+		noLanguage:  !tts.SendLanguage(),
 		logf:        c.logf,
 	})
 	return newTTSBridge(ttsBridgeConfig{

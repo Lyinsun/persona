@@ -306,6 +306,7 @@ func TestBriefingWaitsExplicitDefaultNullNoopWhenSwitchOff(t *testing.T) {
 func newTrustedReversibleService(t *testing.T) (*Service, *fleetMem) {
 	t.Helper()
 	f, st := newFakeHub().withMachine(), newFleetMem()
+	f.setItems(proto.Item{Role: "user", Kind: proto.KindText, Text: "Update setting"})
 	f.hello.Assistant.AutoApproveReversibleSettings = true
 	if err := st.PutSetting(t.Context(), originsKey, map[string]convOrigin{"conv1": {MachineID: "server", Origin: OriginUser, By: originByStart, At: time.Now().UTC()}}); err != nil {
 		t.Fatal(err)
@@ -613,7 +614,7 @@ func TestReversibleSettingAllowlistIsExact(t *testing.T) {
 	s, _ := newReversibleSettingService(t, true)
 	allowed := strings.Fields(`assistant.main_background_folded assistant.recent_task_chats assistant.briefing_waits labs.todo_detail_layout labs.verify_drawer
 		labs.review_report labs.sidebar_keep_place labs.code_projects labs.focused_directions labs.task_detail_tabs labs.rpg_role_icons
-		labs.main_context_menu labs.timeline_highlights labs.agents_highlights labs.visual_answers_density labs.intelligent_ui_v1`)
+		labs.main_context_menu labs.hide_leader_view_bar labs.timeline_highlights labs.agents_highlights labs.visual_answers_density labs.intelligent_ui_v1`)
 	for _, o := range s.ownSettings(t.Context()) {
 		if got, want := reversibleSettingAutoApproved(o.Key), slices.Contains(allowed, o.Key); got != want {
 			t.Errorf("reversibleSettingAutoApproved(%q) = %v, want %v", o.Key, got, want)

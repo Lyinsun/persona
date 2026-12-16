@@ -11,6 +11,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/autonomy"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
+	"github.com/nwverse/persona/server/internal/assistant/supervisepure"
 	"github.com/nwverse/persona/server/internal/assistant/turnread"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -19,7 +20,7 @@ import (
 
 // What a linked schedule's progress check counts besides an Agent's words, a criterion's state and an explicit
 // progress report: the work an Agent does with tools (#11587). A tool call made since the last check is work unless it
-// waits, polls or checks CI (activityCall), or repeats a call seen before (in its turn at the last check, or earlier
+// waits, polls or checks CI (supervisepure.ActivityCall), or repeats a call seen before (in its turn at the last check, or earlier
 // since then). An Agent that keeps reading, running and editing is working before it writes a word; one that only
 // sleeps, polls or runs the same command again is not. The calls come from the same read of each Agent's latest turn
 // as its words. The snapshot keeps that turn's distinct calls (hashed, scheduleCallsKept of them) so the next check
@@ -33,7 +34,7 @@ func scheduleCalls(items []proto.Item) []schedule.ScheduleToolCall {
 			continue
 		}
 		out = append(out, schedule.NewScheduleToolCall(it.TS, scheduleCallKey(it.ToolName, it.ToolInput),
-			activityCall(transcript.Activity(it.ToolName, it.ToolInput)) == callWait))
+			supervisepure.ActivityCall(transcript.Activity(it.ToolName, it.ToolInput)) == supervisepure.CallWait))
 	}
 	return out
 }
@@ -243,7 +244,7 @@ func (s *Service) signalScheduledTodoSaveFailed(task schedule.Task, run schedule
 }
 
 // scheduleAskAfter is how long a linked to-do may go without progress before its check asks the owner: the floor the
-// no_progress signal uses (spinAfter: at least 30 minutes, or 1.5× what the task should take), so a long task is not
+// no_progress signal uses (supervisepure.SpinAfter: at least 30 minutes, or 1.5× what the task should take), so a long task is not
 // raised to the owner after two short windows. Its supervisor hears of the first no-progress run either way.
 func (s *Service) scheduleAskAfter(t Todo) time.Duration {
 	if s.todoAskAfter > 0 {
@@ -253,7 +254,7 @@ func (s *Service) scheduleAskAfter(t Todo) time.Duration {
 	if t.Supervision != nil {
 		expect = t.Supervision.ExpectMinutes
 	}
-	return spinAfter(expect)
+	return supervisepure.SpinAfter(expect)
 }
 
 // The check a decision came from. escalateScheduledTodo raises its decision through task_review, whose conclusion

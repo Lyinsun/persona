@@ -199,3 +199,51 @@ func TestScopedGrantIssuanceFailureKeepsCommittedResult(t *testing.T) {
 		t.Fatal("failed issuance authorized another switch")
 	}
 }
+
+func TestScopedGrantSurvivesFirstStepOnlyWithinMatter(t *testing.T) {
+	ctx, st, e := t.Context(), newMemSettingStore(), NewEngine()
+	trust := EvaluateCallerTrust(NewCallerContext("guided", "machine", "session").WithRoles(true, false, false, false))
+	stepRoot := func(step string) string {
+		graph := map[string]string{"first": "root", "second": "root", "root": ""}
+		id, ok := MatterRoot(step, func(k string) (string, bool) { v, found := graph[k]; return v, found })
+		if !ok {
+			t.Fatalf("missing matter for %s", step)
+		}
+		return id
+	}
+	grant := ScopedGrant{trust, Tier2OwnerSixClassSoft, "persona_settings", "extension.example.enabled", stepRoot("first"), "installation", "revision", true}
+	allowed := true
+	if _, err := e.issueGrant(ctx, st, grant, proto.Resolution{Allow: &allowed}); err != nil {
+		t.Fatal(err)
+	}
+	e.RetireTodo(st, "first")
+	grant.todo = stepRoot("second")
+	other := grant
+	other.caller = EvaluateCallerTrust(NewCallerContext("guided", "machine", "other").WithRoles(true, false, false, false))
+	if _, ok, err := e.ConsumeGrant(ctx, st, other); err != nil || ok {
+		t.Fatalf("another worker inherited the root grant: %v", err)
+	}
+	if _, ok, err := e.ConsumeGrant(ctx, st, grant); err != nil || !ok {
+		t.Fatalf("second step lost the root grant: %v", err)
+	}
+	e.RetireTodo(st, "root")
+	if _, ok, err := e.ConsumeGrant(ctx, st, grant); err != nil || ok {
+		t.Fatalf("closed matter retained the grant: %v", err)
+	}
+}
+
+func TestMatterRoot(t *testing.T) {
+	graph := map[string]string{"first": "root", "second": "root", "nested": "second", "root": "", "cycle": "cycle", "dangling": "missing"}
+	for _, id := range []string{"first", "second", "nested", "root", "cycle", "dangling"} {
+		root, ok := MatterRoot(id, func(id string) (string, bool) { p, ok := graph[id]; return p, ok })
+		if id == "cycle" || id == "dangling" {
+			if ok {
+				t.Fatal(id)
+			}
+			continue
+		}
+		if !ok || root != "root" {
+			t.Fatal(id, root)
+		}
+	}
+}

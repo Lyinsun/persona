@@ -52,16 +52,9 @@ func makeOwnerResultWakeRound(startSeq int, ts time.Time, conv string, turnID pr
 	seq := startSeq
 	wakeID := fmt.Sprintf("wake-%d", startSeq)
 	items := []proto.Item{{
-		ID:   wakeID,
-		Seq:  seq,
-		TS:   ts,
-		Role: "user",
-		Kind: proto.KindText,
-		Text: "Review the finished investigation.",
+		ID: wakeID, Seq: seq, TS: ts, Role: "user", Kind: proto.KindText, Text: "Review the finished investigation.",
 		Source: &proto.MessageSource{
-			Kind:             proto.SourceSupervision,
-			ConversationID:   conv,
-			TaskResultTurnID: turnID,
+			Kind: proto.SourceSupervision, ConversationID: conv, TaskResultTurnID: turnID,
 		},
 	}}
 	seq++
@@ -162,15 +155,11 @@ func TestOwnerResultHistoryOlderThan32TurnsLogicalRetiredSegment(t *testing.T) {
 			active.SourceHistory = "h-seg2"
 
 			conv := &db.LogicalConversation{
-				MachineID: "server",
-				SessionID: "conv1",
-				History:   "logical-h2",
-				Epoch:     2,
+				MachineID: "server", SessionID: "conv1", History: "logical-h2", Epoch: 2,
 			}
 			st := &durableLogicalTestStore{
 				memLogicalStore: &memLogicalStore{
-					Store: hist,
-					convs: map[[2]string]*db.LogicalConversation{{"server", "conv1"}: conv},
+					Store: hist, convs: map[[2]string]*db.LogicalConversation{{"server", "conv1"}: conv},
 				},
 				hist: hist.ownerResultDurableStore,
 			}
@@ -229,15 +218,11 @@ func TestOwnerResultHistoryOlderThan32TurnsLogicalRetiredSegment(t *testing.T) {
 		active := reloadSegment("seg-2", 2, "conv1-seg2", "claude", "claude", "active")
 		active.SourceHistory = "h-seg2"
 		conv := &db.LogicalConversation{
-			MachineID: "server",
-			SessionID: "conv1",
-			History:   "logical-h2",
-			Epoch:     2,
+			MachineID: "server", SessionID: "conv1", History: "logical-h2", Epoch: 2,
 		}
 		st := &durableLogicalTestStore{
 			memLogicalStore: &memLogicalStore{
-				Store: hist,
-				convs: map[[2]string]*db.LogicalConversation{{"server", "conv1"}: conv},
+				Store: hist, convs: map[[2]string]*db.LogicalConversation{{"server", "conv1"}: conv},
 			},
 			hist: hist,
 		}
@@ -293,9 +278,7 @@ func TestOwnerResultHistoryOlderThan32TurnsLogicalRetiredSegment(t *testing.T) {
 				}
 			}
 			return map[string]any{
-				"history":  "h-seg2",
-				"items":    activeItems[start:end],
-				"has_more": start > 0,
+				"history": "h-seg2", "items": activeItems[start:end], "has_more": start > 0,
 			}, nil
 		})
 
@@ -343,10 +326,7 @@ func TestOwnerResultHistoryOlderThan32TurnsNonDurableFallbackAndEarlyStop(t *tes
 			hasMore := start > 0
 			partial := partialBefore > 0 && start < end && allItems[start].Seq <= partialBefore
 			return map[string]any{
-				"history":  hist,
-				"items":    allItems[start:end],
-				"has_more": hasMore,
-				"partial":  partial,
+				"history": hist, "items": allItems[start:end], "has_more": hasMore, "partial": partial,
 			}, nil
 		})
 	}
@@ -556,15 +536,11 @@ func TestOwnerResultHistoryOlderThan32TurnsRefusalInvariants(t *testing.T) {
 		active := reloadSegment("seg-2", 2, "conv1-seg2", "claude", "claude", "active")
 		active.SourceHistory = "h-seg2"
 		conv := &db.LogicalConversation{
-			MachineID: "server",
-			SessionID: "conv1",
-			History:   "logical-h2",
-			Epoch:     2,
+			MachineID: "server", SessionID: "conv1", History: "logical-h2", Epoch: 2,
 		}
 		st := &durableLogicalTestStore{
 			memLogicalStore: &memLogicalStore{
-				Store: hist,
-				convs: map[[2]string]*db.LogicalConversation{{"server", "conv1"}: conv},
+				Store: hist, convs: map[[2]string]*db.LogicalConversation{{"server", "conv1"}: conv},
 			},
 			hist: hist,
 		}

@@ -257,6 +257,7 @@ type Manager struct {
 	avatars          *remoteimage.Fetcher // the avatars route's (avatars.go)
 	mapTiles         *mapTiles            // the map tiles routes' (map_tiles.go)
 	recalls          recallLocks
+	jobProbes        jobProbes
 	extensions       *extensions
 	moduleUpdates    sync.Mutex // orders module reconciliation with extension startup
 	moduleSwitch     atomic.Pointer[moduleswitch.Set]

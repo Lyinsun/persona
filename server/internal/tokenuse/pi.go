@@ -67,6 +67,13 @@ func (p *piParser) line(line []byte) (Record, bool) {
 	if !change && !bytes.Contains(line, piUsageMark) {
 		return Record{}, false
 	}
+	if rec, ok, handled := piLineFast(p, line); handled {
+		return rec, ok
+	}
+	return piLineSlow(p, line)
+}
+
+func piLineSlow(p *piParser, line []byte) (Record, bool) {
 	var e struct {
 		Type      string          `json:"type"`
 		ID        string          `json:"id"`
@@ -83,29 +90,39 @@ func (p *piParser) line(line []byte) (Record, bool) {
 	if json.Unmarshal(line, &e) != nil {
 		return Record{}, false
 	}
+	ts, raw := piTime(e.Timestamp)
+	var msgRole, msgModel string
+	var msgUsage *piUsage
+	if e.Message != nil {
+		msgRole, msgModel, msgUsage = e.Message.Role, e.Message.Model, e.Message.Usage
+	}
+	return finishPi(p, e.Type, e.ID, ts, raw, e.Model, e.ModelID, e.Usage, e.Message != nil, msgRole, msgModel, msgUsage)
+}
+
+func finishPi(p *piParser, entryType, id string, ts time.Time, rawTime, topModel, modelID string, topUsage *piUsage, hasMsg bool, msgRole, msgModel string, msgUsage *piUsage) (Record, bool) {
 	var u *piUsage
 	model := ""
-	switch e.Type {
+	switch entryType {
 	case "model_change":
-		if m := firstNonEmpty(e.ModelID, e.Model); m != "" {
-			if i := strings.LastIndexByte(m, '/'); i >= 0 && e.ModelID == "" {
+		if m := firstNonEmpty(modelID, topModel); m != "" {
+			if i := strings.LastIndexByte(m, '/'); i >= 0 && modelID == "" {
 				m = m[i+1:] // omp's "provider/model"
 			}
 			p.model = m
 		}
 		return Record{}, false
 	case "message":
-		if e.Message == nil || e.Message.Role != "assistant" {
+		if !hasMsg || msgRole != "assistant" {
 			return Record{}, false
 		}
-		u, model = e.Message.Usage, e.Message.Model
+		u, model = msgUsage, msgModel
 		if model != "" {
 			p.model = model
 		}
 	case "usage", "model_usage":
-		u, model = e.Usage, e.Model
+		u, model = topUsage, topModel
 	case "compaction", "branch_summary":
-		u, model = e.Usage, p.model
+		u, model = topUsage, p.model
 	default:
 		return Record{}, false
 	}
@@ -116,12 +133,360 @@ func (p *piParser) line(line []byte) (Record, bool) {
 	if t.Zero() { // a failed request's message, or a summary nobody paid for
 		return Record{}, false
 	}
-	ts, raw := piTime(e.Timestamp)
 	r := Record{Time: ts, Agent: p.agent, Model: model, Tokens: t}
-	if e.ID != "" {
-		r.Key = "pi:" + e.ID + ":" + raw
+	if id != "" {
+		r.Key = "pi:" + id + ":" + rawTime
 	}
 	return r, true
+}
+
+func piLineFast(p *piParser, line []byte) (Record, bool, bool) {
+	i, okObj := jsonEnterObject(line, 0)
+	if !okObj {
+		return Record{}, false, false
+	}
+	var (
+		typeRaw     []byte
+		idRaw       []byte
+		tsRaw       []byte
+		tsIsString  bool
+		hasTS       bool
+		modelRaw    []byte
+		modelIDRaw  []byte
+		hasTopUsage bool
+		topUsage    piUsage
+		hasMsg      bool
+		msgRoleRaw  []byte
+		msgModelRaw []byte
+		hasMsgUsage bool
+		msgUsage    piUsage
+	)
+	first := true
+	for {
+		key, next, more, okKey := jsonNextKey(line, i, &first)
+		if !okKey {
+			return Record{}, false, false
+		}
+		i = next
+		if !more {
+			break
+		}
+		switch string(key) {
+		case "type":
+			raw, n, isNull, ok := jsonReadPlainString(line, i)
+			if !ok {
+				return Record{}, false, false
+			}
+			i = n
+			if !isNull {
+				typeRaw = raw
+			}
+		case "id":
+			raw, n, isNull, ok := jsonReadPlainString(line, i)
+			if !ok {
+				return Record{}, false, false
+			}
+			i = n
+			if !isNull {
+				idRaw = raw
+			}
+		case "timestamp":
+			raw, n, isStr, isNull, ok := jsonReadRawTimestamp(line, i)
+			if !ok {
+				return Record{}, false, false
+			}
+			i = n
+			if isNull {
+				hasTS, tsRaw, tsIsString = false, nil, false
+			} else {
+				hasTS, tsRaw, tsIsString = true, raw, isStr
+			}
+		case "model":
+			raw, n, isNull, ok := jsonReadPlainString(line, i)
+			if !ok {
+				return Record{}, false, false
+			}
+			i = n
+			if !isNull {
+				modelRaw = raw
+			}
+		case "modelId":
+			raw, n, isNull, ok := jsonReadPlainString(line, i)
+			if !ok {
+				return Record{}, false, false
+			}
+			i = n
+			if !isNull {
+				modelIDRaw = raw
+			}
+		case "usage":
+			if n, isNull := jsonIsNullAt(line, i); isNull {
+				i = n
+				hasTopUsage, topUsage = false, piUsage{}
+				continue
+			}
+			n, ok := scanPiUsage(line, i, &topUsage)
+			if !ok {
+				return Record{}, false, false
+			}
+			i = n
+			hasTopUsage = true
+		case "message":
+			if n, isNull := jsonIsNullAt(line, i); isNull {
+				i = n
+				hasMsg, hasMsgUsage = false, false
+				msgRoleRaw, msgModelRaw, msgUsage = nil, nil, piUsage{}
+				continue
+			}
+			var okMsg bool
+			i, okMsg = jsonEnterObject(line, i)
+			if !okMsg {
+				return Record{}, false, false
+			}
+			hasMsg = true
+			mFirst := true
+			for {
+				mk, mn, mMore, okMK := jsonNextKey(line, i, &mFirst)
+				if !okMK {
+					return Record{}, false, false
+				}
+				i = mn
+				if !mMore {
+					break
+				}
+				switch string(mk) {
+				case "role":
+					raw, n, isNull, ok := jsonReadPlainString(line, i)
+					if !ok {
+						return Record{}, false, false
+					}
+					i = n
+					if !isNull {
+						msgRoleRaw = raw
+					}
+				case "model":
+					raw, n, isNull, ok := jsonReadPlainString(line, i)
+					if !ok {
+						return Record{}, false, false
+					}
+					i = n
+					if !isNull {
+						msgModelRaw = raw
+					}
+				case "usage":
+					if n, isNull := jsonIsNullAt(line, i); isNull {
+						i = n
+						hasMsgUsage, msgUsage = false, piUsage{}
+						continue
+					}
+					n, ok := scanPiUsage(line, i, &msgUsage)
+					if !ok {
+						return Record{}, false, false
+					}
+					i = n
+					hasMsgUsage = true
+				default:
+					n, ok := jsonSkipValue(line, i)
+					if !ok {
+						return Record{}, false, false
+					}
+					i = n
+				}
+			}
+		default:
+			n, ok := jsonSkipValue(line, i)
+			if !ok {
+				return Record{}, false, false
+			}
+			i = n
+		}
+	}
+	if !jsonFinish(line, i) {
+		return Record{}, false, false
+	}
+	entryType := string(typeRaw)
+	if entryType != "model_change" && entryType != "message" && entryType != "usage" &&
+		entryType != "model_usage" && entryType != "compaction" && entryType != "branch_summary" {
+		return Record{}, false, true
+	}
+	if entryType == "message" && (!hasMsg || string(msgRoleRaw) != "assistant") {
+		return Record{}, false, true
+	}
+	var ts time.Time
+	rawTime := ""
+	if hasTS {
+		if tsIsString {
+			rawTime = string(tsRaw)
+			if parsed, ok := parseRFC3339Fast(tsRaw); ok {
+				ts = parsed
+			}
+		} else if ms, ok := parseInt64Bytes(tsRaw); ok {
+			ts = time.UnixMilli(ms)
+			rawTime = string(tsRaw)
+		}
+	}
+	var topPtr, msgPtr *piUsage
+	if hasTopUsage {
+		topPtr = &topUsage
+	}
+	if hasMsgUsage {
+		msgPtr = &msgUsage
+	}
+	rec, ok := finishPi(p, entryType, string(idRaw), ts, rawTime, string(modelRaw), string(modelIDRaw), topPtr, hasMsg, string(msgRoleRaw), string(msgModelRaw), msgPtr)
+	return rec, ok, true
+}
+
+func scanPiUsage(b []byte, i int, u *piUsage) (int, bool) {
+	var ok bool
+	i, ok = jsonEnterObject(b, i)
+	if !ok {
+		return i, false
+	}
+	first := true
+	for {
+		key, next, more, okKey := jsonNextKey(b, i, &first)
+		if !okKey {
+			return next, false
+		}
+		i = next
+		if !more {
+			return i, true
+		}
+		switch string(key) {
+		case "input":
+			v, n, isNull, okRead := jsonReadInt64(b, i)
+			if !okRead {
+				return n, false
+			}
+			i = n
+			if !isNull {
+				u.Input = v
+			}
+		case "output":
+			v, n, isNull, okRead := jsonReadInt64(b, i)
+			if !okRead {
+				return n, false
+			}
+			i = n
+			if !isNull {
+				u.Output = v
+			}
+		case "cacheRead":
+			v, n, isNull, okRead := jsonReadInt64(b, i)
+			if !okRead {
+				return n, false
+			}
+			i = n
+			if !isNull {
+				u.CacheRead = v
+			}
+		case "cacheWrite":
+			v, n, isNull, okRead := jsonReadInt64(b, i)
+			if !okRead {
+				return n, false
+			}
+			i = n
+			if !isNull {
+				u.CacheWrite = v
+			}
+		case "cacheWrite1h":
+			v, n, isNull, okRead := jsonReadInt64(b, i)
+			if !okRead {
+				return n, false
+			}
+			i = n
+			if !isNull {
+				u.CacheWrite1h = v
+			}
+		case "reasoning":
+			v, n, isNull, okRead := jsonReadInt64(b, i)
+			if !okRead {
+				return n, false
+			}
+			i = n
+			if !isNull {
+				u.Reasoning = v
+			}
+		case "reasoningTokens":
+			v, n, isNull, okRead := jsonReadInt64(b, i)
+			if !okRead {
+				return n, false
+			}
+			i = n
+			if !isNull {
+				u.ReasoningTokens = v
+			}
+		case "orchestration":
+			if n, isNull := jsonIsNullAt(b, i); isNull {
+				i = n
+				u.Orchestration = nil
+				continue
+			}
+			i, ok = jsonEnterObject(b, i)
+			if !ok {
+				return i, false
+			}
+			if u.Orchestration == nil {
+				u.Orchestration = &struct {
+					Input     int64 `json:"input"`
+					CacheRead int64 `json:"cacheRead"`
+					Output    int64 `json:"output"`
+				}{}
+			}
+			oFirst := true
+			for {
+				okKey, on, oMore, okOK := jsonNextKey(b, i, &oFirst)
+				if !okOK {
+					return on, false
+				}
+				i = on
+				if !oMore {
+					break
+				}
+				switch string(okKey) {
+				case "input":
+					v, n, isNull, okRead := jsonReadInt64(b, i)
+					if !okRead {
+						return n, false
+					}
+					i = n
+					if !isNull {
+						u.Orchestration.Input = v
+					}
+				case "cacheRead":
+					v, n, isNull, okRead := jsonReadInt64(b, i)
+					if !okRead {
+						return n, false
+					}
+					i = n
+					if !isNull {
+						u.Orchestration.CacheRead = v
+					}
+				case "output":
+					v, n, isNull, okRead := jsonReadInt64(b, i)
+					if !okRead {
+						return n, false
+					}
+					i = n
+					if !isNull {
+						u.Orchestration.Output = v
+					}
+				default:
+					n, okSkip := jsonSkipValue(b, i)
+					if !okSkip {
+						return n, false
+					}
+					i = n
+				}
+			}
+		default:
+			n, okSkip := jsonSkipValue(b, i)
+			if !okSkip {
+				return n, false
+			}
+			i = n
+		}
+	}
 }
 
 // piTime is an entry's time, written as an ISO string or as Unix milliseconds, and the value as written.

@@ -265,6 +265,7 @@ struct ChatView: View {
     @State private var readinessRoute: ReadinessRoute?
     /// A Persona conversation's own model picker, shared by its composer (Main chat) and model-route remedy (#10365).
     @State private var showAssistantModel = false
+    @State private var exhaustedAccount: AgyAccountChoice?
     @State private var assistantPanel: AssistantModelPanelModel?
     /// The image viewer, shown by the page rather than the row it was opened from (`viewImages`).
     @State private var viewingImages: ImageViewing?
@@ -900,9 +901,10 @@ struct ChatView: View {
         .sheet(isPresented: $showAssistantModel, onDismiss: {
             assistantPanel?.cancelSwitch()
             assistantPanel = nil
+            exhaustedAccount = nil
         }) {
             if let assistantPanel, assistantPanel.key == key {
-                AssistantModelSheet(session: model.session(key), panel: assistantPanel)
+                AssistantModelSheet(session: model.session(key), panel: assistantPanel, exhaustedAccount: exhaustedAccount)
             }
         }
         #if os(iOS)
@@ -4091,7 +4093,8 @@ struct ChatView: View {
                     let queued = session?.queued ?? []
                     let sending = pendingPlacement.strip
                     if !queued.isEmpty || !sending.isEmpty, style == .dev || session?.assistant == true {
-                        QueueStrip(key: key, queued: queued, own: session?.ownQueuedCount ?? queued.count, sending: sending,
+                        QueueStrip(key: key, queued: queued, own: session?.ownQueuedCount ?? queued.count,
+                                   unconfirmed: session?.unconfirmedQueuedPositions ?? [], sending: sending,
                                    photoMarks: model.chat(key).queuePhotoMarks,
                                    sendsNow: session?.steersQueue == true, reorders: session?.reordersQueue == true,
                                    edits: session?.canEditQueue == true,
@@ -4242,7 +4245,10 @@ struct ChatView: View {
         AnyView(Composer(key: key, status: status, placeholder: style == .assistant ? String(localized: "Ask \(model.assistantShownName)…") : String(localized: "Message \(session?.agentLabel ?? "Claude") [Chat View c6f021]"),
                  covered: link != nil, assistantChrome: style == .assistant && viewing == nil,
                  onCleared: { switchTo($0) }, onOpenSession: { switchTo($0) }, onFocus: { composerTyping = $0 }, pickMode: { requestMode($0) },
-                 openAssistantModel: openAssistantModel)
+                 openAssistantModel: openAssistantModel, pickAgyAccount: { account in
+                     exhaustedAccount = account
+                     showAssistantModel = true
+                 })
             // The shell's expanding field stays in the page's layout graph; so does BeautifulUI's prompt bar,
             // whose menus hang above it: an island's hosting view takes no touches outside its bounds.
             .layoutIsland(enabled: !usesShellComposer && !AppStyle.current.usesBeautifulUI)
@@ -7755,6 +7761,7 @@ struct Composer: View, Equatable {
     var pickMode: ((String) -> Void)? = nil
     /// The page owns the conversation model sheet so both this row and a model-route card open the same picker.
     var openAssistantModel: (() -> Void)? = nil
+    var pickAgyAccount: ((AgyAccountChoice) -> Void)? = nil
     private var text: String {
         get { model.drafts[key] ?? "" }
         nonmutating set { model.drafts[key] = newValue }
@@ -8454,7 +8461,8 @@ struct Composer: View, Equatable {
             }
             // After an upstream refusal the session runs on a fallback model (#4489): which, and the way back.
             if showsAgyQuota, let s = session {
-                AgyQuotaNotice(key: key, session: s, pickAccount: s.canSend ? openAssistantModel : nil)
+                AgyQuotaNotice(key: key, session: s,
+                               pickAccount: s.canSend && assistantModelPickAvailable ? pickAgyAccount : nil)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             } else if allowAdvisory(.modelFallback), let s = session, s.modelFallback != nil {
                 ModelFallbackCard(key: key, session: s, working: status.isActive)

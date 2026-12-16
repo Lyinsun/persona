@@ -274,9 +274,10 @@ herdr has a native Windows build since 0.9.5 (ConPTY panes, [official notes](htt
 
   Background shell commands use the same PowerShell 7 resolver: `PERSONA_PWSH` when explicitly set, Herdr's configured
   `pwsh.exe`, PATH, then standard PowerShell 7 installation directories. An invalid explicit path fails without a
-  fallback. Stock native background Codex keeps its direct argv/file-stdin route. The node does not discover or start
-  Git Bash or Windows PowerShell 5. Orca must support explicit shell selection; Herdr App terminals receive PowerShell
-  7 explicitly. Missing support returns an error before terminal creation.
+  fallback. Stock native background Codex keeps its direct argv/file-stdin route. The node does not start Windows
+  PowerShell 5, and starts Git Bash only for a gated skill tool's bash script (see Shell below). Orca must support
+  explicit shell selection; Herdr App terminals receive PowerShell 7 explicitly. Missing support returns an error before
+  terminal creation.
 
   A Claude Code launcher starting from exactly the Windows user home uses Persona's assistant directory instead.
   The CLI kind determines this rule, including custom Claude profiles. Ordinary projects, home subdirectories and
@@ -384,6 +385,11 @@ The desktop app's Code page and a `claude` in an ordinary terminal (Windows Term
 Windows launcher shell scripts use validated PowerShell 7 through `PERSONA_PWSH`, the configured Herdr shell, PATH or
 standard installation locations. These routes do not select Git Bash or Windows PowerShell 5. Native argv paths and
 additional optional POSIX scripts are separate entrypoints; the PS7 carrier and broader script migration are deferred.
+
+A gated skill tool's script (the assistant's command gates, `runGateScript`) is bash, so it runs in Git for Windows'
+`bin\bash.exe` (`osproc.BashCommand`, #33131): `PERSONA_BASH` when set, else the install that holds the first
+`git.exe` on PATH, else `%ProgramFiles%\Git`. Never a bare `bash`, which is WSL's `System32\bash.exe` on a service's
+PATH; without Git Bash the tool returns an error that names Git for Windows.
 
 ## Real-machine checks
 

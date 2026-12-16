@@ -175,7 +175,7 @@ func (s *Service) idleRotationSession(ctx context.Context, ref SessionRef, now t
 	}
 	if compacting || last.IsZero() || now.Sub(last) < time.Duration(minutes)*time.Minute ||
 		s.queuedFor(ref.SessionID) > 0 || s.meetingTurnNow(ref.MachineID, ref.SessionID) ||
-		s.hasPendingMainInteraction(ref.MachineID, ref.SessionID) {
+		s.autoCompact().HasPendingInteraction(ref.MachineID, ref.SessionID) {
 		return row, false
 	}
 	return row, true

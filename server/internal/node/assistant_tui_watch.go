@@ -16,9 +16,6 @@ import (
 // screenCheck is screen.CheckClaude's refusal code for typing into the box now ("" when it may).
 func screenCheck(ansi string) (string, screen.Input) { return screen.CheckClaude(ansi) }
 
-// screenDraft: the input box holds something (a paste placeholder counts).
-func screenDraft(ansi string) bool { return screen.ClaudeInput(ansi).Draft }
-
 // saveTUIImage writes a message's base64 image into dir, private to the bridge, and returns its path.
 func saveTUIImage(c map[string]any, dir string, n, i int) (string, error) {
 	src, _ := c["source"].(map[string]any)

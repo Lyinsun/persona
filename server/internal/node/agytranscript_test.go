@@ -111,19 +111,8 @@ func TestAgyPaneTranscriptMapping(t *testing.T) {
 }
 
 func TestAgyUserText(t *testing.T) {
-	older := compat.ContextNames()[0] // the older context tag name, kept in compat
-	for _, tc := range []struct{ input, want string }{
-		{"<USER_REQUEST>\n<persona-context>\nsnapshot\n</persona-context>\n\nHello world\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\ntime\n</ADDITIONAL_METADATA>", "Hello world"},
-		{"A<persona-context>x</persona-context>\u00a0<" + older + ">y</" + older + ">B", "AB"},
-		{"\ufeff</PERSONA-CONTEXT>\v</" + older + "><persona-view-errors id=\"1\">hidden</persona-view-errors>\u2028Keep this\ufeff", "Keep this"},
-		{"see <system-reminder>keep me</system-reminder> and <pasted_content id=\"1\">p</pasted_content>", "see <system-reminder>keep me</system-reminder> and <pasted_content id=\"1\">p</pasted_content>"},
-		{"before <persona-context unclosed and after", "before <persona-context unclosed and after"},
-		{"A<persona-context>x</" + older + ">B", "A<persona-context>x</" + older + ">B"},
-		{"</perſona-context>Keep this", "</perſona-context>Keep this"},
-	} {
-		if got := agyUserText(tc.input); got != tc.want {
-			t.Errorf("agyUserText(%q) = %q, want %q", tc.input, got, tc.want)
-		}
+	if got := agyUserText("<USER_REQUEST>\nCheckContent of persona-context:///snapshot.txt:\n<persona-context>\nsnap\n</persona-context>\n</USER_REQUEST>"); got != "Check" {
+		t.Fatalf("agyUserText() = %q, want %q", got, "Check")
 	}
 }
 

@@ -11,6 +11,8 @@ import type { EngineSwitchContext } from '../core/EngineSwitch';
 import type { BotmuxMessage } from '../core/BotmuxPresentation';
 import type { MachineDesktopInfo } from '../core/MachineDesktop';
 import type { ScreenVideoAdvertiseInfo } from '../core/ScreenVideoProtocol';
+import type { ApprovalDecisionLike } from '../core/ApprovalWait';
+import type { HeldMessageStatusInput, UndeliveredBackgroundTask } from '../core/HeldMessagePresentation';
 
 export class Wire {
   static readonly legacyStartedBy: string = 'started_by_jarvis';
@@ -324,7 +326,7 @@ export class ResourceRow {
   key(): string { return JSON.stringify(this.group ? [this.group, this.kind, this.manager, this.machine, this.id] : [this.kind, this.manager, this.machine, this.id]); }
 }
 
-export class HeldAgentMessage {
+export class HeldAgentMessage implements HeldMessageStatusInput {
   id: string = '';
   text: string = '';
   computer: string = '';
@@ -334,15 +336,43 @@ export class HeldAgentMessage {
   images: number = 0;
   at: string = '';
   deleteOnly: boolean = false;
+  blocker: string = '';
+  backgroundTasks: UndeliveredBackgroundTask[] = [];
+  backgroundTasksCount: number = 0;
 
   static from(data: Record<string, Object>): HeldAgentMessage | undefined {
     const id = Wire.text(data, 'id'), computer = Wire.text(data, 'computer'), state = Wire.text(data, 'state');
-    if (!id || !computer || (state !== 'waiting' && state !== 'failed')) return undefined;
+    if (!id || (state !== 'waiting' && state !== 'failed')) return undefined;
     const held = new HeldAgentMessage();
     held.id = id; held.computer = computer; held.state = state;
     held.queued = Wire.bool(data, 'queued') && state !== 'failed';
     held.text = Wire.text(data, 'text'); held.line = Wire.text(data, 'error'); held.images = Wire.number(data, 'images');
     held.at = Wire.text(data, 'at'); held.deleteOnly = Wire.bool(data, 'delete_only');
+    const blocker = state === 'failed' ? '' : Wire.text(data, 'blocker');
+    if (blocker === 'background_tasks') {
+      held.blocker = blocker;
+      const tasks: UndeliveredBackgroundTask[] = [];
+      const rawTasks = data['background_tasks'];
+      if (Array.isArray(rawTasks)) {
+        for (const entry of rawTasks as Object[]) {
+          const rec = Wire.record(entry);
+          const desc = Wire.text(rec, 'description') || Wire.text(rec, 'command') || Wire.text(rec, 'title');
+          if (!desc) continue;
+          const startedRaw = rec['started_at'];
+          let startedAtMs: number | null = null;
+          if (typeof startedRaw === 'number' && Number.isFinite(startedRaw) && startedRaw > 0) {
+            startedAtMs = startedRaw > 1e12 ? startedRaw : startedRaw * 1000;
+          } else if (typeof startedRaw === 'string' && startedRaw.trim()) {
+            const parsed = Date.parse(startedRaw.trim());
+            if (Number.isFinite(parsed) && parsed > 0) startedAtMs = parsed;
+          }
+          tasks.push({ description: desc, startedAtMs });
+        }
+      }
+      held.backgroundTasks = tasks;
+      const rawCount = Wire.number(data, 'background_tasks_count', 0);
+      held.backgroundTasksCount = Math.max(rawCount > 0 ? Math.floor(rawCount) : 0, tasks.length);
+    }
     return held;
   }
 }
@@ -470,7 +500,7 @@ export class ChatMessage {
 }
 
 @ObservedV2
-export class Decision {
+export class Decision implements ApprovalDecisionLike {
   @Trace id: string = '';
   @Trace machine: string = '';
   @Trace session: string = '';

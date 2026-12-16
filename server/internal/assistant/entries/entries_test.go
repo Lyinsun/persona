@@ -311,7 +311,7 @@ func TestTheOwnerListsEveryParameterWithPersonalEntries(t *testing.T) {
 	if last := r.store.lists[len(r.store.lists)-1]; !reflect.DeepEqual(last, listCall{proto.AssistantEntriesParams{After: got.After, Limit: 50}, true}) {
 		t.Fatalf("next read %+v", last)
 	}
-	// The entries tool lists without personal entries for a conversation elsewhere (the root's entries_sources.go).
+	// The entries tool lists without personal entries for a conversation elsewhere (internal/assistant/entrysources).
 	out, err := r.c.List(context.Background(), proto.AssistantEntriesParams{Type: "rule"}, false)
 	if err != nil || !slices.Equal(idsOf(out.Entries), []string{"e2"}) {
 		t.Fatalf("list without personal entries: %+v %v", out, err)

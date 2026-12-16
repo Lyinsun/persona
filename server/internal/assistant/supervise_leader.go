@@ -272,7 +272,7 @@ func (s *Service) digestTo(ctx context.Context, cfg Settings, g superviseSignal)
 	if g.Kind == sigLeaderStuck {
 		return cfg.Main
 	}
-	if (g.Kind == sigAgentSendReplies || g.TaskResultID != "") && g.To != "" {
+	if (g.matterWake() || g.BgJob != nil || g.Kind == sigAgentSendReplies || g.TaskResultID != "") && g.To != "" {
 		return g.To
 	}
 	if t, ok := s.todoNow(g.Todo); ok && t.isConcern() && (g.Kind == sigParentCloseout || g.Kind == sigPRMerged) {
@@ -343,7 +343,7 @@ func (s *Service) runtimeSupervisorFallback(ctx context.Context, cfg Settings) s
 // digestConversation resolves the notification recipient for immediate delivery and queue drains.
 // Outside directions have no conversation. Main receives their signals without taking ownership of the task.
 func (s *Service) digestConversation(ctx context.Context, cfg Settings, g superviseSignal, to string) string {
-	if (g.Kind == sigAgentSendReplies || g.TaskResultID != "") && g.To != "" {
+	if (g.matterWake() || g.BgJob != nil || g.Kind == sigAgentSendReplies || g.TaskResultID != "") && g.To != "" {
 		if s.sideDigestWaits(ctx, cfg, g.To) {
 			return ""
 		}

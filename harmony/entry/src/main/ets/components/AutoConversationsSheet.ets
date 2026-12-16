@@ -38,6 +38,7 @@ interface BoundAutoConversation extends AutoConversationInput {
 @ComponentV2
 export struct AutoConversationsSheet {
   @Require @Param model: ClientModel;
+  @Require @Param showDirectionBadges: boolean;
   @Param history?: SidebarTaskHistory = undefined;
   @Param initialFilter: AutoConversationFilter = 'all';
   @Event onOpen: (row: ResourceRow) => void = () => {};
@@ -429,6 +430,7 @@ export struct AutoConversationsSheet {
         AssistantChatTitle({
           title: item.title || tr('phone_new_chat_title'),
           source: this.sourceOf(item),
+          showDirectionBadges: this.showDirectionBadges,
           isDirection: this.isDirection(item.row),
           identity: 'auto.chats.mark.' + (item.session_id || item.id)
         }).width('100%')

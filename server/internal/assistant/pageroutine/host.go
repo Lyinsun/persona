@@ -25,7 +25,7 @@ import (
 type Host interface {
 	platform.Base
 
-	// CanonicalMachine is Service.canonicalMachine: the machine id a grant names its run's conversation by.
+	// CanonicalMachine returns the machine ID a grant uses for its run's conversation.
 	CanonicalMachine(machine string) string
 	// GuestOf is Service.guestOf: whether a conversation is a meeting guest's, which writes no dashboard.
 	GuestOf(ctx context.Context, machine string, session string) ([]string, bool, error)

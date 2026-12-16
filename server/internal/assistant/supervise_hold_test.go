@@ -37,22 +37,16 @@ func TestSupervisionHoldAcrossRestart(t *testing.T) {
 			store := &memStore{}
 			s, _ := newQuietServiceOn(t, store)
 			const session = "conv1"
-			if err := s.holdPushes(ctx, session); err != nil {
-				t.Fatal(err)
-			}
+			requireSupervisionOK(t, s.holdPushes(ctx, session))
 			switch tc.name {
 			case "promoted":
-				if err := s.promoteSupervision(session); err != nil {
-					t.Fatal(err)
-				}
+				requireSupervisionOK(t, s.promoteSupervision(session))
 			case "user finish":
 				if _, err := s.toolSupervisionFinish(ctx, session, json.RawMessage(`{"visibility":"user","summary":"Owner input needed."}`)); err != nil {
 					t.Fatal(err)
 				}
 			case "released":
-				if err := s.releasePushes(ctx, session); err != nil {
-					t.Fatal(err)
-				}
+				requireSupervisionOK(t, s.releasePushes(ctx, session))
 			case "normal send":
 				if err := s.call(ctx, "server", DeviceAssistantSend, map[string]any{
 					"session_id": session, "text": "Show the latest result.",
@@ -62,14 +56,10 @@ func TestSupervisionHoldAcrossRestart(t *testing.T) {
 			case "owner send params":
 				_, err := s.SendParams(ctx, SendParams{MachineID: "server", SessionID: session,
 					Params: map[string]any{"text": "Show the latest result."}})
-				if err != nil {
-					t.Fatal(err)
-				}
+				requireSupervisionOK(t, err)
 			case "turn ended":
 				s.remedyTurnEnded(ctx, session)
-				if s.supervising(session) {
-					t.Fatal("the ended turn still holds pushes")
-				}
+				failSupervisionIf(t, s.supervising(session), "the ended turn still holds pushes")
 			}
 
 			restarted, _ := newQuietServiceOn(t, store)
@@ -84,13 +74,9 @@ func TestSupervisionHoldAcrossRestart(t *testing.T) {
 			}
 			result, err := restarted.toolSupervisionFinish(ctx, session, silentSupervisionFinish)
 			if tc.wantSilent {
-				if err != nil || !strings.Contains(result, `"visibility":"silent"`) {
-					t.Fatalf("silent finish after restart = %q, %v", result, err)
-				}
+				failSupervisionIf(t, err != nil || !strings.Contains(result, `"visibility":"silent"`), "silent finish after restart = %q, %v", result, err)
 			} else if tc.wantNoop {
-				if err != nil || !strings.Contains(result, `"noop":true`) || strings.Contains(result, `"visibility"`) {
-					t.Fatalf("ordinary finish after restart = %q, %v, want no-op", result, err)
-				}
+				failSupervisionIf(t, err != nil || !strings.Contains(result, `"noop":true`) || strings.Contains(result, `"visibility"`), "ordinary finish after restart = %q, %v, want no-op", result, err)
 			} else if !errors.Is(err, tc.wantErr) {
 				t.Fatalf("silent finish after restart = %q, %v, want %v", result, err, tc.wantErr)
 			}
@@ -109,9 +95,7 @@ func startHeldSupervision(t *testing.T, s *Service, f *fakeHub, machine, session
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	items := f.sentItems[session]
-	if len(items) == 0 {
-		t.Fatal("the fake node did not record the supervision delivery")
-	}
+	failSupervisionIf(t, len(items) == 0, "the fake node did not record the supervision delivery")
 	input := items[len(items)-1]
 	input.Seq = 1
 	// Keep one ordered transcript for the relay and subsequent owner inputs.
@@ -140,13 +124,9 @@ func TestQueuedOwnerInputPreservesSupervisionFinish(t *testing.T) {
 				}
 			}
 			if boundary == "manager send" {
-				if err := s.call(ctx, machine, DeviceAssistantSend, map[string]any{"session_id": session, "text": "Next request."}, nil); err != nil {
-					t.Fatal(err)
-				}
+				requireSupervisionOK(t, s.call(ctx, machine, DeviceAssistantSend, map[string]any{"session_id": session, "text": "Next request."}, nil))
 			}
-			if s.supervising(session) {
-				t.Fatal("queued input did not release the conversation-wide push hold")
-			}
+			failSupervisionIf(t, s.supervising(session), "queued input did not release the conversation-wide push hold")
 			if receipt, err := s.toolSupervisionFinish(ctx, session, silentSupervisionFinish); err != nil || !strings.Contains(receipt, `"visibility":"silent"`) {
 				t.Fatalf("running supervision lost its silent finish: %q, %v", receipt, err)
 			}
@@ -168,9 +148,7 @@ func TestQueuedOwnerInputSupervisionChecksRuntimeAfterRestart(t *testing.T) {
 	input := startHeldSupervision(t, s, f, machine, session)
 	s.UserSpoke(ctx, SessionRef{MachineID: machine, SessionID: session})
 	restarted, node := newQuietServiceOn(t, store)
-	if restarted.supervising(session) {
-		t.Fatal("restart restored the released push hold")
-	}
+	failSupervisionIf(t, restarted.supervising(session), "restart restored the released push hold")
 	for _, tc := range []struct {
 		name string
 		item proto.Item
@@ -320,13 +298,9 @@ func TestSupervisionHoldExpiry(t *testing.T) {
 		"expired": {At: now.Add(-superviseHoldMax - time.Minute), Visible: true},
 		"conv1":   {At: now},
 	}
-	if err := st.PutSetting(ctx, supervisionHoldsKey, holds); err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, st.PutSetting(ctx, supervisionHoldsKey, holds))
 	s, _ := newQuietServiceOn(t, st)
-	if s.supervising("expired") || !s.supervising("conv1") {
-		t.Fatal("startup did not distinguish expired and active holds")
-	}
+	failSupervisionIf(t, s.supervising("expired") || !s.supervising("conv1"), "startup did not distinguish expired and active holds")
 	if receipt, err := s.toolSupervisionFinish(ctx, "expired", silentSupervisionFinish); err != nil || !strings.Contains(receipt, `"noop":true`) {
 		t.Fatalf("cleared expired hold finish = %q, %v; ordinary no-op expected", receipt, err)
 	}
@@ -348,54 +322,40 @@ func TestSupervisionHoldExpiry(t *testing.T) {
 		}
 	}
 	assertStored(1)
-	if !s.expireSupervisionHolds(ctx, now.Add(superviseHoldMax+time.Minute)) {
-		t.Fatal("the running manager did not expire its hold")
-	}
+	failSupervisionIf(t, !s.expireSupervisionHolds(ctx, now.Add(superviseHoldMax+time.Minute)), "the running manager did not expire its hold")
 	assertStored(0)
 }
 
 func TestSupervisionHoldFollowsBackgroundForkAcrossRestart(t *testing.T) {
 	ctx := t.Context()
 	database, err := db.Open(ctx, newMigratedDatabase(t, db.ManagerSet), db.ManagerSet)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, err)
 	defer database.Close()
 	s, f := newQuietServiceOn(t, database)
 	setSettings(t, s, func(v *Settings) { v.BackgroundSupervisor = "background" })
 	s.registerBackgroundRoundFork(ctx, "server", "fork", "background")
-	if err := s.holdPushes(ctx, "background"); err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, s.holdPushes(ctx, "background"))
 
 	f.settings = nil // subsequent managers load the configured supervisor from Postgres
 	restarted := newServiceOn(t, f, database)
 	if _, err := restarted.toolSupervisionFinish(ctx, "fork", silentSupervisionFinish); err != nil {
 		t.Fatalf("background fork lost its base hold: %v", err)
 	}
-	if err := restarted.promoteSupervision("fork"); err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, restarted.promoteSupervision("fork"))
 	promoted := newServiceOn(t, f, database)
 	if _, err := promoted.toolSupervisionFinish(ctx, "fork", silentSupervisionFinish); err == nil {
 		t.Fatal("background fork lost its base promotion")
 	}
-	if err := promoted.releasePushes(ctx, "fork"); err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, promoted.releasePushes(ctx, "fork"))
 	released := newServiceOn(t, f, database)
-	if released.supervising("background") {
-		t.Fatal("the released background hold came back")
-	}
+	failSupervisionIf(t, released.supervising("background"), "the released background hold came back")
 }
 
 func TestSupervisionHoldSurvivesRoutineTools(t *testing.T) {
 	t.Run("task_scope", func(t *testing.T) {
 		s, _, todo := newSupervisedService(t)
 		ctx := t.Context()
-		if err := s.holdPushes(ctx, "conv1"); err != nil {
-			t.Fatal(err)
-		}
+		requireSupervisionOK(t, s.holdPushes(ctx, "conv1"))
 		if _, err := runJSON(t, s, "conv1", "task_scope", scopeArgs(todo.ID)); err != nil {
 			t.Fatal(err)
 		}
@@ -407,9 +367,7 @@ func TestSupervisionHoldSurvivesRoutineTools(t *testing.T) {
 		s, _, _, ix := answerService(t)
 		ctx := t.Context()
 		const conversation = "conv-assistant"
-		if err := s.holdPushes(ctx, conversation); err != nil {
-			t.Fatal(err)
-		}
+		requireSupervisionOK(t, s.holdPushes(ctx, conversation))
 		q := ix.Questions[0]
 		if _, err := runTool(s, conversation, "interaction_answer", answerArgs(ix.ID, map[string]string{q.Question: q.Options[1].Label})); err != nil {
 			t.Fatal(err)
@@ -429,14 +387,10 @@ func TestSupervisionHoldClearsBeforeFinishedPush(t *testing.T) {
 		work := proto.Session{MachineID: "mac", SessionID: "conv1", Assistant: true, Agent: "codex", Status: proto.StatusWorking, UpdatedAt: time.Now()}
 		done := work
 		done.Status, done.LastText = proto.StatusDone, "Routine check complete."
-		if err := ft.s.holdPushes(ctx, work.SessionID); err != nil {
-			t.Fatal(err)
-		}
+		requireSupervisionOK(t, ft.s.holdPushes(ctx, work.SessionID))
 		ft.sessions("mac", work)
 		ft.sessions("mac", done)
-		if ft.s.supervising(work.SessionID) {
-			t.Fatal("the completed supervision hold is still active")
-		}
+		failSupervisionIf(t, ft.s.supervising(work.SessionID), "the completed supervision hold is still active")
 		ft.s.fleet.completionRuns.Wait()
 		if got := ft.pushesOf(assistantwire.NotifyDone, 1, 0); len(got) != 0 {
 			t.Fatalf("quiet supervision completion was pushed: %v", got)
@@ -454,9 +408,7 @@ func TestSupervisionHoldClearFailurePreventsOwnerSendUntilRetry(t *testing.T) {
 	ctx := t.Context()
 	st := &memStore{}
 	s, _ := newQuietServiceOn(t, st)
-	if err := s.holdPushes(ctx, "conv1"); err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, s.holdPushes(ctx, "conv1"))
 	writeErr := errors.New("synthetic hold clear failure")
 	st.FailPuts(writeErr)
 	send := func() error {
@@ -468,11 +420,7 @@ func TestSupervisionHoldClearFailurePreventsOwnerSendUntilRetry(t *testing.T) {
 		t.Fatalf("owner send with an uncleared durable hold = %v", err)
 	}
 	st.FailPuts(nil)
-	if err := send(); err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, send())
 	restarted, _ := newQuietServiceOn(t, st)
-	if restarted.supervising("conv1") {
-		t.Fatal("the cleared hold returned after retry and restart")
-	}
+	failSupervisionIf(t, restarted.supervising("conv1"), "the cleared hold returned after retry and restart")
 }

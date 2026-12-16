@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { credentialOwner, getToken, subscribeCredentialOwner } from "../../lib/api";
 import { avatarFile, dotFile, personaFileURL, type PersonaInfo, type PersonaState } from "../../lib/persona";
-import { isHubApiURL, signURL } from "../../lib/url-sign";
+import { isHubApiURL, signURL } from "../../lib/url-sign-reads";
 import { cx } from "../../ui/atoms";
 import { SignedImg } from "../../ui/SignedImg";
 import { canCacheFaceBlob, evictFaceBlob, loadFaceBlob, peekFaceBlob } from "./face-cache";

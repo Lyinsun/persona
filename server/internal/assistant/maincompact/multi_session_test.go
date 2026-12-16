@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -65,5 +66,62 @@ func TestBookEvictsBeyondBound(t *testing.T) {
 	b.mu.Unlock()
 	if n > maxTrackedSessions {
 		t.Fatalf("tracked sessions=%d exceed bound %d", n, maxTrackedSessions)
+	}
+}
+
+func TestTakeAuditDistinguishesFailureAndReplay(t *testing.T) {
+	b := &Book{}
+	ref := NewRef("box", "main")
+	now := time.Now()
+	observe := func(state string, at time.Time) {
+		b.ObserveSessions(ref, []proto.Session{{SessionID: "main", Compaction: &proto.Compaction{State: state, StartedAt: at}}})
+	}
+	observe(proto.CompactionRunning, now)
+	observe(proto.CompactionFailed, now)
+	if _, ok := b.TakeAudit(ref); ok {
+		t.Fatal("failed")
+	}
+	next := now.Add(time.Minute)
+	observe(proto.CompactionDone, next)
+	if since, ok := b.TakeAudit(ref); !ok || !since.Equal(next) {
+		t.Fatal(since, ok)
+	}
+	observe(proto.CompactionDone, next)
+	if _, ok := b.TakeAudit(ref); ok {
+		t.Fatal("replay")
+	}
+}
+
+func TestNativeContextDropRequestsOneProbe(t *testing.T) {
+	b, now, advance := newTestBook()
+	ref := NewRef("box", "main")
+	before := *now
+	row := proto.Session{SessionID: "main", ContextTokens: 100000, Status: proto.StatusDone, UpdatedAt: before}
+	b.ObserveSessions(ref, []proto.Session{row})
+	if _, ready := b.TakeAudit(ref); ready {
+		t.Fatal("initial observation")
+	}
+	advance(time.Minute)
+	row.ContextTokens = 20000
+	row.UpdatedAt = *now
+	b.ObserveSessions(ref, []proto.Session{row})
+	if since, ready := b.TakeAudit(ref); !ready || !since.Equal(before) {
+		t.Fatal(since, ready)
+	}
+	b.ObserveSessions(ref, []proto.Session{row})
+	if _, ready := b.TakeAudit(ref); ready {
+		t.Fatal("replayed sample")
+	}
+}
+
+func TestNativeDropWithoutTimestampSkipsAudit(t *testing.T) {
+	b, _, _ := newTestBook()
+	ref := NewRef("box", "main")
+	b.mu.Lock()
+	b.stateLocked(ref).peakTokens = 100000
+	b.mu.Unlock()
+	b.ObserveSessions(ref, []proto.Session{{SessionID: "main", ContextTokens: 20000, Status: proto.StatusDone}})
+	if _, ok := b.TakeAudit(ref); ok {
+		t.Fatal("unbounded historical probe")
 	}
 }

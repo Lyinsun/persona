@@ -749,7 +749,8 @@ describe("a model error's Fix it", () => {
   // the four dimensions' last working setup (POST …/model/restore): on the card of a chat whose pick the hub keeps
   it("restores the last working setup from the card, and says so when there is none", async () => {
     await showChat(chat({ turn_error_code: "model_route", model_pick: { launcher: "relay", model: "haiku" } }));
-    pickAnswer = () => json({ ok: true, model_pick: { launcher: "claude", model: "opus", effort: "high", runtime: "claude", channel: "native:claude" } });
+    const spec = { model: "opus", effort: "high", runtime: "claude", channel: "native:claude" };
+    pickAnswer = () => json({ ok: true, last_good: { spec, machine: mid() }, model_pick: { launcher: "claude", ...spec } });
     await act(async () => button(t("chat-modelpill.restore_last_good"))!.click());
     await act(async () => vi.dynamicImportSettled());
     await flush();
@@ -765,6 +766,41 @@ describe("a model error's Fix it", () => {
     Object.assign(getState(), { features: ["typed_models"] });
     await showChat(chat({ turn_error_code: "model_route" }));
     expect(button(t("chat-modelpill.restore_last_good"))).toBeUndefined();
+  });
+
+  it.each([["native:agy", "agy"], ["shell:agy@work", "agy@work"]])("binds %s to the verified computer and conversation epoch", async (channel, launcher) => {
+    await showChat(chat({ turn_error_code: "model_route", launcher, agent: "agy", execution_machine_id: "target" }));
+    const spec = { runtime: "agy", channel, model: "gemini", effort: "high" };
+    pickAnswer = () => json({ last_good: { machine: "target", spec } });
+    await act(async () => button(t("chat-modelpill.restore_last_good"))!.click());
+    await act(async () => vi.dynamicImportSettled());
+    await flush();
+    expect(calls.find(call => call.url.endsWith("/c1/switch"))?.body).toMatchObject({
+      ...spec, launcher, machine_id: "target", source_machine_id: mid(), expected_epoch: 4,
+    });
+    expect(calls.some(call => call.url.endsWith("/model/restore"))).toBe(false);
+  });
+
+  it("stops when a different client replaces the verified record during preparation", async () => {
+    await showChat(chat({ turn_error_code: "model_route", launcher: "agy", agent: "agy" }));
+    let reads = 0;
+    pickAnswer = () => json({ last_good: { machine: ++reads === 1 ? mid() : "other", spec: { channel: "native:agy", model: "gemini" } } });
+    await act(async () => button(t("chat-modelpill.restore_last_good"))!.click());
+    await act(async () => vi.dynamicImportSettled());
+    await flush();
+    expect(reads).toBeGreaterThanOrEqual(2);
+    expect(toast).toHaveBeenCalledWith(t("agy-profiles.choose", { machine: mid() }), "info");
+    expect(calls.some(call => call.url.endsWith("/model/restore") || call.url.endsWith("/switch"))).toBe(false);
+  });
+
+  it.each(["another-machine", ""])("does not restore a namesake AGY account from a different or unknown machine (%s)", async machine => {
+    await showChat(chat({ turn_error_code: "model_route", launcher: "agy@work", agent: "agy" }));
+    pickAnswer = () => json({ last_good: { machine, spec: { runtime: "agy", channel: "shell:agy@work", model: "gemini" } } });
+    await act(async () => button(t("chat-modelpill.restore_last_good"))!.click());
+    await act(async () => vi.dynamicImportSettled());
+    await flush();
+    expect(calls.some(call => call.url.endsWith("/model/restore"))).toBe(false);
+    expect(toast).toHaveBeenCalledWith(t("agy-profiles.choose", { machine: mid() }), "info");
   });
 });
 

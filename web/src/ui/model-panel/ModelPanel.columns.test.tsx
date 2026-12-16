@@ -11,6 +11,7 @@ import type { Session } from "../../lib/types";
 import { t } from "../../i18n";
 import { modelQuotaReason } from "../../lib/quota";
 import { LauncherRow } from "./LauncherRow";
+import * as confirmation from "../confirm";
 
 vi.hoisted(() => {
   const g = globalThis as Record<string, unknown>;
@@ -66,6 +67,7 @@ beforeEach(() => {
 
 afterEach(() => {
   act(() => root.unmount());
+  vi.unstubAllGlobals();
   host.remove();
   anchor.remove();
 });
@@ -92,6 +94,118 @@ const pressed = () => levels().find((b) => b.getAttribute("aria-pressed") === "t
 const hover = (el: Element) => act(() => el.dispatchEvent(new PointerEvent("pointermove", { bubbles: true })));
 
 describe("the model panel's columns", () => {
+  const shared = { id: "gemini", name: "Gemini", efforts: [] };
+  const pair = [
+    { ...agy, models: [{ ...shared, unavailable: modelQuotaReason({ agent: "agy", models: [], unavailable_models: { gemini: "" } }, shared.id) }] },
+    { ...agy, id: "agy@work", models: [shared] },
+  ];
+  const active = { ...state, current: { provider: "agy", model: "gemini" } };
+
+  it.each(["models", "search"])("selects the alternate account from a single %s row despite the first model's cooldown", async view => {
+    const onPick = vi.fn(async () => true);
+    await act(async () => root.render(<ModelPanel anchor={anchor} onClose={vi.fn()} providers={pair} state={active} scope="assistant"
+      initialView={view === "models" ? "models" : "routes"} onPick={onPick}
+      quotas={{ agy: { quota: { gateway: "agy", budget: [{ label: "5h", used_ratio: 0.2 }] } } }} />));
+    if (view === "search") {
+      expect(sides().map(label)).toEqual(["Antigravity"]);
+      const search = document.querySelector<HTMLInputElement>("[data-model-panel] input")!;
+      act(() => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search, "gemini");
+        search.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    }
+    expect(rows()).toHaveLength(1);
+    act(() => document.querySelector<HTMLButtonElement>("[data-account-stack]")!.click());
+    const first = document.querySelector<HTMLButtonElement>('[data-agy-account="agy"]')!;
+    expect(first.disabled).toBe(true);
+    expect(first.textContent).not.toContain("20%");
+    expect(first.textContent).toContain(t("agy-profiles.usage_unknown"));
+    expect(first.textContent).toContain(t("ui-modelpanel.quota_exhausted"));
+    await act(async () => document.querySelector<HTMLButtonElement>('[data-agy-account="agy@work"]')!.click());
+    expect(onPick).toHaveBeenCalledWith({ provider: "agy@work", model: "gemini" });
+  });
+
+  it.each([404, 409])("omits counts until profile identities are known and retries after %i", async status => {
+    let finish!: (response: Response) => void;
+    const profiles = [{ launcher: "agy", gemini_5h: 0 }, { launcher: "agy@work", duplicate_of: "agy", claude_gpt_5h: 42 }];
+    vi.stubGlobal("fetch", vi.fn().mockImplementationOnce(() => new Promise<Response>(resolve => { finish = resolve; }))
+      .mockResolvedValueOnce(Response.json({ profiles })));
+    await act(async () => root.render(<ModelPanel anchor={anchor} machineId="studio" onClose={vi.fn()} providers={pair} state={active}
+      scope="agent" initialView="models" onPick={async () => true} />));
+    const stack = document.querySelector<HTMLButtonElement>("[data-account-stack]")!;
+    expect(stack.textContent).not.toContain("+1");
+    await act(async () => finish(Response.json({ error: "unavailable" }, { status })));
+    expect(stack.textContent).not.toContain("+1");
+    act(() => stack.click());
+    const retry = [...document.querySelectorAll<HTMLButtonElement>("[data-agy-accounts] button")].find(button => button.textContent === t("agy-profiles.retry"));
+    await act(async () => retry!.click());
+    expect(stack.textContent).not.toContain("+1");
+    expect(document.querySelectorAll("[data-duplicate-binding]")).toHaveLength(2);
+    expect(document.querySelector('[data-agy-account="agy"]')?.textContent).toContain("Gemini 0%");
+    expect(document.querySelector('[data-agy-account="agy@work"]')?.textContent).toContain("Claude/GPT 42%");
+  });
+
+  it("retains both route labels and submits the managed route without a native account", async () => {
+    const gateway = { ...agy, name: "Team gateway", id: "gateway", models: [shared] };
+    const onPick = vi.fn(async () => true);
+    await act(async () => root.render(<ModelPanel anchor={anchor} onClose={vi.fn()} providers={[gateway, ...pair]} state={active}
+      initialView="models" scope="agent" onPick={onPick} />));
+    expect(rows().map(row => row.querySelector("[data-row-route]")?.textContent)).toEqual(["Team gateway", "agy"]);
+    await act(async () => rows()[0].click());
+    expect(onPick).toHaveBeenCalledWith({ provider: "gateway", model: "gemini" });
+  });
+
+  it("confirms a legacy favorite before using the named account and scopes new recent entries to the machine", async () => {
+    const onPick = vi.fn(async () => true);
+    const saved = { uid: "legacy", provider: "agy@work", model: "gemini" };
+    localStorage.setItem(panelStoreKey("assistant", "favorites"), JSON.stringify([saved, { ...saved, uid: "other", machineId: "other" }]));
+    const confirm = vi.spyOn(confirmation, "askConfirm").mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    try {
+      await act(async () => root.render(<ModelPanel anchor={anchor} onClose={vi.fn()} providers={pair} state={active} scope="assistant"
+        machineId="studio" initialView="models" onPick={onPick} />));
+      const favorite = document.querySelector<HTMLElement>('[data-panel-row="fav:legacy"]')!;
+      expect(document.querySelector('[data-panel-row="fav:other"]')).toBeNull();
+      await act(async () => favorite.click());
+      expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ title: expect.stringContaining("studio") }));
+      expect(onPick).not.toHaveBeenCalled();
+      await act(async () => favorite.click());
+      expect(onPick).toHaveBeenCalledWith({ provider: "agy@work", model: "gemini" });
+      act(() => root.render(null));
+      expect(stored("recent")).toEqual([{ provider: "agy@work", model: "gemini", machineId: "studio" }]);
+      expect(JSON.parse(localStorage.getItem(panelStoreKey("assistant", "favorites"))!)[0].machineId).toBe("studio");
+    } finally {
+      confirm.mockRestore();
+    }
+  });
+
+  it("leaves unclaimed recent accounts visible without using them on a declined confirmation", async () => {
+    const onPick = vi.fn(async () => true);
+    const saved = { provider: "agy@work", model: "gemini" };
+    localStorage.setItem(panelStoreKey("assistant", "recent"), JSON.stringify([saved]));
+    const confirm = vi.spyOn(confirmation, "askConfirm").mockResolvedValue(false);
+    try {
+      await act(async () => root.render(<ModelPanel anchor={anchor} onClose={vi.fn()} providers={pair} state={active}
+        machineId="studio" initialView="models" scope="assistant" onPick={onPick} />));
+      await act(async () => document.querySelector<HTMLElement>('[data-panel-row="recent:0"]')!.click());
+      expect(confirm).toHaveBeenCalledOnce();
+      expect(onPick).not.toHaveBeenCalled();
+      expect(stored("recent")).toEqual([saved]);
+    } finally {
+      confirm.mockRestore();
+    }
+  });
+
+  it("keeps a deferred recent pick on its original computer when the panel changes machines", async () => {
+    const render = (machineId: string) => act(async () => root.render(<ModelPanel anchor={anchor} onClose={vi.fn()}
+      providers={pair} state={active} scope="assistant" machineId={machineId} initialView="models" onPick={async () => true} />));
+    await render("studio");
+    act(() => document.querySelector<HTMLButtonElement>("[data-account-stack]")!.click());
+    await act(async () => document.querySelector<HTMLButtonElement>('[data-agy-account="agy@work"]')!.click());
+    await render("laptop");
+    expect(stored("recent")).toEqual([{ provider: "agy@work", model: "gemini", machineId: "studio" }]);
+    expect(document.querySelector('[data-panel-row="recent:0"]')).toBeNull();
+  });
+
   it("opens in clean 3-column launcher-first mode with the running launcher's models in the middle", async () => {
     await open();
     expect(document.body.querySelector("[data-panel-launchers]")).not.toBeNull();

@@ -14,8 +14,10 @@ import (
 
 // repoPort runs real Git in one test repository; Backup writes the pre-restore safety ref the way the node does.
 type repoPort struct {
-	t    *testing.T
-	root string
+	t        *testing.T
+	root     string
+	base     string
+	rootBase bool
 }
 
 func (p repoPort) Git(ctx context.Context, dir string, env []string, args ...string) (string, error) {
@@ -30,6 +32,13 @@ func (p repoPort) GitDir(cwd string) (string, error) { return cwd, nil }
 func (p repoPort) SessionCwd(string) string { return "" }
 
 func (p repoPort) Lock(string) func() { return func() {} }
+
+func (p repoPort) WorktreeBase(root string) string {
+	if p.rootBase {
+		return filepath.Join(filepath.Dir(p.base), filepath.Base(filepath.Clean(root)), "forks")
+	}
+	return p.base
+}
 
 func (p repoPort) Backup(ctx context.Context, cwd, _, ref string) (string, string, error) {
 	idx := filepath.Join(p.t.TempDir(), "backup-index")
@@ -63,7 +72,7 @@ func newRepo(t *testing.T) (string, repoPort) {
 			t.Fatalf("git %v: %v %s", args, err, out)
 		}
 	}
-	return dir, repoPort{t: t, root: dir}
+	return dir, repoPort{t: t, root: dir, base: filepath.Join(t.TempDir(), "forks")}
 }
 
 func (p repoPort) write(name, text string) {

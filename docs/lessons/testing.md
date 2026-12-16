@@ -1737,3 +1737,10 @@ hours off or the mock hub dying at startup. Three causes, each worth knowing on 
   the run started inherited that `TZ`, which the Windows C runtime reads as UTC, so tests in other classes were off by
   the machine's offset. The tests now set the mock's `MINUTES_ZONE` (the hub's archive zone) instead; in-process code
   that needs a zone should take one, not change the process's.
+
+## Display-only conversation marks (#33332)
+
+Adding a click handler in a test only proves that action discovery works. A mark can expose a feature
+without a handler, and a row can switch its existing icon based on membership without adding a view.
+Exercise both changes on the shipped row builders. Keep a style-only edit in the same test so that a
+broader detector cannot pass by flagging every icon change.

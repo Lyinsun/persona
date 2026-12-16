@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -15,7 +14,6 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
-	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 // startRequest posts a new conversation's start (its first message), with op as X-Persona-Op-Id when set.
@@ -58,7 +56,9 @@ func TestAssistantStartReceipt(t *testing.T) {
 	h := newTestHub(t)
 	store := &receiptStore{memStore: newMemStore(), ops: &clientOpsStore{ops: map[string]db.ClientOp{}}}
 	h.store = store
-	manager, _ := connectInboxManager(t, h)
+	store.ops.read = make(chan struct{}, 1)
+	manager, link := connectInboxManager(t, h)
+	enableStartOps(t, link)
 	var starts atomic.Int32
 	arrived, finish := make(chan struct{}, 1), make(chan struct{})
 	manager.mu.Lock()
@@ -91,7 +91,18 @@ func TestAssistantStartReceipt(t *testing.T) {
 	}()
 	<-arrived
 	cancel()
-	close(finish)
+	// The duplicate must wait on the pending receipt, even though the caller disconnected.
+	go func() {
+		select {
+		case <-store.ops.read:
+		case <-time.After(5 * time.Second):
+			t.Error("duplicate did not poll the original receipt")
+		}
+		close(finish)
+	}()
+	if code, out := startRequest(t, t.Context(), mux, h.cfg.Token, op); code != 200 {
+		t.Fatalf("concurrent retry: %d %v", code, out)
+	}
 	<-done
 	if got := receiptStates(store); got[op] != "done" {
 		t.Fatalf("receipt after the caller went away = %v", got)
@@ -151,42 +162,40 @@ func TestAssistantStartOfflineKeepsNoReceipt(t *testing.T) {
 	}
 }
 
-// The link dropping while an older assistant (without CapabilityAssistantStartOpID) has the start: it may have started,
-// so the app is told so and the receipt stays unknown; the same op id never starts it again on an older manager.
+// Upgrading after a lost legacy reply cannot make the original start safe to repeat.
 func TestAssistantStartCutOffStaysUnknown(t *testing.T) {
 	h := newTestHub(t)
-	store := &receiptStore{memStore: newMemStore(), ops: &clientOpsStore{ops: map[string]db.ClientOp{}}}
+	store := newReceiptSentStore()
 	h.store = store
 	manager, link := connectInboxManager(t, h)
-	got := make(chan struct{}, 1)
-	var starts atomic.Int32
 	manager.mu.Lock()
 	manager.http = func(ctx context.Context, _ assistantwire.HTTPRequest) (any, error) {
-		starts.Add(1)
-		got <- struct{}{}
-		<-ctx.Done()
+		_ = link.ws.CloseNow()
 		return nil, ctx.Err()
 	}
 	manager.mu.Unlock()
-	go func() {
-		<-got
-		_ = link.ws.CloseNow()
-	}()
 	mux := h.routes()
 	const op = "00000000-0000-4000-8000-000000001351"
-	if code, out := startRequest(t, context.Background(), mux, h.cfg.Token, op); code != 502 || out["code"] != assistantwire.CodeAssistantInDoubt || out["delivered"] != "unknown" {
-		t.Fatalf("cut off: %d %v", code, out)
+	check := func() {
+		t.Helper()
+		if code, out := startRequest(t, t.Context(), mux, h.cfg.Token, op); code != 502 || out["code"] != assistantwire.CodeAssistantInDoubt || out["delivered"] != "unknown" {
+			t.Fatalf("cut off: %d %v", code, out)
+		}
 	}
-	if got := receiptStates(store); got[op] != "unknown" {
+	check()
+	if got, _ := store.ClientOp(t.Context(), op); got == nil || got.State != "unknown" {
 		t.Fatalf("receipt = %v", got)
 	}
-	connectInboxManager(t, h)
-	if code, out := startRequest(t, context.Background(), mux, h.cfg.Token, op); code != 502 || out["code"] != assistantwire.CodeAssistantInDoubt {
-		t.Fatalf("asked again: %d %v", code, out)
+	replacement, peer := connectInboxManager(t, h)
+	replacement.mu.Lock()
+	replacement.http = func(context.Context, assistantwire.HTTPRequest) (any, error) {
+		t.Error("repeated a legacy start")
+		return startedSession("second"), nil
 	}
-	if n := starts.Load(); n != 1 {
-		t.Fatalf("started %d times", n)
-	}
+	replacement.mu.Unlock()
+	check()
+	enableStartOps(t, peer)
+	check()
 }
 
 // #13360: the manager there but the assistant's computer not (its node restarting): the manager answers that the node
@@ -255,117 +264,120 @@ func TestAssistantStartNodeUnreachableKeepsNoReceipt(t *testing.T) {
 	}
 }
 
-// #23538: when the manager advertises CapabilityAssistantStartOpID, a start cut off on the way to the manager
-// (502 assistant_in_doubt) keeps no hub receipt so retrying with the same X-Persona-Op-Id reaches the manager,
-// reconciles to the original started session, and records the done receipt for both full and extension callers.
+type startReceiptStore struct {
+	*receiptSentStore
+	beforeReopen func()
+}
+
+func (s *startReceiptStore) ReopenClientOp(ctx context.Context, id, state string) (bool, error) {
+	if s.beforeReopen != nil {
+		s.beforeReopen()
+	}
+	return s.receiptSentStore.ReopenClientOp(ctx, id, state)
+}
+
+// A retry may consult only the manager that took the first request, on a connection that still deduplicates it.
 func TestAssistantStartCutOffReconcilesWhenManagerSupportsOpID(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		ext  bool
-	}{
-		{"full", false},
-		{"extension", true},
+	const owner, team = assistantwire.AssistantID, "m-44a001"
+	const op, body = "00000000-0000-4000-8000-000000023538", `{"prompt":"Investigate deploy."}`
+	for _, caller := range []principal{
+		{ID: "dev_phone", Role: roleFull},
+		{ID: "extension:chat", Role: roleExtension, Extension: "chat", Manager: owner},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		t.Run(caller.Role, func(t *testing.T) {
 			h := newTestHub(t)
-			store := &receiptStore{memStore: newMemStore(), ops: &clientOpsStore{ops: map[string]db.ClientOp{}}}
-			h.store = store
-			manager, link := connectInboxManager(t, h)
-			if err := link.call(assistantwire.MethodHello, map[string]any{
-				"id":           assistantwire.AssistantID,
-				"capabilities": []string{assistantwire.CapabilityAssistantStartOpID},
-			}, nil); err != nil {
-				t.Fatal(err)
-			}
-			got := make(chan struct{}, 1)
-			var starts atomic.Int32
-			manager.mu.Lock()
-			manager.http = func(ctx context.Context, r assistantwire.HTTPRequest) (any, error) {
-				starts.Add(1)
-				got <- struct{}{}
-				<-ctx.Done()
-				return nil, ctx.Err()
-			}
-			manager.mu.Unlock()
-			go func() {
-				<-got
-				_ = link.ws.CloseNow()
-			}()
-
-			const op = "00000000-0000-4000-8000-000000023538"
-			doStart := func(handler http.HandlerFunc) (int, map[string]any) {
-				r := httptest.NewRequest(http.MethodPost, "https://hub.example.com/api/v1/assistant/conversations",
-					strings.NewReader(`{"prompt":"Investigate deploy.","report_tasks":true}`))
-				r.RemoteAddr = "127.0.0.1:12345"
+			store := &startReceiptStore{receiptSentStore: newReceiptSentStore()}
+			h.store, h.bus.idents = store, newMemManagerStore()
+			other := connectFakeManager(t, h, serveTestBusHub(t, h), team, assistantwire.CapabilityAssistantStartOpID)
+			start := h.startConversationOnce()
+			post := func(p principal, manager, payload string, want int) {
+				t.Helper()
+				r := httptest.NewRequest("POST", "/api/v1/assistant/conversations", strings.NewReader(payload))
 				r.Header.Set("X-Persona-Op-Id", op)
-				if tc.ext {
-					r = r.WithContext(context.WithValue(r.Context(), principalKey{}, principal{
-						ID: "extension:lark", Role: roleExtension, Extension: "lark", Manager: assistantwire.AssistantID,
-					}))
-				} else {
-					r = r.WithContext(context.WithValue(r.Context(), principalKey{}, principal{
-						ID: "dev_phone", Role: roleFull,
-					}))
-				}
+				r.Header.Set(ManagerHeader, manager)
 				w := httptest.NewRecorder()
-				handler(w, r)
-				var out map[string]any
-				if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
-					t.Fatalf("response %d: %s", w.Code, w.Body.String())
+				start(w, r.WithContext(context.WithValue(r.Context(), principalKey{}, p)))
+				if w.Code != want || want == 409 && errorCodeOf(w.Body.Bytes()) != "op_id_reused" ||
+					want == 502 && errorCodeOf(w.Body.Bytes()) != assistantwire.CodeAssistantInDoubt ||
+					want == 200 && !strings.Contains(w.Body.String(), "s-reconciled") {
+					t.Fatalf("start: %d %s, want %d", w.Code, w.Body, want)
 				}
-				return w.Code, out
 			}
-
-			startHandler := h.startConversationOnce()
-			if code, out := doStart(startHandler); code != http.StatusBadGateway || out["code"] != assistantwire.CodeAssistantInDoubt || out["delivered"] != "unknown" {
-				t.Fatalf("cut off: %d %v", code, out)
-			}
-			if got := receiptStates(store); len(got) != 0 {
-				t.Fatalf("capable manager kept in-doubt receipt: %v", got)
-			}
-
-			manager2, link2 := connectInboxManager(t, h)
-			if err := link2.call(assistantwire.MethodHello, map[string]any{
-				"id":           assistantwire.AssistantID,
-				"capabilities": []string{assistantwire.CapabilityAssistantStartOpID},
-			}, nil); err != nil {
-				t.Fatal(err)
-			}
-			var forwardedOp atomic.Value
-			manager2.mu.Lock()
-			manager2.http = func(_ context.Context, r assistantwire.HTTPRequest) (any, error) {
-				starts.Add(1)
-				if vals := http.Header(r.Header).Values("X-Persona-Op-Id"); len(vals) > 0 {
-					forwardedOp.Store(vals[0])
+			var calls atomic.Int32
+			connect := func(capable bool) *rawBus {
+				m, link := connectInboxManager(t, h)
+				if capable {
+					enableStartOps(t, link)
 				}
-				return startedSession("s-reconciled"), nil
+				m.mu.Lock()
+				m.http = func(ctx context.Context, r assistantwire.HTTPRequest) (any, error) {
+					if !capable || http.Header(r.Header).Get("X-Persona-Op-Id") != op {
+						t.Error("start reached an old manager or lost its operation ID")
+					}
+					if calls.Add(1) == 1 {
+						_ = link.ws.CloseNow()
+						return nil, ctx.Err()
+					}
+					return startedSession("s-reconciled"), nil
+				}
+				m.mu.Unlock()
+				return link
 			}
-			manager2.mu.Unlock()
+			connect(true)
+			post(caller, "", body, 502)
+			first, err := store.ClientOp(t.Context(), op)
+			if err != nil || first == nil || first.State != "unknown" || first.DeviceID != caller.ID || first.Digest == "" {
+				t.Fatalf("lost original receipt: %+v, %v", first, err)
+			}
+			code, view := call(t, h.routes(), "GET", "/api/v1/ops/"+op, h.cfg.Token, "")
+			result, _ := view["result"].(map[string]any)
+			if code != 200 || view["state"] != "unknown" || result["status"] != float64(502) || result["reconcile_start"] != nil {
+				t.Fatalf("public receipt: %d %v", code, view)
+			}
+			eventually(t, 5*time.Second, "owner offline", func() bool { return h.busConnOf(owner) == nil })
+			post(caller, owner, body, 503)
+			requireNoError(t, h.managerStore().PutSetting(t.Context(), managerDefaultKey, team))
+			h.ownersChanged()
+			if caller.Role == roleFull {
+				post(caller, "", body, 409)
+				post(caller, team, body, 409)
+			}
+			connect(false)
+			post(caller, owner, body, 502)
+			link := connect(true)
+			post(principal{Role: roleFull}, owner, body, 409)
+			post(principal{ID: "dev_other", Role: roleFull}, owner, body, 409)
+			post(caller, owner, `{"prompt":"Changed"}`, 409)
 
-			// Retry reaches the manager with X-Persona-Op-Id and reconciles to the started session.
-			if code, out := doStart(startHandler); code != http.StatusOK {
-				t.Fatalf("retry: %d %v", code, out)
-			} else if sess, _ := out["session"].(map[string]any); sess["session_id"] != "s-reconciled" {
-				t.Fatalf("retry session = %v", out)
+			// Replace the capable peer with an old one between admission and relay.
+			store.beforeReopen = func() {
+				_ = link.ws.CloseNow()
+				eventually(t, 5*time.Second, "closed peer", func() bool { return h.busConnOf(owner) == nil })
+				connect(false)
 			}
-			if gotOp, _ := forwardedOp.Load().(string); !strings.EqualFold(gotOp, op) {
-				t.Fatalf("forwarded X-Persona-Op-Id = %q, want %q", gotOp, op)
+			post(caller, owner, body, 502)
+			store.beforeReopen = nil
+			again, _ := store.ClientOp(t.Context(), op)
+			if again == nil || again.State != "unknown" || again.Digest != first.Digest || again.DeviceID != first.DeviceID {
+				t.Fatalf("lost binding after disconnect: %+v", again)
 			}
-			if got := receiptStates(store); got[op] != "done" {
-				t.Fatalf("receipt after reconciliation = %v", got)
+			connect(true)
+			for range 2 {
+				post(caller, owner, body, 200)
 			}
-
-			// Repeat after reconciliation replays from hub receipt without hitting the manager again.
-			if code, out := doStart(startHandler); code != http.StatusOK {
-				t.Fatalf("repeat: %d %v", code, out)
-			} else if sess, _ := out["session"].(map[string]any); sess["session_id"] != "s-reconciled" {
-				t.Fatalf("repeat session = %v", out)
-			}
-			if n := starts.Load(); n != 2 {
-				t.Fatalf("manager calls = %d, want 2 (one cut off, one reconciled)", n)
+			final, _ := store.ClientOp(t.Context(), op)
+			if final == nil || final.State != "done" || calls.Load() != 2 || len(other.got) != 0 {
+				t.Fatalf("receipt %+v, owner calls %d (start + reconciliation), other calls %d", final, calls.Load(), len(other.got))
 			}
 		})
 	}
+}
+
+func enableStartOps(t *testing.T, link *rawBus) {
+	t.Helper()
+	requireNoError(t, link.call(assistantwire.MethodHello, map[string]any{
+		"id": assistantwire.AssistantID, "capabilities": []string{assistantwire.CapabilityAssistantStartOpID},
+	}, nil))
 }
 
 // #23538 end-to-end: a real manager's POST /api/v1/assistant/conversations with X-Persona-Op-Id detaches from a
@@ -373,15 +385,10 @@ func TestAssistantStartCutOffReconcilesWhenManagerSupportsOpID(t *testing.T) {
 // client's same-op retry without launching a second conversation.
 func TestAssistantStartCutOffReconcilesEndToEndWithRealManager(t *testing.T) {
 	h := newTestHub(t)
-	store := &receiptStore{memStore: newMemStore(), ops: &clientOpsStore{ops: map[string]db.ClientOp{}}}
+	store := newReceiptSentStore()
 	h.store = store
 
 	// Wire a fake assistant node whose assistant.send pauses until released so we can drop the hub-manager bus mid-start.
-	nodeCtx, nodeCancel := context.WithCancel(context.Background())
-	h2nR, h2nW := io.Pipe()
-	n2hR, n2hW := io.Pipe()
-	hubSide := rpc.New("h", h2nW)
-	nodeSide := rpc.New("n", n2hW)
 	inNodeSend := make(chan struct{}, 1)
 	releaseNodeSend := make(chan struct{})
 	var (
@@ -391,7 +398,7 @@ func TestAssistantStartCutOffReconcilesEndToEndWithRealManager(t *testing.T) {
 		opState      = map[string]string{}
 		opSession    = map[string]string{}
 	)
-	nodeSide.OnRequest = func(_ context.Context, method string, params json.RawMessage) (any, error) {
+	hubSide, _ := testRPCPair(t, nil, func(_ context.Context, method string, params json.RawMessage) (any, error) {
 		var p map[string]any
 		_ = json.Unmarshal(params, &p)
 		switch method {
@@ -438,17 +445,11 @@ func TestAssistantStartCutOffReconcilesEndToEndWithRealManager(t *testing.T) {
 		default:
 			return map[string]any{}, nil
 		}
-	}
-	go func() { _ = hubSide.Serve(nodeCtx, n2hR) }()
-	go func() { _ = nodeSide.Serve(nodeCtx, h2nR) }()
-	t.Cleanup(func() { nodeCancel(); _ = h2nW.Close(); _ = n2hW.Close() })
+	}, nil)
 
 	m := newMachine(h, MachineConfig{ID: "server", Name: "server", Kind: "local"})
 	m.peer = hubSide
-	h.fleet.mu.Lock()
-	h.machines = append(h.machines, m)
-	h.byID["server"] = m
-	h.fleet.mu.Unlock()
+	registerMachine(h, m)
 
 	connectAssistant(t, h)
 	if status := h.archiveManagerHas(assistantwire.AssistantID, assistantwire.CapabilityAssistantStartOpID); status != http.StatusOK {
@@ -473,16 +474,14 @@ func TestAssistantStartCutOffReconcilesEndToEndWithRealManager(t *testing.T) {
 		return w.Code, out
 	}
 
-	firstDone := make(chan struct {
+	type response struct {
 		code int
 		out  map[string]any
-	}, 1)
+	}
+	firstDone := make(chan response, 1)
 	go func() {
 		code, out := postExt(payload)
-		firstDone <- struct {
-			code int
-			out  map[string]any
-		}{code, out}
+		firstDone <- response{code, out}
 	}()
 
 	// Wait until assistant.send is in flight on the node, then sever the hub-manager bus connection.
@@ -501,8 +500,8 @@ func TestAssistantStartCutOffReconcilesEndToEndWithRealManager(t *testing.T) {
 	if first.code != http.StatusBadGateway || first.out["code"] != assistantwire.CodeAssistantInDoubt || first.out["delivered"] != "unknown" {
 		t.Fatalf("first cut-off start = %d %v, want 502 assistant_in_doubt", first.code, first.out)
 	}
-	if got := receiptStates(store); len(got) != 0 {
-		t.Fatalf("in-doubt receipt was not released: %v", got)
+	if got, _ := store.ClientOp(t.Context(), op); got == nil || got.State != "unknown" {
+		t.Fatalf("in-doubt receipt = %v", got)
 	}
 
 	// Let the node finish the original start while BusHub reconnects to the hub.
@@ -521,7 +520,7 @@ func TestAssistantStartCutOffReconcilesEndToEndWithRealManager(t *testing.T) {
 	if sess["session_id"] != "sess-real-1" || sess["machine_id"] != "server" {
 		t.Fatalf("reconciled session = %v, want server/sess-real-1", out)
 	}
-	if got := receiptStates(store); got[op] != "done" {
+	if got, _ := store.ClientOp(t.Context(), op); got == nil || got.State != "done" {
 		t.Fatalf("hub receipt after reconciliation = %v, want done", got)
 	}
 

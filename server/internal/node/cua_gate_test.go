@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/hooks/hookwire"
 	"github.com/nwverse/persona/server/internal/nodeclient"
 	"github.com/nwverse/persona/server/internal/protectedapps"
 )
@@ -218,7 +219,7 @@ func TestCuaGateHook(t *testing.T) {
 	hook := func(tool, input string) string {
 		t.Helper()
 		raw, _ := json.Marshal(hookInput{HookEventName: "PreToolUse", SessionID: agent, ToolName: tool, ToolUseID: "toolu_1",
-			ToolInput: json.RawMessage(input)})
+			ToolInput: hookwire.Payload(input)})
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		out, err := n.handleHook(ctx, sockRequest{Input: raw, Attempt: "a1"})

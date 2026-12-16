@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/nwverse/persona/server/internal/localpath"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -112,7 +113,7 @@ func evalExistingPrefix(path string) string {
 	var tail []string
 	cur := path
 	for {
-		if real, err := evalPathLinks(cur); err == nil {
+		if real, err := localpath.EvalPathLinks(cur); err == nil {
 			for i := len(tail) - 1; i >= 0; i-- {
 				real = filepath.Join(real, tail[i])
 			}
@@ -208,22 +209,11 @@ func isHome(p, home string) bool {
 	if p == fold(home) {
 		return true
 	}
-	real, err := evalPathLinks(home)
+	real, err := localpath.EvalPathLinks(home)
 	return err == nil && p == fold(real)
 }
 
-// realHome is home with its links followed when that is another path, for node.info's home_real; "" when it is the
-// same path, is not absolute, or cannot be resolved.
-func realHome(home string) string {
-	if home == "" || !filepath.IsAbs(home) {
-		return ""
-	}
-	real, err := evalPathLinks(home)
-	if err != nil || real == filepath.Clean(home) {
-		return ""
-	}
-	return real
-}
+func realHome(home string) string { return localpath.RealHome(home) }
 
 // writableDir resolves a folder to write into like a listing does (~/, relative to cwd) and checks it is an
 // existing directory a client may change. shown is the path as the app knows it, real the one behind its links.

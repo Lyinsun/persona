@@ -3,6 +3,7 @@ package node
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -172,7 +173,25 @@ func testNode(t testing.TB) (*Node, string) {
 	if err := os.MkdirAll(n.dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	writeNodeClaudeSettings(t, n.dir, n.bin)
 	return n, home
+}
+
+// writeNodeClaudeSettings writes the claude- and assistant-settings.json a running node generates (not the hooks
+// plugins, which change how a start loads hooks). A Windows Claude start reads them for its PowerShell policy (#32725).
+func writeNodeClaudeSettings(t testing.TB, dir, bin string) {
+	if runtime.GOOS != "windows" {
+		return
+	}
+	files, err := generatedFiles(bin, dir, true)
+	for _, f := range files {
+		if err == nil && strings.HasSuffix(f.Group, "-settings.json") {
+			err = errors.Join(os.MkdirAll(dir, 0o700), os.WriteFile(filepath.Join(dir, f.Rel), f.Content, 0o600))
+		}
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
 }
 
 // testNodeBeforePrepareHome is testNode with no state directory made in home yet: its data directory is the one

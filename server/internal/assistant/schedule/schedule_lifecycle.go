@@ -20,7 +20,7 @@ import (
 func historyResponse(runs []ScheduleRun) map[string]any {
 	final := make([]ScheduleRun, 0, len(runs))
 	for i := range runs {
-		runs[i].Of = time.Time{}
+		runs[i].Of, runs[i].WatchExtendedUntil = time.Time{}, time.Time{}
 		if !runs[i].Phase.Unresolved() && !runs[i].DeliveryUnknown {
 			final = append(final, runs[i])
 		}

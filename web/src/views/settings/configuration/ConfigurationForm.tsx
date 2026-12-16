@@ -17,8 +17,9 @@ import { formatList, t } from "../../../i18n";
 import { ConfigurationController, draftValue, type FieldState, type FormState, type Problem } from "../../../lib/configuration/controller";
 import { ERROR_CODES, fieldValue, sameValue, scalarLength, type ConfigurationDocument, type ConfigurationField, type ConfigurationGroup, type ConfigurationSource, type FieldValue, type KnownField } from "../../../lib/configuration/contract";
 import { invalidConditions, type ConfigurationGuidance, type GuidanceNote } from "../../../lib/configuration/guidance";
-import { Button, Dialog, Loading, Spinner } from "../../../ui/atoms";
+import { Button, cx, Dialog, Loading, Spinner } from "../../../ui/atoms";
 import { CheckMark } from "../../../ui/CheckMark";
+import { Disclosure } from "../../../ui/Disclosure";
 import { inputClass, Segmented, textareaClass } from "../../assistant/parts";
 import { ChoiceRows } from "../ProviderFields";
 import { Group, RowFailed, settingsInputClass, Switch } from "../SettingsParts";
@@ -36,7 +37,7 @@ type FieldExtra = (field: ConfigurationField, ctl: ConfigurationController, s: F
 type FieldBadge = { id: string; content: ReactNode };
 type TocTitleResolver = (doc: ConfigurationDocument, group: ConfigurationGroup) => string | undefined;
 
-export function ConfigurationForm({ source, guidance, fieldBadge, fieldExtra, beforeFields, afterFields, tocTitle }: { source: ConfigurationSource; fieldExtra?: FieldExtra; guidance?: ConfigurationGuidance; fieldBadge?: FieldBadge; beforeFields?: ReactNode; afterFields?: ReactNode; tocTitle?: TocTitleResolver }) {
+export function ConfigurationForm({ source, guidance, fieldBadge, fieldExtra, beforeFields, afterFields, tocTitle, labCard }: { source: ConfigurationSource; fieldExtra?: FieldExtra; guidance?: ConfigurationGuidance; fieldBadge?: FieldBadge; beforeFields?: ReactNode; afterFields?: ReactNode; tocTitle?: TocTitleResolver; labCard?: boolean }) {
   const [ctl, setCtl] = useState<ConfigurationController | null>(null);
   useEffect(() => {
     const c = new ConfigurationController(source, guidance);
@@ -48,7 +49,7 @@ export function ConfigurationForm({ source, guidance, fieldBadge, fieldExtra, be
   }, [source.key]);
   useLayoutEffect(() => ctl?.setGuidance(guidance), [ctl, guidance]);
   if (!ctl || ctl.source.key !== source.key) return <FormLoading />;
-  return <ConfigurationFormView ctl={ctl} fieldBadge={fieldBadge} fieldExtra={fieldExtra} beforeFields={beforeFields} afterFields={afterFields} tocTitle={tocTitle} />;
+  return <ConfigurationFormView ctl={ctl} fieldBadge={fieldBadge} fieldExtra={fieldExtra} beforeFields={beforeFields} afterFields={afterFields} tocTitle={tocTitle} labCard={labCard} />;
 }
 
 function FormLoading() {
@@ -69,6 +70,7 @@ export function ConfigurationFormView({
   afterFields,
   tocTitle,
   embedded = false,
+  labCard = false,
   hideDefaultWhenAtDefault = false,
   onReload = () => ctl.reload(),
 }: {
@@ -80,18 +82,21 @@ export function ConfigurationFormView({
   afterFields?: ReactNode;
   tocTitle?: TocTitleResolver;
   embedded?: boolean;
+  /** The Labs page supplies the category heading and folds each field's supporting details. */
+  labCard?: boolean;
   /** Suppress the redundant "Default <value>" footer line while the field already equals its default. */
   hideDefaultWhenAtDefault?: boolean;
   onReload?: () => void;
 }) {
   const s = useSyncExternalStore(ctl.subscribe, ctl.snapshot);
   const heading = useRef<HTMLHeadingElement>(null);
+  const form = useRef<HTMLElement>(null);
   const previouslyConfirming = useRef(false);
   const request = s.confirmation;
   const descriptionId = useId();
   useEffect(() => {
     if (!request && previouslyConfirming.current && document.activeElement === document.body) {
-      heading.current?.focus({ preventScroll: true });
+      (heading.current ?? form.current)?.focus({ preventScroll: true });
     }
     previouslyConfirming.current = !!request;
   }, [request]);
@@ -161,15 +166,19 @@ export function ConfigurationFormView({
   }
 
   return (
-    <section aria-label={doc.title} data-configuration={doc.id}>
-      <div className="mb-1.5 px-1">
-        <h2 ref={heading} tabIndex={-1} className="text-label font-medium text-ink-3">{doc.title}</h2>
+    <section ref={form} tabIndex={labCard ? -1 : undefined} aria-label={doc.title} data-configuration={doc.id}>
+      {(!labCard || doc.description || Boolean(ctl.guidance?.notes?.length)) && <div className="mb-1.5 px-1">
+        {!labCard && <h2 ref={heading} tabIndex={-1} className="text-label font-medium text-ink-3">{doc.title}</h2>}
         {doc.description && <p className="mt-0.5 text-submeta leading-relaxed text-ink-3">{doc.description}</p>}
         <Notes notes={ctl.guidance?.notes} />
-      </div>
+      </div>}
       {banners}
       {doc.groups.map((g, i) => (
-        <Group key={g.id} title={g.title || undefined} tocTitle={tocTitle?.(doc, g)} footer={g.description} anchor={`configuration-${doc.id}-${g.id}`}>
+        <Group key={g.id} title={labCard ? undefined : g.title || undefined} toc={!labCard}
+          tocTitle={labCard ? undefined : tocTitle?.(doc, g)} footer={g.description} anchor={`configuration-${doc.id}-${g.id}`}>
+          {labCard && g.fields.length > 1 && g.title && g.title !== t("settings-labs.trial") && (
+            <h3 className="px-4 py-2.5 text-meta font-medium text-ink">{g.title}</h3>
+          )}
           {i === 0 ? beforeFields : null}
           {g.fields.map((f) => (
             <FieldRow
@@ -179,6 +188,8 @@ export function ConfigurationFormView({
               field={f}
               badge={fieldBadge?.id === f.id ? fieldBadge.content : undefined}
               extra={fieldExtra?.(f, ctl, s)}
+              foldDetails={labCard}
+              hideDefaultWhenAtDefault={labCard}
             />
           ))}
           {i === doc.groups.length - 1 ? afterFields : null}
@@ -217,12 +228,13 @@ function valueText(field: KnownField, v: FieldValue): string {
   }
 }
 
-function FieldRow({ ctl, s, field, badge, extra, hideDefaultWhenAtDefault = false }: {
+function FieldRow({ ctl, s, field, badge, extra, foldDetails = false, hideDefaultWhenAtDefault = false }: {
   ctl: ConfigurationController;
   s: FormState;
   field: ConfigurationField;
   badge?: ReactNode;
   extra?: ReactNode;
+  foldDetails?: boolean;
   hideDefaultWhenAtDefault?: boolean;
 }) {
   const titleId = useId();
@@ -252,9 +264,15 @@ function FieldRow({ ctl, s, field, badge, extra, hideDefaultWhenAtDefault = fals
   const described = [field.description ? descId : undefined, count !== undefined ? countId : undefined, invalid ? invalidId : undefined].filter(Boolean).join(" ") || undefined;
   const resettable = !!known && editable && !selectionDirty && (value === undefined || !sameValue(value, known.default));
 
+  const details = field.details?.length ? (
+    <dl className={cx("grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-submeta leading-snug", !foldDetails && "mt-1.5")}>
+      {field.details.map((d, i) => <Detail key={i} term={d.title}>{d.description}</Detail>)}
+    </dl>
+  ) : null;
+
   return (
     <div data-settings-row={`configuration-${doc.id}-${field.id}`} data-configuration-field={field.id} data-kind={field.kind} className="px-4 py-2.5">
-      <div className="flex flex-col gap-x-3 gap-y-1.5 sm:flex-row sm:items-start">
+      <div className={cx("flex gap-x-3 gap-y-1.5", foldDetails && known?.kind === "toggle" ? "items-start" : "flex-col sm:flex-row sm:items-start")}>
         <div className="min-w-0 flex-1">
           {badge ? (
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-meta text-ink">
@@ -279,16 +297,9 @@ function FieldRow({ ctl, s, field, badge, extra, hideDefaultWhenAtDefault = fals
       {field.kind === "unsupported" && <Note tone="caution">{field.reason === "kind" ? t("settings-configuration.unsupported_kind") : t("settings-configuration.unsupported_definition")}</Note>}
       {invalid && <Note id={invalidId} tone="caution">{t("settings-configuration.invalid_value")}</Note>}
       {known?.disabled_reason ? <Note>{known.disabled_reason}</Note> : known?.read_only ? <Note>{t("settings-configuration.read_only")}</Note> : null}
-      {known && known.details?.length ? (
-        <dl className="mt-1.5 grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-submeta leading-snug">
-          {known.details.map((d, i) => <Detail key={i} term={d.title}>{d.description}</Detail>)}
-        </dl>
-      ) : null}
-      {!known && field.details?.length ? (
-        <dl className="mt-1.5 grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-submeta leading-snug">
-          {field.details.map((d, i) => <Detail key={i} term={d.title}>{d.description}</Detail>)}
-        </dl>
-      ) : null}
+      {details && (foldDetails
+        ? <Disclosure className="mt-1.5" data-configuration-details="">{details}</Disclosure>
+        : details)}
       {known && (
         <FieldFooter
           ctl={ctl}
@@ -320,9 +331,9 @@ function FieldFooter({ ctl, field, can, resettable, dirty, count, countId, busy,
   saved?: FieldState["saved"];
   showDefault?: boolean;
 }) {
-  if (!showDefault && count === undefined && !busy && !saved && !resettable && !dirty) return null;
+  const visible = showDefault || count !== undefined || busy || saved || resettable || dirty;
   return (
-    <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1">
+    <div className={visible ? "mt-2 flex flex-wrap items-center gap-x-2 gap-y-1" : "sr-only"}>
       {showDefault && (
         <span className="min-w-0 text-submeta leading-snug text-ink-3">
           {t("settings-configuration.default")} <span className="text-ink-2">{valueText(field, field.default)}</span>

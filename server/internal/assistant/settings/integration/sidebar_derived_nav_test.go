@@ -14,6 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/modapi"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 type sidebarDerivedTestHub struct {
@@ -45,6 +46,7 @@ func TestSidebarDerivedNavSettingsHTTPAndTool(t *testing.T) {
 	hub := &sidebarDerivedTestHub{
 		fleetTestHub: newFleetTestHub(true, assistant.Device{ID: "server", Kind: "Computer", Online: true}),
 	}
+	hub.sessions["server"] = []proto.Session{{SessionID: "conv1", MachineID: "server", Assistant: true}}
 	s := assistant.New(assistant.Options{
 		Hub:     hub,
 		Store:   func() assistant.Store { return store },

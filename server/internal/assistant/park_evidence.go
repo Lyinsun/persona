@@ -8,9 +8,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona/server/internal/assistant/parkwatch"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connectorwire"
@@ -57,16 +57,6 @@ type ParkContact struct {
 	SentAt  time.Time `json:"sent_at"`
 	Request string    `json:"request"`
 	Status  string    `json:"status"`
-}
-
-func parkContactURL(raw string) bool {
-	if parkSourceURL(raw) {
-		return true
-	}
-	u, err := url.Parse(raw)
-	return len(raw) <= 2000 && err == nil && u.Scheme == "larkx" && u.Hostname() != "" &&
-		strings.Trim(u.Path, "/") != "" && u.User == nil &&
-		strings.IndexFunc(raw, unicode.IsSpace) < 0
 }
 
 func (e *ParkEvidence) clone() *ParkEvidence {
@@ -148,7 +138,7 @@ func readParkEvidence(input *ParkEvidence, waitingOn, until string, now time.Tim
 			text("evidence.contact.channel", c.Channel, 100)
 			text("evidence.contact.sender", c.Sender, 200)
 			text("evidence.contact.request", c.Request, 600)
-			if !parkContactURL(c.URL) {
+			if !parkwatch.ContactURL(c.URL) {
 				missing = append(missing, "evidence.contact.url (an http(s) or larkx sent-message/receipt link, not a channel homepage)")
 			}
 			if c.Status != "sent" {
@@ -163,7 +153,7 @@ func readParkEvidence(input *ParkEvidence, waitingOn, until string, now time.Tim
 			if !e.Ready {
 				missing = append(missing, "evidence.ready (the PR/MR is ready for the named reviewer)")
 			}
-			if !parkReviewURL(e.URL) {
+			if !parkwatch.ReviewURL(e.URL) {
 				missing = append(missing, "evidence.url (the ready PR/MR link)")
 			}
 		} else if e.URL != "" || e.Ready {
@@ -171,7 +161,7 @@ func readParkEvidence(input *ParkEvidence, waitingOn, until string, now time.Tim
 		}
 	case "external_event":
 		want = parkExternalEvent
-		if e.Deploy == nil && !parkSourceURL(e.URL) {
+		if e.Deploy == nil && !parkwatch.SourceURL(e.URL) {
 			missing = append(missing, "evidence.url (the observable external object)")
 		}
 	case "watch":
@@ -248,8 +238,6 @@ func (s *Service) verifyParkInteraction(ctx context.Context, t Todo, self string
 	}
 	return fmt.Errorf("evidence.interaction_id %q is not a pending owner request for task %s", e.InteractionID, t.ID)
 }
-
-func parkSourceURL(raw string) bool { return schedule.ParkSourceURL(raw) }
 
 type parkTarget struct {
 	segments []string
@@ -378,7 +366,5 @@ func verifyParkTab(todoID string, refs []SessionRef, path []string, lists machin
 }
 
 func parkAgentTargetError(todoID string) error {
-	return fmt.Errorf("parked is refused: evidence.url points to task %s's own Agent conversation. %s", todoID, parkElse)
+	return parkwatch.TargetSelfError(todoID, parkElse)
 }
-
-func parkReviewURL(raw string) bool { return schedule.ParkReviewURL(raw) }

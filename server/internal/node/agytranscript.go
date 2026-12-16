@@ -8,9 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -20,13 +18,16 @@ import (
 
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/node/agyfilelinks"
+	"github.com/nwverse/persona/server/internal/node/agyfulltext"
 	"github.com/nwverse/persona/server/internal/node/agyplan"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
+	usagemeterlocal "github.com/nwverse/persona/server/internal/usagemeter/local"
 )
 
-const agyTranscriptPath = ".system_generated/logs/transcript.jsonl"
-const agyFullTranscriptPath = ".system_generated/logs/transcript_full.jsonl"
+const agyTranscriptPath = usagemeterlocal.AgyTranscriptPath
+const agyFullTranscriptPath = usagemeterlocal.AgyFullTranscriptPath
 const agyWakeReceipts = ".persona-observed-wakes"
 
 type agyStepUsage struct {
@@ -286,8 +287,7 @@ func parseAgySteps(raw []byte, conversation string) ([]agyStep, agyRevision) {
 	return f.steps, f.revision(len(raw), sha256.Sum256(raw))
 }
 
-// parseAgyStepsMeta parses steps for metadata/usage/subagent inspection without computing
-// per-step rendered hashes, non-input/checkpoint step keys, or a full-file revision digest.
+// parseAgyStepsMeta parses steps for metadata/usage/subagent inspection without full hashes or revision digests.
 func parseAgyStepsMeta(raw []byte, conversation string) []agyStep {
 	f := agyFold{conversation: conversation}
 	f.addWithMode(raw, true)
@@ -380,10 +380,11 @@ func (f *agyFold) addWithMode(raw []byte, metaOnly bool) {
 				at = len(steps)
 			}
 		}
-		// Pane item IDs deliberately differ from the companion's. Mixing in the conversation
-		// isolates IDs across pane session switches, and named suffixes survive step completions.
+		// Pane item IDs mix in the conversation to isolate pane switches; suffixes survive completions.
 		step.branch = rev.branch
-		if !metaOnly || step.Type == "USER_INPUT" || step.Type == "CHECKPOINT" {
+		if !metaOnly || step.Type == "USER_INPUT" || step.Type == "CHECKPOINT" || (step.Type == "PLANNER_RESPONSE" && slices.ContainsFunc(step.ToolCalls, func(tc *agyToolCall) bool {
+			return tc != nil && strings.TrimPrefix(strings.TrimSpace(tc.Name), "default_api:") == "invoke_subagent"
+		})) {
 			step.key = strconv.Itoa(step.seq) + "@" + agyDigest(conversation+"\n"+step.CreatedAt+"\n"+rev.branch)
 		}
 		steps = slices.Insert(steps, at, step)
@@ -410,44 +411,7 @@ const agySpace = `[` + agyJSWhitespace + `]`
 
 var agyUserRequest = lazyre.New(`(?s)<USER_REQUEST>` + agySpace + `*(.*?)` + agySpace + `*</USER_REQUEST>`)
 
-// agyViewErrors matches <persona-view-errors> blocks (bare context snapshots are stripped via compat.StripSnapshotBlocksUnicode
-// so bare literal tags inside attributed quote/forward blocks never steal the outer closing tag).
-var agyViewErrors = lazyre.New(`(?s)<persona-view-errors\b[^>]*>.*?</persona-view-errors>` + agySpace + `*`)
-
-// Keep s/S ASCII-only as in the companion's case-insensitive regexp (Go's (?i) would also match ſ).
-var agyContextEnd = lazyre.New(`^` + agySpace + `*(?i:</)(?:` + agyContextEndNames() + `)(?i:>)` + agySpace + `*`)
-
-func agyContextEndNames() string {
-	var alt []string
-	for _, n := range compat.ContextNames() {
-		var b strings.Builder
-		for _, r := range n {
-			switch {
-			case r == 's' || r == 'S':
-				b.WriteString(`[sS]`)
-			case r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z':
-				b.WriteString(`(?i:` + string(r) + `)`)
-			default:
-				b.WriteString(regexp.QuoteMeta(string(r)))
-			}
-		}
-		alt = append(alt, b.String())
-	}
-	return strings.Join(alt, "|")
-}
-
-// Antigravity writes embedded ACP resources into USER_INPUT.content. Require the complete
-// Persona envelope, with a non-empty URI containing no whitespace, so a quoted label or
-// another URI scheme keeps its text. Workflow prompts carry the resource after the user
-// body. The close is found by depth, not the last close tag: literal context tags inside a
-// snapshot stay part of it, while a paragraph that starts after its first nested close is
-// kept as the user's text.
-var (
-	agyContextResourceLabel = lazyre.New(`Content of persona-context://[^\s<>]+:\r?\n`)
-	agyContextResourceOpen  = lazyre.New(`(?i)^<` + compat.ContextPattern() + `\b[^>]*>`)
-	agyContextResourceTag   = lazyre.New(`(?i)<` + compat.ContextPattern() + `\b[^>]*>|</` + compat.ContextPattern() + `\s*>`)
-	agyViewErrorsTrailing   = lazyre.New(`(?is)(?:^|\n)<persona-view-errors\b[^>]*>.*?</persona-view-errors>` + agySpace + `*$`)
-)
+var agyContextResourceOpen = lazyre.New(`(?i)^<` + compat.ContextPattern() + `\b[^>]*>`)
 
 func isAgyJSSpace(r rune) bool {
 	if r <= 0x20 {
@@ -461,20 +425,8 @@ func trimAgySpace(s string) string {
 	return strings.TrimFunc(s, isAgyJSSpace)
 }
 
-func containsFileScheme(s string) bool {
-	for off := 0; off < len(s); {
-		idx := strings.Index(s[off:], "://")
-		if idx < 0 {
-			return false
-		}
-		pos := off + idx
-		if pos >= 4 && (s[pos-4]|0x20) == 'f' && (s[pos-3]|0x20) == 'i' && (s[pos-2]|0x20) == 'l' && (s[pos-1]|0x20) == 'e' {
-			return true
-		}
-		off = pos + 3
-	}
-	return false
-}
+func containsFileScheme(s string) bool         { return agyfilelinks.ContainsFileScheme(s) }
+func agyLocalFileURLToPath(dest string) string { return agyfilelinks.LocalFileURLToPath(dest) }
 
 var agyInterruptedError = lazyre.New(`(?is)^(?:api error:\s*)?the stream was interrupted\.?(?:\s+please continue\b.*)?$`)
 
@@ -602,114 +554,7 @@ func agySystemMessageMeta(raw string) (parentID, prompt string) {
 }
 
 func agyUserText(text string) string {
-	if strings.IndexByte(text, '<') < 0 {
-		return trimAgySpace(text)
-	}
-	if strings.Contains(text, "<USER_REQUEST>") {
-		if m := agyUserRequest.FindStringSubmatch(text); m != nil {
-			// Remove only the companion's paired editor buffer mentions, preserving ordinary file references.
-			text = strings.Replace(m[1], "@[/.persona-snapshot]@[/.persona-snapshot (editor contents)]", "", 1)
-		}
-	}
-	for {
-		clean := text
-		if strings.Contains(clean, "Content of persona-context://") {
-			clean = agyStripContextResources(clean)
-		}
-		if strings.IndexByte(clean, '<') >= 0 {
-			clean = agyViewErrorsTrailing.ReplaceAllString(clean, "")
-			clean = compat.StripSnapshotBlocksUnicode(clean)
-			clean = agyViewErrors.ReplaceAllString(clean, "")
-			clean = agyContextEnd.ReplaceAllString(clean, "")
-		}
-		if clean == text {
-			return trimAgySpace(text)
-		}
-		text = clean
-	}
-}
-
-func agyStripContextResources(text string) string {
-	for start := 0; start < len(text); {
-		label := agyContextResourceLabel.FindStringIndex(text[start:])
-		if label == nil {
-			break
-		}
-		at := start + label[0]
-		labelEnd := start + label[1]
-		if at > 0 && text[at-1] != '\n' {
-			start = labelEnd
-			continue
-		}
-		openAt := labelEnd
-		open := agyContextResourceOpen.FindStringIndex(text[openAt:])
-		if open == nil || open[0] != 0 {
-			start = openAt
-			continue
-		}
-		end, ok := agyContextResourceEnd(text, openAt, strings.TrimSpace(text[:at]) != "")
-		if !ok {
-			start = openAt
-			continue
-		}
-		before := strings.TrimRight(text[:at], "\r\n")
-		after := strings.TrimLeft(text[end:], "\r\n")
-		switch {
-		case before == "":
-			text = after
-		case after == "":
-			text = before
-		default:
-			text = before + "\n\n" + after
-		}
-		start = len(before)
-	}
-	return text
-}
-
-func agyContextResourceEnd(text string, open int, allowUserBoundary bool) (int, bool) {
-	depth, firstNestedClose := 0, -1
-	for _, tag := range agyContextResourceTag.FindAllStringIndex(text[open:], -1) {
-		start, end := open+tag[0], open+tag[1]
-		raw := strings.TrimSpace(text[start:end])
-		if strings.HasPrefix(raw, "</") {
-			depth--
-			if depth < 0 {
-				return 0, false
-			}
-			if depth == 1 && firstNestedClose < 0 {
-				firstNestedClose = end
-			}
-			if depth == 0 {
-				if allowUserBoundary && firstNestedClose >= 0 && agyContextResourceHasUserParagraph(text[firstNestedClose:end]) {
-					return firstNestedClose, true
-				}
-				return end, true
-			}
-		} else if !strings.HasSuffix(raw, "/>") {
-			depth++
-		}
-	}
-	return 0, false
-}
-
-// A nested close that is followed by a blank line and prose belongs to the user's own text,
-// not the snapshot: snapshots' literal context tags are tag-like or adjacent to their text.
-// Stopping at the nested close keeps ordinary prose rather than deleting it with the resource.
-func agyContextResourceHasUserParagraph(text string) bool {
-	blank := false
-	for _, line := range strings.Split(text, "\n")[1:] {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" {
-			blank = true
-			continue
-		}
-		if blank && !strings.HasPrefix(trimmed, "<") {
-			return true
-		}
-		blank = false
-	}
-	return false
+	return compat.CleanAgyUserText(text)
 }
 
 func agyToolOutput(text string) string {
@@ -728,218 +573,8 @@ var (
 	agyFenceRe    = lazyre.New(`^((?:[ \t]*>[ \t]?)*)[ \t]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)?[ \t]*(` + "`{3,}" + `|~{3,})(.*)$`)
 	agyListItemRe = lazyre.New(`^(?:[ \t]*>)*[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]`)
 	agyQuotePreRe = lazyre.New(`^(?:[ \t]*>[ \t]?)+`)
-	agyRefDefRe   = lazyre.New(`^([ ]{0,3}\[[^\]\n]+\]:[ \t]+)(<([^>\r\n]+)>|(\S+))(.*)$`)
-	agyLinkTailRe = lazyre.New(`^[ \t]*(?:(?:"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|\((?:\\[\s\S]|[^)\\])*\))[ \t]*)?\)`)
-	agyWinDriveRe = lazyre.New(`^/([A-Za-z])(?::|%3[Aa])/(.+)$`)
 )
 
-func agyHexNibble(b byte) (byte, bool) {
-	switch {
-	case b >= '0' && b <= '9':
-		return b - '0', true
-	case b >= 'a' && b <= 'f':
-		return b - 'a' + 10, true
-	case b >= 'A' && b <= 'F':
-		return b - 'A' + 10, true
-	default:
-		return 0, false
-	}
-}
-
-// agyDecodeSafe decodes every valid %XX escape piecewise without failing open on unrelated invalid % sequences,
-// matching decodeSafe in integrations/antigravity/src/file-links.ts.
-func agyDecodeSafe(s string) string {
-	if !strings.ContainsRune(s, '%') {
-		return s
-	}
-	var out strings.Builder
-	out.Grow(len(s))
-	for i := 0; i < len(s); {
-		if s[i] == '%' && i+2 < len(s) {
-			if hi, ok1 := agyHexNibble(s[i+1]); ok1 {
-				if lo, ok2 := agyHexNibble(s[i+2]); ok2 {
-					out.WriteByte((hi << 4) | lo)
-					i += 3
-					continue
-				}
-			}
-		}
-		out.WriteByte(s[i])
-		i++
-	}
-	return out.String()
-}
-
-func agyLocalFileURLToPath(dest string) string {
-	if len(dest) <= 8 || !strings.EqualFold(dest[:7], "file://") {
-		return ""
-	}
-	for i := 0; i < len(dest); i++ {
-		if dest[i] < 0x20 || dest[i] == 0x7f {
-			return ""
-		}
-	}
-	if strings.Contains(strings.ToLower(dest), "%00") {
-		return ""
-	}
-	raw, frag := dest[7:], ""
-	if hash := strings.IndexByte(raw, '#'); hash >= 0 {
-		raw, frag = raw[:hash], raw[hash:]
-	}
-	if strings.ContainsRune(raw, '?') {
-		return ""
-	}
-	var p string
-	switch {
-	case strings.HasPrefix(raw, "/"):
-		p = raw
-	case len(raw) >= 10 && strings.EqualFold(raw[:10], "localhost/"):
-		p = raw[9:]
-	default:
-		return ""
-	}
-	decoded := agyDecodeSafe(p)
-	if p == "/" || strings.HasPrefix(p, "//") || decoded == "/" || strings.HasPrefix(decoded, "//") {
-		return ""
-	}
-	for i := 0; i < len(decoded); i++ {
-		if decoded[i] < 0x20 || decoded[i] == 0x7f {
-			return ""
-		}
-	}
-	norm := strings.ToLower(path.Clean(decoded))
-	if norm == "/api/v1" || strings.HasPrefix(norm, "/api/v1/") {
-		return ""
-	}
-	if m := agyWinDriveRe.FindStringSubmatch(p); m != nil {
-		return m[1] + ":/" + m[2] + frag
-	}
-	return p + frag
-}
-
-func agyUnescapedBracket(line string, idx int) bool {
-	slashes := 0
-	for i := idx - 1; i >= 0 && line[i] == '\\'; i-- {
-		slashes++
-	}
-	return slashes%2 == 0
-}
-
-func agyRewriteFileLinksLine(line string) string {
-	if !containsFileScheme(line) {
-		return line
-	}
-	if def := agyRefDefRe.FindStringSubmatch(line); def != nil {
-		dest, angled := def[4], false
-		if def[3] != "" {
-			dest, angled = def[3], true
-		}
-		if next := agyLocalFileURLToPath(dest); next != "" {
-			if angled {
-				return def[1] + "<" + next + ">" + def[5]
-			}
-			return def[1] + next + def[5]
-		}
-	}
-	var out strings.Builder
-	for i := 0; i < len(line); {
-		if line[i] == '`' {
-			n := 0
-			for i+n < len(line) && line[i+n] == '`' {
-				n++
-			}
-			j, closed := i+n, -1
-			for j < len(line) {
-				if line[j] == '`' {
-					m := 0
-					for j+m < len(line) && line[j+m] == '`' {
-						m++
-					}
-					if m == n {
-						closed = j + m
-						break
-					}
-					j += m
-				} else {
-					j++
-				}
-			}
-			end := i + n
-			if closed >= 0 {
-				end = closed
-			}
-			out.WriteString(line[i:end])
-			i = end
-			continue
-		}
-		if line[i] == ']' && i+1 < len(line) && line[i+1] == '(' && agyUnescapedBracket(line, i) {
-			j := i + 2
-			for j < len(line) && (line[j] == ' ' || line[j] == '\t') {
-				j++
-			}
-			if j < len(line) && line[j] == '<' {
-				k := j + 1
-				for k < len(line) && line[k] != '>' && line[k] != '<' {
-					if line[k] == '\\' && k+1 < len(line) {
-						k += 2
-					} else {
-						k++
-					}
-				}
-				if k < len(line) && line[k] == '>' && agyLinkTailRe.MatchString(line[k+1:]) {
-					if next := agyLocalFileURLToPath(line[j+1 : k]); next != "" {
-						out.WriteString(line[i:j])
-						out.WriteByte('<')
-						out.WriteString(next)
-						out.WriteByte('>')
-						i = k + 1
-						continue
-					}
-				}
-			} else {
-				k, depth := j, 0
-				for k < len(line) {
-					ch := line[k]
-					if ch == '\\' && k+1 < len(line) {
-						k += 2
-						continue
-					}
-					if ch == ' ' || ch == '\t' || ch == '\r' {
-						break
-					}
-					if ch == '(' {
-						depth++
-						k++
-					} else if ch == ')' {
-						if depth == 0 {
-							break
-						}
-						depth--
-						k++
-					} else {
-						k++
-					}
-				}
-				if k > j && depth == 0 && agyLinkTailRe.MatchString(line[k:]) {
-					if next := agyLocalFileURLToPath(line[j:k]); next != "" {
-						out.WriteString(line[i:j])
-						out.WriteString(next)
-						i = k
-						continue
-					}
-				}
-			}
-		}
-		out.WriteByte(line[i])
-		i++
-	}
-	return out.String()
-}
-
-// agyAssistantText mirrors cleanAssistantText in integrations/antigravity/lib/file-links.js:
-// Antigravity assistant replies emit local file:// links and images, which Persona clients
-// exclude at the generic Markdown boundary (#12102, #12296). Normalize local file:// links
-// outside code blocks and inline code spans into plain machine paths.
 func agyAssistantText(raw string) string {
 	if !containsFileScheme(raw) {
 		return raw
@@ -978,7 +613,7 @@ func agyAssistantText(raw string) string {
 			continue
 		}
 		blank = trimmed == ""
-		lines[i] = agyRewriteFileLinksLine(line)
+		lines[i] = agyfilelinks.RewriteFileLinksLine(line)
 	}
 	return strings.Join(lines, "\n")
 }
@@ -1114,7 +749,17 @@ func mapAgySteps(steps []agyStep, fallback time.Time, receipts map[string]bool) 
 			for _, part := range []struct{ kind, text string }{{proto.KindThinking, step.Thinking}, {proto.KindText, step.Content}} {
 				if text := strings.TrimSpace(part.text); text != "" {
 					if part.kind == proto.KindText {
-						text = agyAssistantText(text)
+						clean, vizRefs := transcript.SplitVisualizations(agyAssistantText(text))
+						if clean != "" || len(vizRefs) == 0 {
+							it := add(part.kind, "assistant", part.kind, clean)
+							it.Model = stepModel
+						}
+						for k, ref := range vizRefs {
+							v := add("viz"+strconv.Itoa(k), "assistant", proto.KindVisualization, "")
+							v.Model = stepModel
+							v.Visualization = &proto.Visualization{Path: ref.Path, Mode: ref.Mode, Title: ref.Title}
+						}
+						continue
 					}
 					it := add(part.kind, "assistant", part.kind, text)
 					it.Model = stepModel
@@ -1204,21 +849,6 @@ var agyToolNames = map[string]string{
 	"web_fetch": "WebFetch", "web_search": "WebSearch", "todo_write": "TodoWrite",
 }
 
-// agyArgPreview splits a clipped argument at the exporter's marker. A zero
-// omitted count means the value has no valid marker.
-func agyArgPreview(value string) (head, tail string, omitted int) {
-	match := agyTailTruncation.FindStringSubmatchIndex(value)
-	if match == nil {
-		match = agyTruncation.FindStringSubmatchIndex(value)
-	}
-	if match != nil {
-		if n, err := strconv.Atoi(value[match[2]:match[3]]); err == nil && n > 0 {
-			return value[:match[0]], value[match[1]:], n
-		}
-	}
-	return value, "", 0
-}
-
 // agyDecodeArgString decodes one JSON string, closing a clipped prefix after
 // dropping any escape the exporter cut in half.
 func agyDecodeArgString(value string, clipped bool) (string, bool) {
@@ -1252,7 +882,7 @@ func agyNormalizeArgValue(v any, truncated, encoded bool) (any, bool) {
 	case string:
 		head, tail, omitted := v, "", 0
 		if truncated {
-			head, tail, omitted = agyArgPreview(v)
+			head, tail, omitted = agytext.ArgPreview(v)
 		}
 		if encoded {
 			if decoded, ok := agyDecodeArgString(head, omitted > 0); ok {
@@ -1318,7 +948,7 @@ func agyToolInput(name string, raw json.RawMessage, truncated bool) (string, jso
 		}
 		return appName, raw
 	}
-	args, ok := agyDecodeToolArgs(raw)
+	args, ok := agytext.DecodeToolArgs(raw)
 	if !ok {
 		return appName, json.RawMessage("{}")
 	}

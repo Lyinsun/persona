@@ -2661,15 +2661,7 @@ func (s *failingDeferredWorkStore) PutSessionWork(ctx context.Context, w db.Sess
 	return s.workMemStore.PutSessionWork(ctx, w)
 }
 
-func workEventsOf(s *Service, kind string) []map[string]any {
-	var out []map[string]any
-	for _, e := range testEvents(s) {
-		if e.Kind == kind {
-			out = append(out, e.Detail)
-		}
-	}
-	return out
-}
+func workEventsOf(s *Service, kind string) []map[string]any { return availEvents(s, kind) }
 
 const (
 	recoveryFirstError = "API Error: 529 Overloaded"

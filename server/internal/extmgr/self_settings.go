@@ -214,11 +214,12 @@ type selfChange struct {
 }
 
 type settingPreview struct {
-	diff     *assistantwire.CardDiff
-	before   string
-	after    string
-	note     string
-	redacted bool
+	diff        *assistantwire.CardDiff
+	listChanges bool
+	before      string
+	after       string
+	note        string
+	redacted    bool
 }
 
 const maxSettingPreviewBytes = 64 * 1024
@@ -337,7 +338,12 @@ func settingCardToolInput(key, title, action string, value json.RawMessage, prev
 			payload["truncated"] = true
 		}
 		if diff := preview.diff; diff != nil {
-			if raw, err := json.Marshal(diff); err == nil && len(raw) <= maxSettingPreviewBytes {
+			raw, err := json.Marshal(diff)
+			if preview.listChanges && len(raw) > maxSettingPreviewBytes {
+				payload["truncated"] = true
+				raw, err = json.Marshal(compactListDiff(diff))
+			}
+			if err == nil && len(raw) <= maxSettingPreviewBytes {
 				payload["settings_diff"] = json.RawMessage(raw)
 			}
 		}

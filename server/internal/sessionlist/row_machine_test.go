@@ -29,3 +29,12 @@ func TestDeltaMessage(t *testing.T) {
 		t.Fatalf("DeltaMessage = %s, want %s", got, want)
 	}
 }
+
+func TestSessionsMessage(t *testing.T) {
+	rows := [][]byte{[]byte(`{"session_id":"s1"}`), []byte(`{"session_id":"s2"}`)}
+	got := string(SessionsMessage("m1", len(rows), func(i int) []byte { return rows[i] }))
+	want := `{"machine_id":"m1","sessions":[{"session_id":"s1"},{"session_id":"s2"}],"type":"sessions"}`
+	if got != want {
+		t.Fatalf("SessionsMessage = %s, want %s", got, want)
+	}
+}

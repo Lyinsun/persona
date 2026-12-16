@@ -22,8 +22,6 @@ const (
 	// RegressionMinimumExecutableCases is the minimum evidence required for a passing report.
 	RegressionMinimumExecutableCases = 20
 	regressionReportCap              = 128
-	regressionPromptVersionEnv       = "PERSONA_MEMORYLAB_REGRESSION_PROMPT_VERSION"
-	regressionModelVersionEnv        = "PERSONA_MEMORYLAB_REGRESSION_MODEL_VERSION"
 )
 
 var (
@@ -49,16 +47,13 @@ func WithRegressionGateVersions(
 }
 
 func regressionGateEnabled() bool {
-	legacy := os.Getenv("PERSONA_MEMORYLAB") == "1" && os.Getenv("PERSONA_MEMORYLAB_REGRESSION_GATE") == "1"
+	legacy := memorycontrols.ParseLegacyEnv(os.Getenv).StyleRegressionGate()
 	return memorycontrols.StyleRegressionGateEnabled(legacy)
 }
 
 func withRegressionGateEnvironment(ctx context.Context) context.Context {
-	return WithRegressionGateVersions(
-		ctx,
-		assistantwire.MemoryDreamRegressionPromptVersion(strings.TrimSpace(os.Getenv(regressionPromptVersionEnv))),
-		assistantwire.MemoryDreamRegressionModelVersion(strings.TrimSpace(os.Getenv(regressionModelVersionEnv))),
-	)
+	prompt, model := memorycontrols.ParseLegacyEnv(os.Getenv).RegressionVersions()
+	return WithRegressionGateVersions(ctx, prompt, model)
 }
 
 // RegressionProposalFingerprint hashes all content and provenance that can affect an apply, excluding lifecycle state.

@@ -106,6 +106,17 @@ func FromTier(id string, tier assistantwire.ModelTier) assistantwire.Collaborati
 	}
 }
 
+// Catalog projects the live /model-roles tiers into the worker stage catalog, skipping the named system handles.
+func Catalog(tiers map[string]assistantwire.ModelTier, skip ...string) []assistantwire.CollaborationRole {
+	out := make([]assistantwire.CollaborationRole, 0, len(tiers))
+	for _, id := range Order(tiers) {
+		if !slices.Contains(skip, id) {
+			out = append(out, FromTier(id, tiers[id]))
+		}
+	}
+	return out
+}
+
 // Find is the role with handle role (case-insensitive), when the catalog has one.
 func Find(roles []assistantwire.CollaborationRole, role string) (assistantwire.CollaborationRole, bool) {
 	for _, r := range roles {

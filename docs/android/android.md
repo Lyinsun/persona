@@ -1100,10 +1100,10 @@ other files still need the LF checkout described in [the Windows lessons](../les
 
 Every Android module's JVM tests also compile and register the shared Robolectric shadows in
 `android/build-logic/robolectric-shadows` (the library and application conventions add them). They make framework code
-that the tests run on the host's file system behave as on a device where Windows differs: the framework's `AtomicFile`,
-for one, cannot replace its file through `File.renameTo` on Windows (#32501). On Linux and macOS they call the
-framework's own code. The other Windows test pitfalls are in [the Android lessons](../lessons/android.md) ("Robolectric
-tests on a Windows host").
+that the tests run on the host's file system behave as on a device where Windows differs: the framework's `AtomicFile`
+cannot replace its file through `File.renameTo` on Windows (#32501), and androidx `FileProvider` finds no root for a
+path written with `\` (#32440, #33144). On Linux and macOS they run the original code unchanged. The other Windows
+test pitfalls are in [the Android lessons](../lessons/android.md) ("Robolectric tests on a Windows host").
 
 ## Build commit
 

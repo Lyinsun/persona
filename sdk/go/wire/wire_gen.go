@@ -7655,6 +7655,9 @@ type ConnectorHistoryPage struct {
 	Newer      string `json:"newer,omitempty"`
 	More       bool   `json:"more,omitempty"`
 	Unreadable bool   `json:"unreadable,omitempty"`
+	// On an unreadable page only, true certifies that no visibility or exclusion policy restricts reuse of cached search
+	// hits for this account and chat. Omit or return false when restricted or uncertain.
+	CachedAnchorsAllowed bool `json:"cached_anchors_allowed,omitempty"`
 	// The range cannot be read in the current history mode; the caller keeps its cursor and does not mark the
 	// conversation done.
 	Deferred bool `json:"deferred,omitempty"`

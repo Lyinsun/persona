@@ -95,7 +95,7 @@ exclusive on send() {
         let key = draftKey(selected)
         let submitted = draft
         sending = true
-        let steer = hub.followUpSteer(selected.machine_id, selected.session_id, false)
+        let steer = hub.followUpSteer(selected.machine_id, selected.session_id, text, false)
         let id = hub.clientID()
         let body = steer == nil ? ["text": text, "client_msg_id": id] : ["text": text, "client_msg_id": id, "steer": steer]
         try {

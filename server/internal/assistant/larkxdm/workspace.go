@@ -47,8 +47,9 @@ func (s *Service) workspaceCheck(ctx context.Context, binding assistantwire.Lark
 		assistantwire.LarkxWorkspaceRequest{LarkxWorkspaceBinding: binding, Action: "check"}, nil) == nil
 }
 
-// WorkspaceTools returns the reply tool plus the granted bounded reads for a live research request, or the reply
-// tool alone / nil when the binding is absent or no longer valid.
+// WorkspaceTools returns the tools a live larkx DM guest may discover: the reply tool, the curated standard
+// read-only tier when the turn enabled it, and the granted bounded workspace reads when a revision binding is
+// valid. A stale or revoked workspace binding drops only the workspace tools; the read-only tier stays usable.
 func (s *Service) WorkspaceTools(ctx context.Context, key, session string) []proto.Tool {
 	h := s.host
 	b := s.larkxDMBook()
@@ -64,14 +65,19 @@ func (s *Service) WorkspaceTools(ctx context.Context, key, session string) []pro
 	}
 	binding := rec.workspaceBinding()
 	active := rec.State == stateAsked && time.Now().Before(rec.ExpiresAt)
+	readOnly := rec.ReadOnly
 	b.mu.Unlock()
+	out := Tools()
+	if readOnly {
+		out = append(out, ReadOnlyProtoTools()...)
+	}
 	if binding.Revision == "" {
-		return Tools()
+		return out
 	}
 	if !active || !s.workspaceCheck(ctx, binding) {
-		return nil
+		return out
 	}
-	return append(Tools(), guestworkspace.Tools()...)
+	return append(out, guestworkspace.Tools()...)
 }
 
 // WorkspaceRead executes one bounded workspace tool for the native guest and enforces budget/circuit/revision.

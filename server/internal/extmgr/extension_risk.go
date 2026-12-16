@@ -40,6 +40,9 @@ func AssessExtensionPatch(p *extension.Extension, patch map[string]json.RawMessa
 	for _, k := range slices.Sorted(maps.Keys(patch)) {
 		v := patch[k]
 		if k == "enabled" && len(patch) == 1 {
+			if f := fieldNamed(p.Schema.Fields, k); f != nil && f.Type == "array" {
+				return deny("unproven_scalar")
+			}
 			return ExtensionPatchAssessment{tier: autonomy.Tier2OwnerSixClassSoft, reason: "enabled"}
 		}
 		if k == "" || k == "enabled" || slices.Contains(iphoneOwnFields, k) || proto.SecretKey(k) {

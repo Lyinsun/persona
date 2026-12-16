@@ -63,13 +63,19 @@ Read this before changing the Windows node (#1090), or developing or testing `pe
   minutes where an old checkout takes seconds: `test_doc_sections.py` took 345 s, 333 s of it in `open()`, against a
   300 s limit. Ask git first: `git grep --cached` reads the staged text from the object store and opens no checked-out
   file, and `git ls-files -m` names what the checkout changed; open only the rest, on a few threads (#32633).
+- **A test node has no generated Claude settings unless its fixture writes them** (#32725): a running node writes
+  `claude-settings.json` and `assistant-settings.json` at startup (`writeGeneratedConfig`), and on Windows a Claude
+  start reads the one its `--settings` names to add the PowerShell policy, and stops when it can't
+  (`claudePowerShellSettings`: "cannot read Claude session settings for the PowerShell policy"). `testNode`,
+  `herdrNode` and the assistant fixture write the two files on Windows (`writeNodeClaudeSettings` in `catchup_test.go`); a test that moves
+  its node to another directory (`n.dir = …`) calls it again.
 
 ## Processes and shells
 
 - **PowerShell 7 migration** (#23446): Windows launchers and terminals use native PowerShell scripts, profiles and quoting. Git Bash and MSYS advice below records older failures. Preserve POSIX quoting on non-Windows systems; use literal PowerShell values on Windows and verify actual argv, stdin, exit status and parent-shell survival. Classic Herdr applies its PowerShell 7 configuration before creating a pane.
 
 - **`bash` may be WSL**: In the system PATH inherited by the service, `C:\Windows\System32\bash.exe` precedes Git. It runs commands inside WSL (another “Linux” machine, with its own claude and `~/.zshrc`).
-  On Windows, node must always run shell scripts with Git for Windows bash (`loginShellProgram`, like Claude Code itself, honoring `CLAUDE_CODE_GIT_BASH_PATH`). If it cannot be found, fail to start the command; do not fall back to bare `bash`.
+  On Windows, node must always run bash scripts with Git for Windows bash, through `osproc.BashCommand` (`PERSONA_BASH`, else beside the `git.exe` on PATH, else `%ProgramFiles%\Git`; launchers moved to PowerShell 7 in #23446, so `loginShellProgram` is no longer Git Bash). If it cannot be found, fail to start the command; do not fall back to bare `bash`. A gated skill tool's script still ran a bare `bash` until #33131, so on a Windows assistant machine it went to WSL.
   Use `interactiveShell()` wherever a launcher is started. The assistant, Codex assistant, and launcher-model listing each once hardcoded “bash if zsh is missing.” On Windows, the assistant's claude entered WSL
   and immediately exited with “open terminal failed: not a terminal”; the main chat did not respond, and there was nothing in the logs (#1994). Do not choose a shell independently in new launch sites.
 - **A native path in a `bash -ic` script loses its quoting at the Git Bash boundary**: `shellQuote` closes and reopens its quotes around each backslash (`'C:'\\'Users'…`), which a POSIX shell reads back correctly, but Git Bash started as a native Windows process with the script as its argument eats an escape layer and ends with an unmatched quote ("unexpected EOF while looking for matching `''"). The assistant's launch (profile directory, a managed launcher's `personad`) exited about 200 ms after starting (#5487).
@@ -104,7 +110,7 @@ Read this before changing the Windows node (#1090), or developing or testing `pe
 ## Paths the node's file tools take
 
 - **A short (8.3) name is a second name for the same entry**: NTFS usually gives a name that is not valid 8.3 a short alias as well (`C:\Users\EXAMPL~1`, `PERSON~1` for `.persona`, `GIT-CR~1` for `.git-credentials`). Windows hands them out itself: `TEMP` and `TMP` are usually `C:\Users\EXAMPL~1\AppData\Local\Temp`, so agents mention such paths. The path guard compares names, so before #9891 an alias got past it: secrets were readable, `.persona` took writes, files in the home reached through the home's alias were refused as read-only, and a save, move or copy through an alias gave the file the alias as its name.
-  The file tools resolve every client path through `absPath`, which spells out short names with `GetLongPathName` (`longPath`, `node/longpath_windows.go`) before `realPath` and the guard see them. A new file tool resolves its paths the same way, its last name included (`statDetail` once joined that name as asked). `GetLongPathName` keeps link and junction names, and it needs the `\\?\` prefix past `MAX_PATH` unless long paths are switched on. Test with a home whose own name has an alias (`EvalSymlinks` the temp folder first: it is often written with aliases), and skip where the volume makes none.
+  The file tools resolve every client path through `absPath`, which spells out short names with `GetLongPathName` (`localpath.LongPath`, `localpath/longpath_windows.go`) before `realPath` and the guard see them. A new file tool resolves its paths the same way, its last name included (`statDetail` once joined that name as asked). `GetLongPathName` keeps link and junction names, and it needs the `\\?\` prefix past `MAX_PATH` unless long paths are switched on. Test with a home whose own name has an alias (`EvalSymlinks` the temp folder first: it is often written with aliases), and skip where the volume makes none.
 - **`filepath.EvalSymlinks` also respells a path that has no link in it** (2026-12-15, #32586). On Windows it spells out 8.3 short names and corrects letter case, so `EvalSymlinks(p) != p` does not mean a link is on the way. `personad profile export` refused any source written with a short name or in other case as "symbolic link in profile source path", and compared a resolved output path with sources as written, which missed an overlap. Ask whether a path goes through a link with `os.Lstat` on each directory (`refuseLinkAbove` in `profileexport/files.go`), and compare two paths only once both are resolved (`resolved` in `profileexport/output.go`).
 - **Git prints `C:/…` on Windows** (2026-12-15, #32967): `rev-parse --show-toplevel`, `--absolute-git-dir` and `worktree list --porcelain` give paths with forward slashes, which never equal the node's `C:\…` as strings, and `managedworkspace.NoLinks` refuses them as unclean. `worktree.reclaim` refused every closed task's worktree as "registration could not be verified" (and `ReclaimProblem` answered `inspection_failed`, task-workspace reclaim included), and `worktree.prepare` answered `root` and `existing.path` in Git's spelling beside a native `path`. Read a path Git printed through `managedworkspace.GitPath` before comparing or checking it, as task-workspace cleanup's `StillListed` did first (#21550).
 - **A FileInfo has no owner and made-up mode bits** (#32500). Go reports `0666` (`0444` when read-only) for every file and `0777` for every folder, whatever the access list says, and `osproc.OwnedByMe` is always false. A check written for macOS and Linux (`Perm() == 0o600`, `Perm()&0o077 != 0`, `OwnedByMe`) therefore refuses every file, and a test asserting `0600` after a write fails. Guard both with `osproc.PosixFileMode`, which holds the Windows rule: the user's profile and `%LOCALAPPDATA%` already keep Persona's files to this user, SYSTEM and the Administrators. Keep asking for `0600` when creating the file.
@@ -333,3 +339,22 @@ provider is a local stand-in leaves the user's own Codex login and history alone
 Desktop launch instructions are not a first message. When combining automatic platform instructions with a
 desktop start, keep a blank user prompt blank: Claude may import an empty session, while Codex must refuse before
 creating one. Test this with explicit task instructions too, so the check covers hosts without automatic platform text.
+
+## An over-long file name is ERROR_INVALID_NAME, not ENAMETOOLONG (#33052)
+
+On NTFS a path element over 255 UTF-16 units fails `os.Lstat` and `os.OpenFile` with `ERROR_INVALID_NAME` (123),
+with or without the `\\?\` prefix: the same code as a name holding `*`, `?`, `:` or a control character, and Go never
+turns it into `syscall.ENAMETOOLONG`. Code that shortens a name on `ENAMETOOLONG` (the uploads) never shortened one on
+Windows, and the upload failed. Ask `osproc.NameTooLong(err, name)`, which counts Windows' codes (and
+`ERROR_FILENAME_EXCED_RANGE`) only when the name is over that length, so a short name refused for its characters is
+not shortened for nothing.
+
+## A protected DACL reads back as `D:PAI`, not `D:P` (#33153)
+
+After `SetNamedSecurityInfo(…, DACL_SECURITY_INFORMATION|PROTECTED_DACL_SECURITY_INFORMATION, …)` with the DACL of
+`D:P(A;OICI;FA;;;<user>)(A;OICI;FA;;;SY)`, `GetNamedSecurityInfo` reports `SE_DACL_AUTO_INHERITED` as well (control
+`0x9404`), so the SDDL text is `D:PAI(…)`, on every NTFS volume. `noderunner`'s `privateRoot` compared that text with
+`D:P(…)`, refused every directory, and a long data directory's runner starts failed with `data_dir_too_long` instead
+of using the short private root under `%LOCALAPPDATA%`. Check a security descriptor by its parts: the owner, the
+`SE_DACL_PROTECTED` bit of `Control()`, and each entry through `GetAce` (type, flags, mask, SID), as
+`privateDirDescriptor` does. Never compare SDDL strings.

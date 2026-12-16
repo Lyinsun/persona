@@ -173,6 +173,31 @@ describe("hasOwnerRequestContext", () => {
 });
 
 describe("backgroundFoldCategory", () => {
+  it.each([undefined, "", "   "])("keeps a follow-up without a real title visible in leader Focused view: %j", (title) => {
+    const input = item(1, "user", "text", {
+      text: "Continue the existing request.",
+      injected: { kind: "followup", state: "once", ...(title === undefined ? {} : { title }), line: "Follow-up" },
+      source: { kind: "followup", ...(title === undefined ? {} : { title }) },
+    });
+    expect(backgroundFoldCategory({ items: [input, answer(2)], source: input.source }, { leaderFocused: true })).toBeUndefined();
+    expect(kinds(chatLines([input, answer(2)], { background: true, leaderTimelineMode: "focused" }))).toEqual(["segment"]);
+  });
+
+  it.each(["limit_continue", "limit_fallback", "wake"])("keeps an own-work %s follow-up visible in leader Focused view", (state) => {
+    const input = item(1, "user", "text", {
+      text: "Continue the existing request.",
+      injected: { kind: "followup", state, title: "Existing request", line: "Continue existing work" },
+      source: { kind: "followup", title: "Existing request" },
+    });
+    expect(backgroundFoldCategory({ items: [input, answer(2)], source: input.source }, { leaderFocused: true })).toBeUndefined();
+    expect(kinds(chatLines([input, answer(2)], { background: true, leaderTimelineMode: "focused" }))).toEqual(["segment"]);
+  });
+
+  it("still folds a titled scheduled follow-up that does not continue own work", () => {
+    const input = scheduled(1, "followup");
+    expect(backgroundFoldCategory({ items: [input, answer(2)], source: input.source }, { leaderFocused: true })).toBe("patrol");
+  });
+
   it.each(["patrol", "followup"] as const)("keeps an owner-subscribed %s round visible", (kind) => {
     expect(roundOf([scheduled(1, kind, "asked"), answer(2)], { kind, push: "asked" })).toBe("patrol");
     expect(roundOf([scheduled(1, kind, "asked"), answer(2)], { kind, push: "asked", owner_subscribed: true })).toBeUndefined();

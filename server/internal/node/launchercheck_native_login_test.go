@@ -38,38 +38,35 @@ printf '{"type":"result","subtype":"success","is_error":false,"result":"ok"}\n'
 	}
 }
 
-func TestNativeLoginPrecheckCodexSkipsModelRequestWhenSignedOut(t *testing.T) {
-	marker := filepath.Join(t.TempDir(), "codex-model-called")
-	home := fakeModelRunCLIHome(t, "codex", "codex", `
-if [ "$1" = "login" ] && [ "$2" = "status" ]; then
-  echo "Not logged in" >&2
-  exit 1
-fi
+// Signed out, the codex pre-check answers without asking the model; signed in, it asks. On a model provider of the
+// config's own whose key an auth command gives per request it asks too: with no auth.json there, `codex login status`
+// exits 1 all the same, which is no sign-out (#32720).
+func TestNativeLoginPrecheckCodex(t *testing.T) {
+	const ownProvider = "model_provider = \"custom\"\n\n[model_providers.custom]\nname = \"Custom\"\nbase_url = \"https://models.example/v1\"\n\n[model_providers.custom.auth]\ncommand = \"print-token\"\n"
+	for _, c := range []struct {
+		name, loginStatus, config string
+		signedOut                 bool
+	}{
+		{"signed out", `echo "Not logged in" >&2; exit 1`, "", true},
+		{"signed in", `echo "Logged in"; exit 0`, "", false},
+		{"own provider", `echo "Not logged in" >&2; exit 1`, ownProvider, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			marker := filepath.Join(t.TempDir(), "codex-model-called")
+			home := fakeModelRunCLIHome(t, "codex", "codex", `[ "$1 $2" = "login status" ] && { `+c.loginStatus+`; }
 touch "`+marker+`"
-echo "OK"
+echo OK
 `)
-	n := &Node{home: home, dir: filepath.Join(home, ".persona"), state: newState(), logger: log.New(io.Discard, "", 0)}
-	res := n.launcherCheck(context.Background(), "codex")
-	if res.OK || !res.NotLoggedIn || res.Agent != "codex" {
-		t.Fatalf("expected NotLoggedIn=true for signed-out native codex, got %+v", res)
-	}
-	if _, err := os.Stat(marker); !os.IsNotExist(err) {
-		t.Fatalf("native codex precheck still invoked codex exec (marker exists)")
-	}
-}
-
-func TestNativeLoginPrecheckCodexRunsNormallyWhenSignedIn(t *testing.T) {
-	home := fakeModelRunCLIHome(t, "codex", "codex", `
-if [ "$1" = "login" ] && [ "$2" = "status" ]; then
-  echo "Logged in"
-  exit 0
-fi
-echo "OK"
-`)
-	n := &Node{home: home, dir: filepath.Join(home, ".persona"), state: newState(), logger: log.New(io.Discard, "", 0)}
-	res := n.launcherCheck(context.Background(), "codex")
-	if !res.OK || res.NotLoggedIn || res.Agent != "codex" {
-		t.Fatalf("expected OK for signed-in native codex, got %+v", res)
+			config := filepath.Join(home, ".codex", "config.toml")
+			if err := os.MkdirAll(filepath.Dir(config), 0o700); err != nil || os.WriteFile(config, []byte(c.config), 0o600) != nil {
+				t.Fatal("writing config.toml:", err)
+			}
+			n := &Node{home: home, dir: filepath.Join(home, ".persona"), state: newState(), logger: log.New(io.Discard, "", 0)}
+			res := n.launcherCheck(context.Background(), "codex")
+			if _, err := os.Stat(marker); res.Agent != "codex" || res.NotLoggedIn != c.signedOut || res.OK == c.signedOut || os.IsNotExist(err) != c.signedOut {
+				t.Fatalf("got %+v (model asked: %v), want signed out: %v", res, err == nil, c.signedOut)
+			}
+		})
 	}
 }
 

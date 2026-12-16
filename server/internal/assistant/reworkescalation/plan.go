@@ -8,7 +8,7 @@ package reworkescalation
 type input struct {
 	// Tier is the canonical collaboration role handle the task dispatched on (alias resolved).
 	Tier string
-	// Kind is this round's rework_kind ("" for legacy/auto review).
+	// Kind is this round's ladder classification ("" for legacy/auto review).
 	Kind string
 	// IdleFailure is true when this round is an idle/no-progress stall and the config counts it.
 	IdleFailure bool
@@ -51,12 +51,13 @@ func PlanForRound(cfg Config, in input) plan {
 	}
 	excluded := cfg.ExcludedKinds()
 	counts := CountsTowardLadder(in.Kind, excluded)
-	if in.IdleFailure && cfg.IdleFailure() {
-		counts = true
+	idle := in.IdleFailure && cfg.IdleFailure()
+	if !counts && !idle {
+		return plan{Action: ActionRetry}
 	}
 	// Count the whole window (including this round's verdict when it is already appended).
 	count := CountFailures(in.Verdicts, in.Kinds, excluded)
-	if in.IdleFailure && cfg.IdleFailure() && !counts {
+	if idle && !counts {
 		count++ // the synthetic idle round has no ledger row
 	}
 	if count < 1 {

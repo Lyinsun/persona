@@ -30,7 +30,7 @@ func TestSupervisionSignalCustodyClasses(t *testing.T) {
 			superviseSignal{Kind: sigInbox, Report: inboxForwardFailure, Inbox: &prompts.SuperviseInbox{}}),
 		custody.ClassDecision(): append(of(sigNeedsYou, sigAsk, sigEscalated, sigDecide, sigDecisionReply, sigParkDecided,
 			sigOwnerCannot, sigRecheck, sigUndecidable, sigParkedDue, sigStuck, sigTodoReady, sigPRConflict, sigEstimateDue,
-			sigBlockersUnblocked, sigMergeTrainTurn, sigWriteConflict), superviseSignal{Kind: sigReport, Report: upReportQuestion},
+			sigBlockersUnblocked, sigMergeTrainTurn, sigWriteConflict, sigBgJobAlert, sigBgJobEscalated, sigBgJobCompleted), superviseSignal{Kind: sigReport, Report: upReportQuestion},
 			superviseSignal{Kind: sigReport, Report: upReportBlocked}, superviseSignal{Kind: sigStalled, Report: upReportBlocked},
 			superviseSignal{Kind: sigCheck, Report: checkDecidedReport}),
 		custody.ClassNotice(): append(of(sigStalled, sigNoProgress, sigLoopNoop, sigDraftPR, sigParkedSummary, sigInbox),

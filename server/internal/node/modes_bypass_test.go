@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/hooks"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -82,33 +83,33 @@ func TestHookTurnsReadBypassOncePerProcess(t *testing.T) {
 	t.Cleanup(func() { processArgv = old })
 
 	now := time.Now()
-	var nilTurns *hookTurns
-	if nilTurns.canBypass("s") {
+	var nilTurns *hooks.Turns
+	if nilTurns.CanBypass("s") {
 		t.Fatal("a node without hook state says a session can bypass")
 	}
-	h := &hookTurns{}
-	if h.canBypass("s") {
+	h := newHookTurns()
+	if h.CanBypass("s") {
 		t.Fatal("no hook yet: unknown is false")
 	}
-	h.agent("s", 100, "linux:7", now)
-	h.prompt("s", now)
-	h.agent("s", 100, "linux:7", now.Add(time.Second)) // every hook names it again
-	if !h.canBypass("s") || reads[100] != 1 {
-		t.Fatalf("started with the flag: canBypass %v after %d reads, want true after 1", h.canBypass("s"), reads[100])
+	h.Agent("s", 100, "linux:7", now)
+	h.Prompt("s", now)
+	h.Agent("s", 100, "linux:7", now.Add(time.Second)) // every hook names it again
+	if !h.CanBypass("s") || reads[100] != 1 {
+		t.Fatalf("started with the flag: canBypass %v after %d reads, want true after 1", h.CanBypass("s"), reads[100])
 	}
-	h.agent("s", 200, "linux:9", now) // resumed in a claude without it
-	if h.canBypass("s") || reads[200] != 1 {
-		t.Fatalf("resumed without the flag: canBypass %v after %d reads", h.canBypass("s"), reads[200])
+	h.Agent("s", 200, "linux:9", now) // resumed in a claude without it
+	if h.CanBypass("s") || reads[200] != 1 {
+		t.Fatalf("resumed without the flag: canBypass %v after %d reads", h.CanBypass("s"), reads[200])
 	}
-	h.agent("s", 300, "", now) // a claude whose arguments cannot be read
-	if h.canBypass("s") {
+	h.Agent("s", 300, "", now) // a claude whose arguments cannot be read
+	if h.CanBypass("s") {
 		t.Fatal("unreadable arguments count as the flag")
 	}
 
 	n := assistantNode(t)
-	n.hooks = &hookTurns{}
-	n.hooks.agent("a", 100, "linux:7", now)
-	n.hooks.agent("b", 200, "linux:9", now)
+	n.hooks = newHookTurns()
+	n.hooks.Agent("a", 100, "linux:7", now)
+	n.hooks.Agent("b", 200, "linux:9", now)
 	for id, want := range map[string]bool{"a": true, "b": false, "c": false} {
 		s := proto.Session{SessionID: id, Cwd: "/work/app"}
 		n.decorate(&s)

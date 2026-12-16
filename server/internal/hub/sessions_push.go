@@ -262,22 +262,7 @@ func (m *Machine) noteRows(out []sentSession) {
 // from the encoded sessions rather than marshalled: json.Marshal checks and copies every json.RawMessage again,
 // half of what a list push cost, for sessions it has just encoded.
 func sessionsMessage(machine string, list []sentSession) []byte {
-	id, _ := json.Marshal(machine)
-	size := len(`{"machine_id":,"sessions":[],"type":"sessions"}`) + len(id) + len(list)
-	for _, s := range list {
-		size += len(s.listed())
-	}
-	b := make([]byte, 0, size)
-	b = append(b, `{"machine_id":`...)
-	b = append(b, id...)
-	b = append(b, `,"sessions":[`...)
-	for i, s := range list {
-		if i > 0 {
-			b = append(b, ',')
-		}
-		b = append(b, s.listed()...)
-	}
-	return append(b, `],"type":"sessions"}`...)
+	return sessionlist.SessionsMessage(machine, len(list), func(i int) []byte { return list[i].listed() })
 }
 
 // forDelta is what a delta app gets of list, given what it has.
@@ -382,20 +367,26 @@ func (h *Hub) broadcastSessions(m *Machine, list []proto.Session) {
 		have, next           map[string][]byte
 		out                  []byte
 	}
+	var targetBuf [8]target
+	targets := targetBuf[:0]
 	h.mu.Lock()
-	targets := make([]target, 0, len(h.clients))
+	if len(h.clients) > len(targetBuf) {
+		targets = make([]target, 0, len(h.clients))
+	}
 	for c := range h.clients {
 		targets = append(targets, target{c: c, listMode: c.listMode, delta: c.delta, can: c.canonical(), have: c.have[m.cfg.ID]})
 	}
 	h.mu.Unlock()
 	type delta struct {
+		key       uintptr
 		msg       []byte
 		projected [2][]byte
 		next      map[string][]byte
 	}
 	var full []byte
 	var projected [2][]byte
-	var deltas map[uintptr]*delta
+	var deltaBuf [4]delta
+	deltas := deltaBuf[:0]
 	var hint *listHint
 	for i := range targets {
 		t := &targets[i]
@@ -412,15 +403,13 @@ func (h *Hub) broadcastSessions(m *Machine, list []proto.Session) {
 		}
 		if t.delta {
 			key := mapIdentity(t.have)
-			d, done := deltas[key]
-			if !done {
+			di := slices.IndexFunc(deltas, func(d delta) bool { return d.key == key })
+			if di < 0 {
 				msg, next := sessionsDelta(m.cfg.ID, enc, t.have)
-				d = &delta{msg: msg, next: next}
-				if deltas == nil {
-					deltas = map[uintptr]*delta{}
-				}
-				deltas[key] = d
+				di = len(deltas)
+				deltas = append(deltas, delta{key: key, msg: msg, next: next})
 			}
+			d := &deltas[di]
 			if d.msg != nil && d.projected[k] == nil {
 				d.projected[k] = compat.ProjectJSON(d.msg, t.can)
 			}
@@ -445,8 +434,10 @@ func (h *Hub) broadcastSessions(m *Machine, list []proto.Session) {
 		if _, alive := h.clients[t.c]; !alive {
 			continue
 		}
-		if t.listMode && hint != nil {
-			hint.send(t.c)
+		if t.listMode {
+			if hint != nil {
+				hint.send(t.c)
+			}
 		} else if t.delta {
 			t.c.have[m.cfg.ID] = t.next
 		}
@@ -455,18 +446,23 @@ func (h *Hub) broadcastSessions(m *Machine, list []proto.Session) {
 		}
 	}
 	if changed {
-		working := make(map[string]bool)
+		var working map[string]bool
 		for _, s := range prev {
 			if s.status == "working" {
+				if working == nil {
+					working = map[string]bool{}
+				}
 				working[s.id] = true
 			}
 		}
-		for _, s := range enc {
-			if working[s.id] && (s.status == "done" || s.status == "idle") {
-				delete(working, s.id)
-				// The node may have lost its watch: clear the retained preview and its subscribers after the row.
-				delete(h.deltas, [2]string{m.cfg.ID, s.id})
-				h.toSubscribersLocked(m.cfg.ID, s.id, "", deltaPush{Type: "delta", MachineID: m.cfg.ID, SessionID: s.id, Text: ""})
+		if len(working) > 0 {
+			for _, s := range enc {
+				if working[s.id] && (s.status == "done" || s.status == "idle") {
+					delete(working, s.id)
+					// The node may have lost its watch: clear the retained preview and its subscribers after the row.
+					delete(h.deltas, [2]string{m.cfg.ID, s.id})
+					h.toSubscribersLocked(m.cfg.ID, s.id, "", deltaPush{Type: "delta", MachineID: m.cfg.ID, SessionID: s.id, Text: ""})
+				}
 			}
 		}
 	}

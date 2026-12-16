@@ -255,3 +255,24 @@ func IsActiveSupervisionState(state string) bool {
 func HasScheduleTime(remindAt, dueAt *time.Time, dueDate string, somedayUntil *time.Time) bool {
 	return remindAt != nil || dueAt != nil || dueDate != "" || somedayUntil != nil
 }
+
+// ValidateVerdict checks review intent before looking up the task.
+func ValidateVerdict(verdict, kind, note, reason string, withdraw, userCheck, qualityDefect bool) error {
+	switch verdict {
+	case "accepted", "rework", "needs_user", "parked", "cancelled":
+	case "findings":
+	default:
+		return fmt.Errorf("verdict must be accepted, rework, needs_user, parked, cancelled or findings")
+	}
+	if err := ValidateReworkClassification(verdict, kind, qualityDefect); err != nil {
+		return err
+	}
+
+	if withdraw && (verdict != "accepted" || userCheck) {
+		return fmt.Errorf("withdraw_needs_user applies to accepted only (without user_check)")
+	}
+	if withdraw && note == "" && strings.TrimSpace(reason) == "" {
+		return fmt.Errorf("withdraw_needs_user: say in note why the user is not needed after all (the decision card is closed with it)")
+	}
+	return nil
+}

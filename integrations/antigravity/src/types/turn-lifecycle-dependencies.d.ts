@@ -1,7 +1,7 @@
 declare module "*/map.js" {
   type TurnStep = import("../turn-lifecycle.js").TurnStep;
   export function completedReply(step: TurnStep): step is TurnStep & { content: string };
-  export function cleanUserText(value: unknown): string;
+  export function cleanUserText(value: unknown, opts?: { allowFusedTrailing?: boolean; legacyCompat?: boolean }): string;
   export function isCompactCommand(value: string): boolean;
   export function modelWork(step: TurnStep): unknown;
   export function readTranscriptAsync(brainDir: string, full?: boolean): Promise<{ steps: readonly TurnStep[]; compact: boolean }>;
@@ -12,8 +12,19 @@ declare module "*/media-guard.js" {
 }
 
 declare module "*/runtime-sdk/lib/compat.js" {
+  export interface ContextBlock {
+    start: number;
+    openEnd: number;
+    closeAt: number;
+    end: number;
+    attrs: string;
+    name: string;
+    closeName: string;
+  }
   export function findLeadingContextBlocks(text: string): { blocks: { start: number; end: number; attrs: string }[] };
   export function contextWrapped(text: string): boolean;
+  export function findContextBlocks(text: string, strict?: boolean): ContextBlock[];
+  export function hasContextKind(attrs: string, targets: readonly string[], firstOnly?: boolean): boolean;
 }
 
 declare module "*/background.js" {

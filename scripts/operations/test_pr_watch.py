@@ -4398,6 +4398,250 @@ class PrepareWorktreeTests(unittest.TestCase):
         finally:
             self.watcher.remove_worktree("example/one", worktree)
 
+    def test_merge_verify_exit_3_blocks_same_head_base_comments_once_and_retries_on_new_base(self):
+        """N-P1-1: merge-pr.sh exit 3 blocks same head+base with one comment per head, retries on base move;
+        exit 2 retries with backoff without posting a comment."""
+        head = "a" * 40
+        base1 = "b" * 40
+        base2 = "c" * 40
+        repo = "nwverse/persona"
+        self.watcher.repositories[repo] = dict(self.watcher.repositories["example/one"], name=repo, merge=True)
+        config = self.watcher.repositories[repo]
+        comments = []
+
+        def fake_comment(r, n, body):
+            comments.append((r, n, body))
+
+        current = self.watcher.state.put(repo, 9, head, evidence_key=f"{repo}#9@{base1}..{head}",
+                                         base=base1, format=pr_watch.FORMAT_VERSION, merge_attempts=0)
+        refusal_res = subprocess.CompletedProcess(["merge-pr.sh"], 3, "", "merge verify: go build failed in server")
+        with patch.object(pr_watch, "require_local_gate", return_value=None), \
+             patch.object(pr_watch, "run", return_value=refusal_res), \
+             patch.object(self.watcher, "comment", side_effect=fake_comment):
+            self.watcher.finish_merge(config, pr(number=9, head=head, baseRefOid=base1), current)
+
+        saved = self.watcher.state.get(repo, 9)
+        self.assertEqual(saved["outcome"], "merge_failed")
+        self.assertTrue(saved["blocking"])
+        self.assertTrue(saved["merge_verify_blocked"])
+        self.assertEqual(saved["base"], base1)
+        self.assertEqual(saved["retry_after"], 0)
+        self.assertEqual(len(comments), 1)
+        self.assertIn("Pre-merge verification", comments[0][2])
+        # Same head + same base is skipped; moved base triggers a retry.
+        self.assertTrue(self.watcher.unchanged_head_complete_or_waiting(repo, 9, head, current_base=base1))
+        self.assertFalse(self.watcher.unchanged_head_complete_or_waiting(repo, 9, head, current_base=base2))
+
+        # A second refusal on the same head after base moves must NOT post a duplicate PR comment.
+        current2 = {"head": head, "base": base2, "evidence_key": f"{repo}#9@{base2}..{head}", "merge_attempts": 1}
+        with patch.object(pr_watch, "require_local_gate", return_value=None), \
+             patch.object(pr_watch, "run", return_value=refusal_res), \
+             patch.object(self.watcher, "comment", side_effect=fake_comment):
+            self.watcher.finish_merge(config, pr(number=9, head=head, baseRefOid=base2), current2)
+        self.assertEqual(len(comments), 1, "must post at most one merge-verify comment per head")
+
+        # Infrastructure failure (exit 2) is non-blocking backoff retry and posts no PR comment.
+        infra_res = subprocess.CompletedProcess(["merge-pr.sh"], 2, "", "merge verify: timed out")
+        current3 = {"head": "d" * 40, "base": base2, "evidence_key": f"{repo}#10@{base2}.." + "d" * 40, "merge_attempts": 0}
+        with patch.object(pr_watch, "require_local_gate", return_value=None), \
+             patch.object(pr_watch, "run", return_value=infra_res), \
+             patch.object(self.watcher, "comment", side_effect=fake_comment):
+            self.watcher.finish_merge(config, pr(number=10, head="d" * 40, baseRefOid=base2), current3)
+        saved_infra = self.watcher.state.get(repo, 10)
+        self.assertEqual(saved_infra["outcome"], "merge_failed")
+        self.assertFalse(saved_infra["blocking"])
+        self.assertFalse(saved_infra["merge_verify_blocked"])
+        self.assertGreater(saved_infra["retry_after"], time.time())
+        self.assertEqual(len(comments), 1)
+
+    def test_merge_verify_exit_2_ignores_keywords_and_blocks_after_3_consecutive_attempts(self):
+        """S-2 & S-3: merge-pr.sh exit 2 never triggers substring keyword blocking (even with 'conflict' in pkg path),
+        blocks and comments once after INFRASTRUCTURE_ATTEMPT_LIMIT (3) consecutive attempts for the same (head, base),
+        and resets when base or head changes."""
+        head1 = "1" * 40
+        head2 = "2" * 40
+        base1 = "a" * 40
+        base2 = "b" * 40
+        repo = "nwverse/persona"
+        self.watcher.repositories[repo] = dict(self.watcher.repositories["example/one"], name=repo, merge=True)
+        config = self.watcher.repositories[repo]
+        comments = []
+
+        def fake_comment(r, n, body):
+            comments.append((r, n, body))
+
+        # Stderr intentionally includes "conflict", "issue", and "not mergeable" (e.g. pkg path internal/assistant/todo/conflict).
+        infra_conflict_res = subprocess.CompletedProcess(
+            ["merge-pr.sh"], 2, "",
+            "merge verify: go test in server (./internal/assistant/todo/conflict) timed out after 180s (issue not mergeable)",
+        )
+        current = self.watcher.state.put(repo, 11, head1, evidence_key=f"{repo}#11@{base1}..{head1}",
+                                         base=base1, format=pr_watch.FORMAT_VERSION, merge_attempts=0)
+        # Attempts 1 and 2: non-blocking backoff, NO comment even though "conflict" is in stderr (S-3).
+        for attempt in (1, 2):
+            with patch.object(pr_watch, "require_local_gate", return_value=None), \
+                 patch.object(pr_watch, "run", return_value=infra_conflict_res), \
+                 patch.object(self.watcher, "comment", side_effect=fake_comment):
+                self.watcher.finish_merge(config, pr(number=11, head=head1, baseRefOid=base1), current)
+            current = self.watcher.state.get(repo, 11)
+            self.assertFalse(current["blocking"], f"attempt {attempt} must not be blocked by keyword match")
+            self.assertFalse(current["merge_verify_blocked"])
+            self.assertEqual(current["merge_infra_attempts"], attempt)
+            self.assertGreater(current["retry_after"], time.time())
+            self.assertEqual(len(comments), 0)
+
+        # Attempt 3 on the same (head1, base1): transitions to blocking and posts one comment with last reason (S-2).
+        with patch.object(pr_watch, "require_local_gate", return_value=None), \
+             patch.object(pr_watch, "run", return_value=infra_conflict_res), \
+             patch.object(self.watcher, "comment", side_effect=fake_comment):
+            self.watcher.finish_merge(config, pr(number=11, head=head1, baseRefOid=base1), current)
+        blocked = self.watcher.state.get(repo, 11)
+        self.assertTrue(blocked["blocking"])
+        self.assertTrue(blocked["merge_verify_blocked"])
+        self.assertEqual(blocked["merge_infra_attempts"], 3)
+        self.assertEqual(blocked["retry_after"], 0)
+        self.assertEqual(len(comments), 1)
+        self.assertIn("3 infrastructure/timeout attempts within 1 hour", comments[0][2])
+        self.assertIn("internal/assistant/todo/conflict", comments[0][2])
+        # Same (head1, base1) stays parked; moved base2 lifts the pause without resetting the per-head count (P3-3).
+        self.assertTrue(self.watcher.unchanged_head_complete_or_waiting(repo, 11, head1, current_base=base1))
+        self.assertFalse(self.watcher.unchanged_head_complete_or_waiting(repo, 11, head1, current_base=base2))
+
+        # Another exit 2 on moved base2 within 1 hour pauses again immediately (count=4) and posts one short notice.
+        with patch.object(pr_watch, "require_local_gate", return_value=None), \
+             patch.object(pr_watch, "run", return_value=infra_conflict_res), \
+             patch.object(self.watcher, "comment", side_effect=fake_comment):
+            self.watcher.finish_merge(config, pr(number=11, head=head1, baseRefOid=base2), blocked)
+        after_base_move = self.watcher.state.get(repo, 11)
+        self.assertTrue(after_base_move["blocking"])
+        self.assertTrue(after_base_move["merge_verify_blocked"])
+        self.assertEqual(after_base_move["merge_infra_attempts"], 4)
+        self.assertEqual(after_base_move["base"], base2)
+        self.assertEqual(len(comments), 2)
+        self.assertIn("paused again on base", comments[1][2])
+
+        # New head2 starts fresh at count=1 with no extra comment.
+        with patch.object(pr_watch, "require_local_gate", return_value=None), \
+             patch.object(pr_watch, "run", return_value=infra_conflict_res), \
+             patch.object(self.watcher, "comment", side_effect=fake_comment):
+            self.watcher.finish_merge(config, pr(number=11, head=head2, baseRefOid=base2), after_base_move)
+        after_head_move = self.watcher.state.get(repo, 11)
+        self.assertFalse(after_head_move["blocking"])
+        self.assertEqual(after_head_move["merge_infra_attempts"], 1)
+        self.assertEqual(len(comments), 2)
+
+    def test_merge_verify_exit_2_window_across_base_moves_and_second_pause_notice_p3_3(self):
+        """P3-3: exit-2 attempts are counted per head in a 1-hour sliding window even when base moves between
+        every attempt; base moves lift a pause without resetting the count; a second pause on the same head
+        posts a short notice (capped at 2 notices per head); attempts expire after 1 hour."""
+        head = "3" * 40
+        bases = [f"{i:x}" * 40 for i in range(10, 16)]
+        repo = "nwverse/persona"
+        self.watcher.repositories[repo] = dict(self.watcher.repositories["example/one"], name=repo, merge=True)
+        config = self.watcher.repositories[repo]
+        comments = []
+        clock = [1_700_000_000.0]
+
+        def fake_comment(r, n, body):
+            comments.append((r, n, body))
+
+        infra_res = subprocess.CompletedProcess(["merge-pr.sh"], 2, "", "merge verify: go build timed out after 180s")
+        current = self.watcher.state.put(repo, 12, head, evidence_key=f"{repo}#12@{bases[0]}..{head}",
+                                         base=bases[0], format=pr_watch.FORMAT_VERSION, merge_attempts=0)
+
+        with patch.object(pr_watch, "require_local_gate", return_value=None), \
+             patch.object(pr_watch, "run", return_value=infra_res), \
+             patch.object(self.watcher, "comment", side_effect=fake_comment), \
+             patch.object(pr_watch.time, "time", side_effect=lambda: clock[0]):
+            # Attempts 1, 2, 3 each on a DIFFERENT base within 10 minutes: must escalate backoff and pause on #3!
+            delays = []
+            for idx in range(3):
+                clock[0] += 180.0
+                self.watcher.finish_merge(config, pr(number=12, head=head, baseRefOid=bases[idx]), current)
+                current = self.watcher.state.get(repo, 12)
+                delays.append(round(current["retry_after"] - clock[0]) if current["retry_after"] else 0)
+            self.assertEqual(delays, [60, 120, 0])
+            self.assertTrue(current["blocking"])
+            self.assertTrue(current["merge_verify_blocked"])
+            self.assertEqual(current["merge_infra_attempts"], 3)
+            self.assertEqual(len(comments), 1)
+
+            # Base moves to bases[3]: lifts pause so PR is eligible again.
+            self.assertTrue(self.watcher.unchanged_head_complete_or_waiting(repo, 12, head, current_base=bases[2]))
+            self.assertFalse(self.watcher.unchanged_head_complete_or_waiting(repo, 12, head, current_base=bases[3]))
+
+            # 4th exit-2 on bases[3] within 1 hour: pauses again AND posts the short second notice.
+            clock[0] += 180.0
+            self.watcher.finish_merge(config, pr(number=12, head=head, baseRefOid=bases[3]), current)
+            current = self.watcher.state.get(repo, 12)
+            self.assertTrue(current["blocking"])
+            self.assertEqual(current["merge_infra_attempts"], 4)
+            self.assertEqual(len(comments), 2)
+            self.assertIn(bases[3][:10], comments[1][2])
+
+            # 5th exit-2 on bases[4] within 1 hour: still pauses, no 3rd comment spam.
+            clock[0] += 180.0
+            self.watcher.finish_merge(config, pr(number=12, head=head, baseRefOid=bases[4]), current)
+            current = self.watcher.state.get(repo, 12)
+            self.assertTrue(current["blocking"])
+            self.assertEqual(current["merge_infra_attempts"], 5)
+            self.assertEqual(len(comments), 2)
+
+            # After > 1 hour passes, old timestamps expire and bases[5] starts a fresh window (count=1, non-blocking),
+            # resetting the per-window pause notice budget (nit-a).
+            clock[0] += pr_watch.MERGE_VERIFY_INFRA_WINDOW_SECONDS + 10.0
+            self.watcher.finish_merge(config, pr(number=12, head=head, baseRefOid=bases[5]), current)
+            current = self.watcher.state.get(repo, 12)
+            self.assertFalse(current["blocking"])
+            self.assertFalse(current["merge_verify_blocked"])
+            self.assertEqual(current["merge_infra_attempts"], 1)
+            self.assertEqual(len(comments), 2)
+
+            # Reaching 3 attempts again in the new window pauses and posts a fresh notice (nit-a).
+            for _ in range(2):
+                clock[0] += 120.0
+                self.watcher.finish_merge(config, pr(number=12, head=head, baseRefOid=bases[5]), current)
+                current = self.watcher.state.get(repo, 12)
+            self.assertTrue(current["blocking"])
+            self.assertEqual(current["merge_infra_attempts"], 3)
+            self.assertEqual(len(comments), 3)
+
+    def test_merge_verify_wrapper_timeout_counted_as_infra_p3_c(self):
+        """P3-c: an outer merge-pr.sh wrapper timeout (`command timed out`) is classified as MergeVerifyInfraError
+        so it enters the per-head 1-hour sliding window, escalates backoff across base moves, and pauses at 3."""
+        head = "4" * 40
+        bases = [f"{i:x}" * 40 for i in range(10, 14)]
+        repo = "nwverse/persona"
+        self.watcher.repositories[repo] = dict(self.watcher.repositories["example/one"], name=repo, merge=True)
+        config = self.watcher.repositories[repo]
+        comments = []
+        clock = [1_700_000_000.0]
+
+        def fake_run(argv, **kw):
+            if any("merge-pr.sh" in str(x) for x in argv):
+                self.assertEqual(kw.get("timeout"), 1380)
+                raise pr_watch.WatchError("command timed out after %ss: bash" % kw.get("timeout"))
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        current = self.watcher.state.put(repo, 13, head, evidence_key=f"{repo}#13@{bases[0]}..{head}",
+                                         base=bases[0], format=pr_watch.FORMAT_VERSION, merge_attempts=0)
+        delays = []
+        with patch.object(pr_watch, "require_local_gate", return_value=None), \
+             patch.object(pr_watch, "run", side_effect=fake_run), \
+             patch.object(self.watcher, "comment", side_effect=lambda r, n, b: comments.append(b)), \
+             patch.object(pr_watch.time, "time", side_effect=lambda: clock[0]):
+            for idx in range(3):
+                clock[0] += 180.0
+                self.watcher.finish_merge(config, pr(number=13, head=head, baseRefOid=bases[idx]), current)
+                current = self.watcher.state.get(repo, 13)
+                delays.append(round(current["retry_after"] - clock[0]) if current["retry_after"] else 0)
+        self.assertEqual(delays, [60, 120, 0])
+        self.assertTrue(current["blocking"])
+        self.assertTrue(current["merge_verify_blocked"])
+        self.assertEqual(current["merge_infra_attempts"], 3)
+        self.assertEqual(len(comments), 1)
+        self.assertIn("command timed out after 1380s", comments[0])
+
 
 if __name__ == "__main__":
     unittest.main()

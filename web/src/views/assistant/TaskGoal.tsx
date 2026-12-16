@@ -2,7 +2,7 @@ import { useRef, useState } from "react";
 import { t } from "../../i18n";
 import { credentialOwner, errorText } from "../../lib/api";
 import { defaultManager } from "../../lib/manager-choice";
-import { sendRouted } from "../../lib/feed";
+import { preloadRoutedAnswer, sendRouted } from "../../lib/feed";
 import { personalVerificationAsk, type Todo } from "../../lib/todos";
 import { CardOption } from "../../ui/CardHead";
 import { DisclosureSection } from "../../ui/DisclosureSection";
@@ -42,7 +42,10 @@ export function GoalReturn({ todo, disabled, option, onBusyChange }: { todo: Tod
     } catch (error) { toast(errorText(error), "error"); }
     finally { admitted.current = false; setBusy(false); onBusyChange?.(false); }
   };
-  const openReturn = () => setTarget({ askedAt: ask?.asked_at, owner: credentialOwner(), todoId: todo.id, origin, manager: todo.manager ?? defaultManager() });
+  const openReturn = () => {
+    void preloadRoutedAnswer();
+    setTarget({ askedAt: ask?.asked_at, owner: credentialOwner(), todoId: todo.id, origin, manager: todo.manager ?? defaultManager() });
+  };
   return <>
     {option
       ? <CardOption label={t("criterion-review.acceptance_return_short")} detail={option.detail} disabled={disabled} busy={busy} onClick={openReturn} testId="accept-return" onFill />

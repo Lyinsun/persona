@@ -33,7 +33,7 @@ import {
   workflowTaskStatus,
   type AgentRunState,
   type StripCell,
-} from "../../lib/workflows";
+} from "../../lib/workflow-reads";
 import { Collapse, cx, EASE, useNow } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { MOVE_MS } from "../../ui/motion";

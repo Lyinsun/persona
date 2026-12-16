@@ -295,6 +295,8 @@ func (c *conversation) startSession(ctx context.Context, up upLink, w wire, p *P
 	c.avatarToldAt(up, w, in, tools, s.Instructions)
 	if c.meeting != nil {
 		c.meetingContextToldAt(up, in, tools, arts)
+	} else {
+		c.snapToldAt(up, in, tools)
 	}
 	return startUpstream(ctx, up, w, p, s, onStarted...)
 }
@@ -729,6 +731,9 @@ func (c *conversation) handleLocked(gen int, e event) []byte {
 		if strings.TrimSpace(e.text) != "" {
 			c.gate.user = time.Now()
 			c.gate.caption, c.userAt = c.gate.user, c.gate.user
+			if !c.gate.echoes && c.runs != nil {
+				c.runs.lateWords(c.gate.user) // a handover the gate refused before this caption came (send.go)
+			}
 		}
 		c.userLineDone(c.userText(e.text, e.replace, e.final, spoke)) // a line the service ends itself (codex)
 	case evAssistant:
@@ -844,6 +849,12 @@ func (c *conversation) handleLocked(gen int, e event) []byte {
 			c.ttsCutLocked(now, true)
 			c.pace.playEnd = now // the app drops what it had not played
 			c.barge = barge{}
+			c.closeAsst()
+			return nil
+		}
+		if c.aec && c.dropAudio && !c.cutAt.IsZero() {
+			// The energy rule cut it already (echo cancellation on, gate.go "Barging in"): the app dropped it then, and
+			// the service's word only ends the reply.
 			c.closeAsst()
 			return nil
 		}

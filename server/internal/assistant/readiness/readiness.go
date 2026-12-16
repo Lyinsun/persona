@@ -400,10 +400,16 @@ func (c *Component) Assess(ctx context.Context, probe bool, wait time.Duration) 
 			out.Probe = c.readinessProbe(ctx, d.ID, conversation)
 		}
 		deadline := time.Now().Add(wait) // the node's two answers are waited for together, not one after the other
+		rpcCtx := ctx
+		if wait > 0 {
+			var cancel context.CancelFunc
+			rpcCtx, cancel = context.WithDeadline(ctx, deadline)
+			defer cancel()
+		}
 		rec := c.RecordNow(ctx)
 		main, hasMain := c.host.MainSession(ctx, d.ID, conversation)
 		auth, _ := c.claudeAuthStatus(ctx, authTarget, time.Until(deadline))
-		model, modelOK := c.readinessModel(ctx, lang, d, launcher, turn, rec, main, hasMain, auth)
+		model, modelOK := c.readinessModel(ctx, rpcCtx, lang, d, launcher, turn, rec, main, hasMain, auth)
 		first := c.readinessFirst(ctx, lang, d, rec, replaced, main, hasMain)
 		// One button for the try: the first message's step offers it, and every client shows the try's spinner and
 		// answer there, so an unverified model step that would offer the same leaves it to that step (#6317). Once the
@@ -411,7 +417,7 @@ func (c *Component) Assess(ctx context.Context, probe bool, wait time.Duration) 
 		if model.Action != nil && model.Action.ID == "test_assistant" && first.Action != nil && first.Action.ID == "test_assistant" {
 			model.Action = nil
 		}
-		out.Steps = append(out.Steps, c.readinessClaude(ctx, lang, d, turn, rec, modelOK, time.Until(deadline)), model, first)
+		out.Steps = append(out.Steps, c.readinessClaude(ctx, rpcCtx, lang, d, turn, rec, modelOK, time.Until(deadline)), model, first)
 	}
 
 	out.Mode = ReadinessFull
@@ -513,7 +519,7 @@ func answeredWell(sess proto.Session) bool {
 // of whether the key works: no evidence, but an unknown step says what it runs on. The conversation's last turn counts
 // on launcher, and on Main chat's launcher it ran on before a pick moved it to launcher: that failure stands, as one on
 // the pick's own launcher does, until a newer pass of what the next turn runs.
-func (c *Component) readinessModel(ctx context.Context, lang i18n.Lang, d assistantwire.Device, mainLauncher, launcher string, rec Record,
+func (c *Component) readinessModel(ctx, rpcCtx context.Context, lang i18n.Lang, d assistantwire.Device, mainLauncher, launcher string, rec Record,
 	main proto.Session, hasMain bool, auth claudeAuth) (ReadinessStep, bool) {
 	var ev []readinessEvidence
 	binding, fingerprint := c.readinessModelScope(ctx, launcher)
@@ -644,7 +650,7 @@ func (c *Component) readinessModel(ctx context.Context, lang i18n.Lang, d assist
 				// Their sign-in state is not probed — the list is the offer. The Claude desktop app's launcher runs no
 				// main chat, but an Agent started with it runs in the app on the app's own sign-in, which the CLI does
 				// not share (#9366): the words say so.
-				others, desktop := c.signedOutOptions(ctx, d.ID, launcher)
+				others, desktop := c.signedOutOptions(rpcCtx, d.ID, launcher)
 				if others > 0 {
 					st.AltActions = append(st.AltActions, ReadinessAction{ID: "main_chat_model"})
 				}
@@ -668,7 +674,7 @@ func (c *Component) readinessModel(ctx context.Context, lang i18n.Lang, d assist
 
 // readinessClaude is the claude step: the launcher is there (a runtime's or Codex's is skipped), Claude Code is
 // installed (the node's self-check). The model having answered says it is there whatever the check found.
-func (c *Component) readinessClaude(ctx context.Context, lang i18n.Lang, d assistantwire.Device, launcher string, rec Record,
+func (c *Component) readinessClaude(ctx, rpcCtx context.Context, lang i18n.Lang, d assistantwire.Device, launcher string, rec Record,
 	modelOK bool, wait time.Duration) ReadinessStep {
 	problem := func(code, action string) ReadinessStep {
 		st := c.readinessStep(lang, StepClaude, StepProblem, code, d.Name, launcher, action)
@@ -686,7 +692,7 @@ func (c *Component) readinessClaude(ctx context.Context, lang i18n.Lang, d assis
 			seen, done := c.claudeVersion(ctx, d.ID, wait, st.At)
 			gone = done && seen.version != "" && !seen.at.Before(st.At)
 		} else {
-			_, found := c.readinessLauncher(ctx, d.ID, launcher)
+			_, found := c.readinessLauncher(rpcCtx, d.ID, launcher)
 			gone = found == launcherThere
 		}
 		if !gone {
@@ -714,7 +720,7 @@ func (c *Component) readinessClaude(ctx context.Context, lang i18n.Lang, d assis
 		}
 	}
 	if !plain {
-		switch agent, found := c.readinessLauncher(ctx, d.ID, launcher); {
+		switch agent, found := c.readinessLauncher(rpcCtx, d.ID, launcher); {
 		case found == launcherGone && !modelOK:
 			return problem(proto.CodeLauncherMissing, "connect_model")
 		case found == launcherThere && agent != "" && agent != "claude":

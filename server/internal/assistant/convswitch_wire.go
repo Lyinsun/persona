@@ -66,7 +66,7 @@ func (h convswitchHost) ConfirmOutbound(ctx context.Context, machine string, sel
 }
 
 func (h convswitchHost) ConversationSwitchBlocked(machine string, id string, row proto.Session, fresh bool) bool {
-	return h.s.conversationSwitchBlocked(machine, id, row) || fresh && h.s.hasPendingMainInteraction(machine, id)
+	return h.s.conversationSwitchBlocked(machine, id, row) || fresh && h.s.autoCompact().HasPendingInteraction(machine, id)
 }
 
 func (h convswitchHost) DirectionMachine(ctx context.Context, id string) string {

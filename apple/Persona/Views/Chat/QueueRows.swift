@@ -15,6 +15,36 @@ nonisolated enum QueueOrder {
     }
 }
 
+/// Normalized delivery-unconfirmed state for a session's own queued rows (#31848, #32222).
+nonisolated struct QueueUnconfirmedState: Equatable, Sendable {
+    let positions: Set<Int>
+    let ownCount: Int
+
+    init(own: Int, positions: Set<Int>) {
+        let clampedOwn = max(own, 0)
+        self.ownCount = clampedOwn
+        self.positions = positions.filter { $0 >= 0 && $0 < clampedOwn }
+    }
+
+    static let empty = QueueUnconfirmedState(own: 0, positions: [])
+
+    var hasUnconfirmed: Bool { !positions.isEmpty }
+    var sendableOwnCount: Int { max(ownCount - positions.count, 0) }
+    var hasSendableOwn: Bool { sendableOwnCount > 0 }
+    var allOwnUnconfirmed: Bool { ownCount > 0 && !hasSendableOwn }
+    var firstOwnIsUnconfirmed: Bool { ownCount > 0 && positions.contains(0) }
+
+    func isUnconfirmed(_ index: Int) -> Bool { positions.contains(index) }
+
+    /// Send Now is offered only when the session supports it and at least one own queued message is not unconfirmed.
+    func showsSendNow(sendsNow: Bool) -> Bool { sendsNow && hasSendableOwn }
+
+    /// Collapsed header shows an unconfirmed-delivery notice when every queued message is unconfirmed.
+    func showsAllUnconfirmedHeader(sendingCount: Int, relayedCount: Int) -> Bool {
+        allOwnUnconfirmed && sendingCount == 0 && relayedCount == 0
+    }
+}
+
 /// Shared Send Now VoiceOver hint text for both `QueueStrip` and `ComposerQueuedTop`.
 nonisolated enum QueueStripHint {
     static func sendNow(persona: String?) -> Text {
@@ -41,6 +71,8 @@ struct QueueStrip: View {
     var queued: [String]
     /// The user's own messages come first; relayed ones are only shown and copied.
     var own: Int
+    /// Zero-based own-queue positions whose delivery is unconfirmed (#31848, #32222).
+    var unconfirmed: Set<Int> = []
     /// Messages sent from this phone while the agent worked that Claude has not reported queued yet (#1461): drawn
     /// after the queued ones as sending, waiting for the network or failed, with the actions each state has.
     var sending: [PendingMessage] = []
@@ -62,7 +94,12 @@ struct QueueStrip: View {
     var agentName = "Claude"
     private var agent: String { persona ?? agentName }
     private let relays: [QueuedRelay?]
-    private var deliverInHeader: Bool { canDeliverRelays && !(sendsNow && own > 0) }
+    private let unconfirmedState: QueueUnconfirmedState
+    private var showsSendNow: Bool { unconfirmedState.showsSendNow(sendsNow: sendsNow) }
+    private var allUnconfirmedHeader: Bool {
+        unconfirmedState.showsAllUnconfirmedHeader(sendingCount: sending.count, relayedCount: relayedCount)
+    }
+    private var deliverInHeader: Bool { canDeliverRelays && !showsSendNow }
     private var deliveringRelays: Bool { model.deliveringRelays.contains(key) }
     @State private var busy = false
     @State private var expanded = false
@@ -73,12 +110,13 @@ struct QueueStrip: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     private static let visibleRows: CGFloat = 3
 
-    init(key: SessionKey, queued: [String], own: Int, sending: [PendingMessage] = [], photoMarks: [Int] = [],
-         sendsNow: Bool = false, reorders: Bool = false, edits: Bool = false, canDeliverRelays: Bool = false,
-         persona: String? = nil, agentName: String = "Claude") {
+    init(key: SessionKey, queued: [String], own: Int, unconfirmed: Set<Int> = [], sending: [PendingMessage] = [],
+         photoMarks: [Int] = [], sendsNow: Bool = false, reorders: Bool = false, edits: Bool = false,
+         canDeliverRelays: Bool = false, persona: String? = nil, agentName: String = "Claude") {
         self.key = key
         self.queued = queued
         self.own = own
+        self.unconfirmed = unconfirmed
         self.sending = sending
         self.photoMarks = photoMarks
         self.sendsNow = sendsNow
@@ -88,6 +126,7 @@ struct QueueStrip: View {
         self.persona = persona
         self.agentName = agentName
         relays = queued.dropFirst(own).map { QueuedRelay($0) }
+        unconfirmedState = QueueUnconfirmedState(own: own, positions: unconfirmed)
     }
 
     var body: some View {
@@ -97,6 +136,7 @@ struct QueueStrip: View {
                     key: key,
                     queued: queued,
                     own: own,
+                    unconfirmed: unconfirmedState.positions,
                     relays: relays,
                     sending: sending,
                     photoMarks: photoMarks,
@@ -140,7 +180,7 @@ struct QueueStrip: View {
                 }
             }
             .font(Theme.Font.labelStrong)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(allUnconfirmedHeader ? Theme.cautionText : .secondary)
             .contentShape(.rect)
         }
         .tint(.secondary)
@@ -148,11 +188,19 @@ struct QueueStrip: View {
         .surface(in: .rect(cornerRadius: Theme.Radius.panel, style: .continuous))
         .transition(.move(edge: .bottom).combined(with: .opacity))
         .accessibilityIdentifier("queue-strip")
+        #if DEBUG
+        .onAppear { if UserDefaults.standard.bool(forKey: "openQueue") { expanded = true } }
+        #endif
     }
 
     private var tray: some View { ThemedIcon("tray.and.arrow.down").accessibilityHidden(true) }
     private var title: Text {
-        if relays.contains(where: { $0?.noWake == true }) { return Text("\(total) queued [Queue Strip]") }
+        if allUnconfirmedHeader {
+            return Text("\(total) queued · Delivery unconfirmed [Queue Strip]")
+        }
+        if unconfirmedState.hasUnconfirmed || relays.contains(where: { $0?.noWake == true }) {
+            return Text("\(total) queued [Queue Strip]")
+        }
         return Text("\(total) queued · \(agent) will handle them in order [Queue Strip]")
     }
 
@@ -173,7 +221,7 @@ struct QueueStrip: View {
         if busy || (deliverInHeader && deliveringRelays) {
             ProgressView().controlSize(.mini)
                 .accessibilityLabel(deliverInHeader && deliveringRelays ? Text("Queuing… [Queue Strip]") : Text("Sending… [Queue Strip]"))
-        } else if sendsNow, own > 0 {
+        } else if showsSendNow {
             Button(action: sendNow) {
                 Label("Send Now [Queue Strip]", systemImage: Theme.Icon.sendNow).lineLimit(1).fixedSize()
             }
@@ -221,6 +269,7 @@ struct QueueRowsView: View {
     let key: SessionKey
     var queued: [String]
     var own: Int
+    var unconfirmed: Set<Int> = []
     var relays: [QueuedRelay?]
     var sending: [PendingMessage]
     var photoMarks: [Int]
@@ -315,10 +364,13 @@ struct QueueRowsView: View {
     }
 
     /// One of the owner's own queued messages: edit, reorder, copy or delete.
+    /// When marked delivery-unconfirmed (#31848, #32222), shows the caution badge, Delivery unconfirmed chip, and
+    /// review guidance while reusing the single row menu for Take Back to Edit and Delete.
     private func ownRow(_ i: Int) -> some View {
         let q = queued[i]
         let photos = photoMarks.indices.contains(i) ? photoMarks[i] : 0
         let draft = QueuedDraft(q, photoCount: photos)
+        let isUnconfirmed = unconfirmed.contains(i)
         return Menu {
             if edits {
                 Button { act(i, delete: false) } label: { Label("Take Back to Edit", systemImage: Theme.Icon.edit) }
@@ -339,31 +391,56 @@ struct QueueRowsView: View {
             HStack(alignment: .top, spacing: Theme.Space.s) {
                 Text("\(i + 1)")
                     .font(Theme.Font.labelHeavy.monospacedDigit())
-                    .foregroundStyle(Theme.accent)
+                    .foregroundStyle(isUnconfirmed ? Theme.cautionText : Theme.accent)
                     .scaledFrame(width: Theme.Size.badge, height: Theme.Size.badge)
-                    .background(Theme.accent.opacity(0.14), in: .circle)
+                    .background(isUnconfirmed ? Theme.softTint(Theme.caution) : Theme.accent.opacity(0.14), in: .circle)
                 VStack(alignment: .leading, spacing: Theme.Space.xxs) {
+                    if isUnconfirmed {
+                        Chip(
+                            text: String(localized: "Delivery unconfirmed [Queue Strip]"),
+                            look: .review(.caution),
+                            shrinks: true
+                        )
+                    }
                     QueuedWords(draft: draft)
                     if photos > 0 {
                         HStack(spacing: Theme.Space.xs) {
                             ThemedIcon(Theme.Icon.photo)
                             Text("\(photos) images")
                         }
-                        .font(Theme.Font.caption).foregroundStyle(.secondary)
+                        .font(Theme.Font.caption).foregroundStyle(Color.secondary)
+                    }
+                    if isUnconfirmed {
+                        (edits
+                            ? Text("Check the chat before sending again. Tap to edit or delete. [Queue Strip]")
+                            : Text("Check the chat before sending again. [Queue Strip]"))
+                            .font(Theme.Font.caption)
+                            .foregroundStyle(Color.secondary)
+                            .multilineTextAlignment(.leading)
                     }
                 }
                 Spacer(minLength: 0)
-                ThemedIcon(Theme.Icon.more).font(Theme.Font.label).foregroundStyle(.secondary).padding(.top, Theme.Space.xs)
+                ThemedIcon(Theme.Icon.more).font(Theme.Font.label).foregroundStyle(Color.secondary).padding(.top, Theme.Space.xs)
             }
             .padding(.horizontal, Theme.Space.m)
             .padding(.vertical, Theme.Space.s)
             .background(Theme.Fill.well, in: .rect(cornerRadius: Theme.Radius.card, style: .continuous))
         }
         .disabled(busy)
-        .accessibilityLabel(Text("Item \(i + 1): \(QueuedWords.spoken(draft))"))
+        .accessibilityLabel(isUnconfirmed
+            ? Self.unconfirmedAccessibilityLabel(index: i, draft: draft, photos: photos)
+            : Text("Item \(i + 1): \(QueuedWords.spoken(draft))"))
         .accessibilityIdentifier("queue-item")
         .accessibilityHint(edits ? Text("Edit, copy or delete") : Text("Copy"))
         .accessibilityValue(photos > 0 ? Text("\(photos) images") : Text(""))
+    }
+
+    private static func unconfirmedAccessibilityLabel(index: Int, draft: QueuedDraft, photos: Int) -> Text {
+        let spoken = QueuedWords.spoken(draft)
+        if photos > 0 {
+            return Text("Item \(index + 1): Delivery unconfirmed, \(spoken), \(photos) images [Queue Strip]")
+        }
+        return Text("Item \(index + 1): Delivery unconfirmed, \(spoken) [Queue Strip]")
     }
 
     /// One message relayed from another conversation: shown only, the only action is copy (#4342).

@@ -18,6 +18,7 @@ import type { ModelBinding } from "./model-config";
 import { cleanSetup, contextSize, type PanelConfig, type PanelModel, type PanelPreset, type PanelProvider, type PanelState } from "./model-panel";
 import { providerIdNote, providerTitle } from "./provider-names";
 import { modelQuotaReason } from "./quota";
+import { usesAgyAccount } from "./agy-account-group";
 import { effortTitle, modeTitle } from "./session-actions";
 import { isCurrentModel } from "./model-switch";
 import { currentModelRow, defaultRunsName, modelLabel, type ModelList, type PillSetup } from "./session-models";
@@ -282,6 +283,7 @@ export function newAgentPill(o: { launchers: Launcher[]; runs: string; list: Mod
  *  its default): following the model settings always can; a launcher picked by hand only where that computer has it and
  *  can start it. */
 export function choiceCarries(choice: ModelChoice, launchers: Launcher[]): boolean {
+  if (usesAgyAccount(choice)) return false;
   if (!choice.launcher) return true;
   const l = launchers.find((x) => x.name === choice.launcher);
   return Boolean(l) && !launcherBlock(l);

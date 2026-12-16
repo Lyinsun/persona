@@ -146,7 +146,7 @@ func TestLarkFileLoopAndVariableNoteOtherModes(t *testing.T) {
 			cfg.CLI = &proto.LarkCLI{Bin: "/nonexistent/lark-cli"}
 			n.larkRisks = map[string]string{"\x00docs +fetch": "read", "\x00docs +create": "write"}
 			n.mu.Lock()
-			n.larkCfg, n.larkCfgAt = cfg, time.Now().Add(time.Hour)
+			n.setPolicy(cfg, time.Now().Add(time.Hour))
 			if tc.assistant {
 				n.procs[sid] = &assistantProc{id: sid, agent: "claude", exited: make(chan struct{})}
 			}

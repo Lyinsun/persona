@@ -16,6 +16,8 @@
   "manifest_tts_model_title": "TTS Model",
   "manifest_tts_sample_rate_description": "Optional fallback PCM sample rate in Hz (8000–48000) when the TTS endpoint sends no rate header",
   "manifest_tts_sample_rate_title": "TTS Sample Rate",
+  "manifest_tts_send_language_description": "When on (default), external TTS requests include an optional reply language hint (such as ja or zh) so kanji-only phrases use the right pronunciation. Turn off if your TTS endpoint rejects the language field; applies only when a TTS Endpoint is set",
+  "manifest_tts_send_language_title": "Send Reply Language to TTS",
   "manifest_tts_url_description": "Optional OpenAI-compatible streaming TTS address (http:// or https://, base URL or full …/v1/audio/speech). Leave empty to use the realtime service's own voice",
   "manifest_tts_url_title": "TTS Endpoint",
   "manifest_avatar_url_title": "Avatar service",

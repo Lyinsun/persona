@@ -16,29 +16,33 @@ import (
 
 func parseConfig(raw json.RawMessage) config {
 	var in struct {
-		Enabled       bool     `json:"guest_dm_enabled"`
-		Mode          string   `json:"guest_dm_mode"`
-		Senders       []string `json:"guest_dm_allowed_senders"`
-		Chats         []string `json:"guest_dm_allowed_chats"`
-		Projects      []string `json:"guest_dm_project_summaries"`
-		Topics        []string `json:"guest_dm_topic_summaries"`
-		Memory        []string `json:"guest_dm_memory_files"`
-		MainSummaries []string `json:"guest_dm_main_chat_summaries"`
-		OwnerNote     string   `json:"guest_dm_owner_note"`
-		Review        string   `json:"guest_dm_review"`
-		ReviewError   string   `json:"guest_dm_on_review_error"`
-		Hourly        int      `json:"guest_dm_per_sender_hourly"`
-		Daily         int      `json:"guest_dm_per_sender_daily"`
-		QuestionMax   int      `json:"guest_dm_question_max_chars"`
-		AnswerMax     int      `json:"guest_dm_max_answer_chars"`
-		IdleHours     int      `json:"guest_dm_conversation_idle_hours"`
+		Enabled       bool          `json:"guest_dm_enabled"`
+		Mode          string        `json:"guest_dm_mode"`
+		Senders       []string      `json:"guest_dm_allowed_senders"`
+		Chats         []string      `json:"guest_dm_allowed_chats"`
+		Projects      []string      `json:"guest_dm_project_summaries"`
+		Topics        []string      `json:"guest_dm_topic_summaries"`
+		Memory        []string      `json:"guest_dm_memory_files"`
+		MainSummaries []string      `json:"guest_dm_main_chat_summaries"`
+		OwnerNote     string        `json:"guest_dm_owner_note"`
+		VisitorRules  []visitorRule `json:"guest_dm_visitor_rules"`
+		ReadOnlyTools bool          `json:"guest_dm_readonly_tools"`
+		Review        string        `json:"guest_dm_review"`
+		ReviewError   string        `json:"guest_dm_on_review_error"`
+		Hourly        int           `json:"guest_dm_per_sender_hourly"`
+		Daily         int           `json:"guest_dm_per_sender_daily"`
+		QuestionMax   int           `json:"guest_dm_question_max_chars"`
+		AnswerMax     int           `json:"guest_dm_max_answer_chars"`
+		IdleHours     int           `json:"guest_dm_conversation_idle_hours"`
 	}
 	if len(raw) > 0 {
 		_ = json.Unmarshal(raw, &in)
 	}
 	c := config{enabled: in.Enabled, mode: in.Mode, senders: map[string]bool{}, chats: map[string]bool{},
 		projects: in.Projects, topics: in.Topics, memory: in.Memory, mainSummaries: in.MainSummaries,
-		ownerNote: in.OwnerNote, review: in.Review, reviewError: in.ReviewError, hourly: in.Hourly, daily: in.Daily,
+		ownerNote: in.OwnerNote, visitorRules: normalizeVisitorRules(in.VisitorRules),
+		readonlyTools: in.ReadOnlyTools,
+		review:        in.Review, reviewError: in.ReviewError, hourly: in.Hourly, daily: in.Daily,
 		questionMax: in.QuestionMax, answerMax: in.AnswerMax, idleHours: in.IdleHours}
 	for _, id := range in.Senders {
 		if id = strings.TrimSpace(id); id != "" {
@@ -75,6 +79,36 @@ func parseConfig(raw json.RawMessage) config {
 		c.idleHours = defaultIdleHours
 	}
 	return c
+}
+
+// normalizeVisitorRules drops empty rules and trims the ids; malformed entries are ignored rather than widening access.
+func normalizeVisitorRules(in []visitorRule) []visitorRule {
+	out := make([]visitorRule, 0, len(in))
+	for _, r := range in {
+		r.Sender = strings.TrimSpace(r.Sender)
+		r.Chat = strings.TrimSpace(r.Chat)
+		r.Rules = strings.TrimSpace(r.Rules)
+		if r.Sender == "" || r.Rules == "" {
+			continue
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+// rulesFor returns the exact sender+chat rule, then a sender-wide rule (empty chat), then "".
+func (c config) rulesFor(sender, chat string) string {
+	for _, r := range c.visitorRules {
+		if r.Sender == sender && r.Chat == chat {
+			return r.Rules
+		}
+	}
+	for _, r := range c.visitorRules {
+		if r.Sender == sender && r.Chat == "" {
+			return r.Rules
+		}
+	}
+	return ""
 }
 
 func admission(c config, m message) string {
@@ -227,11 +261,16 @@ func (s *Service) Receive(ctx context.Context, h Host, raw json.RawMessage) (boo
 		return true, nil
 	}
 	expiresAt := time.Now().Add(30 * time.Minute)
+	// Phase one stops injecting the hand-written project/topic summary lists: the read-only tool tier lets the
+	// visitor query the live knowledge base. The old keys stay parsed for config compatibility but are not injected.
+	visitorRules := cfg.rulesFor(m.Guest.SenderID, m.ChatID)
 	turn := assistantwire.LarkxDMGuestTurn{
 		RequestID: assistantwire.LarkxDMRequestID(m.ID), MessageID: assistantwire.LarkxDMRequestID(m.ID),
 		ChatID: assistantwire.LarkxDMRequestChatID(m.ChatID), SenderID: assistantwire.LarkxDMSenderID(m.Guest.SenderID),
-		Question: strings.TrimSpace(m.Text), Mode: cfg.mode, ProjectSlugs: cfg.projects, TopicSlugs: cfg.topics,
-		MemoryFiles: cfg.memory, MainSummaries: cfg.mainSummaries, OwnerNote: cfg.ownerNote, Review: cfg.review,
+		Question: strings.TrimSpace(m.Text), Mode: cfg.mode,
+		MemoryFiles: cfg.memory, MainSummaries: cfg.mainSummaries, OwnerNote: cfg.ownerNote,
+		VisitorRules: visitorRules, ReadOnlyTools: cfg.readonlyTools,
+		Review:        cfg.review,
 		OnReviewError: cfg.reviewError, MaxAnswer: cfg.answerMax, IdleHours: cfg.idleHours,
 		ExpiresAt: expiresAt,
 	}

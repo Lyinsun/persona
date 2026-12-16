@@ -41,9 +41,9 @@ var slashCommandRe = conversationhistory.SlashCommandRe // a slash-only instruct
 func (s *Service) conversationsRequest(ctx context.Context, method string, params json.RawMessage) (any, bool, error) {
 	decode := func(out any) error { return strictParams(method, params, out) }
 	switch method {
-	case assistantwire.MethodExtensionTrustForget: // an extension was removed (extension_trust.go)
+	case assistantwire.MethodExtensionTrustForget: // an extension was removed (internal/assistant/infoaccess)
 		return models.HandleAssistantRequest(ctx, assistantwire.ExtensionTrustForgetMethod, decode, func(ctx context.Context, p assistantwire.ExtensionTrustForget) (buswire.None, error) {
-			return buswire.None{}, s.forgetExtensionTrust(ctx, p.Extension)
+			return buswire.None{}, s.infoAccess().ForgetExtensionTrust(ctx, p.Extension)
 		})
 	case assistantwire.MethodAssistantExtensionRead: // one of them for an extension the extension manager names
 		return models.HandleAssistantRequest(ctx, assistantwire.AssistantExtensionReadMethod, decode, s.extensionRead)

@@ -20,9 +20,38 @@ export interface MainChatFoldSwitches {
   pushGrading?: boolean;
 }
 
+/** Effective timeline mode for direction leader conversations (`"legacy"` restores pre-#33055 behavior). */
+export type LeaderTimelineMode = "legacy" | "focused" | "full";
+
+export interface LeaderTimelineModeInputs {
+  /** Effective `core/conversation.leader-timeline` placement is explicitly enabled (`pinned`). */
+  enabled: boolean;
+  /** Conversation is a direction leader (and not the main conversation). */
+  isDirectionLeader: boolean;
+  /** Saved per-conversation view preference (`persona.leaderTimelineMode:<sessionKey>` === `"full"`). */
+  preferredFullLog: boolean;
+}
+
+/** Derive one single timeline mode from placement opt-in, direction-leader identity, and per-conversation view choice. */
+export function resolveLeaderTimelineMode({ enabled, isDirectionLeader, preferredFullLog }: LeaderTimelineModeInputs): LeaderTimelineMode {
+  if (!enabled || !isDirectionLeader) return "legacy";
+  return preferredFullLog ? "full" : "focused";
+}
+
+export interface LeaderChatFoldSwitches {
+  mode?: LeaderTimelineMode;
+  /** `AssistantInfo.main_background_folded` is not off (lib/background-fold.ts). */
+  foldBackground?: boolean;
+}
+
 /** Full-caliber folding runs only in the main conversation with both switches on; anything else keeps the old rules. */
 export function foldsMainChatBackground(s: MainChatFoldSwitches): boolean {
   return s.isMain === true && s.foldBackground === true && s.pushGrading === true;
+}
+
+/** Direction leader conversations fold routine automated rounds inline only in Focused view while background folding is on. */
+export function foldsLeaderChatBackground(s: LeaderChatFoldSwitches): boolean {
+  return s.mode === "focused" && s.foldBackground === true;
 }
 
 /** A receipt as JSON, tolerating a runtime's leading timestamp headers (`{` … `}` taken as written). */
@@ -135,14 +164,20 @@ export function ownerVisibleBackgroundRound({ items, source }: BackgroundRound):
 
 /** The category this round folds under; undefined (fail-visible) keeps it: an unknown source, an owner signal, an
  *  unmarked legacy reminder, or a notice that is not done. */
-export function backgroundFoldCategory(round: BackgroundRound): BackgroundFoldCategory | undefined {
+export function backgroundFoldCategory(round: BackgroundRound, opts?: { leaderFocused?: boolean }): BackgroundFoldCategory | undefined {
   const { items, source, results } = round;
   if (!items.length || ownerVisibleBackgroundRound(round) || ownerSignal(items, results)) return undefined;
   const input = items.find((it) => it.role === "user" && it.kind === "text"), injected = input ? injectedOf(input) : null;
   if (source?.kind === "supervision" || !source && injected?.state === "supervise") return "supervision";
   if (source?.kind === "conversation") return "conversation";
-  // Only a run delivered as "asked" (or one that ended quietly) is safe: unmarked may be the owner's reminder.
-  if (source?.kind === "patrol" || source?.kind === "followup") return source.push === "asked" || quietScheduledRun(items, results) ? "patrol" : undefined;
+  // Only a run delivered as "asked" (or one that ended quietly) is safe in main chat; unmarked may be the owner's reminder.
+  // In a leader conversation's Focused view, routine patrols and titled scheduled followups also fold; own-work
+  // continuations and untitled followups stay visible.
+  if (source?.kind === "patrol" || source?.kind === "followup") {
+    if (injected?.state === "limit_continue" || injected?.state === "limit_fallback" || injected?.state === "wake") return undefined;
+    if (opts?.leaderFocused && source.kind === "followup" && !source.title?.trim()) return undefined;
+    return opts?.leaderFocused || source.push === "asked" || quietScheduledRun(items, results) ? "patrol" : undefined;
+  }
   if (source?.kind === "scheduled_task") return "scheduled_task";
   if (injected?.kind === "extension_event") return injected.state === "info" ? "extension" : undefined;
   if (injected?.kind === "task_notice") return injected.state === "done" ? "notice" : undefined;

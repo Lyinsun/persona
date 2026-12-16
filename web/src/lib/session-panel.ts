@@ -138,7 +138,7 @@ export function sessionPanel(s: Session, launchers: Launcher[] | undefined, list
     } else {
       let models = (e.list?.models ?? []).map((m) => {
         const entry = followDefaultRow(panelModel(m, kind, mine && m === row, s), runs, { own: m.default });
-        const unavailable = modelQuotaReason(e.list, m.id);
+        const unavailable = modelQuotaReason(e.list, m.resolved || m.id) ?? modelQuotaReason(e.list, m.id);
         return unavailable ? { ...entry, unavailable } : entry;
       });
       // a launcher that fixes its own --model takes no model with a switch: its default entry, only

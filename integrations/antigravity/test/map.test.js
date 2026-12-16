@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { describe, it } from 'node:test'
-import { MCP_SERVER_NAMES } from '../../runtime-sdk/lib/compat.js'
+import { CONTEXT_NAMES, MCP_SERVER_NAMES } from '../../runtime-sdk/lib/compat.js'
 import { page } from '../../runtime-sdk/index.js'
 import {
   agyModeToPersona,
@@ -121,6 +121,219 @@ describe('antigravity transcript and tool mapping', () => {
       assert.equal(items[0].role, 'user', name)
       assert.equal(steps[0].content, content, 'native content stays unchanged')
     }
+  })
+
+  it('strips zero-separator fused trailing snapshot resources in native USER_REQUEST exports while preserving literal labels', () => {
+    const label = 'Content of persona-context:///snapshot.txt:\n'
+    const context = '<persona-context>\nAttached context\n</persona-context>'
+    const recovery = '<persona-context kind="compaction-recovery" checkpoint="cp-1">\nEarlier work, summarized\n</persona-context>'
+    const nestedBlank = '<persona-context>\nHeader\n<persona-context kind="note">inner</persona-context>\n\nSnapshot detail\n</persona-context>'
+    const multiContext = [
+      '<persona-context>\n<snapshot>state</snapshot>\n</persona-context>',
+      '<persona-context>\n<persona-context kind="context" title="Interject" url="">\nRespond briefly.\n</persona-context>\n</persona-context>',
+    ].join('\n\n')
+    const attached = '<attached_images>\n/tmp/photo.png\n</attached_images>'
+    const refusedNotice = '[1 attached picture was incomplete or damaged and not sent; tell the user and go on without it]'
+    const wrap = (inner) => `<USER_REQUEST>\n${inner}\n</USER_REQUEST>\n<ADDITIONAL_METADATA>clock</ADDITIONAL_METADATA>`
+    const [canonicalCtx, legacyCtx] = CONTEXT_NAMES
+
+    const cases = [
+      ['fused ASCII punctuation', wrap(`Please reply OK.${label}${context}`), 'Please reply OK.'],
+      ['fused CJK text', wrap(`\u8bf7\u5e2e\u6211\u68c0\u67e5\u961f\u5217\u72b6\u6001${label}${context}`), '\u8bf7\u5e2e\u6211\u68c0\u67e5\u961f\u5217\u72b6\u6001'],
+      ['fused trailing space', wrap(`Please reply OK. ${label}${context}`), 'Please reply OK.'],
+      ['fused colon inside USER_REQUEST', wrap(`Example: ${label}${context}`), 'Example:'],
+      ['fused clipped trailing snapshot', wrap(`Check progress${label}<persona-context>\nStart\n<truncated 1800 bytes>\nEnd\n</persona-context>`), 'Check progress'],
+      ['fused nested snapshot with blank line and prose', wrap(`Check${label}${nestedBlank}`), 'Check'],
+      ['newline-separated nested snapshot with blank line and prose', wrap(`Check\n${label}${nestedBlank}`), 'Check'],
+      ['newline-separated nested snapshot before compaction recovery', wrap(`Check\n${label}${nestedBlank}\n\n${recovery}`), `Check\n\n${recovery}`],
+      ['newline-separated nested snapshot before independent quote keeps quote without leaking detail', wrap(`Check\n${label}${nestedBlank}\n\n<persona-context kind="quote">quoted</persona-context>`), 'Check\n\n<persona-context kind="quote">quoted</persona-context>'],
+      ['fused multi-block wrapped context', wrap(`status update?${label}${multiContext}`), 'status update?'],
+      ['fused snapshot after compaction recovery', wrap(`Check progress\n\n${recovery}${label}${context}`), `Check progress\n\n${recovery}`],
+      ['fused snapshot before compaction recovery', wrap(`Check progress${label}${context}\n\n${recovery}`), `Check progress\n\n${recovery}`],
+      ['fused snapshot before view errors with newline', wrap(`Check progress${label}${context}\n<persona-view-errors>bad</persona-view-errors>`), 'Check progress'],
+      ['fused snapshot before view errors without newline', wrap(`Check progress${label}${context}<persona-view-errors>bad</persona-view-errors>`), 'Check progress'],
+      ['fused snapshot before attached images', wrap(`Compare this${label}${context}${attached}`), `Compare this\n\n${attached}`],
+      ['fused snapshot before refused image notice', wrap(`Compare this${label}${context}${refusedNotice}`), `Compare this\n\n${refusedNotice}`],
+      ['fused snapshot before phantom compact with newline', wrap(`Fix /compact handling${label}${context}\n/compact`), 'Fix /compact handling'],
+      ['fused snapshot before phantom compact without newline', wrap(`Fix /compact handling${label}${context}/compact`), 'Fix /compact handling'],
+      ['fused snapshot containing /compact before phantom compact', wrap(`Check progress${label}<persona-context>\nFix /compact bug\n</persona-context>\n/compact`), 'Check progress'],
+      ['fused snapshot before attached images and phantom compact', wrap(`Fix /compact${label}${context}\n${attached}/compact`), `Fix /compact\n\n${attached}`],
+      ['fused snapshot before truncated tail and phantom compact with newline', wrap(`Check progress${label}${context}<truncated 123 bytes>\n/compact`), 'Check progress\n\n<truncated 123 bytes>'],
+      ['fused snapshot before truncated tail adjacent to phantom compact', wrap(`Check progress${label}${context}<truncated 123 bytes>/compact`), 'Check progress\n\n<truncated 123 bytes>'],
+      ['truncated marker directly adjacent to phantom compact', wrap('Check progress\n<truncated 123 bytes>/compact'), 'Check progress\n<truncated 123 bytes>'],
+      ['fused snapshot after genuine trailing /compact', wrap(`Please run this next\n/compact${label}${context}`), 'Please run this next\n/compact'],
+      ['fused snapshot after workflow command', wrap(`/boost fix the race\nkeep the body${label}${context}`), '/boost fix the race\nkeep the body'],
+      ['two successive fused trailing resources', wrap(`Check progress${label}${context}${label}${context}`), 'Check progress'],
+      // View-errors spanning and broken-envelope truncation guards.
+      ['two view-errors blocks with user prose between', wrap('<persona-view-errors>first</persona-view-errors>\nKeep this user prose\n<persona-view-errors>second</persona-view-errors>'), 'Keep this user prose'],
+      ['unclosed view-errors before user prose and trailing view-errors', wrap('<persona-view-errors>open\nKeep this user prose\n<persona-view-errors>second</persona-view-errors>'), '<persona-view-errors>open\nKeep this user prose'],
+      ['unclosed view-errors with inline second view-errors preserves prose', wrap('Explain\n<persona-view-errors>open\nKeep this user prose <persona-view-errors>second</persona-view-errors>'), 'Explain\n<persona-view-errors>open\nKeep this user prose'],
+      ['unclosed view-errors with mixed-case inner view-errors preserves prose', wrap('Explain\n<persona-view-errors>open\nKeep this user prose <PERSONA-VIEW-ERRORS>second</persona-view-errors>'), 'Explain\n<persona-view-errors>open\nKeep this user prose'],
+      ['unclosed view-errors with malformed inner view-errors preserves prose', wrap('Explain\n<persona-view-errors>open\nKeep <PERSONA-VIEW-ERRORS bad</persona-view-errors>'), 'Explain\n<persona-view-errors>open\nKeep <PERSONA-VIEW-ERRORS bad</persona-view-errors>'],
+      ['nested view-errors collapses cleanly', wrap('Explain\n<persona-view-errors><PERSONA-VIEW-ERRORS>nested</persona-view-errors></PERSONA-VIEW-ERRORS>'), 'Explain'],
+      ['fused snapshot before nested view-errors strips cleanly', wrap(`Check${label}${context}<persona-view-errors><persona-view-errors>nested</persona-view-errors></persona-view-errors>`), 'Check'],
+      ['fused snapshot before unclosed mixed-case view-errors preserves prose', wrap(`Check${label}${context}<persona-view-errors>open\nKeep prose <PERSONA-VIEW-ERRORS>second</persona-view-errors>`), 'CheckContent of persona-context:///snapshot.txt:\n<persona-view-errors>open\nKeep prose'],
+      ['view-errors closing tag with trailing whitespace before bracket', wrap('Explain\n<persona-view-errors>bad</persona-view-errors   >\n'), 'Explain'],
+      ['view-errors stripped before bare snapshot blocks', '<persona-view-errors><persona-context></persona-view-errors>keep</persona-context>', 'keep</persona-context>'],
+      ['truncation breaking outer closing tag stays conservative', wrap(`Check progress${label}<persona-context>\nStart\n<truncated 123 bytes>\n/compact`), `Check progress${label}<persona-context>\nStart\n<truncated 123 bytes>`],
+      // Safety boundaries that must keep literal/attributed content intact (both fused and newline-preceded).
+      ['leading attributed resource without user text before still strips', wrap(`${label}<persona-context kind="context">lead</persona-context>\nExplain`), 'Explain'],
+      ['fused attributed quote inside USER_REQUEST stays intact', wrap(`Explain ${label}<persona-context kind="quote">keep</persona-context>`), `Explain ${label}<persona-context kind="quote">keep</persona-context>`],
+      ['newline-preceded attributed quote inside USER_REQUEST stays intact', wrap(`Explain\n${label}<persona-context kind="quote">keep</persona-context>`), `Explain\n${label}<persona-context kind="quote">keep</persona-context>`],
+      ['newline-preceded quoted-message inside USER_REQUEST stays intact', wrap(`Explain\n${label}<persona-context kind="quoted-message">keep</persona-context>`), `Explain\n${label}<persona-context kind="quoted-message">keep</persona-context>`],
+      ['newline-preceded forward inside USER_REQUEST stays intact', wrap(`Explain\n${label}<persona-context kind="forward">keep</persona-context>`), `Explain\n${label}<persona-context kind="forward">keep</persona-context>`],
+      ['newline-preceded arbitrary attribute inside USER_REQUEST stays intact', wrap(`Explain\n${label}<persona-context url="u">keep</persona-context>`), `Explain\n${label}<persona-context url="u">keep</persona-context>`],
+      ['mismatched outer close tag on fused resource stays intact', wrap(`Explain ${label}<${canonicalCtx}>keep</${legacyCtx}>`), `Explain ${label}<${canonicalCtx}>keep</${legacyCtx}>`],
+      ['mismatched outer close tag on newline-preceded resource stays intact', wrap(`Explain\n${label}<${canonicalCtx}>keep</${legacyCtx}>`), `Explain\n${label}<${canonicalCtx}>keep</${legacyCtx}>`],
+      ['fused bare snapshot before attributed quote keeps label', wrap(`Explain ${label}${context}\n<persona-context kind="quote">keep</persona-context>`), 'Explain Content of persona-context:///snapshot.txt:\n<persona-context kind="quote">keep</persona-context>'],
+      ['literal fused label without context envelope', wrap(`Example: ${label}Keep this line`), `Example: ${label}Keep this line`],
+      ['incomplete fused envelope', wrap(`Example: ${label}<persona-context>unfinished`), `Example: ${label}<persona-context>unfinished`],
+      ['inline quoted label before user prose inside USER_REQUEST', wrap(`Example: ${label}${context}\n\nWhy did this leak?`), 'Example: Content of persona-context:///snapshot.txt:\nWhy did this leak?'],
+      ['inline quoted label before user prose plus real fused trailing snapshot', wrap(`Example: ${label}${context}\n\nWhy did this leak?${label}${context}`), 'Example: Content of persona-context:///snapshot.txt:\nWhy did this leak?'],
+      ['malformed fused URI', wrap(`Check progressContent of persona-context:// /snapshot.txt:\n${context}`), 'Check progressContent of persona-context:// /snapshot.txt:'],
+      ['other scheme fused', wrap(`Check progressContent of file:///snapshot.txt:\n${context}`), 'Check progressContent of file:///snapshot.txt:'],
+      ['similar scheme fused', wrap(`Check progressContent of persona-context-extra:///snapshot.txt:\n${context}`), 'Check progressContent of persona-context-extra:///snapshot.txt:'],
+      ['unwrapped inline quoted trailing label stays untouched', `Example: ${label}${context}`, 'Example: Content of persona-context:///snapshot.txt:'],
+      ['nested resource with outer trailing prose still preserves user paragraph', `Intro\n\n${label}<persona-context>\n<persona-context>generated</persona-context>\n\nUser paragraph\n</persona-context>\n\nMore prose`, 'Intro\n\nUser paragraph\n</persona-context>\n\nMore prose'],
+      // JS <-> Go parity edge cases (ASCII-only folding, uppercase truncated, ECMAScript whitespace).
+      ['unicode kelvin sign does not match ASCII kind attribute', wrap(`Check${label}${context}\n<persona-context \u212aind="quote">x</persona-context>`), 'Check\n\n<persona-context \u212aind="quote">x</persona-context>'],
+      ['unicode long-s does not match ASCII refused-image notice', wrap(`Check${label}${context}[1 attached picture\u017f was incomplete or damaged]`), 'CheckContent of persona-context:///snapshot.txt:\n[1 attached picture\u017f was incomplete or damaged]'],
+      ['uppercase truncated tail marker accepted in fused trailing tail', wrap(`Check${label}${context}<TRUNCATED 2 BYTES>`), 'Check\n\n<TRUNCATED 2 BYTES>'],
+      ['U+0085 NEL is not ECMAScript whitespace', '<persona-context>snap</persona-context>\u0085Keep', '\u0085Keep'],
+      ['U+0085 NEL inside tag open is not ECMAScript whitespace', 'A<persona-context\u0085>x</persona-context>B', 'A<persona-context\u0085>x</persona-context>B'],
+      ['NBSP inside bare context open tag strips cleanly', 'A<persona-context\u00a0>x</persona-context>B', 'AB'],
+      ['BOM-only line counts as blank in nested paragraph heuristic', `Intro\n\n${label}<persona-context>\n<persona-context>gen</persona-context>\n\ufeff\nUser paragraph\n</persona-context>\n\nMore prose`, 'Intro\n\n\ufeff\nUser paragraph\n</persona-context>\n\nMore prose'],
+      // Quote-aware view-errors and context tag scanning (P1-2 / P1-3).
+      ['quoted greater-than inside self-closing view-errors preserves following prose', "A<PERSONA-VIEW-ERRORS title='a>b'/>KEEP</persona-view-errors>B", "A<PERSONA-VIEW-ERRORS title='a>b'/>KEEP</persona-view-errors>B"],
+      ['quoted slash-greater-than inside open view-errors strips block', "A<persona-view-errors note='a/>b'>INTERNAL</persona-view-errors>B", 'AB'],
+      ['quoted greater-than before trailing quote kind preserves fused label', wrap(`Check${label}${context}\n<persona-context title='a > b' kind="quote">keep</persona-context>`), 'CheckContent of persona-context:///snapshot.txt:\n<persona-context title=\'a > b\' kind="quote">keep</persona-context>'],
+      ['quoted kind inside title does not masquerade as trailing quote', wrap(`Check${label}${context}\n<persona-context title='x kind="quote" > y'>meta</persona-context>`), 'Check\n\n<persona-context title=\'x kind="quote" > y\'>meta</persona-context>'],
+      ['quoted slash-greater-than inside attributed context tag keeps block whole', "<persona-context title='a/>b'>keep</persona-context>", "<persona-context title='a/>b'>keep</persona-context>"],
+      // #32955 typed.txt compaction-recovery + skill-instructions + virtual editor mentions parity.
+      ['typed.txt compaction-recovery newline-separated with virtual editor pair strips cleanly', wrap(`Check\nContent of persona-context:///typed.txt:\n${recovery}@[/.persona-snapshot]@[/.persona-snapshot (editor contents)]`), 'Check'],
+      ['typed.txt compaction-recovery fused with virtual editor pair strips cleanly', wrap(`CheckContent of persona-context:///typed.txt:\n${recovery}@[/.persona-snapshot]@[/.persona-snapshot (editor contents)]`), 'Check'],
+      ['typed.txt skill-instructions newline-separated with virtual editor pair strips cleanly', wrap('Check\nContent of persona-context:///typed.txt:\n<persona-context kind="skill-instructions">Use skill X</persona-context>@[/.persona-snapshot]@[/.persona-snapshot (editor contents)]'), 'Check'],
+      ['typed.txt skill-instructions fused with virtual editor pair strips cleanly', wrap('CheckContent of persona-context:///typed.txt:\n<persona-context kind="skill-instructions">Use skill X</persona-context>@[/.persona-snapshot]@[/.persona-snapshot (editor contents)]'), 'Check'],
+      ['typed.txt attributed quote stays intact', wrap(`Explain\nContent of persona-context:///typed.txt:\n<persona-context kind="quote">keep</persona-context>`), `Explain\nContent of persona-context:///typed.txt:\n<persona-context kind="quote">keep</persona-context>`],
+      ['typed.txt data-kind compaction-recovery quote stays intact', wrap(`Explain\nContent of persona-context:///typed.txt:\n<persona-context kind="quote" data-kind="compaction-recovery">keep</persona-context>`), `Explain\nContent of persona-context:///typed.txt:\n<persona-context kind="quote" data-kind="compaction-recovery">keep</persona-context>`],
+      ['two consecutive typed.txt resources with nested tag and blank-line paragraph in recovery strip without truncation', wrap('Check\nContent of persona-context:///typed.txt:\n<persona-context kind="compaction-recovery" checkpoint="cp-1">\nHeader\n<persona-context>inner</persona-context>\n\nPlain recovery paragraph\n</persona-context>\nContent of persona-context:///typed.txt:\n<persona-context kind="skill-instructions">Use skill X</persona-context>'), 'Check'],
+      ['two fused typed.txt resources with virtual editor pair strip cleanly', wrap('CheckContent of persona-context:///typed.txt:\n<persona-context kind="compaction-recovery" checkpoint="cp-1">Earlier</persona-context>Content of persona-context:///typed.txt:\n<persona-context kind="skill-instructions">Use skill X</persona-context>@[/.persona-snapshot]@[/.persona-snapshot (editor contents)]'), 'Check'],
+      ['fused typed.txt before typed.txt attributed quote stays rejected', wrap('CheckContent of persona-context:///typed.txt:\n<persona-context kind="compaction-recovery">rec</persona-context>\nContent of persona-context:///typed.txt:\n<persona-context kind="quote">keep</persona-context>'), 'CheckContent of persona-context:///typed.txt:\n<persona-context kind="compaction-recovery">rec</persona-context>\nContent of persona-context:///typed.txt:\n<persona-context kind="quote">keep</persona-context>'],
+      ['fused bare snapshot before typed.txt attributed quote keeps quote intact', wrap(`Check${label}${context}\nContent of persona-context:///typed.txt:\n<persona-context kind="quote">keep</persona-context>`), 'CheckContent of persona-context:///snapshot.txt:\nContent of persona-context:///typed.txt:\n<persona-context kind="quote">keep</persona-context>'],
+    ]
+    for (const [name, content, expected] of cases) {
+      assert.equal(cleanUserText(content), expected, name)
+      const { items } = stepsToItems([{ step_index: 0, type: 'USER_INPUT', source: 'USER_EXPLICIT', content }])
+      assert.equal(items[0].text, expected, `stepsToItems: ${name}`)
+    }
+
+    // legacyCompat faithfully reproduces pre-fix cleaning for nested snapshots, fused snapshots, #32955 virtual editor refs, and <truncated>/compact (P2-2).
+    assert.equal(
+      cleanUserText(wrap(`Check\n${label}<persona-context>\n<persona-context>foo</persona-context>\n\nSnapshot detail\n</persona-context>`), { legacyCompat: true }),
+      'Check\n\nSnapshot detail\n</persona-context>',
+    )
+    assert.equal(
+      cleanUserText(wrap(`Check${label}${context}`), { legacyCompat: true }),
+      'CheckContent of persona-context:///snapshot.txt:',
+    )
+    assert.equal(
+      cleanUserText(wrap(`Check${label}${context}<truncated 100 bytes>/compact`), { legacyCompat: true }),
+      'CheckContent of persona-context:///snapshot.txt:\n<truncated 100 bytes>/compact',
+    )
+    assert.equal(
+      cleanUserText(wrap('Review @[report.pdf]@[/.persona-snapshot]@[/.persona-snapshot (editor contents)]'), { legacyCompat: true }),
+      'Review @[report.pdf]',
+    )
+    assert.equal(
+      cleanUserText('Example @[/.persona-snapshot]@[/.persona-snapshot (editor contents)]', { legacyCompat: true }),
+      'Example @[/.persona-snapshot]@[/.persona-snapshot (editor contents)]',
+    )
+  })
+
+  it('strips repeated, nested, uppercase view-errors, and unclosed whitespace inputs in linear O(n) time', () => {
+    const label = 'Content of persona-context:///snapshot.txt:\n'
+    const context = '<persona-context>Attached context</persona-context>'
+    const wrap = (inner) => `<USER_REQUEST>\n${inner}\n</USER_REQUEST>`
+
+    const n = 1600
+    const repeated = wrap(`Status${(label + context).repeat(n)}\nFollow-up`)
+    const t0 = performance.now()
+    const cleaned = cleanUserText(repeated)
+    assert.ok(cleaned.startsWith('StatusContent of persona-context:///snapshot.txt:'))
+    assert.ok(cleaned.endsWith('\nFollow-up'))
+    assert.ok(performance.now() - t0 < 400, 'expected linear-time parse for repeated resources')
+
+    const unclosed = wrap(`Status${(label + '<persona-context>').repeat(n)}unfinished`)
+    const t1 = performance.now()
+    assert.ok(cleanUserText(unclosed).endsWith('unfinished'))
+    assert.ok(performance.now() - t1 < 400, 'expected linear-time parse for repeated unclosed resources')
+
+    // Nested paragraph fallback must stay O(n log n) without quadratic slice/split per resource.
+    const nestedFallback = (`X\n${label}<persona-context><persona-context>X</persona-context>\n\nkeep\n`).repeat(n) + '</persona-context>'.repeat(n) + '\nend'
+    const t2 = performance.now()
+    assert.ok(cleanUserText(nestedFallback).endsWith('\nend'))
+    assert.ok(performance.now() - t2 < 400, 'expected linear-time parse for nested paragraph fallback')
+
+    // Consecutive uppercase trailing <PERSONA-VIEW-ERRORS> blocks strip in a single linear pass.
+    const manyViewErrors = 'Explain' + '\n<PERSONA-VIEW-ERRORS>bad</PERSONA-VIEW-ERRORS>'.repeat(n)
+    const t3 = performance.now()
+    assert.equal(cleanUserText(manyViewErrors), 'Explain')
+    assert.ok(performance.now() - t3 < 400, 'expected linear-time parse for consecutive uppercase view-errors')
+
+    // Deeply nested <persona-view-errors> pairs must strip in a single O(n) stack pass.
+    for (const depth of [400, 800, 1600, 3200]) {
+      const nestedViewErrors = 'Explain\n' + '<persona-view-errors>'.repeat(depth) + 'a' + '</persona-view-errors>'.repeat(depth)
+      const tn = performance.now()
+      assert.equal(cleanUserText(nestedViewErrors), 'Explain')
+      assert.ok(performance.now() - tn < 400, `expected linear-time parse for nested view-errors depth=${depth}`)
+    }
+
+    // Unclosed tag with long whitespace and pathological unclosed quotes must not backtrack quadratically.
+    const longSpace = '<persona-context' + ' '.repeat(n * 20)
+    const t4 = performance.now()
+    assert.equal(cleanUserText(longSpace), '<persona-context')
+    assert.ok(performance.now() - t4 < 400, 'expected linear-time parse for unclosed tag with long whitespace')
+
+    const unclosedQuotedVE = "<persona-view-errors a='".repeat(n) + "'"
+    const t5 = performance.now()
+    assert.equal(cleanUserText(unclosedQuotedVE), unclosedQuotedVE)
+    assert.ok(performance.now() - t5 < 400, 'expected linear-time parse for unclosed quoted view-errors')
+
+    // Outer cleanup (USER_REQUEST extraction, trailing CRLF trim, phantom /compact tail) must stay linear at n=16000 (P2-4).
+    for (const size of [2000, 4000, 8000, 16000]) {
+      const nlFused = wrap('X' + '\n'.repeat(size) + 'Y' + label + context)
+      const tNl = performance.now()
+      assert.equal(cleanUserText(nlFused), 'X' + '\n'.repeat(size) + 'Y')
+      assert.ok(performance.now() - tNl < 200, `expected linear-time parse for newline-fused size=${size}`)
+
+      const compactQ = wrap('Check /compact' + 'q'.repeat(size) + ' /compact')
+      const tCq = performance.now()
+      assert.equal(cleanUserText(compactQ), 'Check /compact' + 'q'.repeat(size) + ' /compact')
+      assert.ok(performance.now() - tCq < 200, `expected linear-time parse for compact-q size=${size}`)
+    }
+
+    // Consecutive leading closing tags must be consumed in one linear pass (P2-3).
+    const [, legacyCtx] = CONTEXT_NAMES
+    const mixedClosePrefix = `</persona-context>\n</${legacyCtx}>\n`
+    assert.equal(cleanUserText(wrap(mixedClosePrefix + 'Check')), 'Check')
+    const manyLeadingCloses = wrap('</persona-context>\n'.repeat(1600) + 'Check')
+    const tLc = performance.now()
+    assert.equal(cleanUserText(manyLeadingCloses), 'Check')
+    assert.ok(performance.now() - tLc < 200, 'expected linear-time parse for 1600 leading closing tags')
+
+    // legacyCompat reproduces HEAD^ non-quote-aware tag tokenization while preserving nested bare blocks (P2-2).
+    const quotedSlashGt = 'Check\n<persona-context kind="quote" title="a/>b">keep <persona-context>literal</persona-context></persona-context>'
+    assert.equal(cleanUserText(quotedSlashGt), quotedSlashGt)
+    assert.equal(
+      cleanUserText(quotedSlashGt, { legacyCompat: true }),
+      'Check\n<persona-context kind="quote" title="a/>b">keep </persona-context>',
+    )
+    const quotedGt = 'Check\n<persona-context kind="quote" title="a>b">keep <persona-context>literal</persona-context></persona-context>'
+    assert.equal(cleanUserText(quotedGt, { legacyCompat: true }), quotedGt)
+    assert.equal(
+      cleanUserText('<persona-context>outer <persona-context>inner</persona-context> tail</persona-context>Check', { legacyCompat: true }),
+      'Check',
+    )
   })
 
   it('maps tool names and inputs to Persona conventions', () => {

@@ -404,6 +404,17 @@ func (d *DB) TakeSetting(ctx context.Context, key string, out any) (bool, error)
 	return true, json.Unmarshal(raw, out)
 }
 
+// lockSettingKeyTx serializes writers and missing-row revision readers on one setting key without locking
+// unrelated settings rows. Advisory locks are transaction-scoped and released automatically on commit/rollback.
+func lockSettingKeyTx(ctx context.Context, tx pgx.Tx, key string, exclusive bool) error {
+	if exclusive {
+		_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, key)
+		return err
+	}
+	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))`, key)
+	return err
+}
+
 // CompareSetting atomically replaces a versioned setting without losing another writer's update.
 // A cleared binding keeps its revision, so restoring defaults does not reset concurrency history.
 func (d *DB) CompareSetting(ctx context.Context, key string, revision int64, value any) (bool, error) {
@@ -411,22 +422,26 @@ func (d *DB) CompareSetting(ctx context.Context, key string, revision int64, val
 	if err != nil {
 		return false, err
 	}
-	if l := d.writerLease.Load(); l != nil && d.sets != HubSet && !isHubKey(key) {
-		if key == ManagerWriterLeaseKey {
-			return false, ErrWriterLeaseLost
-		}
-		var ok bool
-		err = pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
+	l := d.writerLease.Load()
+	checkLease := l != nil && d.sets != HubSet && !isHubKey(key)
+	if checkLease && key == ManagerWriterLeaseKey {
+		return false, ErrWriterLeaseLost
+	}
+	var ok bool
+	err = pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
+		if checkLease {
 			if err := d.checkWriterLeaseTx(ctx, tx, l); err != nil {
 				return err
 			}
-			var cerr error
-			ok, cerr = compareSetting(ctx, tx, d.settingsTable(), key, revision, raw)
-			return cerr
-		})
-		return ok, err
-	}
-	return compareSetting(ctx, d.pool, d.settingsTable(), key, revision, raw)
+		}
+		if err := lockSettingKeyTx(ctx, tx, key, true); err != nil {
+			return err
+		}
+		var cerr error
+		ok, cerr = compareSetting(ctx, tx, d.settingsTable(), key, revision, raw)
+		return cerr
+	})
+	return ok, err
 }
 
 // ErrSettingRevisionConflict is returned by an error-only write when its expected revision is stale.
@@ -454,6 +469,37 @@ func (d *DB) SettingWithRevision(ctx context.Context, key string, out any) (int6
 		return 0, false, err
 	}
 	return rev, true, json.Unmarshal(raw, out)
+}
+
+// SettingsWithRevisions decodes manager settings and their row revisions in one statement
+// snapshot. Include absent keys with revision zero so CompareSettingsRevisions also checks
+// concurrent first inserts. Missing rows leave their destinations unchanged.
+func (d *DB) SettingsWithRevisions(ctx context.Context, out map[string]any) (map[string]int64, error) {
+	if d.sets == HubSet {
+		return nil, errors.New("setting revisions require a manager database")
+	}
+	revisions := make(map[string]int64, len(out))
+	for key := range out {
+		revisions[key] = 0
+	}
+	rows, err := d.pool.Query(ctx, `SELECT key, value, revision FROM `+d.settingsTable()+` WHERE key = ANY($1)`, slices.Collect(maps.Keys(out)))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key string
+		var raw []byte
+		var revision int64
+		if err := rows.Scan(&key, &raw, &revision); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(raw, out[key]); err != nil {
+			return nil, err
+		}
+		revisions[key] = revision
+	}
+	return revisions, rows.Err()
 }
 
 // CompareSettingRevision atomically replaces a manager setting only if its row revision equals expectedRev

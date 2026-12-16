@@ -129,3 +129,22 @@ test "the Mac message layout shows the protected reply with no placement control
     expect(!element("placement-core/message.answer-body").exists)
     expectCall("app.editSecondaryPlacement", count: 0)
 }
+
+test "the direction badge has only Show and Hide in Conversation Rows" {
+    set(secondaryLayout: [["id": "core/navigation.sidebar-conversations", "title": "Layout.ConversationRows",
+         "status": "ready", "feedback": "", "hasOverride": false,
+         "actions": [["id": "core/navigation.conversation-row-direction-badge", "visibility": "hidden",
+                      "allowsMore": false, "status": "ready"]]]])
+    tap("layout-region-core/navigation.sidebar-conversations")
+    scroll(300)
+    select("placement-core/navigation.conversation-row-direction-badge", 0)
+    advance(20)
+    expectCall("app.editSecondaryPlacement", args: ["core/navigation.sidebar-conversations", "core/navigation.conversation-row-direction-badge", "pinned"], count: 1)
+    set(secondaryLayout: [["id": "core/navigation.sidebar-conversations", "title": "Layout.ConversationRows",
+         "status": "ready", "feedback": "", "hasOverride": true,
+         "actions": [["id": "core/navigation.conversation-row-direction-badge", "visibility": "pinned",
+                      "allowsMore": false, "status": "ready"]]]])
+    select("placement-core/navigation.conversation-row-direction-badge", 1)
+    advance(20)
+    expectCall("app.editSecondaryPlacement", args: ["core/navigation.sidebar-conversations", "core/navigation.conversation-row-direction-badge", "hidden"], count: 1)
+}

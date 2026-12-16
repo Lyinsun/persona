@@ -8,7 +8,7 @@ import type { ExternalOrigin } from "../../lib/conversation-origins";
 import { sameManager } from "../../lib/manager-choice";
 import { emptyTaskIndex, type TaskIndex } from "../../lib/tasks";
 import type { AssistantInfo, Subagent } from "../../lib/types";
-import { NO_WORKFLOW_CALLS, type WorkflowCalls } from "../../lib/workflows";
+import { NO_WORKFLOW_CALLS, type WorkflowCalls } from "../../lib/workflow-reads";
 import type { WorkLineStyle } from "../../lib/work-groups";
 
 /** The chat displaying an approval, including embedded chats. A standalone request has no host chat. */

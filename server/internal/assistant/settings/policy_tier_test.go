@@ -18,7 +18,9 @@ func TestGuidedTier1SettingRisk(t *testing.T) {
 			t.Fatal(key)
 		}
 	}
-	if SettingRiskTier("extension.example.enabled", "set", false, true) != Tier2OwnerSixClassSoft {
-		t.Fatal("enabled switch")
+	for _, key := range []string{"extension.example.enabled", "assistant.leaders", "assistant.leader_acceptance_prompt", "direction.lead1.prompt"} {
+		if SettingRiskTier(key, "set", false, true) != Tier2OwnerSixClassSoft {
+			t.Fatal(key)
+		}
 	}
 }

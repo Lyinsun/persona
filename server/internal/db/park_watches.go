@@ -36,6 +36,12 @@ type ParkWatchCondition struct {
 	MatchAny   []string `json:"match_any,omitempty"`
 	MatchRegex string   `json:"match_regex,omitempty"`
 	Risk       string   `json:"risk,omitempty"`
+	// MaxWaitS is the outer stall bound for this watch, independent of the park Until.
+	// 0 means the assistant setting default applies; -1 disables the max-wait guard for this watch.
+	MaxWaitS int `json:"max_wait_s,omitempty"`
+	// StallAfterS is how long one unchanged reading may repeat before an unchanged-reading stall wakes the supervisor.
+	// 0 means the assistant setting default applies; -1 disables the no-change guard for this watch.
+	StallAfterS int `json:"stall_after_s,omitempty"`
 }
 
 type ParkWatchObservation struct {
@@ -47,6 +53,9 @@ type ParkWatchObservation struct {
 	FailureTold     bool                                `json:"failure_told,omitempty"`
 	FailureTerminal bool                                `json:"failure_terminal,omitempty"`
 	Hit             bool                                `json:"hit,omitempty"`
+	// LastChangeAt is the latest successful observation whose OutputHash differed from the previous one.
+	// The first successful observation stamps it; a repeated hash leaves it unchanged.
+	LastChangeAt time.Time `json:"last_change_at,omitzero"`
 }
 
 // Older observations stored a string error. Only storage reads accept that shape;

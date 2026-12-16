@@ -213,6 +213,114 @@ func (d *DB) UpdateTaskPlanIfUnchanged(ctx context.Context, id, from, to string,
 	return tag.RowsAffected() == 1, err
 }
 
+// UpdateTaskPlanWithSettingRevision moves a plan atomically only while the named JSONB setting's
+// revision equals expectedRev (0 matches an absent row or unset revision). Taking the shared
+// setting-key advisory lock and FOR SHARE serializes admission with concurrent CompareSetting writers
+// even when the setting row does not exist yet; rechecking after the UPDATE also guards against
+// uncoordinated inserts while waiting on the task_plans row lock.
+func (d *DB) UpdateTaskPlanWithSettingRevision(ctx context.Context, id, from, to string, tasks json.RawMessage, at time.Time, previous *time.Time, settingKey string, expectedRev int64) (bool, error) {
+	var moved bool
+	err := pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
+		if err := checkSettingRevisionTx(ctx, tx, d.settingsTable(), settingKey, expectedRev); err != nil {
+			return err
+		}
+		var rows int64
+		if previous == nil {
+			tag, err := tx.Exec(ctx, `UPDATE task_plans SET state = $3, tasks = $4, updated_at = $5
+				WHERE id = $1 AND state = $2
+				AND COALESCE((SELECT (value->>'revision')::bigint FROM `+d.settingsTable()+` WHERE key = $6), 0) = $7`,
+				id, from, to, []byte(tasks), at, settingKey, expectedRev)
+			if err != nil {
+				return err
+			}
+			rows = tag.RowsAffected()
+		} else {
+			tag, err := tx.Exec(ctx, `UPDATE task_plans SET state = $3, tasks = $4, updated_at = $5
+				WHERE id = $1 AND state = $2 AND updated_at = $6
+				AND COALESCE((SELECT (value->>'revision')::bigint FROM `+d.settingsTable()+` WHERE key = $7), 0) = $8`,
+				id, from, to, []byte(tasks), at, *previous, settingKey, expectedRev)
+			if err != nil {
+				return err
+			}
+			rows = tag.RowsAffected()
+		}
+		if err := checkSettingRevisionTx(ctx, tx, d.settingsTable(), settingKey, expectedRev); err != nil {
+			return err
+		}
+		if rows == 0 {
+			return nil
+		}
+		moved = true
+		return nil
+	})
+	return moved, err
+}
+
+func checkSettingRevisionTx(ctx context.Context, tx pgx.Tx, table, key string, expectedRev int64) error {
+	if err := lockSettingKeyTx(ctx, tx, key, false); err != nil {
+		return err
+	}
+	var curRev int64
+	err := tx.QueryRow(ctx, `SELECT COALESCE((value->>'revision')::bigint, 0) FROM `+table+` WHERE key = $1 FOR SHARE`, key).Scan(&curRev)
+	if errors.Is(err, pgx.ErrNoRows) {
+		curRev = 0
+	} else if err != nil {
+		return err
+	}
+	if curRev != expectedRev {
+		return ErrSettingRevisionConflict
+	}
+	return nil
+}
+
+// EditStartedPlanTaskWithSettingRevision applies edit under the plan row lock while atomically
+// verifying the named JSONB setting's revision still equals expectedRev.
+func (d *DB) EditStartedPlanTaskWithSettingRevision(ctx context.Context, id string, index int, settingKey string, expectedRev int64, edit func(json.RawMessage) (json.RawMessage, error)) (*TaskPlanRow, bool, error) {
+	var row TaskPlanRow
+	var changed bool
+	err := pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
+		if err := checkSettingRevisionTx(ctx, tx, d.settingsTable(), settingKey, expectedRev); err != nil {
+			return err
+		}
+		var task json.RawMessage
+		err := tx.QueryRow(ctx, `SELECT state, tasks->$2::integer FROM task_plans WHERE id = $1 FOR UPDATE`, id, index).Scan(&row.State, &task)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrTaskPlanNotFound
+		}
+		if err != nil || row.State != "started" || index < 0 || task == nil {
+			return err
+		}
+		next, err := edit(task)
+		if err != nil {
+			return err
+		}
+		err = tx.QueryRow(ctx, `UPDATE task_plans SET tasks = jsonb_set(tasks, ARRAY[$2::integer::text], $3::jsonb), updated_at = clock_timestamp()
+			WHERE id = $1 AND (tasks->$2::integer) IS DISTINCT FROM $3::jsonb
+			AND COALESCE((SELECT (value->>'revision')::bigint FROM `+d.settingsTable()+` WHERE key = $4), 0) = $5
+			RETURNING id, conversation, tasks, state, created_at, updated_at`, id, index, next, settingKey, expectedRev).
+			Scan(&row.ID, &row.Conversation, &row.Tasks, &row.State, &row.CreatedAt, &row.UpdatedAt)
+		if errors.Is(err, pgx.ErrNoRows) {
+			if cerr := checkSettingRevisionTx(ctx, tx, d.settingsTable(), settingKey, expectedRev); cerr != nil {
+				return cerr
+			}
+			return tx.QueryRow(ctx, `SELECT id, conversation, tasks, state, created_at, updated_at FROM task_plans WHERE id = $1`, id).
+				Scan(&row.ID, &row.Conversation, &row.Tasks, &row.State, &row.CreatedAt, &row.UpdatedAt)
+		}
+		if err != nil {
+			return err
+		}
+		if cerr := checkSettingRevisionTx(ctx, tx, d.settingsTable(), settingKey, expectedRev); cerr != nil {
+			return cerr
+		}
+		changed = true
+		return nil
+	})
+	if err != nil || row.ID == "" {
+		return nil, false, err
+	}
+	return &row, changed, nil
+}
+
 // EditStartedPlanTask applies edit under the database row lock, serializing with queue claims.
 // It returns the current plan and whether it changed. A non-started plan or missing task returns no row.
 func (d *DB) EditStartedPlanTask(ctx context.Context, id string, index int, edit func(json.RawMessage) (json.RawMessage, error)) (*TaskPlanRow, bool, error) {

@@ -12,12 +12,14 @@ import { CONVERSATION_TASKS, isHeaderPlacementID } from "./chat/conversation-hea
 // item listed, in a tidy order"). The frequent actions come first; then this conversation (Share… first, #26515), what
 // it opens, the terminal, organizing it, the developer's copies; the ways out last, Close… at the very end. Only named
 // menu entries and projected toolbar actions can join these sections.
-const AGENT_PRIMARY = ["open-tab", "back-to-chat", "stop", "seen", "rename", "pin"];
+const AGENT_PRIMARY = ["open-tab", "back-to-chat", "stop", "seen", "rename", "auto-rename", "pin"];
+/** The top level's rows, More and the way out counted (#13396). */
+const AGENT_TOP_LIMIT = 7;
 const AGENT_SECTIONS: { heading: string; keys: string[] }[] = [
   { heading: "agentmenus.section_conversation", keys: ["share", "search", "side-chat", "export", "clear", "important-turns", "session-review", "session-review-with", "review-shares"] },
   { heading: "agentmenus.section_view", keys: ["files", "git", "review", "preview", "background-activity", "sides", "space-agents", "compare", "feishu", "open-split", "open-spatial"] },
   { heading: "agentmenus.section_terminal", keys: ["terminal", "resume-terminal", "attach", "takeover", "takeover-continue"] },
-  { heading: "agentmenus.section_organize", keys: ["todo-detail", "relink-todo", "link-todo", "unlink-todo", "move-to-direction", "persona", "space", "mute", "mark-read"] },
+  { heading: "agentmenus.section_organize", keys: ["auto-rename", "todo-detail", "relink-todo", "link-todo", "unlink-todo", "move-to-direction", "persona", "space", "mute", "mark-read"] },
   { heading: "agentmenus.developer", keys: ["info", "sid", "cwd", "resume"] },
 ];
 const NODE_KEYS = new Set([
@@ -35,14 +37,14 @@ interface AgentSections {
   end: MenuItem[];
 }
 
-function agentSections(items: MenuItem[], paneItems: MenuItem[]): AgentSections {
+function agentSections(items: MenuItem[], paneItems: MenuItem[], primaryKeys: readonly string[] = AGENT_PRIMARY): AgentSections {
   const remaining = new Map(items.map((item): [string, MenuItem] => [item.key, { ...item, divider: false }]));
   const take = (keys: readonly string[]) => keys.flatMap((key) => {
     const item = remaining.get(key);
     remaining.delete(key);
     return item ? [item] : [];
   });
-  const primary = take(AGENT_PRIMARY);
+  const primary = take(primaryKeys);
   const end = take(AGENT_END);
   const [conversation, view, terminal, organize, developer] = AGENT_SECTIONS.map((section) => ({ heading: section.heading, items: take(section.keys) }));
   view.items.push(...take([...remaining.keys()].filter(isHeaderPlacementID)));
@@ -66,13 +68,23 @@ function sectionRows(sections: AgentSections["sections"], leading: boolean): Men
 /** The Agent menu with at most seven top-level rows (#13396): the frequent actions, More with every section, then the
  *  one way out (Close…, else Delete chat…). Both Web entry points (a sidebar row, the Agent's chat) use it. */
 export function groupAgentMenu(items: MenuItem[], paneItems: MenuItem[] = []): MenuItem[] {
-  const { primary, sections, end } = agentSections(items, paneItems);
+  const { primary, sections, end } = agentSections(items, paneItems, topKeys(items, paneItems));
   const last = end.filter((item) => item.key === (end.some((it) => it.key === "close") ? "close" : "delete"));
   const ways = end.filter((item) => !last.includes(item));
   const children = [...sectionRows(sections, false), ...ways.map((item, index) => ({ ...item, divider: index === 0 && sections.length > 0 }))];
   const top = [...primary];
   if (children.length) top.push({ key: "more", label: t("sidebar.more"), icon: "more", children, onSelect: () => {} });
   return [...top, ...last.map((item) => ({ ...item, divider: true }))];
+}
+
+/** Auto Rename (#32843) sits beside Rename… while the top level has room; otherwise it opens the organize section under
+ *  More, as the iPhone's menu does (AgentActionLayout). */
+function topKeys(items: MenuItem[], paneItems: MenuItem[]): readonly string[] {
+  if (!items.some((item) => item.key === "auto-rename")) return AGENT_PRIMARY;
+  const { primary, sections, end } = agentSections(items, paneItems);
+  const last = end.some((item) => item.key === "close" || item.key === "delete") ? 1 : 0;
+  const more = sections.length > 0 || end.length > last ? 1 : 0;
+  return primary.length + more + last <= AGENT_TOP_LIMIT ? AGENT_PRIMARY : AGENT_PRIMARY.filter((key) => key !== "auto-rename");
 }
 
 /** The same inventory with every item listed (a task panel's Agent, the user's 2026-12-11 "list them all"): the panel's

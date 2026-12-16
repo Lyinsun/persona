@@ -469,7 +469,7 @@ func (s *Service) conversationDeleteRoutes() {
 			apierr.Write(w, http.StatusServiceUnavailable, i18n.Err("http-status.unavailable"))
 			return
 		}
-		count, err := st.CountConversationAssistantPages(r.Context(), s.canonicalMachine(machine), id)
+		count, err := st.CountConversationAssistantPages(r.Context(), s.canonical(machine), id)
 		if err != nil {
 			apierr.Call(w, err)
 			return

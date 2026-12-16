@@ -31,6 +31,7 @@ import { AutonomousConfirmDialog, OrchestrationPolicyRow, type OrchestrationPoli
 import { hasPromptSlim, PromptSlimRows, type PromptSlimInfo } from "../settings/PromptSlimSwitches";
 import { resolveWorkspaceCleanupRetention, WorkspaceCleanupRetentionRow } from "../settings/WorkspaceCleanupRetention";
 import { ParkWatchAutoApprove } from "../settings/ParkWatchAutoApprove";
+import { WatchStallSettings } from "../settings/WatchStallSettings";
 import { ReworkEscalationCard } from "../settings/ReworkEscalationCard";
 import {
   SupervisionDigestRows,
@@ -462,6 +463,7 @@ function AutomationPageInner({
       </Group>
 
       <ParkWatchAutoApprove manager={manager} profile={info} onSaved={(saved) => setInfo((current) => current ? { ...current, ...saved } : current)} />
+      <WatchStallSettings manager={manager} profile={info} onSaved={(saved) => setInfo((current) => current ? { ...current, ...saved } : current)} />
 
       {/* 2. Conversation & follow-up flow: consolidates legacy single-switch cards & footers */}
       {!info && !error ? (

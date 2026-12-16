@@ -1,6 +1,7 @@
 package taskapp
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -55,5 +56,18 @@ func TestDeployArtifactDropsForgedFactsAndProvesCriterion(t *testing.T) {
 	}
 	if err := CompleteReviewCriteriaError([]string{"Preview"}, []assistantwire.ReviewCheck{{Criterion: "Preview", Met: true, Artifacts: got}}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestCriterionDeploymentPinValidation(t *testing.T) {
+	for _, pin := range []string{"", strings.Repeat("A", 40), "short", "not-a-commit"} {
+		got, err := CleanCriterionArtifacts([]assistantwire.CriterionArtifact{{Kind: assistantwire.CriterionArtifactKindDeploy, Build: "checked-build", HeadOid: pin, CurrentBuild: "forged"}}, nil, nil)
+		valid := pin == "" || len(pin) == 40
+		if (err == nil) != valid {
+			t.Fatalf("pin=%q: %v", pin, err)
+		}
+		if valid && (got[0].HeadOid != strings.ToLower(pin) || got[0].CurrentBuild != "") {
+			t.Fatalf("checked pin or forged observation: %+v", got)
+		}
 	}
 }

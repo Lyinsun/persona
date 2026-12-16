@@ -714,12 +714,16 @@ ingestion: `Selection.ReadChat` says not read, whole, or personal (only what `me
 store its messages, bounded by the source's `history.<source>.back_days` when set. A chat a searchable source found the owner's messages in that the list does not
 have (often one the account left) is added as `unlisted` and judged as a group, as is a kind the source made up.
 
-Approving (`kb_history_resume`) records `approved`, the read plan of every chat that is read, and `approved_unlisted`, that of a chat outside the list: a
-fingerprint of what the owner saw. Before every call the driver compares what the selection reads now: a chat read more (one that was not read, a whole chat that
-was read personally, a kind of personal message not looked for, a larger `mine` or `mentions` context, bot/agent mention senders the approval excluded, further back:
-`ReadPlan.Wider` and the consent `Read.Wider` on the same fields, including the expand-only `ignore_bot_senders` record field), a new chat in a refreshed list that
-is read, or an unlisted chat added by the search takes the approval back; the run ends and the owner gets a push, and nothing more is read until the plan is approved
-again. A change that reads less needs no approval and applies from the next page (enabling `ignore_bot_senders` is such a narrowing).
+Approving (`kb_history_resume`) records each readable chat in `approved` and the default discovery rule in `approved_unlisted`.
+A refresh or anchor search can add a new chat under that rule when it uses the same filing source, has no per-chat override,
+and needs only an anchor read covered by the approved personal rule. The host saves the new per-chat read with the listing,
+preserves the original approval time and records `plan_expanded` in the import log. Previously excluded chats cannot inherit this rule.
+
+Before every call the driver checks the listed reads and the discovery rule against their approvals. A new whole-chat read,
+a longer effective horizon, a wider anchor window or including previously filtered senders requires another approval.
+The driver also requires confirmation when a readable discovery lacks a stored rule. Narrower reads apply from the next page.
+When approval is withdrawn the source stops, the owner receives a push request and the notification log keeps the request
+even if delivery fails. Scheduled checks suppress repeat reminders for the same blocked state.
 
 #### What is read
 

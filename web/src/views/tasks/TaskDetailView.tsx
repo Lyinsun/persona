@@ -16,6 +16,7 @@ import { openFromPage } from "../../lib/handoff";
 import { lazyPage } from "../../lib/lazy-page";
 import { TaskDetailSections, type DetailTab } from "./TaskDetailSections";
 import { useUILab } from "../../lib/ui-lab-preferences";
+import { announceRolePipelineChange, startRolePipeline, type RolePipelineStage } from "../../lib/role-pipeline";
 import { defaultManager } from "../../lib/manager-choice";
 import { multiManager, useRoster } from "../../lib/managers";
 import {
@@ -37,6 +38,7 @@ import { askOptions, askTake, laterRound, openAsk, type AskResponse, type Todo, 
 import { stateName } from "../../lib/state-labels";
 import type { AgentState } from "../../lib/types";
 import { HandoverDialog } from "../../features/tasks/lazy-task-dialog";
+import RolePipelineUpgradeDialog from "../assistant/RolePipelineUpgradeDialog";
 import { DecisionLaterNotice, useDecisionLater } from "../../features/tasks/DecisionLater";
 import { Button, cx, Dialog, IconButton, Loading, Menu, toast, useMenu } from "../../ui/atoms";
 import { sayStillRunning } from "../../lib/still-running";
@@ -109,6 +111,7 @@ import {
 } from "./TaskDetailHeaderContext";
 import { BlockerTarget, TaskBlockedBySection, TaskBlocksSection, TaskTitleLink } from "./TaskBlockers";
 import { TaskStartFailureCard } from "./TaskStartFailureCard";
+import { TaskPipelineUpgradeItem } from "./tasks-detail-toolbar-actions";
 import { TasksRailToggle, TasksSessionToggle } from "./TasksRailToggle";
 import { agentRefOf, paneAgentOf, paneDotState, primaryActiveAgent as primaryOf, splitLinkedAgents } from "./task-linked-agents";
 import { TaskPanes, TaskSessionPane } from "./TaskSessionPane";
@@ -139,6 +142,8 @@ import {
   TASKS_HANDOFF,
   TASKS_QUIET,
   TASKS_REFRESH,
+  TASKS_ROLE_PIPELINE,
+  type TasksDetailHeaderActionID,
 } from "./tasks-detail-toolbar-placements";
 
 const TaskImageViewer = lazyPage(() => import("../chat/ImageViewer").then((m) => m.ImageViewer));
@@ -590,6 +595,15 @@ export function TaskDetailView({
   const notesSavedTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
+  const [pipelineDialog, setPipelineDialog] = useState(false);
+  const [pipelineBusy, setPipelineBusy] = useState(false);
+  const [pipelineError, setPipelineError] = useState("");
+  const [pipelineStarted, setPipelineStarted] = useState(false);
+  useEffect(() => {
+    setPipelineDialog(false);
+    setPipelineError("");
+    setPipelineStarted(false);
+  }, [taskId]);
 
   editingTitleRef.current = editingTitle;
   editingNotesRef.current = editingNotes;
@@ -1448,6 +1462,24 @@ export function TaskDetailView({
   };
   const taskTerminal = Boolean(task && isTerminalTaskPhase(task.phase));
   const canHandOffInHeader = Boolean(canWrite && task && !taskTerminal && !primaryActiveAgent);
+  const canStartPipeline = Boolean(rolesOn && canWrite && task && !taskTerminal && !task.done_at && !task.cancelled_at && !task.role_pipeline && !pipelineStarted);
+  const startPipeline = async (stages: RolePipelineStage[]) => {
+    if (!task) return;
+    setPipelineBusy(true);
+    setPipelineError("");
+    try {
+      await startRolePipeline(task.id, task.manager, stages, 2);
+      announceRolePipelineChange(task.id);
+      setPipelineStarted(true);
+      setPipelineDialog(false);
+      toast(t("role-pipeline.started"), "ok");
+      reload();
+    } catch (e) {
+      setPipelineError(errorText(e));
+    } finally {
+      setPipelineBusy(false);
+    }
+  };
 
   const tabActions = useMemo(() => {
     const items = new Map(tabbed ? tools : undefined);
@@ -1468,9 +1500,12 @@ export function TaskDetailView({
     return items;
   }, [tabbed, tools, taskTerminal, detail?.decisions, canWrite, task]);
 
+  // The shared registered core/tasks.role-pipeline action renders through the projected overflow or pinned loop.
+  const rolePipelineUpgrade = canStartPipeline ? new TaskPipelineUpgradeItem(() => { setPipelineError(""); setPipelineDialog(true); }) : undefined;
+  const actionable = (entryId: TasksDetailHeaderActionID) => entryId === TASKS_ROLE_PIPELINE ? rolePipelineUpgrade : tabActions.get(entryId);
   const moreMenuItems: MenuItem[] = [];
   for (const entryId of detailPlacement.moreHeader) {
-    const tabAction = tabActions.get(entryId);
+    const tabAction = actionable(entryId);
     if (tabAction) {
       moreMenuItems.push(tabAction);
     } else if (entryId === TASKS_DONE_CHECK && canWrite && task) {
@@ -1937,7 +1972,7 @@ export function TaskDetailView({
         </Button>
       ) : null}
       {detailPlacement.pinnedHeader.map((entryId) => {
-        const tabAction = tabActions.get(entryId);
+        const tabAction = actionable(entryId);
         if (tabAction?.icon) {
           return (
             <span key={entryId} data-ui-placement={entryId} className="inline-flex">
@@ -3762,6 +3797,24 @@ export function TaskDetailView({
             <p className="text-meta text-ink-2 [overflow-wrap:anywhere]">
               {unlinkAgent.title?.trim() || agentLookup(unlinkAgent.machine_id, unlinkAgent.session_id)?.title || t("todo-timeline.agent")}
             </p>
+          </Dialog>
+        )}
+
+        {pipelineDialog && task && (
+          <Dialog open onClose={() => { if (!pipelineBusy) setPipelineDialog(false); }} title={t("role-pipeline.start_title")} width={520}>
+            <div className="flex flex-col gap-3">
+              <p className="text-meta leading-snug text-ink-2">{t("role-pipeline.start_hint")}</p>
+              {task.agents?.some((a) => !a.released_at && !a.dismissed_at) && (
+                <p className="rounded-control bg-inset px-3 py-2 text-meta leading-snug text-ink-2">
+                  {t("role-pipeline.start_live_agent_hint")}
+                </p>
+              )}
+              <Suspense fallback={<Loading />}>
+                {/* ui-placement-ok: the Labs role-pipeline stage composer, inside its confirmation dialog */}
+                <RolePipelineUpgradeDialog manager={task.manager} busy={pipelineBusy} onStart={(stages) => void startPipeline(stages)} />
+              </Suspense>
+              {pipelineError && <p role="alert" className="break-words text-label text-red">{pipelineError}</p>}
+            </div>
           </Dialog>
         )}
 

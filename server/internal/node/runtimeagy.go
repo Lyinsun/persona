@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/agysubagent"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -160,47 +161,18 @@ func (n *Node) agyClaimedByRuntime(s *proto.Session, claims map[string]agyClaim,
 }
 
 // reparentClaimedAgy redirects Antigravity subagent links (ParentSessionID, RootSessionID, and AskingParentSessionID)
-// from a suppressed agy-<conversation> row to the runtime session claiming that conversation, before hierarchy
-// resolution propagates RootSessionID and space metadata.
+// from a suppressed agy-<conversation> row to the live herdr pane or runtime session owning that conversation, before
+// hierarchy resolution propagates RootSessionID and space metadata.
 func reparentClaimedAgy(sessions []proto.Session, claims map[string]agyClaim, agyRuntimeIDs map[string]string) {
-	if len(claims) == 0 || len(sessions) == 0 {
+	if (len(claims) == 0 && len(agyRuntimeIDs) == 0) || len(sessions) == 0 {
 		return
 	}
-	present := make(map[string]bool, len(sessions))
-	for i := range sessions {
-		present[sessions[i].SessionID] = true
-	}
-	var inPane map[string]bool
-	if len(agyRuntimeIDs) > 0 {
-		inPane = make(map[string]bool, len(agyRuntimeIDs))
-		for _, runtimeID := range agyRuntimeIDs {
-			inPane[runtimeID] = true
+	var mapped map[string]agysubagent.Claim
+	if len(claims) > 0 {
+		mapped = make(map[string]agysubagent.Claim, len(claims))
+		for conv, claim := range claims {
+			mapped[conv] = agysubagent.NewClaim(claim.session, claim.live)
 		}
 	}
-	var reparent map[string]string
-	for conv, claim := range claims {
-		agyID := agyAgent + "-" + conv
-		if present[agyID] || !present[claim.session] || (inPane[agyID] && !claim.live) {
-			continue
-		}
-		if reparent == nil {
-			reparent = make(map[string]string, len(claims))
-		}
-		reparent[agyID] = claim.session
-	}
-	if len(reparent) == 0 {
-		return
-	}
-	for i := range sessions {
-		s := &sessions[i]
-		if target := reparent[s.ParentSessionID]; target != "" && target != s.SessionID {
-			s.ParentSessionID = target
-		}
-		if target := reparent[s.RootSessionID]; target != "" && target != s.SessionID {
-			s.RootSessionID = target
-		}
-		if target := reparent[s.AskingParentSessionID()]; target != "" && target != s.SessionID {
-			s.SetAskingParentSessionID(target)
-		}
-	}
+	agysubagent.ReparentSessions(sessions, mapped, agyRuntimeIDs)
 }

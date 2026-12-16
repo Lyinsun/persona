@@ -68,10 +68,7 @@ func fetchTodosListSnapshot(t *testing.T, s *Service) todosListSnapshot {
 	}
 
 	return todosListSnapshot{
-		rawBody: string(rawBytes),
-		top:     top,
-		byID:    byID,
-		views:   views,
+		rawBody: string(rawBytes), top: top, byID: byID, views: views,
 	}
 }
 
@@ -93,23 +90,12 @@ func TestTasksGACombinedLegacyAPI(t *testing.T) {
 	f.mu.Lock()
 	f.sessions["box"] = append(f.sessions["box"],
 		proto.Session{
-			SessionID: "auto_w1",
-			MachineID: "box",
-			Cwd:       "/code/app",
-			Agent:     "claude",
-			Status:    proto.StatusDone,
-			State:     proto.StateUnread,
+			SessionID: "auto_w1", MachineID: "box", Cwd: "/code/app", Agent: "claude", Status: proto.StatusDone, State: proto.StateUnread,
 			UpdatedAt: now,
 		},
 		proto.Session{
-			SessionID:  "pend_w1",
-			MachineID:  "box",
-			Cwd:        "/code/app",
-			Agent:      "claude",
-			Status:     proto.StatusDone,
-			State:      proto.StateIdle,
-			StateSince: now.Add(-3 * time.Hour),
-			UpdatedAt:  now.Add(-3 * time.Hour),
+			SessionID: "pend_w1", MachineID: "box", Cwd: "/code/app", Agent: "claude", Status: proto.StatusDone, State: proto.StateIdle,
+			StateSince: now.Add(-3 * time.Hour), UpdatedAt: now.Add(-3 * time.Hour),
 		},
 	)
 	f.mu.Unlock()
@@ -164,10 +150,7 @@ func TestTasksGACombinedLegacyAPI(t *testing.T) {
 	pendingAt := now.Add(-3 * time.Hour)
 	s.todos.mu.Lock()
 	s.todos.todos[pendingReview.ID].Supervision = &Supervision{
-		Supervisor:   "conv1",
-		State:        reviewPending,
-		PendingSince: &pendingAt,
-		UpdatedAt:    pendingAt,
+		Supervisor: "conv1", State: reviewPending, PendingSince: &pendingAt, UpdatedAt: pendingAt,
 	}
 	s.todos.mu.Unlock()
 
@@ -200,16 +183,12 @@ func TestTasksGACombinedLegacyAPI(t *testing.T) {
 	blockerAt := now.Add(-1 * time.Hour)
 	s.todos.mu.Lock()
 	s.todos.todos[olderAsk.ID].Supervision = &Supervision{
-		Supervisor: "conv1",
-		State:      reviewNeedsUser,
-		UpdatedAt:  olderAt,
-		Reviews:    []TaskReview{{At: olderAt, Verdict: reviewNeedsUser, Reason: "Approve isolated ask?"}},
+		Supervisor: "conv1", State: reviewNeedsUser, UpdatedAt: olderAt,
+		Reviews: []TaskReview{{At: olderAt, Verdict: reviewNeedsUser, Reason: "Approve isolated ask?"}},
 	}
 	s.todos.todos[blocker.ID].Supervision = &Supervision{
-		Supervisor: "conv1",
-		State:      reviewNeedsUser,
-		UpdatedAt:  blockerAt,
-		Reviews:    []TaskReview{{At: blockerAt, Verdict: reviewNeedsUser, Reason: "Unblock critical path?"}},
+		Supervisor: "conv1", State: reviewNeedsUser, UpdatedAt: blockerAt,
+		Reviews: []TaskReview{{At: blockerAt, Verdict: reviewNeedsUser, Reason: "Unblock critical path?"}},
 	}
 	s.todos.mu.Unlock()
 
@@ -226,39 +205,29 @@ func TestTasksGACombinedLegacyAPI(t *testing.T) {
 	parkUntil := now.Add(4 * time.Hour)
 	s.todos.mu.Lock()
 	s.todos.todos[sharedPrA.ID].Supervision = &Supervision{
-		Supervisor: "conv1",
-		State:      reviewParked,
-		UpdatedAt:  parkedAt,
+		Supervisor: "conv1", State: reviewParked, UpdatedAt: parkedAt,
 		Reviews: []TaskReview{{
-			At:        parkedAt,
-			Verdict:   reviewParked,
-			Reason:    "Waiting on upstream PR",
-			Until:     parkUntil,
-			WaitingOn: parkExternalEvent,
+			At: parkedAt, Verdict: reviewParked, Reason: "Waiting on upstream PR", Until: parkUntil, WaitingOn: parkExternalEvent,
 			Evidence: &ParkEvidence{
-				Kind:   parkExternalEvent,
-				Target: "PR 99",
-				URL:    "https://GitHub.com/Acme/Core/pull/99/?w=1#discussion",
+				Kind: parkExternalEvent, Target: "PR 99",
+				URL: "https://GitHub.com/Acme/Core/pull/99/?w=1#discussion",
 			},
 		}},
 	}
 	s.todos.todos[sharedPrB.ID].PRURL = "https://github.com/acme/core/pull/99/"
 	s.todos.todos[sharedPrB.ID].PRStatus = &TodoPRStatus{
-		URL:       "https://github.com/acme/core/pull/99/",
-		State:     "open",
-		CheckedAt: now,
+		URL:   "https://github.com/acme/core/pull/99/",
+		State: "open", CheckedAt: now,
 	}
 	s.todos.mu.Unlock()
 
 	wantSharedPRIDs := []wireids.TodoID{wireids.TodoID(sharedPrA.ID), wireids.TodoID(sharedPrB.ID)}
 	slices.Sort(wantSharedPRIDs)
 	wantSharedBlockers := []assistantwire.TodoSharedBlocker{{
-		Key:     "pull_request:https://github.com/acme/core/pull/99",
-		Kind:    assistantwire.TodoSharedBlockerKindPullRequest,
-		Label:   "acme/core#99",
+		Key:  "pull_request:https://github.com/acme/core/pull/99",
+		Kind: assistantwire.TodoSharedBlockerKindPullRequest, Label: "acme/core#99",
 		URL:     "https://github.com/acme/core/pull/99",
-		TodoIds: wantSharedPRIDs,
-		Count:   2,
+		TodoIds: wantSharedPRIDs, Count: 2,
 	}}
 
 	allIDs := []string{

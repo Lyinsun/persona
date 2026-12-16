@@ -223,7 +223,12 @@ func TestTaskPlanRepositoryRejectsUnsafeURLsBeforePlanning(t *testing.T) {
 
 func TestTaskPlanRepositoryRechecksUnsafeURLAtStart(t *testing.T) {
 	s, f, database, _ := repositoryDuplicateService(t)
-	if got, isErr := tool(t, s, "task_plan", briefTask(map[string]any{"readonly": false})); isErr {
+	if got, isErr := tool(t, s, "task_plan", briefTask(map[string]any{"readonly": false, "prompt": "https://github.com/example/project/issues/17?private_token=test-only"})); !isErr ||
+		!strings.Contains(got, "unsafe repository") || strings.Contains(got, "test-only") {
+		t.Fatalf("auto-startable plan admitted or echoed an unsafe URL: %q (isErr=%v)", got, isErr)
+	}
+	assertRepositoryDuplicateNoDispatch(t, s, f, database, 0, 1)
+	if got, isErr := tool(t, s, "task_plan", briefTask(map[string]any{"readonly": false, "owner_step": ownerStepOutward})); isErr {
 		t.Fatal(got)
 	}
 	rows, err := database.TaskPlans(t.Context(), "conv1")
@@ -275,10 +280,14 @@ func TestTaskPlanRepositoryDuplicateUsesOnlySavedOpenLinks(t *testing.T) {
 			}
 			s.todos.mu.Unlock()
 			got, isErr := tool(t, s, "task_plan", briefTask(map[string]any{"readonly": false, "prompt": tc.prompt}))
-			if isErr {
-				t.Fatalf("refused unrelated or closed work: %s", got)
+			if isErr || !strings.Contains(got, "without asking") {
+				t.Fatalf("refused or failed to auto-start unrelated or closed work: %s (isErr=%v)", got, isErr)
 			}
-			assertRepositoryDuplicateNoDispatch(t, s, f, database, 1, 1)
+			assertTaskPlanAudited(t, s, planID(t, got))
+			waitFor(t, "auto-started unrelated work", func() bool { return len(f.started()) == 1 })
+			if saved, err := database.TaskPlans(t.Context(), "conv1"); err != nil || len(saved) != 1 || todoCount(s) != 2 {
+				t.Fatalf("unexpected auto-start state: plans=%d todos=%d err=%v", len(saved), todoCount(s), err)
+			}
 			// Admission reads must not import a link from notes or legacy metadata.
 			set, err := repositorystore.New(database).TodoRepositories(t.Context(), todo.ID)
 			if err != nil || tc.saved == "" && len(set.Repositories) != 0 {
@@ -320,7 +329,7 @@ func TestTaskPlanRepositoryDuplicateDistinctReasonsPersist(t *testing.T) {
 		})
 	}
 	got, isErr := tool(t, s, "task_plan", briefTask(map[string]any{
-		"readonly": false, "prompt": link, "distinct_from": valid,
+		"readonly": false, "owner_step": ownerStepOutward, "prompt": link, "distinct_from": valid,
 	}))
 	if isErr {
 		t.Fatal(got)
@@ -382,7 +391,7 @@ func TestTaskPlanRepositoryDuplicateRechecksWaitingCards(t *testing.T) {
 				prompt = "Unrelated work"
 				addRepositoryDuplicateLinks(t, s, todo.ID, link)
 			}
-			got, isErr := tool(t, s, "task_plan", briefTask(map[string]any{"readonly": false, "prompt": prompt}))
+			got, isErr := tool(t, s, "task_plan", briefTask(map[string]any{"readonly": false, "owner_step": ownerStepOutward, "prompt": prompt}))
 			if isErr {
 				t.Fatal(got)
 			}

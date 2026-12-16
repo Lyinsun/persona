@@ -17,7 +17,7 @@ schedule              85   # embeds platform.Base, platform.Routes, platform.Ses
 models                59   # embeds platform.Base, platform.Routes, platform.SessionLookup, platform.Request
 views                 52   # embeds platform.Base, platform.Routes, platform.SessionLookup
 knowledge             30   # embeds platform.Base
-topics                28   # embeds platform.Base, platform.Routes
+topics                27   # embeds platform.Base, platform.Routes
 webpublishadapt       27   # embeds nothing
 memorydream           25   # embeds platform.Base, platform.Routes
 agentswitch           22   # embeds nothing
@@ -42,9 +42,11 @@ platform.Base         16   # the shared base every component's Host embeds (inte
 secondopinionadapt    12   # embeds nothing
 platform.Store        14   # the assistant's durable state, the store interface the root once declared itself
 spaceclose            14   # embeds nothing
+autocompact           13   # embeds nothing
 secrets               13   # embeds platform.Base
 task/recovery         13   # embeds platform.Base
 task/workspace        13   # embeds platform.Base, platform.Routes
+entrysources          13   # embeds nothing
 agentnaming           12   # embeds platform.Base, platform.Routes, platform.SessionLookup
 larkagentmodel        12   # embeds platform.Base
 aside                 11   # embeds platform.Base, platform.Routes
@@ -56,6 +58,7 @@ durablehistory        9    # embeds platform.Base, platform.Routes
 pageroutine           9    # embeds platform.Base
 secretfill            9    # embeds platform.Base
 task/taskfiles        9    # embeds nothing
+infoaccess            9    # embeds nothing
 kbtools               8    # embeds nothing
 ownerwords/progress   8    # embeds triage.Host
 searchindex           8    # embeds platform.Base, platform.Routes
@@ -83,7 +86,7 @@ memoryread            5    # embeds nothing
 task/taskapp          5    # embeds platform.Base
 activityread          4    # embeds agentdays.Host
 commandgate           4    # embeds nothing
-entitylinks           4    # embeds platform.Base, platform.Routes
+entitylinks           3    # embeds platform.Base, platform.Routes
 inboxvisibility       4    # embeds platform.Base
 launcherlist          4    # embeds nothing
 ownerwords/source     4    # embeds platform.Base

@@ -9,6 +9,10 @@ const (
 	OnboardPresetsFeatureKey  = "assistant.onboard_presets"
 )
 
+func init() {
+	Routes = append(Routes, RouteOnboardPresets, RouteOnboardPresetPreview, RouteOnboardPresetApply)
+}
+
 // OnboardPresetID identifies one built-in first-run scenario.
 type OnboardPresetID string
 

@@ -90,6 +90,26 @@ func TestARoundWakesTheSupervisorOfATaskWaitingOnTheOwner(t *testing.T) {
 	}
 }
 
+// An owner ask open on a task waits on the owner's decision without a waiting_kind (#33400): execution state
+// waiting_owner, or, where none is recorded, a pending needs_user review. A recorded state other than waiting_owner, or
+// neither, wakes nobody.
+func TestAnOpenOwnerAskWaitsOnTheOwner(t *testing.T) {
+	w := newWakeWorld(t)
+	w.st.Waiting, w.host.Supervisors["todo_trip"] = nil, "lead-1"
+	w.st.Execution = map[string]string{"todo_ship": "waiting_owner", "todo_cert": "running"}
+	w.st.Supervision = map[string]string{"todo_cert": "needs_user", "todo_docs": "needs_user"}
+	w.run(t)
+	for i, words := range []string{"Ship the release: go ahead", "Renew the cert: renew it", "Tidy the docs: fine", "Plan the trip: Rome"} {
+		w.put(time.Duration(4-i)*time.Minute, "chat-1", words, chat)
+	}
+	w.round(t)
+	woken := w.host.Woken()
+	if len(woken) != 2 || woken[0].Task != "todo_ship" || woken[1].Task != "todo_docs" ||
+		!strings.Contains(woken[0].Detail, "owner's decision") || !strings.Contains(woken[1].Detail, "owner's decision") {
+		t.Fatalf("woken = %+v, want the release's and the docs' supervisors told of the owner's decision", woken)
+	}
+}
+
 // A task's supervisor is told at most once in 15 minutes: what is attached meanwhile is held and goes in one message
 // once they have passed; what is held for a task that stopped waiting on the owner meanwhile is not told.
 func TestAWakeHoldsWhatComesWithinFifteenMinutes(t *testing.T) {

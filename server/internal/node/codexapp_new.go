@@ -22,6 +22,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantskills"
 	"github.com/nwverse/persona/server/internal/node/codexdesktop"
 	"github.com/nwverse/persona/server/internal/proto"
+	localws "github.com/nwverse/persona/server/internal/taskworkspace/local"
 )
 
 // A new chat in the Codex App, started from the phone (docs/integrations/codex.md "New chats in the Codex App", #5726). The
@@ -206,9 +207,9 @@ func (n *Node) newCodexAppChat(ctx context.Context, p runtimeStartParams, nameHi
 	if err != nil {
 		return nil, err
 	}
-	backend := backendLaunchFrom(ctx)
+	backend := localws.LaunchFrom(ctx)
 	if backend != nil {
-		if err := backend.beforeDispatch(""); err != nil {
+		if err := backend.BeforeDispatch(""); err != nil {
 			return nil, err
 		}
 	}
@@ -240,7 +241,7 @@ func (n *Node) newCodexAppChat(ctx context.Context, p runtimeStartParams, nameHi
 	}
 	n.state.put(s.SessionID, initial)
 	if backend != nil {
-		if receiptErr := backend.executor.recordLaunchSession(s.SessionID); receiptErr != nil {
+		if receiptErr := backend.RecordLaunchSession(s.SessionID); receiptErr != nil {
 			return nil, receiptErr
 		}
 	}

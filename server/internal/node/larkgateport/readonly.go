@@ -170,3 +170,42 @@ func fileValue(value string) bool {
 	value = strings.TrimSpace(value)
 	return value == "-" || strings.HasPrefix(value, "@")
 }
+
+// StaticReadRequest limits proxy reads to GET or HEAD with a closed set of
+// options. Reject file inputs before the request parser can open them.
+func StaticReadRequest(args []string) bool {
+	if len(args) < 2 {
+		return false
+	}
+	method := strings.ToUpper(args[0])
+	if method != "GET" && method != "HEAD" {
+		return false
+	}
+	if !strings.HasPrefix(args[1], "/") {
+		return false
+	}
+	for i := 2; i < len(args); i++ {
+		arg := args[i]
+		key, val, inline := strings.Cut(arg, "=")
+		switch key {
+		case "-s", "--silent", "-S", "--show-error", "-i", "--include":
+			if inline {
+				return false
+			}
+		case "-m", "--max-time", "--url-query", "-H", "--header":
+			if !inline {
+				if i+1 >= len(args) {
+					return false
+				}
+				i++
+				val = args[i]
+			}
+			if strings.HasPrefix(val, "@") {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}

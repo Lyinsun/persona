@@ -3,7 +3,7 @@ import { stateOf } from "./format";
 import { isBlockingBackground } from "./types";
 import type { Session, Subagent, Workflow } from "./types";
 import type { SessionLookup, Todo } from "./todos";
-import { backgroundCommandLine, backgroundWaitLine, waitingOnWorkflow, workflowCounts, type WaitLine } from "./workflows";
+import { backgroundCommandLine, backgroundWaitLine, waitingOnWorkflow, workflowCounts, type WaitLine } from "./workflow-reads";
 import { runningChildren } from "./child-sessions";
 import { timeOrNaN } from "./times";
 

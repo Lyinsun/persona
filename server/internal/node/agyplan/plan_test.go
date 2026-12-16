@@ -182,3 +182,28 @@ func TestSnapshotAndLineBounds(t *testing.T) {
 		t.Fatalf("current rune len = %d, last = %q", len(r), r[len(r)-1])
 	}
 }
+
+func TestFresherPicksMissingOrNewerPlan(t *testing.T) {
+	t1 := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
+	t2 := t1.Add(time.Minute)
+	older := &proto.PlanInfo{Done: 1, Total: 3, Current: "Step 2", At: t1}
+	newer := &proto.PlanInfo{Done: 2, Total: 3, Current: "Step 3", At: t2}
+
+	if got := Fresher(nil, nil); got != nil {
+		t.Fatalf("Fresher(nil, nil) = %+v, want nil", got)
+	}
+	if got := Fresher(older, nil); got != older {
+		t.Fatalf("Fresher(older, nil) = %+v, want older", got)
+	}
+	got := Fresher(nil, older)
+	if got == nil || got == older || got.Current != "Step 2" {
+		t.Fatalf("Fresher(nil, older) should clone older, got %+v", got)
+	}
+	got = Fresher(older, newer)
+	if got == nil || got == newer || got.Done != 2 || got.Current != "Step 3" {
+		t.Fatalf("Fresher(older, newer) = %+v, want cloned newer", got)
+	}
+	if got := Fresher(newer, older); got != newer {
+		t.Fatalf("Fresher(newer, older) = %+v, want newer unchanged", got)
+	}
+}

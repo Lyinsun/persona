@@ -477,7 +477,10 @@ func (d *DB) CreateTodo(ctx context.Context, t TodoRow) error {
 // CreateTodoTx inserts a new todo and its images in a caller's transaction.
 func CreateTodoTx(ctx context.Context, tx pgx.Tx, t TodoRow) error {
 	if t.Appointment == nil {
-		return createTodo(ctx, tx, t)
+		if err := createTodo(ctx, tx, t); err != nil {
+			return err
+		}
+		return projectMatterTx(ctx, tx, t, true)
 	}
 	if t.ItemType != ItemTypePersonal || t.Origin != "" || t.DueAt == nil || t.DoneAt != nil {
 		return ErrAppointmentChanged
@@ -797,6 +800,11 @@ func EditTodoTx(ctx context.Context, tx pgx.Tx, id string, e TodoEdit, updatedAt
 		cur.ReviewAt, cur.ExpiresAt, cur.ReviewIntervalSec, cur.LifecycleState, cur.LastReviewedAt, cur.ReviewCount)
 	if err != nil {
 		return nil, err
+	}
+	if e.PartOf != nil || e.ItemType != nil || e.Origin != nil || e.Done != nil || e.After != nil || e.WaitingKind != nil {
+		if err := projectMatterTx(ctx, tx, *cur, false); err != nil {
+			return nil, err
+		}
 	}
 	if cur.DoneAt != nil && e.Done != nil && *e.Done && e.CloseGuard != nil {
 		if err := e.CloseGuard(); err != nil {

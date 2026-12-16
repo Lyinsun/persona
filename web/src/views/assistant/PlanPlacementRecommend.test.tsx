@@ -360,6 +360,43 @@ describe("PlanEditDialog auto-selection, ranking, machine='auto', pinned_local, 
     expect(document.querySelector('[data-testid="plan-edit-restore-auto-0"]')).toBeNull();
   });
 
+  it("keeps Auto hidden for an inferred existing checkout sent as an explicit workspace override", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).includes("/workspaces")) return json({ workspaces: [] });
+      return json({
+        auto_machine_id: "m2",
+        auto_machine_name: "Second",
+        auto_reason: "24 GiB free RAM",
+        hub_fallback: false,
+        pinned_local: false,
+        pinned_reason: "",
+        recommendations: [{ machine_id: "m2", name: "Second", eligible: true, rank: 1, summary: "24 GiB free RAM" }],
+      });
+    }));
+
+    const inferredPlan: TaskPlan = {
+      id: "plan-inferred-existing",
+      conversation: "conv-1",
+      state: "open",
+      tasks: [{
+        title: "Update existing checkout",
+        prompt: "Run the checks",
+        machine: "m1",
+        cwd: "/a",
+        workspace: { existing: "/a" },
+        workspace_inferred: true,
+      }],
+    };
+
+    await act(async () => root.render(<PlanEditDialog plan={inferredPlan} original={inferredPlan} onStart={() => {}} onClose={() => {}} />));
+    await flush();
+
+    const select = document.querySelector<HTMLSelectElement>("#plan-plan-inferred-existing-0-machine")!;
+    expect([...select.options].some((o) => o.value === "")).toBe(false);
+    expect(document.querySelector('[data-testid="plan-edit-restore-auto-0"]')).toBeNull();
+    expect(document.querySelector('[data-testid="plan-edit-pinned-0"]')?.textContent).toContain(t("assistant-taskeditor.plan_edit_machine_local_bound"));
+  });
+
   it("shows hub_fallback clearly and recovers via Retry after a transient 503 failure", async () => {
     let calls = 0;
     vi.stubGlobal("fetch", vi.fn(async () => {

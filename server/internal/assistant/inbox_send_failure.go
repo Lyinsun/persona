@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/cliwire"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -23,10 +24,14 @@ type inboxSendFailure struct {
 	key       string
 }
 
-const codeInboxReplyTargetChanged = "reply_target_changed"
+const (
+	codeInboxReplyTargetChanged      = "reply_target_changed"
+	codeInboxApprovedPayloadMismatch = "approved_payload_mismatch"
+)
 
 var inboxSendFailures = map[string]inboxSendFailure{
 	codeInboxReplyTargetChanged:              {http.StatusConflict, false, "assistant-inbox.reply_target_changed"},
+	codeInboxApprovedPayloadMismatch:         {http.StatusConflict, false, "assistant-outbound.approved_text_mismatch"},
 	assistantwire.CodeInboxCannotReply:       {http.StatusConflict, false, "inbox-errors.send_cannot_reply"},
 	assistantwire.CodeInboxSourceUnavailable: {http.StatusServiceUnavailable, false, "inbox-errors.send_source_unavailable"},
 	assistantwire.CodeInboxSourceSignedOut:   {http.StatusServiceUnavailable, false, "inbox-errors.send_signed_out"},
@@ -63,6 +68,8 @@ func (s *Service) writeInboxSendError(w http.ResponseWriter, r *http.Request, wh
 		code = assistantwire.CodeInboxCannotReply
 	case errors.Is(err, errReplyTargetChanged):
 		code = codeInboxReplyTargetChanged
+	case errors.Is(err, outboundvoice.ErrApprovedTextMismatch):
+		code = codeInboxApprovedPayloadMismatch
 	case errors.As(err, &re):
 		code = re.Code
 	}

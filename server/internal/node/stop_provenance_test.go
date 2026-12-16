@@ -527,3 +527,21 @@ func TestGuardedCodexResumeKeepsItsOriginalReadOnlyMode(t *testing.T) {
 		t.Fatalf("stored permissions changed: %+v", st)
 	}
 }
+
+func TestA2AWakeOnlyResumesTheStoppedSession(t *testing.T) {
+	n, f, _ := keptAgent(t)
+	provenanceHerdr(n)
+	n.claudeStart, n.claudeReady = 20*time.Millisecond, 20*time.Millisecond
+	n.state.stopped(sidA, proto.StopIdle)
+	// An ordinary start with these overrides would fail the automatic resume guard.
+	_, err := request(t, n, "session.a2a.wake", map[string]any{
+		"session_id": sidA, "text": "Continue", "launcher": "other", "permission_mode": "other",
+		"resume_session_id": "different", "idempotency_key": "new", "future": true,
+	})
+	for _, call := range f.calls() {
+		if call.Method == "pane.send_input" && strings.Contains(str(call.Params["text"]), "--resume "+sidA) {
+			return
+		}
+	}
+	t.Fatalf("wake did not reach the original session's resume command: %v", err)
+}

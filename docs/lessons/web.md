@@ -1310,6 +1310,7 @@ A successful new sign-in is a new generation even when the token is identical. A
 - Virtualized lists lag one frame when row count decreases (formatted JSON switched to raw). Clamp the window to the new row count first to avoid out-of-bounds access.
 - Hide hover-only row buttons entirely on touchscreens (`@media (hover:hover)`), or they become invisible touch targets.
 - Two-pane pages (Inbox, Knowledge) switch to single-pane by their own width (Tailwind v4 `@container` / `@3xl:` since #1996; Messages still `@4xl:`), not window width. A right panel narrows the main area; window-based checks crush it.
+- A bar inside one of those panes fits itself by its own width too (`@container/<name>`), never `sm:` (#33232). The Inbox selection bar kept its labels in any window wider than a phone, so in the 380 px list column its buttons (which don't shrink) ran past the edge. What lay past it was drawn over the item's pane, which, as a later positioned sibling, took the click: Mark as done looked enabled and did nothing. jsdom has no layout; `web/e2e/ui/inbox-selection-bar.spec.ts` checks the boxes and the click in a browser.
 - Draw SVG curves using actual pixel width (ResizeObserver), not `preserveAspectRatio="none"`, which stretches axis labels.
 - Stores that fully reload after reconnect cannot replace state with the response directly (#4574): pushes not replayed by hub (`extension_operation`, outside the event log) may arrive while GET is in flight; the response was read before the push. Old `running` then overwrites final `succeeded` forever; operations started during the request are also removed. Number list requests, accept only the latest, and retain the newer `updated_at` for entries `track`ed during the request.
 - Subscribe to module-level stores and start initial fetches in `useEffect`, never render, or React reports "Updating another component while rendering."
@@ -2351,3 +2352,17 @@ began: a linear ramp over a short distance has a visible start (a Mach band), wo
 finished is the media on the page itself, and a mask with eased stops over a longer run (`.avatar-tile-fade`: opaque
 to 60%, then 86/58/26/7% to clear), which also meets any background instead of assuming the page colour. Look at it
 over a flat colour in both themes before deciding a fade is invisible.
+
+## Off-main-thread Markdown: keep the worker lazy and the first-screen chunk graph stable (2026-12-16)
+
+Moving Markdown compilation and lowlight highlighting into a Web Worker (`ui/markdown.worker.ts`, spawned by
+`ui/markdown-worker.ts` with `new Worker(new URL(...), { type: "module" })`) left first-screen bytes unchanged, but an
+earlier draft raised the first-screen count by tens of bytes without touching a first-screen source file. Rolldown had
+renamed or reordered the shared `ReplyBlocks` + `lib/agent-embed` chunk after reordering `Markdown.tsx`'s imports, which
+changed the chunk names in the preload map measured by `src/startup-preload.ts` (`firstScreenBytes`). Name shared
+lazy chunks explicitly in the `src/chunk-groups.ts` plan (`named`), keep their imports in a stable order, and compare
+the exact printed first-screen line, not just "the build passed". Keep the
+worker protocol plain structured-clone data (a compact HAST render IR, token IR, tiny control messages): functions such
+as page override rehype plugins stay on the main thread and run on the returned tree. Tests without `Worker` take the
+synchronous same-pipeline fallback; test the worker protocol with a fake `Worker` and the service directly
+(`createMarkdownWorkerService`), never by moving Mermaid into the worker — it needs layout in its isolated iframe.

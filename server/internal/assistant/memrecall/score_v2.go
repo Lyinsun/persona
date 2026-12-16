@@ -10,8 +10,8 @@ import (
 
 // Opt-in environment switches for deterministic weighted lexical recall ranking.
 const (
-	EnvMemoryLab     = "PERSONA_MEMORYLAB"
-	EnvRecallScoreV2 = "PERSONA_MEMORYLAB_SCORE_V2"
+	EnvMemoryLab     = memorycontrols.EnvMemoryLab
+	EnvRecallScoreV2 = memorycontrols.EnvWeightedLexicalRanking
 )
 
 // Weighted lexical match classes are ordered from no match to the strongest field match.
@@ -34,7 +34,7 @@ const (
 // RecallScoreV2Enabled resolves the saved owner control, or both legacy switches when no control document is saved.
 // Either legacy switch being absent or false preserves the original recall path.
 func RecallScoreV2Enabled(getenv func(string) string) bool {
-	legacy := recallEnvEnabled(getenv, EnvMemoryLab) && recallEnvEnabled(getenv, EnvRecallScoreV2)
+	legacy := memorycontrols.ParseLegacyEnv(getenv).WeightedLexicalRanking()
 	return memorycontrols.WeightedLexicalRankingEnabled(legacy)
 }
 

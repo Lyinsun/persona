@@ -13,6 +13,7 @@ import { familyBlocks, type PanelBlock } from "./model-families";
 import type { ModelGroupRule } from "./model-group-rules";
 import type { SpeedOption } from "./session-speed";
 import { defaultVariant, groupVariants, variantName } from "./model-variant-groups";
+import { isAgyAccount, modelKey } from "./agy-account-group";
 
 export function speedLabel({ id, name }: SpeedOption): string {
   if (id === "standard") return t("ui-modelpanel.speed_standard");
@@ -130,6 +131,7 @@ export interface PanelProvider {
 
 /** A setup: what a pick applies, what a favorite or a recent entry keeps. */
 export interface PanelConfig {
+  machineId?: string;
   /** Explicit execution dimensions supplied by the hub, retained across picker edits. */
   runtime?: string;
   channel?: string;
@@ -184,12 +186,13 @@ export const overrideKey = (provider: string, model: string) => `${provider}\n${
 
 /** A setup without empty effort or speed values. */
 export function cleanSetup(c: PanelConfig): PanelConfig {
-  return { provider: c.provider, model: c.model, ...(c.runtime ? { runtime: c.runtime } : {}), ...(c.channel ? { channel: c.channel } : {}), ...(c.effort ? { effort: c.effort } : {}), ...(c.speed ? { speed: c.speed } : {}) };
+  return { provider: c.provider, model: c.model, ...(c.machineId ? { machineId: c.machineId } : {}), ...(c.runtime ? { runtime: c.runtime } : {}), ...(c.channel ? { channel: c.channel } : {}), ...(c.effort ? { effort: c.effort } : {}), ...(c.speed ? { speed: c.speed } : {}) };
 }
 
 /** The same setup: provider, model, effort and speed all alike. Legacy saved setups without speed are Standard. */
 export function sameSetup(a: PanelConfig | null | undefined, b: PanelConfig | null | undefined): boolean {
   if (!a || !b) return false;
+  if (a.machineId !== b.machineId) return false;
   return (a.runtime || "") === (b.runtime || "") && (a.channel || "") === (b.channel || "") && a.provider === b.provider && a.model === b.model && (a.effort || "") === (b.effort || "") && (a.speed || "standard") === (b.speed || "standard");
 }
 
@@ -344,8 +347,21 @@ export function rowCustomizable(row: Pick<PanelRow, "kind" | "current" | "provid
 
 /** The search (every word, any case): the model's name, id, the model it stands for, the spellings folded into it, its
  *  description, the provider's name. */
-export function matchesQuery(provider: Pick<PanelProvider, "name">, model: Pick<PanelModel, "id" | "name" | "resolved" | "aliases" | "description">, query: string): boolean {
-  return matches([model.name, model.id, model.resolved, ...(model.aliases ?? []), model.description, provider.name], query);
+export function matchesQuery(provider: Pick<PanelProvider, "name"> & { id?: string }, model: Pick<PanelModel, "id" | "name" | "resolved" | "aliases" | "description">, query: string): boolean {
+  return matches([model.name, model.id, model.resolved, ...(model.aliases ?? []), model.description, provider.name,
+    isAgyAccount(provider.id) ? provider.id : undefined], query);
+}
+
+function matchingAccountModels(providers: PanelProvider[], query: string) {
+  const keys = new Set<string>();
+  if (!query) return keys;
+  for (const provider of providers) {
+    if (!isAgyAccount(provider.id)) continue;
+    for (const model of provider.models ?? []) {
+      if (!model.providerDefault && matchesQuery(provider, model, query)) keys.add(modelKey({ model }));
+    }
+  }
+  return keys;
 }
 
 // ── thinking levels listed as models ─────────────────────────────────────────
@@ -461,6 +477,7 @@ export interface PanelPreset {
 }
 
 export interface PanelRow {
+  accounts?: PanelRow[];
   /** Unique in the list. */
   key: string;
   /** A model of a provider's list (also in Recommended), a favorite's copy, a recent setup, "Use “…”" for a typed ID, or
@@ -595,10 +612,13 @@ export function panelSections({ providers, state, view: chosen, query, favorites
   if (presetRows.length) out.push({ key: "presets", kind: "presets", rows: presetRows });
 
   const shown = providers.filter(inView);
+  const accountMatches = matchingAccountModels(shown, q);
   const groups = new Map<string, PanelRow[]>();
   for (const p of shown) {
     if (p.models === null) continue;
-    groups.set(p.id, modelRows(p, p.models.filter((m) => matchesQuery(p, m, q)), state, overrides));
+    const models = p.models.filter(model => matchesQuery(p, model, q)
+      || (isAgyAccount(p.id) && !model.providerDefault && accountMatches.has(modelKey({ model }))));
+    groups.set(p.id, modelRows(p, models, state, overrides));
   }
 
   if (view.kind === "all" && !state.starting && promote) {
@@ -630,7 +650,8 @@ export function panelSections({ providers, state, view: chosen, query, favorites
     // only in a provider that takes a pick here (an Agent's other launchers too, with the in-session switch, #5035), and
     // only when none of its models answers the search (by the model's own words, not the provider's name): a word that
     // names a listed model is a search, not an ID
-    if (typed && p.typable && !p.unavailable && !p.locked && validModelId(typed) && !p.models.some((m) => matchesQuery({ name: "" }, m, q))) {
+    if (typed && p.typable && !p.unavailable && !p.locked && validModelId(typed)
+        && !(isAgyAccount(p.id) && accountMatches.size) && !p.models.some((m) => matchesQuery({ name: "" }, m, q))) {
       const model: PanelModel = { id: typed, name: typed, efforts: [], custom: true };
       rows.push({ key: `typed:${p.id}\n${typed}`, kind: "typed", provider: p, model, setup: { provider: p.id, runtime: p.runtime, channel: p.channel, model: typed }, current: false, customized: false });
     }
@@ -677,7 +698,7 @@ export function engineChoices(providers: PanelProvider[], row: Pick<PanelRow, "k
     if (p.id === row.provider.id || p.engine === row.provider.engine || !p.models) continue;
     const m = p.models.find((x) => !x.custom && !x.providerDefault && [x.id, x.resolved].some((v) => v && ids.includes(v.toLowerCase())));
     if (!m) continue;
-    const blocked = rowBlock(p, state)?.reason;
+    const blocked = rowBlock(p, state, false, m)?.reason;
     const had = byEngine.get(p.engine);
     if (!had || (had.blocked !== undefined && blocked === undefined)) byEngine.set(p.engine, { engine: p.engine, provider: p, model: m, own: false, ...(blocked !== undefined ? { blocked } : {}) });
   }

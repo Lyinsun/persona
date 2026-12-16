@@ -243,10 +243,10 @@ func (n *Node) canBypassKnown(ctx context.Context, id string) (canBypass, known 
 }
 
 func (n *Node) canBypassKnownIn(ctx context.Context, id string, pass *codexListPass) (canBypass, known bool) {
-	if n.hooks.canBypass(id) {
+	if n.hooks.CanBypass(id) {
 		return true, true
 	}
-	if hp, hs := n.hooks.process(id); hp > 0 && processAlive(hp, hs) {
+	if hp, hs := n.hooks.Process(id); hp > 0 && processAlive(hp, hs) {
 		return false, true
 	}
 	var proc liveClaudeProc
@@ -260,8 +260,8 @@ func (n *Node) canBypassKnownIn(ctx context.Context, id string, pass *codexListP
 	}
 	if proc.pid > 0 {
 		if n.hooks != nil {
-			n.hooks.agent(id, proc.pid, proc.start, time.Now())
-			if n.hooks.canBypass(id) {
+			n.hooks.Agent(id, proc.pid, proc.start, time.Now())
+			if n.hooks.CanBypass(id) {
 				return true, true
 			}
 		}
@@ -361,7 +361,7 @@ func (n *Node) agentProcess(id string) (pid int, start string) {
 }
 
 func (n *Node) agentProcessIn(id string, pass *codexListPass) (pid int, start string) {
-	if pid, start := n.hooks.process(id); pid > 0 && processAlive(pid, start) {
+	if pid, start := n.hooks.Process(id); pid > 0 && processAlive(pid, start) {
 		return pid, start
 	}
 	if c, ok := n.liveClaudeByIDIn(id, pass); ok {
@@ -842,7 +842,7 @@ func (n *Node) restartGone(id string) (why, code string) {
 		if a, ok := n.agent(id); !ok || a.PaneID != pane {
 			return fmt.Sprintf("claude %d in %s, the process it was picked for, has exited", panePID, pane), proto.ModeRestartReasonProcessExited
 		}
-		if hp, hs := n.hooks.process(id); hp > 0 && processAlive(hp, hs) {
+		if hp, hs := n.hooks.Process(id); hp > 0 && processAlive(hp, hs) {
 			return fmt.Sprintf("the session runs in claude %d now, not in pane %s pid %d it was picked for", hp, pane, panePID), proto.ModeRestartReasonProcessReplaced
 		}
 		return "", ""
@@ -850,7 +850,7 @@ func (n *Node) restartGone(id string) (why, code string) {
 	if !processAlive(pid, start) {
 		return fmt.Sprintf("claude %d, the process it was picked for, has exited", pid), proto.ModeRestartReasonProcessExited
 	}
-	if hp, hs := n.hooks.process(id); hp > 0 && (hp != pid || hs != "" && start != "" && hs != start) {
+	if hp, hs := n.hooks.Process(id); hp > 0 && (hp != pid || hs != "" && start != "" && hs != start) {
 		return fmt.Sprintf("the session runs in claude %d now, not in claude %d it was picked for", hp, pid), proto.ModeRestartReasonProcessReplaced
 	}
 	return "", ""

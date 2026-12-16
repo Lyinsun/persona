@@ -43,7 +43,7 @@ func TestClearSegmentInterrupt(t *testing.T) {
 			case "manager question":
 				n.setPendingInteractionSessions([]string{testThread})
 			case "local permission":
-				_, leave := n.activeAsks.enter(proto.Interaction{SessionID: testThread, Kind: proto.IxPermission})
+				_, leave := n.activeAsks.Enter(t.Context(), proto.Interaction{SessionID: testThread, Kind: proto.IxPermission})
 				defer leave()
 			case "native approval":
 				c.mu.Lock()

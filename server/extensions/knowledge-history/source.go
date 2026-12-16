@@ -142,16 +142,26 @@ func (d *historyDriver) runOnce(ctx context.Context) error {
 	var approved []history.KBHistorySource
 	for _, src := range cfg.Sources {
 		why, p := d.historyBlock(src, nil, e, sel)
-		if why == "widened" {
-			d.source = src.Name
-			if n, err := p.RevokeIfWidened(); err == nil && n > 0 {
-				h := halt(false, "plan_changed", "count", strconv.Itoa(n))
-				d.log(logLine{Event: "end", historyReason: h.why})
-				if d.notify != nil {
-					d.notify(ctx, src.Name, h.why)
+		switch why {
+		case "widened":
+			n, err := p.RevokeIfWidened()
+			if err != nil {
+				if ctx.Err() != nil {
+					return ctx.Err()
 				}
+				// A failed withdrawal blocks this source only. No connector
+				// calls are allowed for it until the next successful check.
+				if !errors.Is(err, history.ErrHistorySelectionUnavailable) {
+					d.blocked(ctx, src.Name, NewReason("plan_save_failed", "class", errClass(err)))
+				}
+				continue
 			}
-			d.source = ""
+			if n > 0 {
+				d.blocked(ctx, src.Name, NewReason("plan_changed", "count", strconv.Itoa(n)))
+			}
+			continue
+		case "not_approved", "plan_unreadable", "no_plan":
+			d.blocked(ctx, src.Name, NewReason(why))
 			continue
 		}
 		if why == "" || why == "done" || why == "deferred" || why == "error" {
@@ -175,11 +185,20 @@ func (d *historyDriver) runOnce(ctx context.Context) error {
 	for i, src := range approved {
 		info, ok := infos[src.Name]
 		if !ok {
-			d.setStatus(src.Name, func(st *sourceStatus) { st.State = "unavailable" })
+			// Keep the last terminal error across a temporary connector
+			// outage, including a manager restart during the outage.
+			d.setStatus(src.Name, func(st *sourceStatus) {
+				if st.State != "error" {
+					st.State = "unavailable"
+				}
+			})
 			states[i].State = "unavailable"
 			continue
 		}
 		states[i] = d.sourceState(src, &info, e, sel)
+		if states[i].State == "error" {
+			d.blocked(ctx, src.Name, NewReason("error"))
+		}
 	}
 	order, err := d.schedule(ctx, states)
 	if err != nil || len(order) == 0 {
@@ -235,10 +254,12 @@ func (d *historyDriver) runOnce(ctx context.Context) error {
 			case h.stop:
 				d.stopAll(ctx, h.why)
 			default:
-				d.log(logLine{Event: "end", historyReason: h.why})
-				if h.why.Code == "plan_changed" && d.notify != nil {
-					d.notify(ctx, d.source, h.why)
+				switch h.why.Code {
+				case "plan_changed", "not_approved", "plan_gone":
+					d.blocked(ctx, src.Name, h.why)
+					continue
 				}
+				d.log(logLine{Event: "end", historyReason: h.why})
 				stop, stopped := readStop(e)
 				d.setStatus(src.Name, func(st *sourceStatus) {
 					st.State, st.Until = "idle", time.Time{}
@@ -259,6 +280,22 @@ func (d *historyDriver) runOnce(ctx context.Context) error {
 	return nil
 }
 
+// blocked records a source-level halt without stopping other sources. The
+// scheduler sees a withdrawn plan as not_approved on every subsequent poll.
+func (d *historyDriver) blocked(ctx context.Context, source string, why historyReason) {
+	if !d.recordBlock(source, why) {
+		return
+	}
+	event := "end"
+	if why.Code == "error" {
+		event = "error"
+	}
+	d.log(logLine{Source: source, Event: event, historyReason: why})
+	if d.notify != nil {
+		d.notify(context.WithoutCancel(ctx), source, why)
+	}
+}
+
 // stopAll stops the whole import for a person to look: STOP, a log line, the status and a push.
 func (d *historyDriver) stopAll(ctx context.Context, why historyReason) {
 	now := d.now()
@@ -276,7 +313,7 @@ func (d *historyDriver) stopAll(ctx context.Context, why historyReason) {
 		d.savePaceStates(st)
 	})
 	if d.notify != nil {
-		d.notify(ctx, d.source, why)
+		d.notify(context.WithoutCancel(ctx), d.source, why)
 	}
 }
 
@@ -284,6 +321,7 @@ func (d *historyDriver) stopAll(ctx context.Context, why historyReason) {
 
 // historyWork is a chat the run imports, with what the selection reads of it (as of the step).
 type historyWork struct {
+	cache    *historyAnchorsCache // complete search snapshot, scoped to one positional step
 	chat     planChat
 	id       string // the knowledge-base chat id
 	need     history.ReadPlan
@@ -295,6 +333,7 @@ type historyWork struct {
 func (d *historyDriver) runSource(ctx context.Context, src history.KBHistorySource, info history.ArchiveSource) error {
 	d.source, d.info, d.halted, d.pausedSince, d.lastOK = src.Name, info, nil, time.Time{}, false
 	d.sourceCfg = src
+	d.pageOverride = src.PageLimit // The first window can be planned before the first gate.
 	name := src.Name
 	d.running.Store(&name)
 	status := d.status(src.Name)
@@ -345,6 +384,7 @@ func (d *historyDriver) runSource(ctx context.Context, src history.KBHistorySour
 		}
 	}
 	d.log(logLine{Event: "start", historyReason: NewReason("start", "profile", d.remotePacer.pace.Profile)})
+	d.alerts.clear(d.data, src.Name)
 	d.setStatus(src.Name, func(st *sourceStatus) { st.State = "running"; st.Since = now.UTC() })
 	if err := d.beat(true); err != nil {
 		return err
@@ -397,15 +437,22 @@ func (d *historyDriver) runSource(ctx context.Context, src history.KBHistorySour
 				return !w.need.Whole && !d.personalReadyDuringSearch(e, w, anchors)
 			})
 		} else {
-			if err := d.addUnlisted(ctx, anchors); err != nil {
+			added, err := d.addUnlisted(ctx, anchors)
+			if err != nil {
 				return err
+			}
+			if added {
+				work, _, err = d.sourceWork(ctx, e, anchors, false, "")
+				if err != nil {
+					return err
+				}
 			}
 		}
 	}
 	d.rng.Shuffle(len(work), func(i, j int) { work[i], work[j] = work[j], work[i] })
 	anchorTurn := false
 	finishSearch := func() ([]historyWork, error) {
-		if err := d.addUnlisted(ctx, search.cache); err != nil {
+		if _, err := d.addUnlisted(ctx, search.cache); err != nil {
 			return nil, err
 		}
 		if err := d.gate(ctx); err != nil {
@@ -687,8 +734,7 @@ func (d *historyDriver) runSource(ctx context.Context, src history.KBHistorySour
 		return nil
 	}
 	if status.ErrorChats > 0 {
-		d.log(logLine{Event: "error"})
-		d.setStatus(src.Name, func(st *sourceStatus) { st.State, st.Until = "error", time.Time{} })
+		d.blocked(ctx, src.Name, NewReason("error"))
 		return nil
 	}
 	d.log(logLine{Event: "done"})

@@ -15,6 +15,7 @@ private val emptyMessageReads: StateFlow<Set<InboxMessageRead>> = MutableStateFl
 
 /** The Inbox pages' repository: the shared contract ([persona.core.inbox.InboxRepository]) and what only these pages read. */
 interface InboxRepository : persona.core.inbox.InboxRepository {
+    val handOffDirectory: HandOffDirectory? get() = null
     val conversationInbox: StateFlow<InboxConversations?> get() = emptyConversationInbox
     /** Optional all-chats browser; null in demo mode, lightweight fakes and while a real pairing assembles DI.
      * No request is made merely by creating it. */

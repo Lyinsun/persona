@@ -2,6 +2,7 @@ package settings
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 
@@ -37,6 +38,9 @@ const (
 	// ReworkEscalationKey is the opt-in per-tier rework ladder (#31963); the validated document shape lives in
 	// internal/assistant/reworkescalation.Config, whose SettingKey is this same literal.
 	ReworkEscalationKey = "assistant.rework_escalation"
+	// TerminalCooldownKey is the terminal-model-unavailable cooldown document (#32524); the resolved config and
+	// validation live in internal/assistant/models.
+	TerminalCooldownKey = "assistant.model_terminal_cooldown"
 )
 
 // promptSlimTierNote ends the catalog entry of each prompt-slimming switch (autonomy.PromptSlimSetting).
@@ -50,6 +54,18 @@ func ManagerEntry(key string, actions []string) assistantwire.Setting {
 	}
 	entry.Key, entry.Actions = key, actions
 	return entry
+}
+
+// CatalogKeys returns every key described by the manager settings catalog, sorted. It lets guards verify that each
+// catalog entry is actually bound to the settings tool instead of remaining catalog-only.
+func CatalogKeys() []string {
+	catalog := managerCatalog()
+	keys := make([]string, 0, len(catalog))
+	for key := range catalog {
+		keys = append(keys, key)
+	}
+	slices.Sort(keys)
+	return keys
 }
 
 var managerCatalog = sync.OnceValue(func() map[string]assistantwire.Setting {
@@ -68,6 +84,26 @@ var managerCatalog = sync.OnceValue(func() map[string]assistantwire.Setting {
 			Title: "Let Agents wait for external results",
 			About: "off (the default): execution Agents keep their existing report and polling behavior. on: a verified Agent bound to its own open supervised task may call wait_until for a command watch, PR event or deployment containment; the hub checks without a model, resumes that exact session on a hit or timeout, and suppresses ordinary supervisor nudges while the wait is active. Command watches keep the existing exact-command approval rules",
 			Value: "true or false (default false)",
+		},
+		"assistant.watch_stall_guard": {
+			Title: "Watch stall guard",
+			About: "on (the default): a command watch or parked external wait that runs past its maximum wait, or keeps returning the same reading past the no-change limit, wakes its supervisor with the elapsed time, bound and latest reading; if the supervisor does not act within the escalation window, the main conversation is told once. off: watches behave exactly as before (hit and repeated-failure wakes only). Per-watch max_wait_s / stall_after_s override the defaults; -1 disables one detector for that watch.",
+			Value: "true or false (default true)",
+		},
+		"assistant.watch_max_wait_minutes": {
+			Title: "Watch default maximum wait (minutes)",
+			About: "Default outer bound for a command watch or parked wait, independent of the park until. 1-1440; nil or an invalid value uses 240 minutes; 0 disables the default maximum-wait detector (per-watch max_wait_s still applies).",
+			Value: "integer minutes 0-1440 (default 240)",
+		},
+		"assistant.watch_stall_after_minutes": {
+			Title: "Watch unchanged-reading limit (minutes)",
+			About: "A successful watch whose output hash stays unchanged for this long is reported as stalled before the maximum wait. 1-1440; nil or an invalid value uses 90 minutes; 0 disables the unchanged-reading detector by default (per-watch stall_after_s still applies).",
+			Value: "integer minutes 0-1440 (default 90)",
+		},
+		"assistant.watch_stall_escalate_minutes": {
+			Title: "Watch stall supervisor escalation (minutes)",
+			About: "How long the woken supervisor may leave a watch stall unhandled before the main conversation receives the escalation once. 1-120; nil or an invalid value uses 30 minutes.",
+			Value: "integer minutes 1-120 (default 30)",
 		},
 		AgentNotesDispatchKey:      LocalizeAgentKnowledgeSetting(assistantwire.Setting{Key: AgentNotesDispatchKey}, i18n.En),
 		AgentNotesDispatchBytesKey: LocalizeAgentKnowledgeSetting(assistantwire.Setting{Key: AgentNotesDispatchBytesKey}, i18n.En),
@@ -127,6 +163,25 @@ var managerCatalog = sync.OnceValue(func() map[string]assistantwire.Setting {
 				"(.claude/skills/persona-ext-guides/references/ and .agents/skills/persona-ext-guides/references/), and leave compact index lines in CLAUDE.md and AGENTS.md. " +
 				"Older nodes and write/conflict errors fall back automatically to full inline instructions; switching back to inline removes the managed reference directory",
 			Value: `"inline" (default) or "indexed"`,
+		},
+		CompactInstructionsModeKey: {
+			Title: i18n.T(i18n.Default, "assistant-settings_tool.title_compact_instructions_mode"),
+			About: "default (the upstream template, unchanged): the additional instruction appended to /compact and the runtime compact prompts. " +
+				"custom: use assistant.compact_instructions_custom verbatim. none: send a bare /compact and use the runtime's built-in compact prompt. " +
+				"Applies to the main conversation and direction leaders alike on the next context load",
+			Value: `"default" (default), "custom" or "none"`,
+		},
+		CompactInstructionsCustomKey: {
+			Title: i18n.T(i18n.Default, "assistant-settings_tool.title_compact_instructions_custom"),
+			About: "The owner's own additional compact instruction text, used only when assistant.compact_instructions_mode is custom. " +
+				"Up to 16 KiB; it is appended to /compact and embedded in CLAUDE.md verbatim",
+			Value: "a string up to 16384 bytes",
+		},
+		CompactSummaryMaxBytesKey: {
+			Title: i18n.T(i18n.Default, "assistant-settings_tool.title_compact_summary_max_bytes"),
+			About: "Size ceiling rendered into the default compact template. 4096 (the default) keeps the historical 4 KB wording; " +
+				"0 removes the ceiling; any other non-zero value must be 256–65536 bytes. Ignored in custom and none modes",
+			Value: "an integer: 0 (no cap), or 256–65536; default 4096",
 		},
 		"assistant.conversation_topics_context": {
 			Title: i18n.T(i18n.Default, "assistant-settings_tool.title_conversation_topics_context"),
@@ -319,6 +374,15 @@ var managerCatalog = sync.OnceValue(func() map[string]assistantwire.Setting {
 				"needs_user stays in force. When off, model choice is unchanged and follows quota/availability only",
 			Value: `{"enabled":bool,"idle_failure":bool,"top_action":"retry_top"|"owner","excluded_kinds":[…],` +
 				`"ladders":{"<tier>":["retry"|"effort+"|"next"|"stay",…]}}; an empty document is the off default`,
+		},
+		TerminalCooldownKey: {
+			Title: i18n.T(i18n.Default, "assistant-settings_tool.title_terminal_cooldown"),
+			About: "Pause background requests to a model that answers with a deterministic unsupported/unavailable " +
+				"terminal error, then probe once after the cooldown and resume if it works again. enabled (default true) " +
+				"gates the pause; match strict (default) trips only on strong unavailable wording, broad keeps the shipped " +
+				"trigger set; notify (default true) sends the owner one reminder per period. cooldown is a Go duration " +
+				"from 1m to 2h (default 15m); the operator PERSONA_MODEL_TERMINAL_COOLDOWN override still wins for the term",
+			Value: `{"enabled":bool,"match":"strict"|"broad","notify":bool,"cooldown":"15m"}; omitted fields keep the current value`,
 		},
 		"assistant.autopull_idle_directions": {
 			Title: "Idle direction autopull",
@@ -545,6 +609,11 @@ var managerCatalog = sync.OnceValue(func() map[string]assistantwire.Setting {
 				"now is not available. Needs tmux on that computer; when the interactive start fails the conversation runs in print mode " +
 				"and says why (Settings › Assistant › Runs on), trying again 10 minutes later. Applies to each conversation's next " +
 				"start; a running idle one restarts with its next message",
+			Value: "true or false",
+		},
+		"assistant.tui_submit_confirm": {
+			Title: "Confirm messages submitted to interactive Claude Code",
+			About: "on (the default): after pasting a message into interactive Claude Code and pressing Enter, Persona waits about three seconds and checks that the input box cleared and the transcript received the message. If the Enter was lost, it sends Enter again without re-pasting, up to three times; if that fails it marks the message undelivered instead of leaving the conversation showing thinking. off: the previous box-only check. Applies to interactive Claude Code conversations from the next message",
 			Value: "true or false",
 		},
 		"assistant.load_all_tools": {
@@ -1062,6 +1131,9 @@ var CardTitleKeys = map[string]string{
 	"assistant.notes":                               "title_notes",
 	PromptRuntimeSlimKey:                            "title_prompt_runtime_slim",
 	ExtensionInstructionsModeKey:                    "title_extension_instructions_mode",
+	CompactInstructionsModeKey:                      "title_compact_instructions_mode",
+	CompactInstructionsCustomKey:                    "title_compact_instructions_custom",
+	CompactSummaryMaxBytesKey:                       "title_compact_summary_max_bytes",
 	"assistant.conversation_topics_context":         "title_conversation_topics_context",
 	"assistant.conversation_topics_auto":            "title_conversation_topics_auto",
 	"assistant.main_tasks_quiet":                    "title_main_tasks_quiet",
@@ -1107,9 +1179,14 @@ var CardTitleKeys = map[string]string{
 	"assistant.chat_reply_relay_muted_chats":        "title_chat_reply_relay_muted_chats",
 	"assistant.interject_background":                "title_interject_background",
 	"assistant.claude_interactive":                  "title_claude_interactive",
+	"assistant.tui_submit_confirm":                  "title_tui_submit_confirm",
 	"assistant.follow_defaults_across_agents":       "title_follow_defaults_across_agents",
 	"assistant.agent_tasks":                         "title_agent_tasks",
 	"assistant.wait_until":                          "title_wait_until",
+	"assistant.watch_stall_guard":                   "title_watch_stall_guard",
+	"assistant.watch_max_wait_minutes":              "title_watch_max_wait_minutes",
+	"assistant.watch_stall_after_minutes":           "title_watch_stall_after_minutes",
+	"assistant.watch_stall_escalate_minutes":        "title_watch_stall_escalate_minutes",
 	"assistant.space_local_review_enabled":          "title_space_local_review",
 	"assistant.task_lessons":                        "title_task_lessons",
 	"assistant.accept_goal_landing_check":           "title_accept_goal_landing_check",
@@ -1146,6 +1223,7 @@ var CardTitleKeys = map[string]string{
 	ScheduleConclusionRelayKey:                      "title_schedule_conclusion_relay",
 	ScheduleLauncherFallbackKey:                     "title_schedule_launcher_fallback",
 	ReworkEscalationKey:                             "title_rework_escalation",
+	TerminalCooldownKey:                             "title_terminal_cooldown",
 	"assistant.approval_plain_explain":              "title_approval_plain_explain",
 	"assistant.cross_space_borrow_enabled":          "title_cross_space_borrow",
 	PromptWorkerSlimKey:                             "title_prompt_worker_slim",

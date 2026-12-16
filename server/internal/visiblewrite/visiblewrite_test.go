@@ -781,3 +781,21 @@ func TestPrepareVisibleWrite(t *testing.T) {
 		}
 	})
 }
+
+func TestWorkspaceForkPolicyIsMachineOrAdmin(t *testing.T) {
+	pol, ok := LookupBuiltin("workspace_fork")
+	if !ok {
+		t.Fatal("missing workspace_fork builtin policy")
+	}
+	if !pol.Valid() || pol.Audience() != AudienceMachineOrAdmin {
+		t.Fatalf("LookupBuiltin(workspace_fork) = %+v, want AudienceMachineOrAdmin", pol)
+	}
+	resolved := ResolvePolicy("workspace_fork", nil, true)
+	if resolved.Audience() != AudienceMachineOrAdmin {
+		t.Fatalf("ResolvePolicy(workspace_fork, nil, true) = %+v, want AudienceMachineOrAdmin", resolved)
+	}
+	res := PrepareVisibleWrite(resolved, WithArgsJSON([]byte(`{"action":"fork","prompt":"Check ticket 501410382","title":"Candidate"}`)))
+	if res.Checked() || len(res.Observations()) != 0 {
+		t.Fatalf("workspace_fork should skip human-external visible-write observation, got checked=%v obs=%+v", res.Checked(), res.Observations())
+	}
+}

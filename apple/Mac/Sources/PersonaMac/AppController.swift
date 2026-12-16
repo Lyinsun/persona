@@ -529,6 +529,11 @@ final class AppController {
         return .record(placementEditorValue(uiPlacements.editor(for: terminal.id), fallback: terminal.defaultVisibility(on: .mac)))
     }
 
+    var directionMarkVisible: Bool {
+        let projection = uiPlacements.currentProjection(in: SidebarConversationPlacement.region.id)
+        return SidebarConversationPlacement.directionBadge.shows(in: projection)
+    }
+
     func secondaryPlacementValue(in region: SecondaryPlacementRegion) -> Value {
         let projection = uiPlacements.currentProjection(in: region.id)
         func value(_ action: some SecondaryPlacementAction) -> Value {
@@ -543,7 +548,9 @@ final class AppController {
     }
 
     func secondaryEditorValue() -> Value {
-        let groups: [(SecondaryPlacementRegion, String)] = [(.inboxList, "Nav.Inbox"), (.agentDirectory, "Nav.Agents")]
+        let groups: [(SecondaryPlacementRegion, String)] = [
+            (.sidebarConversations, "Layout.ConversationRows"), (.inboxList, "Nav.Inbox"), (.agentDirectory, "Nav.Agents"),
+        ]
         return .list(groups.map { region, title in
             var group = placementEditorValue(uiPlacements.editor(in: region.id), fallback: .pinned)
             group["id"] = .string(region.rawValue)
@@ -552,7 +559,12 @@ final class AppController {
                 let editor = uiPlacements.editor(for: action.id, in: region.id)
                 var row = placementEditorValue(editor, fallback: action.defaultVisibility(on: .mac))
                 row["id"] = .string(action.rawValue)
-                if !editor.hasOverride { row["visibility"] = .string("default") }
+                if region == .sidebarConversations {
+                    row["visibility"] = .string(directionMarkVisible ? "pinned" : "hidden")
+                    row["allowsMore"] = .bool(false)
+                } else if !editor.hasOverride {
+                    row["visibility"] = .string("default")
+                }
                 return .record(row)
             })
             return .record(group)

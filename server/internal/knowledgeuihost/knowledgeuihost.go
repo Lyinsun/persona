@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/bgjobwire"
 	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/moduleswitch"
@@ -27,6 +28,7 @@ const PagesModuleID = "knowledge-ui"
 // Layer is what the core asks of the knowledge history module. The consent/checkpoint projection is core-owned
 // (internal/kb/historyconsent); the module is the driver.
 type Layer interface {
+	JobSnapshots(context.Context) []bgjobwire.JobSnapshot
 	// Call runs one of the history import's assistant tools (kb_history_plan, kb_history_status,
 	// kb_history_stop, kb_history_resume).
 	Call(ctx context.Context, name string, args json.RawMessage) (string, error)
@@ -54,6 +56,7 @@ type Host interface {
 	Connected() bool
 	// Wake has the core's import loop look again now.
 	Wake()
+	JobWake(source string)
 	// Notify pushes the import's notice to the owner.
 	Notify(ctx context.Context, title, body string)
 	EditHistory(ctx context.Context, source string, edit assistantwire.KBHistoryEdit) error

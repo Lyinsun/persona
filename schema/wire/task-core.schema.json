@@ -129,6 +129,23 @@
         "to_role": {"$ref": "#/$defs/CollaborationRoleSlug"}
       }
     },
+    "RolePipelineSeatState": {
+      "type": "string",
+      "x-enum": "closed",
+      "x-unknown": "count",
+      "enum": ["pending", "running", "passed", "changes", "failed"],
+      "description": "One parallel verification seat's state: pending (not started), running (its read-only Agent works), passed, changes (blocking findings), or failed (could not start or timed out)."
+    },
+    "RolePipelineSummarySeat": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["role", "state"],
+      "properties": {
+        "role": {"$ref": "#/$defs/CollaborationRoleSlug"},
+        "state": {"$ref": "#/$defs/RolePipelineSeatState"}
+      },
+      "description": "One read-only seat of a parallel verification group, projected compactly on the task list."
+    },
     "RolePipelineSummaryStage": {
       "type": "object",
       "additionalProperties": false,
@@ -140,7 +157,8 @@
         "runtime": {"type": "string"},
         "done": {"type": "boolean"},
         "current": {"type": "boolean"},
-        "sent_back": {"type": "boolean"}
+        "sent_back": {"type": "boolean"},
+        "verify_seats": {"type": "array", "items": {"$ref": "#/$defs/RolePipelineSummarySeat"}, "description": "The parallel verification seats' roles and live states while the stage runs a verification group; absent on a single-role stage."}
       }
     },
     "RolePipelineSummary": {

@@ -97,7 +97,15 @@ const (
 	recentRunes = 300
 	cardsMost   = 5
 	agentsMost  = 10
-	resumeMost  = 10 // runs a resumed call hands back
+	// The snapshot's extras (#33179), within the same snapshotWait and a budget of their own (about 1k tokens of the
+	// ~3.5k the instructions may grow by, docs/lessons/voice.md "instructions size"): the main conversation's last
+	// lines (a call bound elsewhere), the open to-dos and the knowledge base's topics.
+	mainRecentMost  = 6
+	mainRecentRunes = 200
+	todosMost       = 10
+	topicsMost      = 10
+	topicRunes      = 40
+	resumeMost      = 10 // runs a resumed call hands back
 )
 
 // boundTarget is the conversation a protocol 2 call is bound to.
@@ -173,6 +181,10 @@ func (c *conversation) prepare(ctx context.Context, machine, session string, rec
 	var cards []proto.Interaction
 	var page itemsPage
 	var pageErr error
+	var extras func() snapExtras
+	if recording == "" { // a meeting call's room hears none of the owner's own things (meeting.go)
+		extras = c.readExtras(opt)
+	}
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
@@ -254,7 +266,11 @@ func (c *conversation) prepare(ctx context.Context, machine, session string, rec
 	if len(recent) == 0 && pageErr == nil {
 		recent = c.recentFrom(page.Items)
 	}
-	return prepared{target: t, snap: snapshotOf(t, sess, recent, cardsOf(cards, t), agents), artifacts: sanitizeMeetingArtifacts(artifacts), online: online}
+	snap := snapshotOf(t, sess, recent, cardsOf(cards, t), agents)
+	if extras != nil {
+		extras().into(snap, t)
+	}
+	return prepared{target: t, snap: snap, artifacts: sanitizeMeetingArtifacts(artifacts), online: online}
 }
 
 // refreshSnapshot is a new snapshot of the bound conversation for a new upstream session, nil when it cannot be read
@@ -271,6 +287,10 @@ func (c *conversation) refreshSnapshot(ctx context.Context, t *boundTarget) *pro
 	var artifacts []prompts.VoiceMeetingArtifact
 	var artErr error
 	var artGen uint64
+	var extras func() snapExtras
+	if c.meeting == nil {
+		extras = c.readExtras(ctx)
+	}
 	wg.Add(2)
 	go func() { defer wg.Done(); cards, _ = hub.interactions(ctx) }()
 	go func() {
@@ -306,7 +326,97 @@ func (c *conversation) refreshSnapshot(ctx context.Context, t *boundTarget) *pro
 	if pageErr == nil {
 		recent = c.recentFrom(page.Items)
 	}
-	return snapshotOf(t, sess, recent, cardsOf(cards, t), agents)
+	snap := snapshotOf(t, sess, recent, cardsOf(cards, t), agents)
+	if extras != nil {
+		extras().into(snap, t)
+	}
+	return snap
+}
+
+// snapExtras are what the snapshot has besides the bound conversation (#33179): the main conversation (which it is,
+// and its last lines), the user's open to-dos and the knowledge base's topics. A part not read within the snapshot's
+// wait is left out.
+type snapExtras struct {
+	mainMachine, mainSession string
+	main                     []prompts.VoiceLine
+	todos                    []prompts.VoiceTodo
+	topics                   []string
+}
+
+// readExtras reads the snapshot's extras in the background, within ctx: what it returns waits for them.
+func (c *conversation) readExtras(ctx context.Context) func() snapExtras {
+	hub, l := c.pl.hub, c.language()
+	var wg sync.WaitGroup
+	var x snapExtras
+	var todos []todoRow
+	var loc *time.Location
+	wg.Add(3)
+	go func() {
+		defer wg.Done()
+		info, err := hub.assistantInfo(ctx)
+		if err != nil {
+			return
+		}
+		loc = parseUserLocation(info.Timezone)
+		if info.MachineID == "" || info.Main == "" {
+			return
+		}
+		page, err := hub.lastTurns(ctx, info.MachineID, info.Main, c.snapshotTurns())
+		if err != nil {
+			return
+		}
+		x.mainMachine, x.mainSession = info.MachineID, info.Main
+		x.main = mainLines(recentOf(l, page.Items))
+	}()
+	go func() {
+		defer wg.Done()
+		if rows, err := hub.openTodos(ctx); err == nil {
+			todos = rows
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		if topics, err := hub.kbTopics(ctx); err == nil {
+			for _, t := range topics {
+				if len(x.topics) == topicsMost {
+					break
+				}
+				x.topics = append(x.topics, clipRunes(oneLine(t), topicRunes))
+			}
+		}
+	}()
+	return func() snapExtras {
+		wg.Wait()
+		if len(todos) > 0 {
+			x.todos = voiceTodos(todos, "", todosMost, loc)
+		}
+		return x
+	}
+}
+
+// mainLines are the main conversation's last lines as the snapshot of a call bound elsewhere has them: the last
+// mainRecentMost, each cut to mainRecentRunes.
+func mainLines(lines []prompts.VoiceLine) []prompts.VoiceLine {
+	if len(lines) > mainRecentMost {
+		lines = lines[len(lines)-mainRecentMost:]
+	}
+	out := make([]prompts.VoiceLine, 0, len(lines))
+	for _, l := range lines {
+		l.Text = clipRunes(l.Text, mainRecentRunes)
+		out = append(out, l)
+	}
+	return out
+}
+
+// into puts the extras in snapshot v of a call bound to t: the main conversation's lines only when t is another one.
+func (x snapExtras) into(v *prompts.VoiceTarget, t *boundTarget) {
+	if v == nil {
+		return
+	}
+	if t.Kind != "main" && (x.mainMachine != t.MachineID || x.mainSession != t.SessionID) {
+		v.MainRecent = x.main
+	}
+	v.Todos, v.Topics = x.todos, x.topics
 }
 
 // agentWords is what of a snapshot came from agents (its title, goal, where it stands, its last turns, a card's
@@ -316,7 +426,7 @@ func agentWords(v *prompts.VoiceTarget) string {
 	if v == nil {
 		return ""
 	}
-	b, _ := json.Marshal([]any{v.Title, v.Goal, v.Work, v.Recent, v.Cards, v.Agents})
+	b, _ := json.Marshal([]any{v.Title, v.Goal, v.Work, v.Recent, v.Cards, v.Agents, v.MainRecent})
 	return string(b)
 }
 

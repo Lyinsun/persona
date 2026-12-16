@@ -128,6 +128,7 @@ export const WEB_UI_PLACEMENT_REGISTRY = {
       "core/conversation.goal-bar",
       "core/conversation.running-status-bar",
       "core/conversation.queue-strip",
+      "core/conversation.leader-timeline",
     ),
     items(
       "core/conversation.task-tray",
@@ -219,6 +220,7 @@ export const WEB_UI_PLACEMENT_REGISTRY = {
         managed("core/conversation.knowledge", "settings-v2.cat_knowledge", { category: "knowledge" }, "source_manager"),
         "core/conversation.ask-on-side",
         "core/conversation.rename",
+        "core/conversation.auto-rename",
         "core/conversation.export",
         "core/conversation.archive",
         "core/conversation.terminal",
@@ -249,7 +251,7 @@ export const WEB_UI_PLACEMENT_REGISTRY = {
         "core/message.share-image", "core/message.star", "core/message.save-as-prompt",
         "core/message.edit", "core/message.select-text", "core/message.scroll-to-top",
         "core/message.use-as-context", "core/message.rewind-conversation", "core/message.rewind-code",
-        "core/message.delete"),
+        "core/message.rewind-fork", "core/message.delete"),
       migratedHosts: [
         "web/src/views/chat/MessageActions.tsx",
         "web/src/views/chat/ReplyBar.tsx",
@@ -470,12 +472,15 @@ export const WEB_UI_PLACEMENT_REGISTRY = {
         "core/navigation.conversation-row-origin",
         "core/navigation.conversation-row-timestamp",
         "core/navigation.conversation-row-secondary-hints",
+        "core/navigation.conversation-row-direction-badge",
       ],
       migratedHosts: [
         "web/src/views/Sidebar.tsx",
         "web/src/views/SidebarDerived.tsx",
         "web/src/views/SidebarDisplayControls.tsx",
         "web/src/views/SidebarRail.tsx",
+        "web/src/views/SidebarRows.tsx",
+        "web/src/views/assistant/AllChatsPopover.tsx",
       ],
     },
     items(

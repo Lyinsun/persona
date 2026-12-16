@@ -96,7 +96,8 @@ func ObserveLarkCLIWrite(method, path string, args []string, body string, logf f
 
 	res := visiblewrite.PrepareVisibleWrite(policy, opts...)
 	if res.HasFindings() && logf != nil {
-		logf("visiblewrite: %s", formatCLIObserveLog(policy.ToolName(), res))
+		draftHash := computeCLIObserveDraftHash(policy.ToolName(), argsJSON, extraSegments)
+		logf("visiblewrite: %s", formatCLIObserveLog(policy.ToolName(), res, draftHash))
 	}
 	return res
 }
@@ -574,11 +575,34 @@ func unwrapLarkIMContent(raw string) string {
 	return ""
 }
 
-func formatCLIObserveLog(policyName string, res visiblewrite.Result) string {
+func computeCLIObserveDraftHash(policyName string, argsJSON []byte, extraSegments []string) string {
+	target := visiblewrite.NewPayloadTarget(visiblewrite.ChannelGeneric, "larkcli")
+	if len(argsJSON) > 0 && len(extraSegments) == 0 {
+		return visiblewrite.CanonicalToolRawJSONPayloadHash(policyName, argsJSON, target)
+	}
+	args := map[string]any{}
+	if len(argsJSON) > 0 {
+		args["args_json"] = string(argsJSON)
+	}
+	if len(extraSegments) > 0 {
+		args["segments"] = extraSegments
+	}
+	return visiblewrite.CanonicalToolPayloadHash(policyName, args, target)
+}
+
+func formatCLIObserveLog(policyName string, res visiblewrite.Result, draftHash string) string {
 	obs := res.Observations()
 	codes := make([]string, 0, len(obs))
 	for _, o := range obs {
 		codes = append(codes, fmt.Sprintf("%s:%d", o.Code, o.Count))
+	}
+	shortHash := strings.TrimSpace(draftHash)
+	if len(shortHash) > 12 {
+		shortHash = shortHash[:12]
+	}
+	if shortHash != "" {
+		return fmt.Sprintf("surface=larkcli policy=%s observations=%s internal_key_leaks=%d draft_hash=%s",
+			policyName, strings.Join(codes, ","), res.InternalKeyLeakCount(), shortHash)
 	}
 	return fmt.Sprintf("surface=larkcli policy=%s observations=%s internal_key_leaks=%d",
 		policyName, strings.Join(codes, ","), res.InternalKeyLeakCount())

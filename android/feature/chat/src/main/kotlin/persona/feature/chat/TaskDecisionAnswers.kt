@@ -36,6 +36,8 @@ import persona.core.designsystem.*
 import persona.core.domain.tasks.AskDefault
 import persona.core.domain.tasks.AskResponse
 import persona.core.domain.tasks.asked
+import persona.core.domain.tasks.buildDecisionDiscussionQuote
+import persona.core.domain.tasks.directionAskTarget
 import persona.core.domain.tasks.blockedChoice
 import persona.core.domain.tasks.blockedDecisionChoice
 import persona.core.domain.tasks.blockedDecisionTerminal
@@ -272,6 +274,32 @@ internal fun TaskDecisionAnswers(
     // Another way to answer: the task's own page from a list; on that page, the composer routed to the task.
     val other = onOpen ?: { host.tasks.setRoute(host.conversation, todo.id); host.sheet.value = null }
 
+    // Ask in the direction conversation that owns this task (#33365): the hub names the leader conversation in the
+    // card action's target. The quote is prefilled without sending; the decision stays pending.
+    val directionTarget = ask.directionAskTarget()
+    val askDirection: JAction? = if (directionTarget != null && host.onAskDecisionInChat != null) {
+        JAction(
+            stringResource(R.string.chat_decision_ask_direction),
+            subtitle = stringResource(R.string.chat_decision_ask_direction_detail),
+            enabled = enabled,
+            onClick = {
+                val recommended = ask.recommend?.takeIf(String::isNotBlank)
+                    ?: ask.decisionOptions.firstOrNull()?.label.orEmpty()
+                val recommendedLine = if (recommended.isNotBlank()) {
+                    resources.getString(R.string.chat_tray_recommended, recommended)
+                } else ""
+                val quote = buildDecisionDiscussionQuote(
+                    todoId = todo.id,
+                    todoTitle = todo.title,
+                    ask = ask,
+                    recommendedLine = recommendedLine,
+                    discussionContext = resources.getString(R.string.chat_decision_discussion_context),
+                )
+                host.onAskDecisionInChat!!.invoke(directionTarget, quote)
+            },
+        )
+    } else null
+
     // The compact padding keeps the answers in reach in the tray, whose height is bounded.
     JCard(Modifier.fillMaxWidth().testTag("assistant-task-decision-${todo.id}"), padding = Tokens.Space.m) {
         Column(
@@ -430,19 +458,23 @@ internal fun TaskDecisionAnswers(
                                     subtitle = option.leadsTo?.takeIf(String::isNotBlank), enabled = enabled) { choose(index) }
                             },
                             other = JAction(stringResource(R.string.chat_decision_other), enabled = enabled, onClick = other),
-                            more = ask.fixedResponses.map { response ->
-                                val (label, detail) = when (response) {
-                                    AskResponse.DecideYourself -> R.string.chat_decision_decide_yourself to R.string.chat_decision_decide_yourself_detail
-                                    AskResponse.NotWhatIAsked -> R.string.chat_decision_not_what_i_asked to R.string.chat_decision_not_what_i_asked_detail
-                                    AskResponse.ExplainFirst -> R.string.chat_decision_explain_first to R.string.chat_decision_explain_first_detail
-                                }
-                                JAction(stringResource(label), subtitle = stringResource(detail), enabled = enabled) {
-                                    answer(AskAnswer.Response(response.code), DecisionAnswered.Responded)
+                            more = buildList {
+                                askDirection?.let(::add)
+                                ask.fixedResponses.forEach { response ->
+                                    val (label, detail) = when (response) {
+                                        AskResponse.DecideYourself -> R.string.chat_decision_decide_yourself to R.string.chat_decision_decide_yourself_detail
+                                        AskResponse.NotWhatIAsked -> R.string.chat_decision_not_what_i_asked to R.string.chat_decision_not_what_i_asked_detail
+                                        AskResponse.ExplainFirst -> R.string.chat_decision_explain_first to R.string.chat_decision_explain_first_detail
+                                    }
+                                    add(JAction(stringResource(label), subtitle = stringResource(detail), enabled = enabled) {
+                                        answer(AskAnswer.Response(response.code), DecisionAnswered.Responded)
+                                    })
                                 }
                                 // ending the task without an answer stays possible, as before the options (#3038)
-                            } + JAction(stringResource(R.string.chat_tray_finish_now), enabled = enabled, separatorBefore = true) {
-                                failure = null; changed = false
-                                host.tasks.finishTaskNow(todo, { failure = operationFeedback(it).text.resolve(resources) }, { changed = true })
+                                add(JAction(stringResource(R.string.chat_tray_finish_now), enabled = enabled, separatorBefore = true) {
+                                    failure = null; changed = false
+                                    host.tasks.finishTaskNow(todo, { failure = operationFeedback(it).text.resolve(resources) }, { changed = true })
+                                })
                             },
                             overflowLabel = stringResource(R.string.chat_decision_more), modifier = Modifier.testTag("decision-answers"), busy = sending,
                         )

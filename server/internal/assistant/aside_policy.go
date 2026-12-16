@@ -92,7 +92,7 @@ func (s *Service) isAside(ctx context.Context, id string) bool {
 // and unreadable origins wait for recovery instead of acting as independent assistants (asidepolicy.Resolve).
 func (s *Service) asideAuthority(ctx context.Context, machine, session, originHint string) (string, bool, error) {
 	parent, side, known, recorded := s.asideParent(ctx, machine, session)
-	startParent, startKnown := s.startingAssistants.Aside(s.canonicalMachine(machine), recorded)
+	startParent, startKnown := s.startingAssistants.Aside(s.canonical(machine), recorded)
 	check := firstNonEmpty(parent, startParent)
 	var parentAside, parentReadable bool
 	if check != "" {

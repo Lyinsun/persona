@@ -41,7 +41,7 @@ func TestPublicRecommendationInitializesWebCatalog(t *testing.T) {
 			core/conversation.tasks=pinned core/conversation.locate-in-sidebar=pinned core/conversation.session-overview=pinned
 			core/conversation.files=pinned core/conversation.new-chat=pinned core/conversation.share=more core/conversation.find=more
 			core/conversation.knowledge=more core/conversation.ask-on-side=more core/conversation.rename=more
-			core/conversation.export=more core/conversation.archive=more core/conversation.terminal=more
+			core/conversation.auto-rename=hidden core/conversation.export=more core/conversation.archive=more core/conversation.terminal=more
 			core/conversation.compact=more core/conversation.clear=more core/conversation.new-main=more core/conversation.pin=more
 			core/conversation.mute=more core/conversation.git=more core/conversation.review-changes=more
 			core/conversation.copy-session-id=more core/conversation.delete=more
@@ -49,7 +49,8 @@ func TestPublicRecommendationInitializesWebCatalog(t *testing.T) {
 		{"core/conversation.chrome", `
 			core/conversation.nav-rail=pinned core/conversation.relation-bar=pinned core/conversation.topics-bar=pinned
 			core/conversation.pinned-anchor-bar=pinned core/conversation.goal-bar=pinned
-			core/conversation.running-status-bar=pinned core/conversation.queue-strip=pinned`},
+			core/conversation.running-status-bar=pinned core/conversation.queue-strip=pinned
+			core/conversation.leader-timeline=hidden`},
 		{"core/conversation.task-tray", `
 			core/conversation.task-tray-bar=pinned core/conversation.task-tray-needs=pinned core/conversation.task-tray-running=pinned
 			core/conversation.task-tray-verify=pinned core/conversation.task-tray-parked=pinned core/conversation.task-tray-review=pinned
@@ -58,7 +59,7 @@ func TestPublicRecommendationInitializesWebCatalog(t *testing.T) {
 			core/message.copy=pinned core/message.fork=pinned core/message.quote=pinned core/message.translate=pinned core/message.turn-usage=pinned
 			core/message.pin=more core/message.forward=more core/message.share-image=more core/message.star=more core/message.save-as-prompt=more
 			core/message.edit=pinned core/message.select-text=more core/message.scroll-to-top=pinned core/message.use-as-context=more
-			core/message.rewind-conversation=more core/message.rewind-code=more core/message.delete=more`},
+			core/message.rewind-conversation=more core/message.rewind-code=more core/message.rewind-fork=hidden core/message.delete=more`},
 		{"core/message.more", `
 			core/message.read-side-threads=hidden core/message.send-to-parent=hidden core/message.promote-side-question=hidden
 			core/message.publish-review=hidden core/message.pick-for-forward=hidden`},
@@ -85,7 +86,8 @@ func TestPublicRecommendationInitializesWebCatalog(t *testing.T) {
 			core/navigation.conversation-direction-todos=pinned core/navigation.conversation-direction-details=pinned
 			core/navigation.conversation-row-todo-tag=pinned core/navigation.conversation-row-machine=pinned
 			core/navigation.conversation-row-origin=pinned core/navigation.conversation-row-timestamp=pinned
-			core/navigation.conversation-row-secondary-hints=pinned`},
+			core/navigation.conversation-row-secondary-hints=pinned
+			core/navigation.conversation-row-direction-badge=hidden`},
 		{"core/navigation.sidebar-hover-card", `
 			core/navigation.hover-preview=pinned core/navigation.hover-chips=pinned core/navigation.hover-activity=pinned
 			core/navigation.hover-machine=pinned core/navigation.hover-workspace=pinned core/navigation.hover-branch=pinned
@@ -145,8 +147,12 @@ func TestPublicRecommendationInitializesWebCatalog(t *testing.T) {
 			if !slices.Contains(webRegions, bucket.RegionID) && !slices.Contains(webItems, entry.ID) {
 				continue
 			}
-			if entry.Binding == nil || !slices.Equal(entry.Binding.Hosts, []string{"web"}) {
-				t.Errorf("%s binding = %+v, want Web only", entry.ID, entry.Binding)
+			want := []string{"web"}
+			if entry.ID == "core/navigation.conversation-row-direction-badge" {
+				want = append(want, "android", "harmony", "ios", "macos")
+			}
+			if entry.Binding == nil || !slices.Equal(entry.Binding.Hosts, want) {
+				t.Errorf("%s binding = %+v, want hosts %v", entry.ID, entry.Binding, want)
 			}
 		}
 	}

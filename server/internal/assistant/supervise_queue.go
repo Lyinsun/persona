@@ -445,6 +445,12 @@ func (s *Service) recheckQueuedDigestAtDetailed(ctx context.Context, to string, 
 			if retry {
 				return msg, false, true, false
 			}
+		} else if g.matterWake() || g.BgJob != nil {
+			var retry bool
+			e, ok, retry = s.digestEntryForCurrentSignal(ctx, g, web)
+			if retry {
+				return msg, false, true, false
+			}
 		} else if g.todoV2Wake() {
 			var retry bool
 			e, ok, retry = s.todoV2WakeDigestEntry(ctx, g, web)

@@ -360,3 +360,79 @@ func TestReadOnlySharedInspections(t *testing.T) {
 		}
 	}
 }
+
+func TestCommandReadOnlyFileQueriesAndFd(t *testing.T) {
+	for _, line := range []string{
+		// Read-only sed/awk/yq with file operands.
+		"sed -n '1,20p' README.md",
+		"sed -n '1,20p' a.txt b.txt",
+		"sed -e 's/foo/bar/g' README.md",
+		"sed -n -e '1,5p' -e '10,15p' README.md",
+		"sed -n '1,20p' -- -weird.txt",
+		"sed -n -- '1,20p' README.md",
+		"sed -n '1,20p' -",
+		"awk '{print $1}' report.txt",
+		"awk -F: '{print $1, $2}' /etc/hosts",
+		"awk -F ',' '{print $1, $NF}' a.csv b.csv",
+		"awk '{print $1}' -- -report.txt",
+		"awk -- '{print $1}' report.txt",
+		"yq '.version' config.yaml",
+		"yq eval '.items[0].name' a.yaml b.yaml",
+		"yq e '.metadata.name' deploy.yaml",
+		"yq '.version' -- -config.yaml",
+		// Read-only fd / fdfind invocations.
+		"fd -e go",
+		"fd -H -d 2 --type f README src/",
+		"fd --extension=ts --exclude node_modules src",
+		"fdfind -t f --max-depth 3 .",
+		"fd -- -x src",
+	} {
+		if !Command(line) {
+			t.Errorf("Command(%q) = false, want read-only", line)
+		}
+	}
+
+	// Ensure write, in-place, script-file, variable-assignment, and exec forms remain rejected.
+	for _, line := range []string{
+		"sed -i 's/a/b/' README.md",
+		"sed -i '' 's/a/b/' README.md",
+		"sed 's/a/b/' -i README.md",
+		"sed -e '1,5p' README.md -i",
+		"sed -f script.sed README.md",
+		"sed 's/a/b/w out.txt' README.md",
+		"awk '{print $1}' -i inplace report.txt",
+		"awk '{print $1}' -f evil.awk report.txt",
+		"awk '{print $1}' OFS=x report.txt",
+		"awk '{print $1}' -- OFS=x report.txt",
+		"awk '{system(\"id\")}' report.txt",
+		"awk '{print $1 > \"out.txt\"}' report.txt",
+		"yq -i '.version = \"2\"' config.yaml",
+		"yq '.version' -i config.yaml",
+		"yq '.version' --inplace config.yaml",
+		"fd -x rm",
+		"fd -X rm",
+		"fd --exec rm",
+		"fd --exec-batch rm",
+		"fd -H -x cat",
+		"fd --unknown src",
+		"fd -e",
+		"fd --type",
+	} {
+		if Command(line) {
+			t.Errorf("Command(%q) = true, want not proven", line)
+		}
+	}
+
+	// StreamFilter and YqQuery remain strictly stdin-only for existing callers.
+	for _, words := range [][]string{
+		{"sed", "-n", "1,20p", "README.md"},
+		{"awk", "{print $1}", "report.txt"},
+	} {
+		if StreamFilter(words) {
+			t.Errorf("StreamFilter(%q) = true, want stdin-only false", words)
+		}
+	}
+	if YqQuery([]string{"yq", ".version", "config.yaml"}) {
+		t.Error("YqQuery with file operand = true, want stdin-only false")
+	}
+}

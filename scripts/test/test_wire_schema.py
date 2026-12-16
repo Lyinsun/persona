@@ -395,6 +395,11 @@ def memory_dream_statuses():
         yield "MemoryDreamStatus", where, case["expected"]
 
 
+def memory_quality_values():
+    for where, case in domain_cases("memory-quality"):
+        yield case["expected"]["definition"], f"{where}.expected.value", case["expected"]["value"]
+
+
 def memory_dream_proposals():
     for where, case in domain_cases("memory-dream-proposals"):
         yield case["expected"]["definition"], f"{where}.expected.value", case["expected"]["value"]
@@ -433,6 +438,7 @@ SAMPLES = {"agent-engine-switch.schema.json": agent_engine_switch,
            "integrations-projection.schema.json": integrations_projections, "live-calls.schema.json": live_calls_values,
            "lark-meeting-join.schema.json": lark_meeting_join_values,
            "machine-handoff.schema.json": machine_handoffs, "map-tiles.schema.json": map_tiles, "memory-dream.schema.json": memory_dream_statuses, "memory-dream-proposals.schema.json": memory_dream_proposals, "plan-start.schema.json": plan_starts, "prompt-cache.schema.json": prompt_caches,
+           "memory-quality.schema.json": memory_quality_values,
            "model-inheritance.schema.json": model_inheritance,
            "model-switch-all.schema.json": model_switch_all,
            "recents.schema.json": recent_setups, "session-clear-support.schema.json": session_clear_support,

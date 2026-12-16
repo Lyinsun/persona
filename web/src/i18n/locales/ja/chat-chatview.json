@@ -62,6 +62,8 @@
   "session_overview": "セッションの概要",
   "session_info": "セッション情報",
   "rename": "名前を変更…",
+  "auto_rename": "自動命名",
+  "auto_renaming": "命名中…",
   "rename_space": "スペースの名前を変更…",
   "unmute": "通知を再開",
   "mute": "通知をミュート",

@@ -99,10 +99,7 @@ func (s *Service) startTaskSuccessor(ctx context.Context, t Todo, last proto.Ses
 		delete(params, "permission_mode")
 		dispatchAllowAll(sctx, s, m, cmp.Or(resolved.LegacyLauncher, last.Launcher), params)
 	}
-	sup := ""
-	if t.Supervision != nil {
-		sup = t.Supervision.Supervisor
-	}
+	sup := supervisorOf(t)
 	c, err := s.startResolved(sctx, resolved, params, launchCustodyMeta{
 		ParentKind: db.CustodyParentConversation, ParentSession: sup, Origin: "task_successor", TodoID: t.ID,
 	})

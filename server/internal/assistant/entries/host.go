@@ -5,8 +5,8 @@
 // (assistant.memory_deliveries.list); the hub's live read grant; and the same-machine proof a personal read takes. It
 // moved out of the root package as one component (docs/server/architecture.md "The assistant root package"): it
 // reaches the rest of the assistant only through its Host, and the root reaches it only through its exported names.
-// The extension trust and its rules, the card decisions and the entries tool stay in the root (extension_trust.go,
-// entries_sources.go).
+// The extension trust and its rules stay in the root (extension_trust.go); the card decisions and the entries tool
+// are internal/assistant/entrysources.
 //
 //persona:layer application
 package entries

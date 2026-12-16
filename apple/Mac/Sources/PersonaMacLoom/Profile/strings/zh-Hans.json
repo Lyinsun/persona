@@ -127,6 +127,8 @@
   "Layout.Customize": "自定义",
   "Layout.MoveToMore": "移至更多",
   "Layout.Hide": "隐藏",
+  "Layout.ConversationRows": "对话行",
+  "Layout.Secondary.core/navigation.conversation-row-direction-badge": "方向标识",
   "Layout.Secondary.core/inbox.history": "历史记录",
   "Layout.Secondary.core/agents.directory-search": "搜索",
   "Layout.Secondary.core/agents.directory-filters": "筛选",

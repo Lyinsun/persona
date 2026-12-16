@@ -80,7 +80,7 @@ exclusive on send() {
     let text = trim(draft)
     if text != "" {
         sending = true
-        let steer = hub.followUpSteer(params.mid, params.sid, count(cards) > 0)
+        let steer = hub.followUpSteer(params.mid, params.sid, text, count(cards) > 0)
         let id = hub.clientID()
         let body = steer == nil ? ["text": text, "client_msg_id": id] : ["text": text, "client_msg_id": id, "steer": steer]
         try {

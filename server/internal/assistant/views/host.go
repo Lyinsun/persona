@@ -44,7 +44,7 @@ type Host interface {
 	BroadcastFeedItem(ctx context.Context, conversation string, item assistantwire.FeedItem)
 	// BusyTaskRun is the page routines' BusyRun (pageroutine.Component).
 	BusyTaskRun(ctx context.Context, id string, err error) (proto.Session, bool)
-	// CanonicalMachine is Service.canonicalMachine.
+	// CanonicalMachine returns the machine ID used by the manager.
 	CanonicalMachine(machine string) string
 	// ConfirmOutboundOrErr is Service.confirmOutboundOrErr.
 	ConfirmOutboundOrErr(ctx context.Context, machine string, self string, targetMachine string, targetSession string, tool string, text string, summary string, args json.RawMessage, nothing string) error

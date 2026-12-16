@@ -55,7 +55,7 @@ struct SecondaryLayoutPageView: View {
     }
 }
 
-private struct SecondaryLayoutRegionView: View {
+struct SecondaryLayoutRegionView: View {
     @Environment(AppModel.self) private var model
     let region: SecondaryPlacementRegion
 
@@ -69,7 +69,8 @@ private struct SecondaryLayoutRegionView: View {
                 ForEach(region.rows, id: \.id) { row in
                     LayoutPlacementRow(title: String(localized: row.title), id: row.id, reader: reader,
                                        defaultVisibility: row.defaultVisibility(on: scope), region: region.id,
-                                       showsNativeDefault: true,
+                                       showsDeviceChoice: region == .sidebarConversations, fixedPosition: region == .sidebarConversations,
+                                       showsNativeDefault: region != .sidebarConversations,
                                        isCurrent: { model.hub?.uiPlacementEditor === reader })
                 }
             }
@@ -84,6 +85,7 @@ private struct SecondaryLayoutRegionView: View {
 private extension SecondaryPlacementRegion {
     var title: LocalizedStringResource {
         switch self {
+        case .sidebarConversations: "Conversation Rows"
         case .inboxList: "List Controls"
         case .inboxDetail: "Item Actions"
         case .taskBoard: "Board Controls"
@@ -102,6 +104,7 @@ private extension SecondaryPlacementRegion {
 
     var rows: [LayoutAction] {
         switch self {
+        case .sidebarConversations: [LayoutAction(action: SidebarConversationPlacement.directionBadge, title: "Direction Badge")]
         case .inboxList: InboxListPlacement.allCases.map { LayoutAction(action: $0, title: $0.title) }
         case .inboxDetail: InboxDetailPlacement.allCases.map { LayoutAction(action: $0, title: $0.title) }
         case .taskBoard: TaskBoardPlacement.allCases.map { LayoutAction(action: $0, title: $0.title) }

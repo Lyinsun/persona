@@ -22,6 +22,7 @@ import {
   type UIPlacementBucket,
   type UIPlacementOwnerRef,
 } from "../../lib/ui-placements-wire";
+import { clearCheckpointSession, registerCheckpointSession } from "../../lib/rewind-checkpoints";
 import { ChatActionsContext, liveValue, type ChatActions } from "./chat-actions";
 import { LatestReplyId } from "./latest-message-time";
 import { MessageActions } from "./MessageActions";
@@ -169,6 +170,7 @@ beforeEach(async () => {
   localStorage.clear();
   resetStore();
   resetMessagePinsForTests();
+  clearCheckpointSession("m/s");
   setStarredRows(new Map());
   setStarredSummary(0, true);
   setStarredEnabled(true);
@@ -373,6 +375,58 @@ describe("MessageActions + ReplyBar live `core/message.footer` integration", () 
     expect(menuLabels().filter(label => overflowLabels().includes(label!))).toEqual([]);
     expect([...host.querySelectorAll("[data-reply-bar] button")].map(el => el.getAttribute("aria-label")))
       .not.toContain(t("side-question.insert"));
+  });
+
+  it("gates the checkpoint fork by its own placement and never surfaces the rewind submenu when all rewind entries are hidden", async () => {
+    const rewindRun = vi.fn(async () => {});
+    const checkpointFork = vi.fn();
+    const richChat: ChatActions = {
+      ...chat,
+      rewind: { block: liveValue(""), code: true, run: rewindRun, checkpointFork },
+    };
+    registerCheckpointSession("m/s", [
+      { id: "u1", role: "user", kind: "text", text: "one" },
+      { id: "u2", role: "user", kind: "text", text: "two" },
+    ] as unknown as Parameters<typeof registerCheckpointSession>[1], [
+      { turn: 1, changed: 1 },
+    ] as unknown as Parameters<typeof registerCheckpointSession>[2]);
+    const snapshot = (forkVisibility: "hidden" | "more", order?: string[]) => makePublicSnapshot({
+      revision: `rev-fork-${forkVisibility}-${order ? "ordered" : "default"}`,
+      overrides: [{
+        scope: uIPlacementScope("web:regular"),
+        region_id: MESSAGE_FOOTER_REGION,
+        ...(order ? { order: order.map((id) => uIPlacementID(id)) } : {}),
+        entries: [
+          { id: uIPlacementID("core/message.rewind-conversation"), visibility: "hidden" },
+          { id: uIPlacementID("core/message.rewind-code"), visibility: "hidden" },
+          { id: uIPlacementID("core/message.rewind-fork"), visibility: forkVisibility },
+        ],
+      }],
+    });
+    let current = snapshot("hidden");
+    installPlacementsFetch(() => current);
+    await connectHub(true);
+    await act(async () => {
+      root.render(
+        <ChatActionsContext.Provider value={richChat}>
+          <MessageActions text="Rewindable message" isUser side messageId="u2" onDelete={() => {}}>
+            <p>Rewindable message</p>
+          </MessageActions>
+        </ChatActionsContext.Provider>,
+      );
+    });
+    await flush();
+    act(() => { host.querySelector("p")!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true })); });
+    await flush(3);
+    expect(menuLabels()).not.toContain(t("rewind.menu"));
+
+    current = snapshot("more", ["core/message.rewind-fork", "core/message.copy", "core/message.quote"]);
+    FakeSocket.last.push({ type: "ui_placements_changed", owner: PUBLIC_OWNER });
+    await flush();
+    act(() => { document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })); });
+    act(() => { host.querySelector("p")!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true })); });
+    await flush(3);
+    expect(menuLabels()[0]).toBe(t("rewind.menu"));
   });
 
   it("shows More when selection is the only adopted action available on a user bubble", async () => {

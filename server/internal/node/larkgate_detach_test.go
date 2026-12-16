@@ -20,7 +20,7 @@ func TestRuntimeGateCardKeepsTheCompleteToolInput(t *testing.T) {
 	r.processIn(cwd, testThread)
 	r.n.mu.Lock()
 	r.n.procs[testThread] = &assistantProc{id: testThread, agent: "claude", cwd: cwd}
-	g := r.n.larkCfg.Gates[0]
+	g := r.n.policyConfig().Gates[0]
 	g.Tool = &proto.GateTool{Name: "example_gate"}
 	r.n.mu.Unlock()
 	r.n.state.put(testThread, sessionState{Cwd: cwd, Launcher: "claude"})
@@ -110,7 +110,7 @@ func TestLarkEditDetachedRetryUsesOriginalApprovalGrant(t *testing.T) {
 	updated, _ := retry["updatedInput"].(map[string]any)
 	updatedCommand, _ := updated["command"].(string)
 	innerCommand := unwrapEditedHookCommand(t, updatedCommand, edited)
-	v := classifyLark(innerCommand, r.n.larkCfg.Gates, cwd, r.n.larkCLIRisk(r.n.larkCfg))
+	v := classifyLark(innerCommand, r.n.policyConfig().Gates, cwd, r.n.larkCLIRisk(r.n.policyConfig()))
 	if len(v.calls) != 1 || v.other || v.unparsed || v.unknown || v.unsure || v.deny != "" {
 		t.Fatalf("edited retry is not the same standalone call: %q\n%+v", innerCommand, v)
 	}

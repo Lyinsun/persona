@@ -324,6 +324,7 @@ describe("the ask panel on a verification report", () => {
 
   it("submits an inline custom answer with immediate feedback and no navigation", async () => {
     await act(async () => root.render(<TodoAskPanel todo={todo()} />));
+    await vi.dynamicImportSettled();
     const panel = host.querySelector<HTMLElement>("[data-testid=todo-ask-panel]")!;
     expect(panel.textContent).toContain("需要你"); // the state name (lib/state-labels.ts)
     expect(panel.textContent).toContain("推荐：先发预发环境");

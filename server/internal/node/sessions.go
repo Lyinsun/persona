@@ -9,15 +9,15 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
-	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/closeout"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/dialogwire"
+	"github.com/nwverse/persona/server/internal/hooks"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/identity"
+	"github.com/nwverse/persona/server/internal/node/agyplan"
+	"github.com/nwverse/persona/server/internal/node/agysubagent"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
@@ -448,9 +448,7 @@ func (n *Node) sessionListIn(ctx context.Context, refreshAgents bool, pass *code
 							s.TurnErrorResumes = runtimeRow.TurnErrorResumes
 						}
 					}
-					if s.Plan == nil && runtimeRow.Plan != nil {
-						s.Plan = runtimeRow.Plan.Clone()
-					}
+					s.Plan = agyplan.Fresher(s.Plan, runtimeRow.Plan)
 					// The companion has already applied the native rewind cut.
 					agyBackgroundTasks{running: runtimeRow.Background, ended: runtimeRow.BackgroundEnded()}.apply(&s)
 					n.agyRuntimeTaskLogs(&s, agyConversations[id], pass)
@@ -484,6 +482,10 @@ func (n *Node) sessionListIn(ctx context.Context, refreshAgents bool, pass *code
 						u.turn.lastText = companionPreview.text
 					}
 					n.applyAgyTurnEvidence(&s, conversation, u.turn)
+					if len(u.subagents) > 0 {
+						s.Subagents = agysubagent.Apply(s.SessionID, agyStopped(s.Status), u.subagents, now)
+					}
+					s.Plan = agyplan.Fresher(s.Plan, u.plan)
 				} else if s.LastText == "" && companionPreview.text != "" && n.agyConversation(id, a.PaneID) == conversation {
 					s.LastText = companionPreview.text
 				}
@@ -631,8 +633,13 @@ func (n *Node) sessionListIn(ctx context.Context, refreshAgents bool, pass *code
 					// The companion streams a reply; its landed steps are still what the row shows as activity (#26900).
 					// The switch suppresses only this transcript-derived step overlay, never activity supplied by the
 					// companion itself. With no step to show, that companion activity stays as it was.
-					if u, readable := n.agyTranscriptMetaForList(conversation, pass); readable && u.turn.activity != "" && !n.live.agyOff.Load() {
-						n.applyAgyActivity(s, u.turn)
+					if u, readable := n.agyTranscriptMetaForList(conversation, pass); readable {
+						if u.turn.activity != "" && !n.live.agyOff.Load() {
+							n.applyAgyActivity(s, u.turn)
+						}
+						if len(s.Subagents) == 0 && len(u.subagents) > 0 {
+							s.Subagents = agysubagent.Apply(s.SessionID, agyStopped(s.Status), u.subagents, now)
+						}
 					}
 				}
 			}
@@ -901,7 +908,7 @@ func (n *Node) decorateIn(s *proto.Session, pass *codexListPass) {
 	if (s.Agent == "" || s.Agent == "claude") && s.Status != proto.StatusOffline && s.Status != proto.StatusInterrupted {
 		s.BypassAvailable, _ = n.canBypassKnownIn(nil, s.SessionID, pass) // modes.go claudeCanBypass
 	} else {
-		s.BypassAvailable = n.hooks.canBypass(s.SessionID)
+		s.BypassAvailable = n.hooks.CanBypass(s.SessionID)
 	}
 	if !s.AgentIntroduced() && s.IsAgentIntroduced() {
 		s.SetAgentIntroduced(true)
@@ -1043,44 +1050,7 @@ func approvalContextText(last string) string {
 
 const approvalContextMaxRunes = 1200
 
-func snippetLimit(s string, most int) string {
-	s = wire.AssistantCardText(s)
-	// One pass instead of strings.Fields, Join and []rune over the whole reply: runs of white space become one space,
-	// leading and trailing space go, and the walk stops once there is more than most runes to show.
-	var out strings.Builder
-	out.Grow(min(len(s), most*utf8.UTFMax))
-	runes, space := 0, false
-	for i, r := range s {
-		if unicode.IsSpace(r) {
-			space = out.Len() > 0
-			continue
-		}
-		if space {
-			if runes == most {
-				return truncatedSnippet(out.String())
-			}
-			out.WriteByte(' ')
-			runes++
-			space = false
-		}
-		if runes == most {
-			return truncatedSnippet(out.String())
-		}
-		_, n := utf8.DecodeRuneInString(s[i:])
-		out.WriteString(s[i : i+n])
-		runes++
-	}
-	return out.String()
-}
-
-// truncatedSnippet ends a cut snippet with "…". Like the string([]rune) it replaces, a cut snippet has each
-// invalid UTF-8 byte as U+FFFD; an uncut one keeps the bytes it had.
-func truncatedSnippet(s string) string {
-	if !utf8.ValidString(s) {
-		s = string([]rune(s))
-	}
-	return s + "…"
-}
+func snippetLimit(s string, most int) string { return hooks.Snippet(s, most) }
 
 const (
 	pollFailBackoffFirst = 2 * time.Second

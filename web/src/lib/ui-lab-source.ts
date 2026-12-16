@@ -24,7 +24,7 @@ export function uiLabSource(manager: string, id: "focused_directions" | "task_de
           { title: t("settings-labs.scope"), description: shared
             ? t(taskTabs || icons ? "settings-labs.task_tabs_scope" : "settings-labs.focused_directions_scope")
             : t("settings-labs.scope_browser") },
-          ...(taskTabs ? [{ title: t("settings-labs.activation"), description: t("settings-labs.task_tabs_activation") }] : []),
+          { title: t("settings-labs.activation"), description: t(icons ? "settings-labs.rpg_role_icons_activation" : taskTabs ? "settings-labs.task_tabs_activation" : "settings-labs.focused_directions_activation") },
           { title: t("settings-labs.rollback"), description: t(icons ? "settings-labs.rpg_role_icons_rollback" : taskTabs ? "settings-labs.task_tabs_rollback" : "settings-labs.focused_directions_rollback") },
         ],
       }] }],

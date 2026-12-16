@@ -27,11 +27,18 @@ COMMENT = re.compile(r'/\*|\*/')
 REGEX_PREFIX = set('([{,:;=+-*/%&|^!?~<>') | {
     '==', '!=', '=>', 'return', 'throw', 'case', 'in', 'where', 'if', 'guard', 'while', 'switch', 'try', 'await', 'yield',
 }
+JS_REGEX_PREFIX = REGEX_PREFIX | {'}', 'of', 'instanceof', 'typeof', 'void', 'delete', 'new', 'else', 'do'}
 BARE_REGEX = re.compile(r'(?![\s/*)])(?:\\[^\r\n]|[^\\/\r\n])+(?<![ \t])/')
+JS_REGEX = re.compile(r'(?:\\[^\r\n]|\[(?:\\[^\r\n]|[^\\\]\r\n])*\]|[^\\/\r\n\[])+/[a-zA-Z]*')
+JS_LANGUAGES = frozenset({'ets', 'ts'})
 
 
 @lru_cache(maxsize=None)
 def span_pattern(language, interpolated):
+    if language in JS_LANGUAGES:
+        # TypeScript / ArkTS has no triple-quoted or #-raw strings, and supports /.../ regex literals.
+        pattern = r'//[^\n]*|/\*|(?P<quote>["\'`])|(?P<regex>/)'
+        return re.compile(pattern + (r'|[(){}]' if interpolated else ''))
     # Swift's opening triple quote requires a newline. A raw string can itself start with quotes.
     triple = r'"""(?=[\r\n])' if language == 'swift' else '"""'
     pattern = r'//[^\n]*|/\*|(?P<quote>#*(?:' + triple + r'|["\'`]))'
@@ -72,6 +79,12 @@ def scan(text, language, offset=0, *, interpolated=False):
         if match[0].startswith('//'):
             continue
         if match[0] == '/*':
+            if language in JS_LANGUAGES:
+                end = text.find('*/', offset)
+                if end < 0:
+                    raise ValueError('unterminated comment')
+                offset = end + 2
+                continue
             depth = 1
             while depth:
                 marker = COMMENT.search(text, offset)
@@ -84,7 +97,9 @@ def scan(text, language, offset=0, *, interpolated=False):
             offset = literal_end(text, match, language)
         elif match[0] == '/':
             # A slash after a value is division, even if another slash follows on this line.
-            if (not words or words[-1] in REGEX_PREFIX) and (regex := BARE_REGEX.match(text, offset)):
+            prefixes = JS_REGEX_PREFIX if language in JS_LANGUAGES else REGEX_PREFIX
+            regex_pattern = JS_REGEX if language in JS_LANGUAGES else BARE_REGEX
+            if (not words or words[-1] in prefixes) and (regex := regex_pattern.match(text, offset)):
                 offset = regex.end()
         elif match.lastgroup == 'regex':
             delimiter = '/' + match[0][:-1]
@@ -209,7 +224,7 @@ def regions(path, source, builders):
         if word not in candidates:
             continue
         previous = words[index - 1] if index else ''
-        if word in builders and (previous in ('struct', 'enum', 'func', 'fun', 'var', 'get', 'function') or
+        if word in builders and (previous in ('struct', 'enum', 'func', 'fun', 'var', 'get', 'function', 'component') or
                                  previous == '.' and index >= 3 and words[index - 3] == 'fun' or
                                  language == 'ets' and previous != '.' and words[index + 1] == '('):
             if word == 'navigationItems':
@@ -567,7 +582,7 @@ def message_filter(source, start):
         index += 1
 
 
-def projections(path, source):
+def projections(path, source, *, row_host=False):
     """Keep the provenance of a display filter even when its action count stays constant."""
     w = source.words
     for i, word in enumerate(w[:-1]):
@@ -593,7 +608,10 @@ def projections(path, source):
             if w[i - 2:i + 2] == ['ordered', '.', 'filter', '(']:
                 predicate = w[i + 2:source.ends[i + 1]]
                 yield 'filter', 'ordered switch' if 'switch' in predicate else 'ordered'
-        if word in ('shows', 'headerVisibility', 'deviceVisibility', 'messageMore', 'choice', 'nativeActionOrder',
+        if row_host and w[i:i + 3] == ['pinned', '(', 'SecondaryAction']:
+            yield 'secondary placement', identity(w[i + 2:source.ends[i + 1]])
+        if word in ('showDirectionBadges', 'showDirectionMark', 'showsDirectionBadge',
+                    'shows', 'headerVisibility', 'deviceVisibility', 'messageMore', 'choice', 'nativeActionOrder',
                     'pinnedDeviceEntries', 'placedChatMenuActions', 'guardConversationLayoutActions') or (
                 word in ('order', 'menu', 'visibility', 'pinned', 'more') and i >= 2 and
                 w[i - 1] in ('.', '::') and re.search('placement|layout', w[i - 2], re.I)):
@@ -646,6 +664,59 @@ def page_actions(source, covered):
             yield 'page', word, name, ' && '.join(g for _, g in guards)
 
 
+def row_marks(source, block, condition=''):
+    """Count leaf views in a row builder. Skip arguments, layout wrappers and styling modifiers."""
+    w = source.words
+    guards = {}
+    for i in source.direct(block):
+        word = w[i]
+        guard = guards.get(i, condition)
+        if word == 'if':
+            body = source.after(i + 1, '(')
+            if body == i + 1:  # Swift and Loom use an unparenthesized condition.
+                body = w.index('{', body, source.ends[block])
+            guards[body] = ' && '.join(filter(None, (guard, ''.join(w[i + 1:body]))))
+        elif word == '{':
+            if w[i - 2:i] != ['.', 'background']:
+                yield from row_marks(source, i, guard)
+        elif word[0].isupper() and w[i + 1] == '(' and w[i - 1] not in ('.', '='):
+            end = source.ends[i + 1]
+            # Named Compose slots live inside the row call's argument list.
+            for first, last in source.arguments(i + 1):
+                if (w[first] in ('accessory', 'titleAccessory', 'leading', 'trailing', 'trailingAccessory')
+                        and w[first + 1:first + 3] == ['=', '{']):
+                    yield from row_marks(source, first + 2, guard)
+                if w[first:first + 2] == ['symbol', ':'] or source.language == 'ets' and first == i + 2:
+                    if '?' in w[first:last]:
+                        guard += ''.join(w[first:w.index('?', first, last)])
+            if w[end + 1] == '{' or word in ('Text', 'Span', 'Spacer', 'EmptyView', 'Divider') or word in CONTROLS:
+                continue
+            yield word, guard
+
+
+def row_entries(path, source, hosts):
+    w = source.words
+    for start, _, name in regions(path, source, hosts):
+        if name not in hosts:
+            continue
+        block = start - 1
+        visibility = {}
+        if source.language == 'swift':
+            # A SwiftUI Button's label contains the whole row. Its action and menus are separate.
+            for i in source.direct(block):
+                if w[i] == 'let' and w[i + 2] == '=' and w[i + 4:i + 7] == ['.', 'isVisible', '(']:
+                    visibility[w[i + 1]] = ''.join(w[i + 3:source.ends[i + 6] + 1])
+                if w[i - 2:i + 1] == ['label', ':', '{']:
+                    block = i
+                    break
+        elif source.language == 'ets':
+            block = next((source.body(i) for i in source.direct(block) if w[i] == 'build'), block)
+        for view, guard in row_marks(source, block):
+            yield name, view, visibility.get(guard, guard)
+    if source.language == 'loom':
+        yield from loom.row_symbols(source, hosts)
+
+
 def snapshot(files, catalog, parse, discover):
     entries = Counter()
     hidden = set()
@@ -657,6 +728,9 @@ def snapshot(files, catalog, parse, discover):
         platform = next((client for client, hosts in consumers.items() if path in hosts), None)
         try:
             source = parse(files[path], path.rsplit('.', 1)[1])
+            if path in catalog.row_hosts:
+                for owner, view, guard in row_entries(path, source, set(catalog.row_hosts[path])):
+                    entries[path, catalog.location(path, owner), 'row mark', view, guard] += 1
             if source.language == 'loom':
                 for kind, name in loom.actions(source):
                     entries[path, 'macos/screen/loom', kind, name, ''] += 1
@@ -700,12 +774,21 @@ def snapshot(files, catalog, parse, discover):
     return entries
 
 
-def compare(base, head, catalog=None, discover=None):
+def compare(base, head, catalog=None, discover=None, *, moved=()):
     catalog = catalog or slots.local()
     # A binding-only change compares unchanged consumers with two different sets of defaults.
     parse = lru_cache(maxsize=None)(Source)
     if discover is None:
         discover = {p for p in base.keys() | head.keys() if slots.native_source(p) or discovery.loom_screen(p)}
+    for path in sorted(set(catalog.placements.values()).intersection(moved)):
+        # Hidden entries do not appear in the visible action count. Keep their local-to-wire bindings too.
+        language = path.rsplit('.', 1)[1]
+        try:
+            old, new = (Counter(placements(path, parse(files[path], language))) for files in (base, head))
+        except (IndexError, KeyError, ValueError, StopIteration) as error:
+            raise ValueError(f'{path}: cannot verify migrated header placements: {error}') from error
+        if not old or old != new:
+            return [f'{path}: migration changes header placement bindings']
     if base == head:
         # Validate the catalog anchors once even when the trees are identical.
         snapshot(base, catalog, parse, discover)
@@ -714,7 +797,8 @@ def compare(base, head, catalog=None, discover=None):
     before_entries = snapshot(base, catalog, parse, discover)
     added = after_entries - before_entries
     removed = before_entries - after_entries
-    failures = []
+    failures = [f'{path}: migration loses {kind} {name} {binding} in {scope}'
+                for path, scope, kind, name, binding in sorted(removed) if path in moved]
     for path in sorted((base.keys() & head.keys()) & (catalog.native_paths | discover)):
         if base[path] == head[path] or discovery.loom_screen(path):
             continue
@@ -727,8 +811,9 @@ def compare(base, head, catalog=None, discover=None):
             for row, target in new - old:
                 if row in changed:
                     failures.append(f'{path}: {row} changed menu target to {target}')
-        before = Counter(projections(path, parse(base[path], lang)))
-        after = Counter(projections(path, parse(head[path], lang)))
+        row_host = path in catalog.row_hosts
+        before = Counter(projections(path, parse(base[path], lang), row_host=row_host))
+        after = Counter(projections(path, parse(head[path], lang), row_host=row_host))
         for name, key in before - after:
             # A shared candidate filter can replace the per-group attachment checks.
             if name == 'inMore' and ('choice.placed filter', 'layout') in after - before:
@@ -751,7 +836,7 @@ def compare(base, head, catalog=None, discover=None):
     return failures
 
 
-def check(change, catalog, discover=()):
+def check(change, catalog, discover=(), *, moved=()):
     touched = catalog.native_paths.intersection(change.touched) | set(discover)
     if not touched:
         return []
@@ -764,6 +849,8 @@ def check(change, catalog, discover=()):
             paths.add(placement)
     before = change.repo.blobs(change.base, sorted(paths))
     after = {**before, **change.as_merged(sorted(touched))}
+    for path in touched.intersection(moved):
+        before[path], after[path] = moved[path]
 
     def decode(blobs):
         for path, data in blobs.items():
@@ -771,4 +858,4 @@ def check(change, catalog, discover=()):
                 raise ValueError(f'{path}: resolve the merge conflict before checking native hosts')
         return {path: data.decode('utf-8') for path, data in blobs.items() if data is not None}
 
-    return compare(decode(before), decode(after), catalog, set(discover))
+    return compare(decode(before), decode(after), catalog, set(discover), moved=moved)

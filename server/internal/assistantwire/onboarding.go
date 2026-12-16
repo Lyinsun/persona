@@ -10,6 +10,15 @@ const (
 	RouteAssistantOnboardingSkip     = "/api/v1/assistant/onboarding/skip"
 )
 
+func init() {
+	Routes = append(Routes,
+		"GET "+RouteAssistantOnboarding,
+		"POST "+RouteAssistantOnboardingStart,
+		"POST "+RouteAssistantOnboardingComplete,
+		"POST "+RouteAssistantOnboardingSkip,
+	)
+}
+
 // OnboardingOwnerID is the authenticated owner whose progress is stored.
 type OnboardingOwnerID string
 

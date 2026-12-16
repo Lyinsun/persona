@@ -28,8 +28,7 @@ type memTopologyStore struct {
 
 func newMemTopologyStore() *memTopologyStore {
 	return &memTopologyStore{
-		memBlockerQueueStore: newMemBlockerQueueStore(),
-		links:                make(map[string][]repository.TaskLink),
+		memBlockerQueueStore: newMemBlockerQueueStore(), links: make(map[string][]repository.TaskLink),
 	}
 }
 
@@ -47,12 +46,10 @@ func (m *memTopologyStore) TodoRepositories(_ context.Context, todoID string) (r
 		return repository.TaskSet{TodoID: todoID, Revision: 1}, nil
 	}
 	return repository.TaskSet{
-		TodoID:   todoID,
-		Revision: 1,
+		TodoID: todoID, Revision: 1,
 		Repositories: []repository.TaskRepository{
 			{
-				RepoID: "repo_test",
-				Links:  ls,
+				RepoID: "repo_test", Links: ls,
 			},
 		},
 	}, nil
@@ -93,11 +90,7 @@ func (m *memTopologyStore) ImportTodoRepositoryLinkDetails(_ context.Context, to
 			kind = "pull_request"
 		}
 		m.links[todoID] = append(m.links[todoID], repository.TaskLink{
-			Kind:         kind,
-			Number:       item.Number,
-			Title:        item.Title,
-			CanonicalURL: item.URL,
-			Role:         role,
+			Kind: kind, Number: item.Number, Title: item.Title, CanonicalURL: item.URL, Role: role,
 		})
 		changed = true
 	}
@@ -135,9 +128,7 @@ func TestTodosV2TopologySplit(t *testing.T) {
 		proj := "persona"
 		itemType := db.ItemTypeTask
 		src, err := s.createPlainTodo(ctx, "Parent epic", "Initial context", db.TodoEdit{
-			DirectionID: &dirID,
-			Project:     &proj,
-			ItemType:    &itemType,
+			DirectionID: &dirID, Project: &proj, ItemType: &itemType,
 		}, nil)
 		if err != nil {
 			t.Fatalf("create source: %v", err)
@@ -146,26 +137,18 @@ func TestTodosV2TopologySplit(t *testing.T) {
 		// Seed a delivery PR link and an active external_pr blocker on source.
 		prURL := "https://github.com/example/persona/pull/101"
 		st.seedRepoLink(src.ID, repository.TaskLink{
-			Kind:         "pull_request",
-			Number:       "101",
-			Title:        "Parent PR",
-			CanonicalURL: prURL,
-			Role:         repository.LinkRoleDelivery,
+			Kind: "pull_request", Number: "101", Title: "Parent PR", CanonicalURL: prURL, Role: repository.LinkRoleDelivery,
 		})
 		blk := mustAddTodoBlocker(t, ctx, s, src.ID, todoBlockerKindPRMerged, "https://github.com/example/persona/pull/99", "")
 
 		res, err := s.splitTodo(ctx, src.ID, todoSplitRequest{
 			Children: []todoSplitChildInput{
 				{
-					Title:          "Step 1: Schema",
-					Notes:          "Define schema",
-					Priority:       "high",
-					MoveBlockerIDs: []string{blk.ID},
-					CopyRepoLinks:  true,
+					Title: "Step 1: Schema", Notes: "Define schema", Priority: "high", MoveBlockerIDs: []string{blk.ID},
+					CopyRepoLinks: true,
 				},
 				{
-					Title:        "Step 2: Handler",
-					AfterIndices: []int{0},
+					Title: "Step 2: Handler", AfterIndices: []int{0},
 				},
 			},
 		})
@@ -348,9 +331,7 @@ func TestTodosV2TopologyMerge(t *testing.T) {
 		source, _ := s.createPlainTodo(ctx, "Source with active agent", "", db.TodoEdit{}, nil)
 		s.todos.mu.Lock()
 		s.todos.todos[source.ID].Agents = []TodoAgent{{
-			MachineID: "m1",
-			SessionID: "sess_live",
-			LinkedAt:  time.Now().UTC(),
+			MachineID: "m1", SessionID: "sess_live", LinkedAt: time.Now().UTC(),
 		}}
 		s.todos.mu.Unlock()
 
@@ -419,12 +400,10 @@ func TestTodosV2TopologyHTTPAndToolDispatch(t *testing.T) {
 		tgt, _ := s.createPlainTodo(ctx, "Target", "", db.TodoEdit{}, nil)
 
 		splitArgs, _ := json.Marshal(map[string]any{
-			"id":       src.ID,
-			"children": []map[string]any{{"title": "Sub 1"}},
+			"id": src.ID, "children": []map[string]any{{"title": "Sub 1"}},
 		})
 		mergeArgs, _ := json.Marshal(map[string]any{
-			"target_id": tgt.ID,
-			"source_id": src.ID,
+			"target_id": tgt.ID, "source_id": src.ID,
 		})
 		if !hasTool("todo_split") || !hasTool("todo_merge") {
 			t.Fatal("todo_split and todo_merge must be advertised when todos_v2=true")

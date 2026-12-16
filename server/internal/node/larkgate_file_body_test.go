@@ -192,7 +192,7 @@ func TestLarkFileBodyAuthlessCannotAuthorizeStaleContent(t *testing.T) {
 			p, c, _ := newFakeCodex(t, n, cwd)
 			p.id, c.threadID = testThread, testThread
 			n.procs[testThread] = p
-			n.larkCfg, n.larkCfgAt = tc.cfg, time.Now().Add(time.Hour)
+			n.setPolicy(tc.cfg, time.Now().Add(time.Hour))
 			n.noteModes(testThread, proto.ModeDefault, "")
 			fh.answer = func(proto.Interaction) proto.Resolution {
 				no := false
@@ -261,7 +261,7 @@ func TestLarkFileBodyBypassModeUnchanged(t *testing.T) {
 			p, c, _ := newFakeCodex(t, n, cwd)
 			p.id, c.threadID = testThread, testThread
 			n.procs[testThread] = p
-			n.larkCfg, n.larkCfgAt = olCfg(), time.Now().Add(time.Hour)
+			n.setPolicy(olCfg(), time.Now().Add(time.Hour))
 			n.noteModes(testThread, proto.ModeBypass, "")
 			fh.answer = func(proto.Interaction) proto.Resolution {
 				no := false

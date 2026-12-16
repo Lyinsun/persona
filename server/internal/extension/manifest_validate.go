@@ -527,7 +527,7 @@ func (m *Manifest) Lint() []string {
 			if looksSecret(f.Name) {
 				out = append(out, i18n.T(i18n.En, "extension-status.plaintext_secret", i18n.Args{"name": f.Name}))
 			}
-			if f.EntryList() {
+			if f.EntryList() || f.ObjectList() {
 				for _, sub := range f.Items.Fields {
 					if looksSecret(sub.Name) {
 						out = append(out, i18n.T(i18n.En, "extension-status.plaintext_secret", i18n.Args{"name": f.Name + "[]." + sub.Name}))

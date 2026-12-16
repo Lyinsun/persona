@@ -6810,7 +6810,7 @@
     },
     {
       "name": "decision_scope_commands",
-      "value": "この会話内のすべてのコマンド"
+      "value": "常に許可すると、この会話のすべてのシェルコマンドが許可の対象になります。表示されているこのコマンドだけでなく、後でファイルを変更・削除するコマンドも含まれます。"
     },
     {
       "name": "decision_scope_tool",
@@ -13455,6 +13455,10 @@
     {
       "name": "work_load_steps",
       "value": "ステップを読み込む"
+    },
+    {
+      "name": "work_awaiting_approval",
+      "value": "承認待ち"
     },
     {
       "name": "work_no_result",

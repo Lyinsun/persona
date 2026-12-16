@@ -12,12 +12,14 @@ const kbHistoryPoll = time.Minute
 // kbHistoryShared is the import's part of the Service: what the loop is woken by. The standard
 // extension chooses the sources for each round.
 type kbHistoryShared struct {
-	wake chan struct{}
+	wake    chan struct{}
+	jobWake chan string
 }
 
 // ---- the Service's side ----
 
 func (c *Component) kbHistoryInit() {
+	c.kb.history.jobWake = make(chan string, 64)
 	c.kb.history.wake = make(chan struct{}, 1)
 }
 

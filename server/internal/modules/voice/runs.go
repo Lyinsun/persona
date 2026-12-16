@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -159,6 +160,10 @@ type tracker struct {
 	// refused are the runs the hub refused (409) or the user-speech gate did (unprompted, with a task), by id, that
 	// the app may send again (resend).
 	refused map[string]*voiceRun
+	// late is the unprompted run kept for the user's late words (send.go lateWords), under lateMu: the conversation
+	// reads it under its own mu, the tracker sets it.
+	late   lateRun
+	lateMu sync.Mutex
 	// stopAsked is when the voice side last asked the bound conversation to stop (stopTarget, unix ns): a run read as
 	// stopped after that ends quietly, as stopped() ends it: the model already said it was stopped.
 	stopAsked atomic.Int64

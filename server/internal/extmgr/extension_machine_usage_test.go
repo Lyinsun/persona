@@ -16,9 +16,9 @@ import (
 	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/extension"
-	"github.com/nwverse/persona/server/internal/node"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/tokenuse"
+	usagemeterlocal "github.com/nwverse/persona/server/internal/usagemeter/local"
 )
 
 func init() {
@@ -105,7 +105,7 @@ func localUsageSessionFixture(t *testing.T) {
 
 func TestMachineUsageProcess(t *testing.T) {
 	localUsageSessionFixture(t)
-	manager := usageManager(t, node.PrepareLocalUsage)
+	manager := usageManager(t, usagemeterlocal.PrepareLocalUsage)
 	program := startUsageProcess(t, manager, "usage-reader", usageGrant, "here")
 	var result wire.MachineUsageSnapshot
 	if err := program.proc.Call(t.Context(), "probe.snapshot", nil, &result); err != nil {
@@ -293,7 +293,7 @@ func TestMachineUsageSourceBounds(t *testing.T) {
 	if manager.readMachineUsage(t.Context(), "here") != nil {
 		t.Fatal("oversized scan treated as a valid snapshot")
 	}
-	manager.localUsage.prepare = node.PrepareLocalUsage
+	manager.localUsage.prepare = usagemeterlocal.PrepareLocalUsage
 	if manager.readMachineUsage(t.Context(), "here") == nil {
 		t.Fatal("expected a cacheable snapshot")
 	}

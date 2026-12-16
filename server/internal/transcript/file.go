@@ -47,6 +47,10 @@ type File struct {
 	// The scans building coldInputs and coldHighlights, while they run (cold_scan.go).
 	inputScan     *coldScan
 	highlightScan *coldScan
+	// Persisted item locator/blob index for this transcript version (window.go).
+	idx *itemIndex
+	// Whether the persisted cold projection was already looked up for this version (cold_scan.go).
+	coldDiskChecked bool
 }
 
 type lineRef struct {
@@ -135,6 +139,8 @@ func (f *File) refreshSpan(strict bool) ([]proto.Item, Span, error) {
 	f.coldInputs = nil
 	f.coldHighlights = nil
 	f.dropColdScans()
+	f.idx = nil
+	f.coldDiskChecked = false
 	f.tree = &branchTree{manual: manual, marked: f.tree.marked}
 	f.gen++
 	return f.refresh(strict)
@@ -206,6 +212,8 @@ func (f *File) refresh(strict bool) ([]proto.Item, Span, error) {
 		f.coldInputs = nil
 		f.coldHighlights = nil
 		f.dropColdScans()
+		f.idx = nil
+		f.coldDiskChecked = false
 		f.firstHash = 0
 		f.readMtime = time.Time{}
 		f.gen++
@@ -274,9 +282,11 @@ func (f *File) refresh(strict bool) ([]proto.Item, Span, error) {
 			if cut || it.SourceFingerprint != "" {
 				f.rememberLine(f.lines, lineRef{at, i})
 			}
+			f.rememberLineIndex(f.lines, lineRef{at, i}, it, cut)
 		}
 	}
 	f.partial = append([]byte(nil), data...)
+	f.persistItemIndex(fh, st)
 	if st.Size() != f.offset { // a writer appended while the read was in progress
 		if latest, err := fh.Stat(); err == nil && latest.Size() == f.offset {
 			st = latest
@@ -362,7 +372,17 @@ func (f *File) Full(id string) (proto.Item, error) {
 	f.mu.Lock()
 	it, found := f.item(id)
 	var err error
+	if found {
+		if full, ok := f.fullFromBlobLocked(id, it); ok {
+			f.mu.Unlock()
+			return full, nil
+		}
+	}
 	if !found { // an item in lines not parsed yet: parse back to it (window.go)
+		if full, ok, ferr := f.fullFromDiskLocked(id); ok || ferr != nil {
+			f.mu.Unlock()
+			return full, ferr
+		}
 		it, found, err = f.findOlder(id)
 	}
 	path := f.Path

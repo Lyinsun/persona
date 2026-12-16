@@ -42,6 +42,7 @@ import { todoWithDetail, useTodoDetail } from "../../features/tasks/todo-reads";
 import { usePublicUIPlacements } from "../../lib/ui-placements-client";
 import { ONE_PANE, useMedia } from "../../lib/viewport";
 import { projectTasksBoardToolbar, TASKS_OPEN_DETAIL } from "../tasks/tasks-board-toolbar-placements";
+import { projectTasksDetailToolbar, TASKS_ROLE_PIPELINE } from "../tasks/tasks-detail-toolbar-placements";
 import { TaskPipelineUpgradeItem } from "../tasks/tasks-detail-toolbar-actions";
 
 // the question a failed start's tab stopped on, answered here (#10365): only for such a failure. After the imports: in
@@ -85,6 +86,10 @@ export function TaskPanel({ todoId, manager, agent, onClose }: { todoId: string;
     () => projectTasksBoardToolbar(publicPlacements, narrow ? "compact" : "regular"),
     [publicPlacements, narrow],
   );
+  const detailPlacement = useMemo(
+    () => projectTasksDetailToolbar(publicPlacements, narrow ? "compact" : "regular"),
+    [publicPlacements, narrow],
+  );
   useEffect(() => {
     if (!boardPlacement.showOpenDetail && showDetails) {
       setShowDetails(false);
@@ -114,6 +119,8 @@ export function TaskPanel({ todoId, manager, agent, onClose }: { todoId: string;
     setPipelineStarted(false);
   }, [todoId]);
   const canStartPipeline = Boolean(rolesOn && todo && !todo.done_at && !isCancelled(todo) && !todo.role_pipeline && !pipelineStarted);
+  const canOfferPipeline = Boolean(canStartPipeline
+    && (detailPlacement.moreHeader.includes(TASKS_ROLE_PIPELINE) || detailPlacement.pinnedHeader.includes(TASKS_ROLE_PIPELINE)));
   const startPipeline = async (stages: RolePipelineStage[]) => {
     if (!todo) return;
     setPipelineBusy(true);
@@ -214,8 +221,8 @@ export function TaskPanel({ todoId, manager, agent, onClose }: { todoId: string;
       { key: "todo-detail", label: t("assistant-taskpanel.open_todo_detail"), icon: "todo" as const, onSelect: () => navigate({ name: "todos", id: todo.id, manager: todo.manager }) },
     ] : []),
     openInWindow(page ?? { name: "todos", id: todo.id, manager: todo.manager }),
-    // ui-placement-ok: the registered core/tasks.role-pipeline action, offered only for an open task without a pipeline
-    ...(canStartPipeline ? [new TaskPipelineUpgradeItem(() => { setPipelineError(""); setPipelineDialog(true); })] : []),
+    // ui-placement-ok: the registered core/tasks.role-pipeline action, offered only when its placement is visible
+    ...(canOfferPipeline ? [new TaskPipelineUpgradeItem(() => { setPipelineError(""); setPipelineDialog(true); })] : []),
     ...(isRemovable(st.status) ? [
       // removes the failed or inactive task from the task panel overflow
       { key: "remove", label: t("assistant-taskpanel.remove_ellipsis"), icon: "trash" as const, danger: true, onSelect: () => removeTaskNow(todo) },

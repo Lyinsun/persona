@@ -330,8 +330,12 @@ func (s *Component) discoverChannel(ctx context.Context, c *StoredChannel) error
 	// one: the next refresh reads a filled value as the upstream's, never as the owner's edit, while a level the owner
 	// ticked or cleared by hand differs from the snapshot and stays theirs (mergeOwnedDiscovery).
 	filled := fillDiscoveredEfforts(filtered, defaults, defaultEffort)
+	// A model the owner removed stays out while the upstream lists it (removedByOwner); its row stays in the snapshot,
+	// so Settings can offer it back as the upstream lists it.
+	removedIDs, removed := c.ownerRemoved(filtered)
+	offered := withoutRemoved(filtered, removed)
 	current := pruneFilteredDiscovered(c.Models, c.DiscoveredModels, c.DiscoveryManual, filter)
-	merged, manual := mergeOwnedDiscovery(current, c.DiscoveredModels, filtered, c.DiscoveryManual)
+	merged, manual := mergeOwnedDiscovery(current, c.DiscoveredModels, offered, c.DiscoveryManual)
 	if len(merged) == 0 && c.ModelPolicy != nil && c.ModelPolicy.Mode == proto.ModelPolicyFixed {
 		return errModelDiscovery
 	}
@@ -339,7 +343,7 @@ func (s *Component) discoverChannel(ctx context.Context, c *StoredChannel) error
 	for id := range manual {
 		byHand[id] = true
 	}
-	for _, m := range filtered {
+	for _, m := range offered {
 		listed[m.Canonical] = true
 	}
 	merged, over := fitChannelModels(merged, listed, byHand, maxChannelModels)
@@ -347,15 +351,18 @@ func (s *Component) discoverChannel(ctx context.Context, c *StoredChannel) error
 	for _, m := range merged {
 		kept[m.Canonical] = true
 	}
-	snapshot := slices.DeleteFunc(slices.Clone(filtered), func(m proto.ChannelModel) bool { return !kept[m.Canonical] })
+	snapshot := slices.DeleteFunc(slices.Clone(filtered), func(m proto.ChannelModel) bool { return !kept[m.Canonical] && !removed[m.Canonical] })
 	keptListed, keptFilled := 0, 0
 	for _, m := range snapshot {
+		if !kept[m.Canonical] {
+			continue
+		}
 		keptListed++
 		if filled[m.Canonical] {
 			keptFilled++
 		}
 	}
-	c.Models, c.DiscoveredModels, c.DiscoveryManual = merged, snapshot, manual
+	c.Models, c.DiscoveredModels, c.DiscoveryManual, c.DiscoveryRemoved = merged, snapshot, manual, removedIDs
 	p := proto.ModelPolicy{Mode: mode}
 	if c.ModelPolicy != nil {
 		p = *c.ModelPolicy

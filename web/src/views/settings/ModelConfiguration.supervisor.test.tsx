@@ -523,6 +523,42 @@ describe("collaboration role policy controls", () => {
     expect(roleWrites.at(-1)).not.toHaveProperty("pipeline_worktree");
   });
 
+  it("shows the effective implement worktree and saves turning it off", async () => {
+    enableRoles();
+    additionalRoles = { dev: { launcher: "default" } };
+    await render();
+    const editor = await openRole("dev");
+    const toggle = [...editor.querySelectorAll("button")].find((button) => button.textContent?.includes(t("settings-collaborationroles.pipeline_defaults")));
+    await act(async () => toggle!.click());
+    const worktree = editor.querySelector<HTMLButtonElement>(`[role="switch"][aria-label="${t("settings-collaborationroles.pipeline_worktree")}"]`)!;
+    expect(worktree.getAttribute("aria-checked")).toBe("true");
+    expect(worktree.disabled).toBe(false);
+    await act(async () => worktree.click());
+    expect(worktree.getAttribute("aria-checked")).toBe("false");
+    await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="save-collaboration-role"]')!.click());
+    await flush();
+    expect(roleWrites.at(-1)).toMatchObject({ pipeline_worktree: false });
+  });
+
+  it("shows an opted-out implement worktree as off and locks it for review", async () => {
+    enableRoles();
+    additionalRoles = { dev: { launcher: "default", pipeline_kind: "implement", pipeline_worktree: false } };
+    await render();
+    const editor = await openRole("dev");
+    const toggle = [...editor.querySelectorAll("button")].find((button) => button.textContent?.includes(t("settings-collaborationroles.pipeline_defaults")));
+    await act(async () => toggle!.click());
+    const worktree = editor.querySelector<HTMLButtonElement>(`[role="switch"][aria-label="${t("settings-collaborationroles.pipeline_worktree")}"]`)!;
+    expect(worktree.getAttribute("aria-checked")).toBe("false");
+    expect(worktree.disabled).toBe(false);
+    const kind = selectByLabel(editor, t("settings-collaborationroles.pipeline_kind"))!;
+    await act(async () => {
+      kind.value = "review";
+      kind.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(worktree.getAttribute("aria-checked")).toBe("false");
+    expect(worktree.disabled).toBe(true);
+  });
+
   it("keeps pace explicit when a multi-candidate role is saved unchanged", async () => {
     enableRoles();
     additionalRoles = {

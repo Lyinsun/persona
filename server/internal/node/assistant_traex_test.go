@@ -163,7 +163,7 @@ func TestTraexInboxFullAccessKeepsPersonaToolGates(t *testing.T) {
 	n.state.put(testThread, sessionState{Origin: originInbox, Cwd: p.cwd})
 	cfg := olCfg()
 	cfg.CLI = &proto.LarkCLI{Bin: "/nonexistent/lark-cli"}
-	n.larkCfg, n.larkCfgAt = cfg, time.Now().Add(time.Hour)
+	n.setPolicy(cfg, time.Now().Add(time.Hour))
 	fh.answer = func(proto.Interaction) proto.Resolution {
 		yes := true
 		return proto.Resolution{Allow: &yes}

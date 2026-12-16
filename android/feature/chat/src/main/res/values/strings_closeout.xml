@@ -27,6 +27,9 @@
     <string name="chat_decision_cost">If it waits: %1$s</string>
     <string name="chat_decision_other">Other…</string>
     <string name="chat_decision_more">More answers</string>
+    <string name="chat_decision_ask_direction">Ask in direction chat</string>
+    <string name="chat_decision_ask_direction_detail">Talk it over in the direction conversation that owns this task first</string>
+    <string name="chat_decision_discussion_context">The owner is asking about this pending decision. Explain the background or consequences and leave it open until the owner explicitly decides in a separate message or on the card.</string>
     <string name="chat_decision_decide_yourself">You decide</string>
     <string name="chat_decision_decide_yourself_detail">Persona decides and records what it assumed.</string>
     <string name="chat_decision_not_what_i_asked">This isn\'t what I asked for</string>

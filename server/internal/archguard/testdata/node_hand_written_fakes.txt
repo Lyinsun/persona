@@ -36,7 +36,6 @@ assistant_tui_test.go 8
 awake_test.go 3
 browser_fill_test.go 1
 browser_test.go 13
-cachedir_test.go 1
 categories_env_test.go 1
 checkpoint_test.go 1
 cindybridge_test.go 1
@@ -114,8 +113,6 @@ paseobridge_test.go 1
 pathlaunchers_agy_test.go 9
 pathlaunchers_forward_test.go 10
 pathlaunchers_test.go 48
-preview_browser_test.go 1
-preview_test.go 1
 prompts_golden_test.go 1
 readonly_start_test.go 2
 routine_check_test.go 1
@@ -140,4 +137,3 @@ traex_history_revision_test.go 1
 transfer_pack_test.go 2
 usagewindows_claude_test.go 1
 usagewindows_test.go 2
-worktree_node_cache_test.go 1

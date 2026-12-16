@@ -46,7 +46,7 @@ RATCHET_SCRIPTS = ("changed_ratchets.py", "sleep_ratchet.py", "web_font_ratchet.
                    "ui_placement_ratchet.py", "ui_placement_parity.py", "ui_placement_baseline.json",
                    "wire_types_ratchet.py", "merge_wire_types.py",
                    "merge_assistant_root.py", "docs_english_ratchet.py", "merge_docs_checks.py", "merge_gofmt.py",
-                   "voice_package_record.py", "ratchet_base.py")  # scripts/ci
+                   "merge_verify.py", "go_failure_compare.py", "voice_package_record.py", "ratchet_base.py")  # scripts/ci
 GO_TEST = "server/internal/demo/demo_test.go"
 
 class MergePrTests(unittest.TestCase):
@@ -66,6 +66,7 @@ class MergePrTests(unittest.TestCase):
                          "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
                          "GIT_AUTHOR_NAME": "Test User", "GIT_AUTHOR_EMAIL": "test@example.com",
                          "GIT_COMMITTER_NAME": "Test User", "GIT_COMMITTER_EMAIL": "test@example.com",
+                         "PERSONA_MERGE_SKIP_VERIFY": "1",
                          "FAKE_GH_STATE": str(self.state), "FAKE_GH_LOG": str(self.log)})
         words = self.home / ".config/persona/private-words.txt"
         words.parent.mkdir(parents=True)
@@ -608,6 +609,176 @@ class MergePrTests(unittest.TestCase):
         ok_calls = [json.loads(line) for line in self.log.read_text(encoding="utf-8").splitlines()] if self.log.exists() else []
         self.assertEqual(ok_res.returncode, 0, ok_res.stdout + ok_res.stderr)
         self.assertEqual(len(self.merges(ok_calls)), 1)
+
+    def _init_go_module_on_main(self):
+        self.git("checkout", "-q", "main")
+        files = {
+            "server/go.mod": "module example.com/mergepr/server\n\ngo 1.22\n",
+            "server/pkg/api/api.go": "package api\n\nfunc Value() int { return 1 }\n",
+            "server/pkg/api/api_test.go": (
+                "package api\n\nimport \"testing\"\n\n"
+                "func TestValue(t *testing.T) {\n\tif Value() != 1 {\n\t\tt.Fatalf(\"got %d\", Value())\n\t}\n}\n"
+            ),
+        }
+        for rel, text in files.items():
+            path = self.repo / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8", newline="\n")
+        self.git("add", "server")
+        self.git("commit", "-q", "-m", "Add server module")
+        self.git("push", "-q", "origin", "main")
+
+    def _run_merge_with_env(self, pr, extra_env=None, enable_verify=True):
+        env = dict(self.env)
+        if enable_verify:
+            env.pop("PERSONA_MERGE_SKIP_VERIFY", None)
+        if extra_env:
+            env.update(extra_env)
+        self.state.write_text(json.dumps({"pr": pr, "at_merge": None}), encoding="utf-8")
+        result = subprocess.run([host_bash.bash(), str(self.repo / "scripts/hooks/merge-pr.sh"), "7"],
+                                cwd=self.repo, env=env, capture_output=True, encoding="utf-8", timeout=90)
+        calls = [json.loads(line) for line in self.log.read_text(encoding="utf-8").splitlines()] if self.log.exists() else []
+        return result, calls
+
+    @unittest.skipUnless(shutil.which("go"), "requires go on PATH")
+    def test_merge_verify_passes_clean_go_pr_and_refuses_compile_and_test_breaks(self):
+        self._init_go_module_on_main()
+        work_tmp = self.home / "verify-tmp"
+        work_tmp.mkdir()
+        tmp_env = {"PERSONA_MERGE_VERIFY_TMPDIR": str(work_tmp)}
+
+        # Clean Go PR merges.
+        head_ok = self.open_pr(files={
+            "server/pkg/api/extra.go": "package api\n\nfunc Extra() int { return Value() + 1 }\n",
+        })
+        res_ok, calls_ok = self._run_merge_with_env(self.view(head_ok), tmp_env)
+        self.assertEqual(res_ok.returncode, 0, res_ok.stdout + res_ok.stderr)
+        self.assertEqual(len(self.merges(calls_ok)), 1)
+        self.assertEqual(list(work_tmp.glob("merge-verify-*")), [])
+
+        # Failing test is refused with dedicated exit 3, package/test name, and opt-out hint, and cleaned up.
+        self.log.unlink(missing_ok=True)
+        head_fail = self.open_pr(files={
+            "server/pkg/api/api.go": "package api\n\nfunc Value() int { return 99 }\n",
+        })
+        res_fail, calls_fail = self._run_merge_with_env(self.view(head_fail), tmp_env)
+        self.assertEqual(res_fail.returncode, 3, res_fail.stdout + res_fail.stderr)
+        self.assertEqual(self.merges(calls_fail), [])
+        self.assertIn("TestValue", res_fail.stderr)
+        self.assertIn("PERSONA_MERGE_SKIP_VERIFY=1", res_fail.stderr)
+        self.assertEqual(list(work_tmp.glob("merge-verify-*")), [])
+        worktrees = [ln for ln in self.git("worktree", "list", "--porcelain").splitlines() if ln.startswith("worktree ")]
+        self.assertEqual(len(worktrees), 1, worktrees)
+
+        # Opt-out bypasses verification, logs a warning, and merges.
+        self.log.unlink(missing_ok=True)
+        res_skip, calls_skip = self._run_merge_with_env(
+            self.view(head_fail), {**tmp_env, "PERSONA_MERGE_SKIP_VERIFY": "1"},
+        )
+        self.assertEqual(res_skip.returncode, 0, res_skip.stdout + res_skip.stderr)
+        self.assertIn("PERSONA_MERGE_SKIP_VERIFY=1", res_skip.stderr)
+        self.assertEqual(len(self.merges(calls_skip)), 1)
+
+        # Compile break against moved main is refused with exit 3 and cleaned up.
+        self.log.unlink(missing_ok=True)
+        head_caller = self.open_pr(files={
+            "server/pkg/caller/caller.go": (
+                "package caller\n\nimport \"example.com/mergepr/server/pkg/api\"\n\n"
+                "func Call() int { return api.Value() }\n"
+            ),
+        })
+        self.git("checkout", "-q", "main")
+        (self.repo / "server/pkg/api/api.go").write_text("package api\n\nfunc Value(n int) int { return n }\n",
+                                                         encoding="utf-8", newline="\n")
+        (self.repo / "server/pkg/api/api_test.go").write_text(
+            "package api\n\nimport \"testing\"\n\nfunc TestValue(t *testing.T) { if Value(1) != 1 { t.Fatal() } }\n",
+            encoding="utf-8", newline="\n",
+        )
+        self.git("add", "server/pkg/api")
+        self.git("commit", "-q", "-m", "Change Value signature on main")
+        self.git("push", "-q", "origin", "main")
+        res_compile, calls_compile = self._run_merge_with_env(self.view(head_caller), tmp_env)
+        self.assertEqual(res_compile.returncode, 3, res_compile.stdout + res_compile.stderr)
+        self.assertEqual(self.merges(calls_compile), [])
+        self.assertIn("go build ./... failed in server", res_compile.stderr)
+        self.assertIn("example.com/mergepr/server/pkg/caller", res_compile.stderr)
+        self.assertIn("PERSONA_MERGE_SKIP_VERIFY=1", res_compile.stderr)
+        self.assertEqual(list(work_tmp.glob("merge-verify-*")), [])
+
+    def test_merge_verify_timeout_refuses_and_cleans_up(self):
+        self._init_go_module_on_main()
+        head = self.open_pr(files={
+            "server/pkg/api/extra.go": "package api\n\nfunc Extra() int { return 1 }\n",
+        })
+        work_tmp = self.home / "verify-timeout-tmp"
+        work_tmp.mkdir()
+        slow_bin = self.home / "slow-bin"
+        slow_bin.mkdir()
+        fake_exe.write(slow_bin / "go", fake_exe.PYTHON + "import time\ntime.sleep(30)\n")
+        res, calls = self._run_merge_with_env(
+            self.view(head),
+            {
+                "PATH": str(slow_bin) + os.pathsep + self.env["PATH"],
+                "PERSONA_MERGE_VERIFY_TMPDIR": str(work_tmp),
+                "PERSONA_MERGE_VERIFY_BUILD_TIMEOUT": "1",
+            },
+        )
+        self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
+        self.assertEqual(self.merges(calls), [])
+        self.assertIn("timed out", res.stderr)
+        self.assertIn("PERSONA_MERGE_SKIP_VERIFY=1", res.stderr)
+        self.assertEqual(list(work_tmp.glob("merge-verify-*")), [])
+        worktrees = [ln for ln in self.git("worktree", "list", "--porcelain").splitlines() if ln.startswith("worktree ")]
+        self.assertEqual(len(worktrees), 1, worktrees)
+
+    def test_merge_verify_base_move_during_verification_exits_2_without_merging(self):
+        """S-6 (X2): if origin/main advances while merge_verify.py runs, merge-pr.sh exits 2 and does not merge."""
+        self._init_go_module_on_main()
+        head = self.open_pr(files={
+            "server/pkg/api/extra.go": "package api\n\nfunc Extra() int { return 1 }\n",
+        })
+        mover = self.home / "mover"
+        self.git("clone", "-q", "-b", "main", str(self.origin), str(mover))
+        subprocess.run(["git", "-C", str(mover), "config", "commit.gpgSign", "false"], check=True, env=self.env)
+        (mover / "out_of_lock.txt").write_text("moved\n", encoding="utf-8", newline="\n")
+        subprocess.run(["git", "-C", str(mover), "add", "out_of_lock.txt"], check=True, env=self.env)
+        subprocess.run(["git", "-C", str(mover), "commit", "-q", "-m", "Out-of-lock merge"], check=True, env=self.env)
+
+        work_tmp = self.home / "verify-basemove-tmp"
+        work_tmp.mkdir()
+        move_bin = self.home / "move-bin"
+        move_bin.mkdir()
+        moved_flag = self.home / "base-moved.flag"
+        fake_exe.write(
+            move_bin / "go",
+            fake_exe.PYTHON + (
+                "import pathlib, subprocess, sys\n"
+                "args = sys.argv[1:]\n"
+                "if args[:1] == ['env']:\n"
+                "    print('{}')\n"
+                "    raise SystemExit(0)\n"
+                f"flag = pathlib.Path({str(moved_flag)!r})\n"
+                "if args[:1] == ['build'] and not flag.exists():\n"
+                "    flag.write_text('1', encoding='utf-8')\n"
+                f"    subprocess.run(['git', '-C', {str(mover)!r}, 'push', '-q', 'origin', 'main'], check=True)\n"
+                "    raise SystemExit(0)\n"
+                "if args[:1] == ['list']:\n"
+                "    print('example.com/mergepr/server/pkg/api\\t' + str(pathlib.Path('pkg/api').resolve()) + '\\t\\t\\t')\n"
+                "    raise SystemExit(0)\n"
+                "raise SystemExit(0)\n"
+            ),
+        )
+        res, calls = self._run_merge_with_env(
+            self.view(head),
+            {
+                "PATH": str(move_bin) + os.pathsep + self.env["PATH"],
+                "PERSONA_MERGE_VERIFY_TMPDIR": str(work_tmp),
+            },
+        )
+        self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
+        self.assertEqual(self.merges(calls), [], "must not merge when base moved during verification")
+        self.assertIn("moved during pre-merge verification", res.stderr)
+        self.assertEqual(list(work_tmp.glob("merge-verify-*")), [])
 
 
 

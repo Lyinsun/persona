@@ -75,7 +75,7 @@ func buildBuiltinPolicies() map[string]ToolPolicy {
 		// browser, cloud, computer, dispatch, entries, fold
 		"browser_fetch_download", "browser_look",
 		"cloud_hosts",
-		"computer_state", "home_terminal_read",
+		"computer_state", "home_terminal_read", "bgjob_status",
 		"dispatch_read",
 		"decisions_query", "rulebook_read",
 		"persona_tools_search",
@@ -108,6 +108,7 @@ func buildBuiltinPolicies() map[string]ToolPolicy {
 		"task_get", "task_list",
 		"todo_decisions", "todo_get", "todo_list", "todo_repositories_get",
 		"list_agents", "search_knowledge",
+		"voice_get_status", "voice_kb_get", "voice_schedule_list", "voice_todo_list",
 	)
 
 	// --- Built-in prompts.ToolNames(): AudienceMachineOrAdmin ---
@@ -141,7 +142,7 @@ func buildBuiltinPolicies() map[string]ToolPolicy {
 		"subscription_run", "subscription_save",
 		"report_to_supervisor", "wait_until",
 		// task-workspace, task, todo, voice
-		"workspace_attention_prefs", "workspace_profiles", "workspace_progress",
+		"workspace_attention_prefs", "workspace_fork", "workspace_profiles", "workspace_progress",
 		"workspace_progress_done", "workspace_progress_write",
 		"workspace_sorting_apply", "workspace_sorting_done",
 		"task_external_run", "task_gates", "task_links",
@@ -150,6 +151,7 @@ func buildBuiltinPolicies() map[string]ToolPolicy {
 		"todo_repository_links_set", "todo_workspace",
 		"ask_persona", "delegate_task", "meeting_delegate_task",
 		"remain_silent", "send_to_agent",
+		"voice_answer_card", "voice_stop_target",
 	)
 
 	// --- Built-in prompts.ToolNames(): AudienceOwnerInternal ---
@@ -176,7 +178,7 @@ func buildBuiltinPolicies() map[string]ToolPolicy {
 		"workspace_merge", "workspace_reorganize", "workspace_retitle", "workspace_split",
 		"task_complete", "task_create", "task_decisions", "task_delete", "task_reopen", "task_update",
 		"concern_report", "todo_complete", "todo_create", "todo_decision_add",
-		"todo_delete", "todo_merge", "todo_reopen", "todo_split", "todo_update", "todo_visual",
+		"bgjob_register", "bgjob_update", "bgjob_ack", "todo_delete", "todo_merge", "todo_reopen", "todo_split", "todo_update", "todo_visual",
 		"avatar_expression", "change_look",
 	)
 

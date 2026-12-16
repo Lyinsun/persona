@@ -209,6 +209,7 @@ func (a *testAssets) PutHistoryState(id string, st history.HistoryState) error {
 
 type testPlan struct {
 	a         *testAssets
+	appended  int
 	Connector string
 	Generated time.Time
 	Approved  *time.Time
@@ -229,6 +230,7 @@ func (p *testPlan) GeneratedAt() time.Time               { return p.Generated }
 func (p *testPlan) ApprovedAt() *time.Time               { return p.Approved }
 func (p *testPlan) Regenerate(chats []history.HistoryChat, now time.Time) error {
 	p.Generated = now
+	before := len(p.List)
 	for _, c := range ListedChats(chats) {
 		if i := slices.IndexFunc(p.List, func(v history.HistoryChat) bool { return v.ID == c.ID }); i >= 0 {
 			p.List[i] = c
@@ -236,29 +238,44 @@ func (p *testPlan) Regenerate(chats []history.HistoryChat, now time.Time) error 
 			p.List = append(p.List, c)
 		}
 	}
+	p.appended += len(p.List) - before
+	return nil
+}
+func (p *testPlan) save() error {
+	if err := writeJSONFile(p.path(), p); err != nil {
+		return err
+	}
+	p.appended = 0
 	return nil
 }
 func (p *testPlan) RecordChats(chats []history.HistoryChat, now time.Time) error {
 	if err := p.Regenerate(chats, now); err != nil {
 		return err
 	}
-	return writeJSONFile(p.path(), p)
+	return p.save()
 }
 func (p *testPlan) Approve(now time.Time) (Rules, error) {
 	s := p.a.rules()
+	if s.Stopgap() {
+		return nil, history.ErrHistorySelectionUnavailable
+	}
 	p.Approved = &now
 	p.Reads = map[string]history.ReadPlan{"": unlistedNeed(s, p.Connector)}
 	for _, c := range p.List {
-		p.Reads[c.ID] = s.Need(p.Connector, c)
+		if need := s.Need(p.Connector, c); need.Read {
+			p.Reads[c.ID] = need
+		}
 	}
-	return s, writeJSONFile(p.path(), p)
+	return s, p.save()
 }
 func (p *testPlan) Check() (history.KBHistoryWidening, error) {
+	return p.check(p.a.rules())
+}
+func (p *testPlan) check(s *testSelection) (history.KBHistoryWidening, error) {
 	var w history.KBHistoryWidening
 	if p.Approved == nil {
 		return w, history.ErrHistoryNotApproved
 	}
-	s := p.a.rules()
 	if s.Stopgap() {
 		return w, history.ErrHistorySelectionUnavailable
 	}
@@ -272,19 +289,46 @@ func (p *testPlan) Check() (history.KBHistoryWidening, error) {
 	return w, nil
 }
 func (p *testPlan) RevokeIfWidened() (int, error) {
-	w, err := p.Check()
-	if !w.Changed {
-		return 0, err
-	}
-	p.Approved = nil
-	return max(1, w.Count), writeJSONFile(p.path(), p)
+	return p.review(p.a.rules(), false)
 }
 func (p *testPlan) Review(refresh bool) (int, error) {
-	n, err := p.RevokeIfWidened()
-	if refresh {
-		return n, writeJSONFile(p.path(), p)
+	s := p.a.rules()
+	if s.Stopgap() {
+		return 0, history.ErrHistorySelectionUnavailable
+	}
+	candidate := *p
+	scope := p.Reads[""]
+	if refresh && p.Approved != nil && scope.Read && scope.Personal && !scope.Whole {
+		candidate.Reads = maps.Clone(p.Reads)
+		for _, c := range p.List[len(p.List)-p.appended:] {
+			need := s.Need(p.Connector, c)
+			if cmp.Or(c.Source, p.Connector) == p.Connector && s.Item(p.Connector, c.ID) == nil && need.Read && need.Personal && !need.Wider(scope) {
+				candidate.Reads[c.ID] = need
+			}
+		}
+	}
+	n, err := candidate.review(s, refresh)
+	if errors.Is(err, history.ErrHistoryNotApproved) {
+		return 0, nil
+	}
+	if err == nil {
+		*p = candidate
 	}
 	return n, err
+}
+func (p *testPlan) review(s *testSelection, refresh bool) (int, error) {
+	w, err := p.check(s)
+	if w.Changed {
+		p.Approved, p.Reads = nil, nil
+		if err := p.save(); err != nil {
+			return 0, err
+		}
+		return max(1, w.Count), nil
+	}
+	if refresh && (err == nil || errors.Is(err, history.ErrHistoryNotApproved)) {
+		return 0, p.save()
+	}
+	return 0, err
 }
 func (a *testAssets) Authorize(_ context.Context, r history.KBHistoryRead) (time.Time, error) {
 	p, ok, err := a.LoadPlan(r.Source)

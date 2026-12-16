@@ -289,6 +289,17 @@ func WireTools(names []string, roles bool) []proto.Tool {
 	return out
 }
 
+// WireToolsWithWorkspaceFork is WireTools plus the workspace_fork tool only while the workspace_checkpoint_rewind
+// Labs switch is on. With the switch off it returns exactly WireTools' bytes in the same order.
+func WireToolsWithWorkspaceFork(names []string, roles, workspaceFork bool) []proto.Tool {
+	out := WireTools(names, roles)
+	if workspaceFork {
+		tool := Tool("workspace_fork")
+		out = append(out, proto.Tool{Name: tool.Name, Description: tool.Description, InputSchema: tool.InputSchema})
+	}
+	return out
+}
+
 // LeaderWireTools exposes the restricted leader tools under the names used in conversation.
 func LeaderWireTools(roles bool, lang string) []proto.Tool {
 	return LeaderWireToolsGated(roles, lang, false)

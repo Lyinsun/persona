@@ -13,11 +13,11 @@ type compactRecoveryHookOutput struct {
 }
 
 func (n *Node) compactRecoveryStart(parent context.Context, req sockRequest, in hookInput) *compactRecoveryHookOutput {
-	if req.ReportOnly || in.HookEventName != "SessionStart" || in.Source != "compact" || in.AgentID != "" || in.SessionID == "" || n.peer == nil || !n.isAssistantSession(in.SessionID) {
+	if req.ReportOnly || in.HookEventName != "SessionStart" || in.Source != "compact" || in.AgentID != "" || in.SessionID == "" || n.peer == nil || !n.isAssistantSession(string(in.SessionID)) {
 		return nil
 	}
-	st, ok := n.state.get(in.SessionID)
-	isGuest, _, _, _, _ := n.guestSessionInfo(in.SessionID, in.Cwd)
+	st, ok := n.state.get(string(in.SessionID))
+	isGuest, _, _, _, _ := n.guestSessionInfo(string(in.SessionID), in.Cwd)
 	if !ok || isGuest {
 		return nil
 	}
@@ -25,7 +25,7 @@ func (n *Node) compactRecoveryStart(parent context.Context, req sockRequest, in 
 		return nil
 	}
 	if st.RecoveryPending == "" {
-		n.state.update(in.SessionID, func(v *sessionState) bool {
+		n.state.update(string(in.SessionID), func(v *sessionState) bool {
 			if v.RecoveryPending != "" {
 				return false
 			}
@@ -34,7 +34,7 @@ func (n *Node) compactRecoveryStart(parent context.Context, req sockRequest, in 
 			v.RecoveryHookPending = true
 			return true
 		})
-		st, _ = n.state.get(in.SessionID)
+		st, _ = n.state.get(string(in.SessionID))
 	}
 	ctx, cancel := context.WithTimeout(parent, 1500*time.Millisecond)
 	defer cancel()
@@ -43,7 +43,7 @@ func (n *Node) compactRecoveryStart(parent context.Context, req sockRequest, in 
 	if err != nil || ctx.Err() != nil || answer.Recovery == "" || answer.RecoveryID != st.RecoveryPending {
 		return nil
 	}
-	return &compactRecoveryHookOutput{HookSpecificOutput: map[string]any{"hookEventName": "SessionStart", "additionalContext": answer.Recovery}, session: in.SessionID, checkpoint: answer.RecoveryID}
+	return &compactRecoveryHookOutput{HookSpecificOutput: map[string]any{"hookEventName": "SessionStart", "additionalContext": answer.Recovery}, session: string(in.SessionID), checkpoint: answer.RecoveryID}
 }
 
 func (n *Node) compactRecoveryHookDelivered(out *compactRecoveryHookOutput) {

@@ -40,7 +40,7 @@ func TestGitIdentityAcrossWorktreesAndClones(t *testing.T) {
 	if main.Root != realPath(f.local) || worktree.Cwd != realPath(tree) {
 		t.Fatalf("physical paths: %+v %+v", main, worktree)
 	}
-	if info, err := f.node.gitIdentity(context.Background(), t.TempDir()); err != nil || info.IsRepo || info.Version != 1 {
+	if info, err := f.node.gitIdentity(context.Background(), t.TempDir()); err != nil || info.IsRepo || !info.NonRepoVerified || info.Version != 1 {
 		t.Fatalf("plain directory: %+v %v", info, err)
 	}
 	if status := runPullGit(t, f.local, "status", "--porcelain"); status != "" {
@@ -50,8 +50,7 @@ func TestGitIdentityAcrossWorktreesAndClones(t *testing.T) {
 
 func TestGitIdentityCanonicalOrigin(t *testing.T) {
 	for _, remote := range []string{"git@example.com:team/app.git", "ssh://git@example.com/team/app.git", "https://example.com/team/app.git", "https://credential:password@example.com/team/app.git", "ssh://git@example.com:22/team/app.git", "https://example.com:443/team/app"} {
-		got := canonicalGitOrigin(remote, t.TempDir())
-		if got != "example.com/team/app" || strings.Contains(got, "credential") || strings.Contains(got, "password") {
+		if got := canonicalGitOrigin(remote, t.TempDir()); got != "example.com/team/app" || strings.Contains(got, "credential") || strings.Contains(got, "password") {
 			t.Errorf("canonical origin did not remove transport credentials: %q", got)
 		}
 	}
@@ -79,19 +78,20 @@ func TestGitIdentityCanonicalOrigin(t *testing.T) {
 }
 
 func TestGitIdentityResolvesSymlinkBeforeParent(t *testing.T) {
-	f := newPullFixture(t)
-	outside := t.TempDir()
+	f, outside, broken := newPullFixture(t), t.TempDir(), t.TempDir()
 	if err := os.Mkdir(filepath.Join(outside, "child"), 0700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(filepath.Join(outside, "child"), filepath.Join(f.local, "escape")); err != nil {
 		t.Fatal(err)
 	}
-	identity, err := f.node.gitIdentity(t.Context(), f.local+"/escape/..")
-	if err != nil || identity.Cwd != realPath(outside) || identity.IsRepo {
+	if identity, err := f.node.gitIdentity(t.Context(), f.local+"/escape/.."); err != nil || identity.Cwd != realPath(outside) || identity.IsRepo {
 		t.Fatalf("link/.. identity: %+v %v", identity, err)
 	}
-	if _, err := f.node.gitIdentity(t.Context(), filepath.Join(f.local, "missing")); err == nil {
-		t.Fatal("missing path returned a usable identity")
+	_ = os.WriteFile(filepath.Join(broken, ".git"), []byte("gitdir: /nonexistent/worktrees/wt1\n"), 0600)
+	for _, bad := range []string{filepath.Join(f.local, "missing"), broken} {
+		if _, err := f.node.gitIdentity(t.Context(), bad); err == nil {
+			t.Fatalf("path %q returned a usable identity instead of error", bad)
+		}
 	}
 }

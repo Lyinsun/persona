@@ -104,7 +104,7 @@ func TestAssistantBypassCommandGate(t *testing.T) {
 			}
 			n.larkRisks = map[string]string{"\x00docs +fetch": "read", "\x00docs +create": "write"}
 			n.mu.Lock()
-			n.larkCfg, n.larkCfgAt = cfg, time.Now().Add(time.Hour)
+			n.setPolicy(cfg, time.Now().Add(time.Hour))
 			if tc.assistant {
 				n.procs[sid] = &assistantProc{id: sid, agent: "claude", exited: make(chan struct{})}
 			}
@@ -367,7 +367,7 @@ func TestAssistantBypassCodexUnknownCommand(t *testing.T) {
 	p.id = testThread
 	c.threadID = testThread
 	n.procs[testThread] = p
-	n.larkCfg, n.larkCfgAt = olCfg(), time.Now().Add(time.Hour)
+	n.setPolicy(olCfg(), time.Now().Add(time.Hour))
 	n.noteModes(testThread, proto.ModeBypass, "")
 	fh.answer = func(proto.Interaction) proto.Resolution { no := false; return proto.Resolution{Allow: &no} }
 	res := f.request(1, "item/commandExecution/requestApproval", map[string]any{"threadId": testThread, "itemId": "call_unknown", "command": `C=lark-cli; $C im +messages-send --text hello`, "cwd": cwd})
@@ -662,11 +662,11 @@ func assertAssistantBypassClassification(t *testing.T, command string, cards int
 			p, c, f := newFakeCodex(t, n, cwd)
 			p.id, c.threadID = testThread, testThread
 			n.procs[testThread] = p
-			n.larkCfg, n.larkCfgAt = olCfg(), time.Now().Add(time.Hour)
+			n.setPolicy(olCfg(), time.Now().Add(time.Hour))
 			if len(gates) > 0 {
-				n.larkCfg.Gates = gates
+				n.editPolicy(func(c *proto.AssistantLark) { c.Gates = gates })
 			}
-			n.larkCfg.CLI = &proto.LarkCLI{Bin: "/nonexistent/lark-cli"}
+			n.editPolicy(func(c *proto.AssistantLark) { c.CLI = &proto.LarkCLI{Bin: "/nonexistent/lark-cli"} })
 			// Seed metadata without starting the CLI or executing the classified commands.
 			n.larkRisks = map[string]string{"\x00docs +fetch": "read", "\x00docs +create": "write", "\x00im messages get": larkCLIMissing}
 			// The login shell's PATH: what the assistant's Bash resolves programs in, which this process's own PATH
@@ -807,7 +807,7 @@ func TestAssistantBypassRespectsConfiguredAllowRules(t *testing.T) {
 			cfg.Rules = tc.cliRules
 			cfg.CLI = &proto.LarkCLI{Bin: "/nonexistent/lark-cli"}
 			n.mu.Lock()
-			n.larkCfg, n.larkCfgAt = cfg, time.Now().Add(time.Hour)
+			n.setPolicy(cfg, time.Now().Add(time.Hour))
 			n.procs[sid] = &assistantProc{id: sid, agent: "claude", exited: make(chan struct{})}
 			n.mu.Unlock()
 			n.persistModes(sid, proto.ModeBypass, "")

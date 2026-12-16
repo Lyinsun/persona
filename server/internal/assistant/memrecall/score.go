@@ -4,6 +4,8 @@ import (
 	"slices"
 	"strings"
 	"unicode"
+
+	"github.com/nwverse/persona/server/internal/assistant/memorycontrols"
 )
 
 // MatchTier discrete levels rank recall relevance ahead of static entry Rank.
@@ -24,19 +26,7 @@ const EnvRecallSNR = "PERSONA_MEMRECALL_SNR"
 // recall selector ("1", "true", "on", "yes", case-insensitive). Passing nil or an
 // unset/unrecognized value returns false so legacy recall remains the default.
 func RecallSNREnabled(getenv func(string) string) bool {
-	return recallEnvEnabled(getenv, EnvRecallSNR)
-}
-
-func recallEnvEnabled(getenv func(string) string, key string) bool {
-	if getenv == nil {
-		return false
-	}
-	switch strings.ToLower(strings.TrimSpace(getenv(key))) {
-	case "1", "true", "on", "yes":
-		return true
-	default:
-		return false
-	}
+	return getenv != nil && memorycontrols.RecallSwitchOn(getenv(EnvRecallSNR))
 }
 
 // shortFunctionWords excludes high-frequency function words from being treated as
@@ -93,17 +83,35 @@ func ScoreEntry(text, facet string, tags, categories, terms []string) (matched, 
 // query term is a >= 2-char standalone entity or technical identifier (for Tier 1
 // zero-strong minimum SNR gating).
 func ScoreEntryDetail(text, facet string, tags, categories, terms []string) (matched, subjectHits, exactSubjectHits int, discriminativeHit bool) {
+	return scoreWithOrigin(text, facet, tags, categories, terms, "")
+}
+
+func (e RecallEntry) score(terms []string) (int, int, int, bool) {
+	return scoreWithOrigin(e.MatchText(), e.facet, e.tags, e.categories, terms, e.origin)
+}
+
+func scoreWithOrigin(text, facet string, tags, categories, terms []string, origin string) (matched, subjectHits, exactSubjectHits int, discriminativeHit bool) {
 	textLower := strings.ToLower(text)
 	facetLower := strings.ToLower(facet)
 	tagsLower := make([]string, len(tags))
 	for i, v := range tags {
-		tagsLower[i] = strings.ToLower(v)
+		tagsLower[i] = folded(v)
 	}
 	catsLower := make([]string, len(categories))
 	for i, v := range categories {
 		catsLower[i] = strings.ToLower(v)
 	}
 	for _, term := range terms {
+		term = folded(term)
+		if strings.HasPrefix(term, "space:") {
+			if matchesSpace(term, origin, tags) {
+				matched++
+				subjectHits++
+				exactSubjectHits++
+				discriminativeHit = true
+			}
+			continue
+		}
 		inTag := false
 		exactTag := false
 		for _, v := range tagsLower {
@@ -164,7 +172,7 @@ func ComputeMatchTier(matched, subjectHits, exactSubjectHits, termCount int, mat
 // single-letter tokens padded only with punctuation).
 func IsDiscriminativeTerm(term string) bool {
 	term = strings.ToLower(strings.TrimSpace(term))
-	if term == "" || EntityStopwords[term] || shortFunctionWords[term] {
+	if term == "" || queryStopwords[term] || shortFunctionWords[term] {
 		return false
 	}
 	if isASCIIString(term) {
@@ -200,8 +208,18 @@ func IsDiscriminativeTerm(term string) bool {
 	return hasLetter && alnumRunes >= 2
 }
 
+// Category labels can identify a subject but a passing mention alone is
+// insufficient for low-ranked body-only hits in any language.
+var weakBodyTerms = map[string]bool{
+	"profile": true, "persona": true, "portrait": true, "personal": true, "life": true, "people": true,
+	"个人": true, "生活": true, "用户侧写": true, "用户画像": true, "画像": true, "人物": true, // i18n-ignore
+	"個人": true, "プロフィール": true, "ユーザー像": true, "暮らし": true, // i18n-ignore
+}
+
 func matchedDiscriminativeTerm(term string, inText, inStructured bool, textLower string) bool {
-	if !IsDiscriminativeTerm(term) {
+	// A generic scene name in body text alone is still weak evidence on
+	// the project scorer. Explicit channel selection handles those requests.
+	if !IsDiscriminativeTerm(term) || (!inStructured && weakBodyTerms[term]) {
 		return false
 	}
 	if isASCIIString(term) {

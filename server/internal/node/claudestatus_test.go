@@ -81,7 +81,7 @@ func TestClaudeStatusBlockedRequestsPreventRecovery(t *testing.T) {
 	m := quickMeta{turnOpen: true, lastTextAt: now.Add(-time.Second)}
 	for name, setup := range map[string]func(*Node){
 		"active question": func(n *Node) {
-			_, leave := n.activeAsks.enter(proto.Interaction{SessionID: sidA, Kind: proto.IxQuestion})
+			_, leave := n.activeAsks.Enter(t.Context(), proto.Interaction{SessionID: sidA, Kind: proto.IxQuestion})
 			t.Cleanup(func() { leave() })
 		},
 		"plugin permission": func(n *Node) {

@@ -214,18 +214,117 @@ type kbHit struct {
 	Line string `json:"line"`
 }
 
-// searchKnowledge: lines of the knowledge base matching every word of the query, of one kind when kind is not ""
-// (GET /api/v1/kb-search's kind, #3862 phase 6: a hub from before searches every kind, an unknown kind is its 400).
-func (h *hubClient) searchKnowledge(ctx context.Context, query, kind string) ([]kbHit, error) {
+// kbResult is an entry the ranked search found (GET /api/v1/kb-search?results=1): the entry and its first lines.
+type kbResult struct {
+	Entry struct {
+		Kind    string `json:"kind"`
+		ID      string `json:"id"`
+		Name    string `json:"name"`
+		OneLine string `json:"one_line"`
+	} `json:"entry"`
+	Hits []kbHit `json:"hits"`
+}
+
+// searchKnowledge: the knowledge base's entries that best match the query, ranked (GET /api/v1/kb-search's results=1,
+// #33179: the app's search, not every word as a line), of one kind when kind is not "" (#3862 phase 6: a hub from
+// before searches every kind, an unknown kind is its 400). A hub from before the ranked mode answers lines (hits):
+// those come back as entries of one line each.
+func (h *hubClient) searchKnowledge(ctx context.Context, query, kind string) ([]kbResult, error) {
 	var out struct {
-		Hits []kbHit `json:"hits"`
+		Results []kbResult `json:"results"`
+		Hits    []kbHit    `json:"hits"`
 	}
-	q := url.Values{"q": {query}}
+	q := url.Values{"q": {query}, "results": {"1"}}
 	if kind != "" {
 		q.Set("kind", kind)
 	}
 	err := h.call(ctx, "GET", "/api/v1/kb-search?"+q.Encode(), nil, &out)
-	return out.Hits, err
+	if err == nil && out.Results == nil {
+		for _, hit := range out.Hits {
+			var r kbResult
+			r.Hits = []kbHit{hit}
+			out.Results = append(out.Results, r)
+		}
+	}
+	return out.Results, err
+}
+
+// kbEntry is a knowledge base entry read whole (GET /api/v1/kb/{kind}/{id}): what the voice model reads of it.
+type kbEntry struct {
+	Kind    string          `json:"kind"`
+	ID      string          `json:"id"`
+	Meta    json.RawMessage `json:"meta"`
+	Summary string          `json:"summary"`
+	Recent  string          `json:"recent"`
+}
+
+// kbGet reads one knowledge base entry (GET /api/v1/kb/{kind}/{id}, #33179).
+func (h *hubClient) kbGet(ctx context.Context, kind, id string) (kbEntry, error) {
+	var out struct {
+		Detail kbEntry `json:"detail"`
+	}
+	err := h.call(ctx, "GET", "/api/v1/kb/"+url.PathEscape(kind)+"/"+url.PathEscape(id), nil, &out)
+	return out.Detail, err
+}
+
+// kbTopics are the knowledge base's topics as GET /api/v1/kb/topics lists them: their names.
+func (h *hubClient) kbTopics(ctx context.Context) ([]string, error) {
+	var out struct {
+		Items []struct {
+			Name string `json:"name"`
+		} `json:"items"`
+	}
+	if err := h.call(ctx, "GET", "/api/v1/kb/topics", nil, &out); err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(out.Items))
+	for _, it := range out.Items {
+		if n := strings.TrimSpace(it.Name); n != "" {
+			names = append(names, n)
+		}
+	}
+	return names, nil
+}
+
+// todoRow is one to-do as GET /api/v1/todos lists it: what the voice model is told of it.
+type todoRow struct {
+	ID     string     `json:"id"`
+	Title  string     `json:"title"`
+	DoneAt *time.Time `json:"done_at"`
+	DueAt  *time.Time `json:"due_at"`
+	Ask    *struct{}  `json:"ask"` // it waits on the user's decision (todo_ask.go)
+}
+
+// openTodos are the user's to-dos not done yet, newest first (GET /api/v1/todos with the fewest closed ones, #33179).
+func (h *hubClient) openTodos(ctx context.Context) ([]todoRow, error) {
+	var out struct {
+		Todos []todoRow `json:"todos"`
+	}
+	if err := h.call(ctx, "GET", "/api/v1/todos?closed_limit=1", nil, &out); err != nil {
+		return nil, err
+	}
+	open := out.Todos[:0]
+	for _, t := range out.Todos {
+		if t.DoneAt == nil && strings.TrimSpace(t.Title) != "" {
+			open = append(open, t)
+		}
+	}
+	return open, nil
+}
+
+// followup is something Persona has scheduled as GET /api/v1/assistant/followups lists it.
+type followup struct {
+	Title string    `json:"title"`
+	At    time.Time `json:"at"`
+}
+
+// followups are the follow-ups and reminders Persona has scheduled, soonest first (#33179).
+func (h *hubClient) followups(ctx context.Context) ([]followup, error) {
+	var out struct {
+		Followups []followup `json:"followups"`
+	}
+	err := h.call(ctx, "GET", "/api/v1/assistant/followups", nil, &out)
+	return out.Followups, err
 }
 
 // agents: the coding agents on every machine, without the Persona tab's own conversations.
@@ -498,14 +597,47 @@ func (h *hubClient) send(ctx context.Context, machine, session, text, id string,
 	return h.callWithHeaders(ctx, "POST", sessionPath(machine, session)+"/messages", body, nil, voiceOriginHeaders(originDevice))
 }
 
+// assistantInfo is what GET /api/v1/assistant tells the voice extension: where the assistant runs, its main
+// conversation (empty until there is one), and the owner's IANA time zone ("" while unknown).
+type assistantInfo struct {
+	MachineID string `json:"machine_id"`
+	Main      string `json:"main"`
+	Timezone  string `json:"timezone"`
+}
+
+func (h *hubClient) assistantInfo(ctx context.Context) (assistantInfo, error) {
+	var out assistantInfo
+	err := h.call(ctx, "GET", "/api/v1/assistant", nil, &out)
+	return out, err
+}
+
 // assistant: where the Persona tab's assistant runs and its main conversation (empty until there is one).
 func (h *hubClient) assistant(ctx context.Context) (machine, main string, err error) {
-	var out struct {
-		MachineID string `json:"machine_id"`
-		Main      string `json:"main"`
+	info, err := h.assistantInfo(ctx)
+	return info.MachineID, info.Main, err
+}
+
+// userLocation is the owner's time zone from the hub's assistant settings, or nil when unknown or unreachable.
+func (h *hubClient) userLocation(ctx context.Context) *time.Location {
+	info, err := h.assistantInfo(ctx)
+	if err != nil {
+		return nil
 	}
-	err = h.call(ctx, "GET", "/api/v1/assistant", nil, &out)
-	return out.MachineID, out.Main, err
+	return parseUserLocation(info.Timezone)
+}
+
+// parseUserLocation loads an IANA time zone name from the hub's assistant settings. Empty, invalid, or Go's
+// process-local "Local" placeholder returns nil (unknown).
+func parseUserLocation(tz string) *time.Location {
+	tz = strings.TrimSpace(tz)
+	if tz == "" || strings.EqualFold(tz, "local") {
+		return nil
+	}
+	loc, err := time.LoadLocation(tz)
+	if err != nil {
+		return nil
+	}
+	return loc
 }
 
 // startMain starts an assistant conversation with prompt as its first message and makes it the main one.

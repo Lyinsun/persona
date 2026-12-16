@@ -96,6 +96,7 @@ func cliTestHome(t *testing.T, home func(*testing.T, string)) *cliFixture {
 	}
 	t.Cleanup(func() { os.RemoveAll(nodeDir) })
 	n.dir = nodeDir
+	writeNodeClaudeSettings(t, n.dir, n.bin)
 	buf := &syncBuffer{}
 	n.logger = log.New(buf, "", 0)
 	fh := withFakeHub(t, n)
