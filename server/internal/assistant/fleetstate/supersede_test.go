@@ -32,23 +32,27 @@ func TestSupersededRule(t *testing.T) {
 	}
 }
 
-func keysFor(tasks ...OwnedTask) map[[2]string]struct{} {
-	return SupersededKeys(tasks)
-}
-
 func hasKey(keys map[[2]string]struct{}, machine, session string) bool {
 	_, ok := keys[[2]string{machine, session}]
 	return ok
+}
+
+func task(closed bool, agents ...OwnedAgent) OwnedTask {
+	return NewOwnedTask(closed, agents)
+}
+
+func agent(machine, session string, active bool) OwnedAgent {
+	return NewOwnedAgent(machine, session, active)
 }
 
 // The four mandated fault-injection scenarios, plus the cross-to-do protection.
 func TestSupersededKeysScenarios(t *testing.T) {
 	const m = "box"
 	t.Run("reassigned", func(t *testing.T) {
-		keys := keysFor(OwnedTask{Closed: false, Agents: []OwnedAgent{
-			{Machine: m, Session: "old", Active: false}, // released
-			{Machine: m, Session: "new", Active: true},
-		}})
+		keys := SupersededKeys([]OwnedTask{task(false,
+			agent(m, "old", false), // released
+			agent(m, "new", true),
+		)})
 		if !hasKey(keys, m, "old") {
 			t.Fatalf("reassigned old session must be superseded: %+v", keys)
 		}
@@ -57,46 +61,34 @@ func TestSupersededKeysScenarios(t *testing.T) {
 		}
 	})
 	t.Run("closed", func(t *testing.T) {
-		keys := keysFor(OwnedTask{Closed: true, Agents: []OwnedAgent{
-			{Machine: m, Session: "done-agent", Active: true},
-		}})
+		keys := SupersededKeys([]OwnedTask{task(true, agent(m, "done-agent", true))})
 		if !hasKey(keys, m, "done-agent") {
 			t.Fatalf("closed todo session must be superseded: %+v", keys)
 		}
 	})
 	t.Run("cancelled", func(t *testing.T) {
-		keys := keysFor(OwnedTask{Closed: true, Agents: []OwnedAgent{
-			{Machine: m, Session: "cancel-agent", Active: true},
-		}})
+		keys := SupersededKeys([]OwnedTask{task(true, agent(m, "cancel-agent", true))})
 		if !hasKey(keys, m, "cancel-agent") {
 			t.Fatalf("cancelled todo session must be superseded: %+v", keys)
 		}
 	})
 	t.Run("active open todo stays", func(t *testing.T) {
-		keys := keysFor(OwnedTask{Closed: false, Agents: []OwnedAgent{
-			{Machine: m, Session: "active", Active: true},
-		}})
+		keys := SupersededKeys([]OwnedTask{task(false, agent(m, "active", true))})
 		if hasKey(keys, m, "active") {
 			t.Fatalf("active open todo session must stay: %+v", keys)
 		}
 	})
 	t.Run("detached without successor stays", func(t *testing.T) {
-		keys := keysFor(OwnedTask{Closed: false, Agents: []OwnedAgent{
-			{Machine: m, Session: "orphan", Active: false},
-		}})
+		keys := SupersededKeys([]OwnedTask{task(false, agent(m, "orphan", false))})
 		if hasKey(keys, m, "orphan") {
 			t.Fatalf("detached link without a successor must stay: %+v", keys)
 		}
 	})
 	t.Run("reused on another open todo stays", func(t *testing.T) {
-		keys := keysFor(
-			OwnedTask{Closed: true, Agents: []OwnedAgent{
-				{Machine: m, Session: "reused", Active: false},
-			}},
-			OwnedTask{Closed: false, Agents: []OwnedAgent{
-				{Machine: m, Session: "reused", Active: true},
-			}},
-		)
+		keys := SupersededKeys([]OwnedTask{
+			task(true, agent(m, "reused", false)),
+			task(false, agent(m, "reused", true)),
+		})
 		if hasKey(keys, m, "reused") {
 			t.Fatalf("session actively owning another open todo must stay: %+v", keys)
 		}
@@ -105,7 +97,6 @@ func TestSupersededKeysScenarios(t *testing.T) {
 
 func TestDowngradeStateLeavesNeedsYou(t *testing.T) {
 	seen := time.Now()
-	// A blocked session with a card is needs_you first.
 	waiting := proto.Session{Status: proto.StatusBlocked, PendingInteractions: 1}
 	if got := AgentState(waiting, seen); got != proto.StateNeedsYou {
 		t.Fatalf("precondition: AgentState = %q, want needs_you", got)
@@ -113,7 +104,6 @@ func TestDowngradeStateLeavesNeedsYou(t *testing.T) {
 	if got := DowngradeState(waiting, seen); got == proto.StateNeedsYou {
 		t.Fatalf("DowngradeState still reports needs_you: %q", got)
 	}
-	// A genuinely working session is unchanged.
 	working := proto.Session{Status: proto.StatusWorking}
 	if got := DowngradeState(working, seen); got != proto.StateWorking {
 		t.Fatalf("working state changed to %q", got)

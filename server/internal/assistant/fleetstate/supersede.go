@@ -23,19 +23,29 @@ func Superseded(closed, detached, hasSuccessor bool) bool {
 	return detached && hasSuccessor
 }
 
-// OwnedAgent is one agent link a to-do's projection needs. Active is true when the
-// link is neither released nor dismissed.
+// OwnedAgent is one agent link a to-do's projection needs. Active is false when the
+// link was released or dismissed.
 type OwnedAgent struct {
-	Machine string
-	Session string
-	Active  bool
+	machine string
+	session string
+	active  bool
+}
+
+// NewOwnedAgent builds an agent link for the supersession rule.
+func NewOwnedAgent(machine, session string, active bool) OwnedAgent {
+	return OwnedAgent{machine: machine, session: session, active: active}
 }
 
 // OwnedTask is one to-do's lifecycle state and its agent links. Closed is true for
 // a terminal done/cancelled to-do (not a retryable failed start).
 type OwnedTask struct {
-	Closed bool
-	Agents []OwnedAgent
+	closed bool
+	agents []OwnedAgent
+}
+
+// NewOwnedTask builds a to-do's supersession input.
+func NewOwnedTask(closed bool, agents []OwnedAgent) OwnedTask {
+	return OwnedTask{closed: closed, agents: agents}
 }
 
 // SupersededKeys returns the (machine, session) keys whose needs-you wait must
@@ -48,32 +58,32 @@ type OwnedTask struct {
 func SupersededKeys(tasks []OwnedTask) map[[2]string]struct{} {
 	current := map[[2]string]bool{}
 	for _, t := range tasks {
-		if t.Closed {
+		if t.closed {
 			continue
 		}
-		for _, a := range t.Agents {
-			if a.Session != "" && a.Active {
-				current[[2]string{a.Machine, a.Session}] = true
+		for _, a := range t.agents {
+			if a.session != "" && a.active {
+				current[[2]string{a.machine, a.session}] = true
 			}
 		}
 	}
 	out := map[[2]string]struct{}{}
 	for _, t := range tasks {
-		active := make([]OwnedAgent, 0, len(t.Agents))
-		for _, a := range t.Agents {
-			if a.Session != "" && a.Active {
+		active := make([]OwnedAgent, 0, len(t.agents))
+		for _, a := range t.agents {
+			if a.session != "" && a.active {
 				active = append(active, a)
 			}
 		}
-		for _, a := range t.Agents {
-			if a.Session == "" {
+		for _, a := range t.agents {
+			if a.session == "" {
 				continue
 			}
-			key := [2]string{a.Machine, a.Session}
+			key := [2]string{a.machine, a.session}
 			if current[key] {
 				continue
 			}
-			if !Superseded(t.Closed, !a.Active, hasSuccessor(a, active)) {
+			if !Superseded(t.closed, !a.active, hasSuccessor(a, active)) {
 				continue
 			}
 			out[key] = struct{}{}
@@ -87,7 +97,7 @@ func SupersededKeys(tasks []OwnedTask) map[[2]string]struct{} {
 // released/dismissed links.
 func hasSuccessor(a OwnedAgent, active []OwnedAgent) bool {
 	for _, b := range active {
-		if b.Machine != a.Machine || b.Session != a.Session {
+		if b.machine != a.machine || b.session != a.session {
 			return true
 		}
 	}

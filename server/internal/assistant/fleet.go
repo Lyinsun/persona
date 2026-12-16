@@ -438,11 +438,11 @@ func (s *Service) supersededNeedYouKeys() map[[2]string]struct{} {
 		if t == nil {
 			continue
 		}
-		task := fleetstate.OwnedTask{Closed: t.DoneAt != nil && !t.failedStart()}
+		agents := make([]fleetstate.OwnedAgent, 0, len(t.Agents))
 		for _, a := range t.Agents {
-			task.Agents = append(task.Agents, fleetstate.OwnedAgent{Machine: a.MachineID, Session: a.SessionID, Active: a.ReleasedAt == nil && a.DismissedAt == nil})
+			agents = append(agents, fleetstate.NewOwnedAgent(a.MachineID, a.SessionID, a.ReleasedAt == nil && a.DismissedAt == nil))
 		}
-		tasks = append(tasks, task)
+		tasks = append(tasks, fleetstate.NewOwnedTask(t.DoneAt != nil && !t.failedStart(), agents))
 	}
 	s.todos.mu.RUnlock()
 	return fleetstate.SupersededKeys(tasks)
