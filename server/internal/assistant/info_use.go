@@ -92,9 +92,9 @@ func (s *Service) infoTagTurnEnded(ctx context.Context, sid string) {
 }
 
 // infoTagTurnStart starts tagging the turn of conversation machine/sid that just ended, when it waits for that, in the
-// background. The owner's follow-up usually comes within the done delay the settle timer waits (infoTagTurnSettled);
-// a send then settles the waiting tag itself and waits for the model call on its own path, up to infoTagExitTimeout.
-// Started at the turn's end, the call runs while the owner reads and types, and the send joins it (infotagwait), so it
+// background, at most once per debounce window (infotag's throttle: later turns share a call when it ends). A send
+// still settles the waiting tag itself and waits for the model call on its own path, up to infoTagExitTimeout. Started
+// at the turn's end, the call runs while the owner reads and types, and the send joins it (infotagwait), so it
 // rarely waits. Nothing about what the send carries changes: a tag that is late or fails still sends
 // categories_unknown, and the settle timer still tags a turn this run could not (one still shown as working, a model
 // that failed).

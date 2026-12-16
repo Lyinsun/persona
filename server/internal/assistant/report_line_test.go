@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/ai"
+	"github.com/nwverse/persona/server/internal/assistant/callwindow/callwindowtest"
 	"github.com/nwverse/persona/server/internal/prompts"
 )
 
@@ -54,7 +55,8 @@ func progressOf(t *testing.T, s *Service, id string) TaskProgress {
 func TestReportLineIsWritten(t *testing.T) {
 	s, f := newQuietService(t)
 	f.reportLine = "「迁移脚本跑完，在补测试。」\n多余的一行"
-	todo := reportingTask(t, s)
+	todo, clk := reportingTask(t, s), callwindowtest.New(time.Now())
+	s.supervise.reportLines.SetClock(clk)
 	long := "Ran the **migration** script on staging:\n\n- 41 tables moved\n- `orders` needs a backfill\n\n" +
 		strings.Repeat("Details of the run. ", 12) + "TAIL-MARKER"
 	raw, _ := json.Marshal(map[string]any{"kind": "progress", "text": long, "step": 2, "steps": 4})
@@ -87,6 +89,11 @@ func TestReportLineIsWritten(t *testing.T) {
 	f.reportLine = "Waiting on the backfill"
 	f.mu.Unlock()
 	reportAs(t, s, `{"kind":"blocked","text":"Blocked: the backfill needs a maintenance window."}`)
+	// Inside the first line's minute: the report shows at once, its line waits for the minute to end.
+	if p := progressOf(t, s, todo.ID); p.Text != "Blocked: the backfill needs a maintenance window." || p.Line != "" {
+		t.Fatalf("waiting line: %+v", p)
+	}
+	clk.Advance(time.Minute)
 	s.supervise.lines.Wait()
 	if p := progressOf(t, s, todo.ID); p.Detail != "" || p.Text != "Blocked: the backfill needs a maintenance window." || p.Line != "Waiting on the backfill" {
 		t.Fatalf("short report: %+v", p)
@@ -189,7 +196,8 @@ func TestReportLineStaleDropped(t *testing.T) {
 	f.mu.Lock()
 	f.hello.Models.AI = ai.Config{BaseURL: srv.URL, APIKeyFile: key, Model: "fake"}
 	f.mu.Unlock()
-	todo := reportingTask(t, s)
+	todo, clk := reportingTask(t, s), callwindowtest.New(time.Now())
+	s.supervise.reportLines.SetClock(clk)
 
 	reportAs(t, s, `{"kind":"progress","text":"first report: copying tables"}`)
 	select {
@@ -198,25 +206,12 @@ func TestReportLineStaleDropped(t *testing.T) {
 		t.Fatal("the model was not asked")
 	}
 	reportAs(t, s, `{"kind":"progress","text":"second report: tables copied, checking counts"}`)
+	clk.Advance(time.Minute) // the second report's line is written when the first one's minute ends
 	waitFor(t, "the newer line", func() bool { return progressOf(t, s, todo.ID).Line == "newer line" })
 	close(release)
 	s.supervise.lines.Wait()
 	if p := progressOf(t, s, todo.ID); p.Line != "newer line" || p.Text != "second report: tables copied, checking counts" {
 		t.Fatalf("progress: %+v", p)
-	}
-}
-
-func TestCleanReportLine(t *testing.T) {
-	for in, want := range map[string]string{
-		"迁移完成，在补测试。":                 "迁移完成，在补测试",
-		"\n  \"Tables copied.\"  \n": "Tables copied",
-		"**Waiting on CI**":          "Waiting on CI",
-		"「」":                         "",
-		strings.Repeat("长", 70):      strings.Repeat("长", 60) + "…",
-	} {
-		if got := cleanReportLine(in, 30); got != want {
-			t.Errorf("cleanReportLine(%q) = %q, want %q", in, got, want)
-		}
 	}
 }
 

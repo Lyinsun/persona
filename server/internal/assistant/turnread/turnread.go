@@ -5,6 +5,7 @@ package turnread
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"time"
 
@@ -32,6 +33,34 @@ func Last(ctx context.Context, base platform.Base, machine, session string) (ask
 	}
 	ask, answer = Exchange(res.Items)
 	return ask, answer, res.Items, nil
+}
+
+// LastTurns reads the latest n turns (at least one) through the owning computer, oldest first, each its own items
+// (SplitLastTurn): fewer when the conversation has fewer. Every item read is in one of them: the oldest takes what
+// is left, so n = 1 is the items Last reads.
+func LastTurns(ctx context.Context, base platform.Base, machine, session string, n int) ([][]proto.Item, error) {
+	n = max(n, 1)
+	var res struct {
+		Items []proto.Item `json:"items"`
+	}
+	cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	if err := base.Call(cctx, machine, assistantwire.DeviceSessionItems,
+		map[string]any{"session_id": session, "turns": n, "lazy_images": true}, &res); err != nil {
+		return nil, err
+	}
+	var turns [][]proto.Item
+	for rest := res.Items; len(rest) > 0; {
+		if len(turns) == n-1 {
+			turns = append(turns, rest)
+			break
+		}
+		var last []proto.Item
+		rest, last = SplitLastTurn(rest)
+		turns = append(turns, last)
+	}
+	slices.Reverse(turns)
+	return turns, nil
 }
 
 // Exchange is what a turn's items say: the user's ask (its first user message; "" when none) and the agent's last

@@ -7,6 +7,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/assistant/callwindow/callwindowtest"
 )
 
 // A conversation with no turn waiting is settled at once, without tagging; Set marks and clears one.
@@ -221,6 +223,137 @@ func TestStartBeginsTheRunASendJoins(t *testing.T) {
 		synctest.Wait()
 		if !b.Has("qa-1") {
 			t.Fatal("a failed started run must leave the conversation waiting")
+		}
+	})
+}
+
+var clockStart = time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC)
+
+// Each turn end adds a turn the next tagging reads (Turns, at least the latest one); a tagging takes off the turns it
+// covered, and one that ended meanwhile stays for the next.
+func TestTurnsCountsTheTurnsUntilATaggingCoversThem(t *testing.T) {
+	var b Book
+	if n := b.Turns("qa-1"); n != 1 {
+		t.Fatalf("Turns with no backlog = %d, want the latest turn", n)
+	}
+	for range 3 {
+		b.Set("qa-1", true)
+	}
+	if n := b.Turns("qa-1"); n != 3 {
+		t.Fatalf("Turns = %d, want 3", n)
+	}
+	b.Covered("qa-1", 2)
+	if n := b.Turns("qa-1"); n != 1 {
+		t.Fatalf("after covering 2 of 3, Turns = %d", n)
+	}
+	b.Covered("qa-1", 5)
+	if n := b.Turns("qa-1"); n != 1 || b.backlog["qa-1"] != nil {
+		t.Fatalf("a covered backlog stays: %d, %+v", n, b.backlog["qa-1"])
+	}
+}
+
+// Background turns settled without a call (Defer) let a send through with the categories as they are (Resolve settles),
+// while Has keeps the conversation waiting for every other use; at the latest after the background window one run tags
+// them, and once covered nothing waits. A tagging that covers them first stops that run.
+func TestDeferredTurnsWaitForScenesUntilCovered(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		clk := callwindowtest.New(clockStart)
+		var b Book
+		b.SetClock(clk)
+		var runs atomic.Int32
+		var tag func(context.Context) bool
+		tag = func(ctx context.Context) bool {
+			runs.Add(1)
+			if !b.Defer(ctx, "qa-1", 10*time.Minute, tag) {
+				return true // settled by inheritance, kept for a later call
+			}
+			b.Covered("qa-1", b.Turns("qa-1")) // due: the merged call
+			return true
+		}
+		b.Set("qa-1", true)
+		if !b.Resolve(context.Background(), "qa-1", time.Second, tag) {
+			t.Fatal("a send must find deferred background turns settled")
+		}
+		if !b.Has("qa-1") || clk.Pending() != 1 {
+			t.Fatalf("a deferred turn must still wait for scene uses (has %v) with its backstop set (%d)", b.Has("qa-1"), clk.Pending())
+		}
+		clk.Advance(5 * time.Minute)
+		b.Set("qa-1", true) // a second background turn
+		b.Resolve(context.Background(), "qa-1", time.Second, tag)
+		if n := b.Turns("qa-1"); n != 2 || !b.Has("qa-1") || clk.Pending() != 1 {
+			t.Fatalf("second deferred turn: turns %d, has %v, timers %d", n, b.Has("qa-1"), clk.Pending())
+		}
+		clk.Advance(5 * time.Minute) // ten minutes after the first: the backstop runs the call
+		synctest.Wait()
+		if runs.Load() != 3 || b.Has("qa-1") || b.Turns("qa-1") != 1 {
+			t.Fatalf("backstop: runs %d, has %v, turns %d", runs.Load(), b.Has("qa-1"), b.Turns("qa-1"))
+		}
+
+		b.Set("qa-2", true)
+		b.Resolve(context.Background(), "qa-2", time.Second, func(ctx context.Context) bool { return !b.Defer(ctx, "qa-2", time.Minute, tag) })
+		b.Covered("qa-2", 1) // the next turn's tagging covered it
+		if b.Has("qa-2") || clk.Pending() != 0 {
+			t.Fatalf("covered: has %v, timers %d", b.Has("qa-2"), clk.Pending())
+		}
+	})
+}
+
+// Debounce tags the first turn after a quiet window at once, and every turn that ends inside the window in one run
+// when it ends; until then the conversation waits (Has), and a Resolve (a send) tags it on the spot instead.
+func TestDebounceTagsOncePerWindow(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		clk := callwindowtest.New(clockStart)
+		var b Book
+		b.SetClock(clk)
+		var calls atomic.Int32
+		var read []int
+		tag := func(context.Context) bool {
+			calls.Add(1)
+			read = append(read, b.Turns("qa-1"))
+			b.Covered("qa-1", b.Turns("qa-1"))
+			return true
+		}
+		end := func() { b.Set("qa-1", true); b.Debounce(context.Background(), "qa-1", 30*time.Second, tag) }
+
+		b.Debounce(context.Background(), "qa-1", 30*time.Second, tag) // nothing waits: nothing starts, no window
+		end()
+		synctest.Wait()
+		if calls.Load() != 1 || b.Has("qa-1") {
+			t.Fatalf("the first turn: %d calls, waiting %v", calls.Load(), b.Has("qa-1"))
+		}
+		clk.Advance(5 * time.Second)
+		end()
+		clk.Advance(5 * time.Second)
+		end()
+		synctest.Wait()
+		if calls.Load() != 1 || !b.Has("qa-1") {
+			t.Fatalf("turns inside the window: %d calls, waiting %v; want no call and waiting", calls.Load(), b.Has("qa-1"))
+		}
+		clk.Advance(20 * time.Second)
+		synctest.Wait()
+		if calls.Load() != 2 || b.Has("qa-1") || read[1] != 2 {
+			t.Fatalf("the window's end: %d calls, waiting %v, read %v; want one call over both turns", calls.Load(), b.Has("qa-1"), read)
+		}
+
+		clk.Advance(10 * time.Second)
+		end() // inside the next window
+		if !b.Resolve(context.Background(), "qa-1", time.Second, tag) || calls.Load() != 3 {
+			t.Fatalf("a send inside the window must tag at once: %d calls", calls.Load())
+		}
+		clk.Advance(time.Minute)
+		synctest.Wait()
+		if calls.Load() != 3 {
+			t.Fatalf("the window's end tagged a settled conversation again: %d calls", calls.Load())
+		}
+
+		end() // a quiet window later: at once
+		synctest.Wait()
+		end() // inside its window: waits, until Stop drops it
+		b.Stop()
+		clk.Advance(time.Hour)
+		synctest.Wait()
+		if calls.Load() != 4 || clk.Pending() != 0 || !b.Has("qa-1") {
+			t.Fatalf("after Stop: %d calls, %d timers, waiting %v; want 4, none, still waiting", calls.Load(), clk.Pending(), b.Has("qa-1"))
 		}
 	})
 }

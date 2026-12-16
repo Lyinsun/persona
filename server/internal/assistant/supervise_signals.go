@@ -14,6 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/codereview"
 	"github.com/nwverse/persona/server/internal/assistant/custody"
 	"github.com/nwverse/persona/server/internal/assistant/matter/truth"
+	"github.com/nwverse/persona/server/internal/assistant/reportline"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistant/supervisequeue"
 	taskprojection "github.com/nwverse/persona/server/internal/assistant/task/projection"
@@ -525,8 +526,10 @@ type superviseBook struct {
 	failSeen map[string]failSeen
 	// closeoutScanned bounds startup reconciliation; durable Automatic.Turn prevents replay across restarts.
 	closeoutScanned map[string]bool
-	// lines are the reports being paraphrased for the Progress row (report_line.go; the tests wait on them).
-	lines sync.WaitGroup
+	// lines are the reports being paraphrased for the Progress row (report_line.go; the tests wait on them), paced
+	// by reportLines.
+	lines       sync.WaitGroup
+	reportLines reportline.Lines
 	// inboxReminders answers the Inbox's side of a queued reminder's recheck (supervise_digest.go); the Inbox module
 	// sets it when it registers (inbox_module.go), before any digest runs.
 	inboxReminders inboxReminderReader
