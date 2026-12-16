@@ -165,6 +165,30 @@ func TestOverdueDueForTaskFallsBackWithoutHistory(t *testing.T) {
 	}
 }
 
+func TestOverdueDueForTaskUsesHistoryToResetReassign(t *testing.T) {
+	now := quietTestNow()
+	oldDue := now.Add(-2 * time.Hour).Truncate(time.Minute)
+	newLink := now.Add(-time.Minute).Truncate(time.Minute)
+	todo := quietBaseTodo(now)
+	todo.Supervision.ExpectMinutes = 30
+	todo.DueAt = &oldDue
+	todo.Agents = []TodoAgent{{MachineID: "box", SessionID: "new", LinkedAt: newLink}}
+	plans := []*TaskPlan{{ID: "plan1", Tasks: []PlanTask{{TodoID: todo.ID, DueSource: dueAuto, Due: oldDue.Format(time.RFC3339)}}}}
+	history := func(context.Context) ([]*TaskPlan, error) { return plans, nil }
+	got, has := overdueDueForTask(context.Background(), history, todo, time.UTC, now)
+	if !has || !got.After(now) {
+		t.Fatalf("history-backed reset = %v,%v want a future deadline", got, has)
+	}
+	if _, fired := overdueStuckOf(todo, got, false, now); fired {
+		t.Fatal("stuck watch overdue fired after a reassignment reset")
+	}
+	// A history read failure must fail safe to the stored deadline.
+	fail := func(context.Context) ([]*TaskPlan, error) { return nil, context.DeadlineExceeded }
+	if got, _ := overdueDueForTask(context.Background(), fail, todo, time.UTC, now); !got.Equal(oldDue) {
+		t.Fatalf("history error deadline = %v, want stored %v", got, oldDue)
+	}
+}
+
 func TestReportQuietUntilIsStoredCappedAndClearedByNewRound(t *testing.T) {
 	s, f := newQuietService(t)
 	ctx := context.Background()
