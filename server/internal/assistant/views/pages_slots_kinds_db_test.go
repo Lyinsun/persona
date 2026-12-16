@@ -159,6 +159,7 @@ func TestPageSlotChartRefresh(t *testing.T) {
 	}
 	deny("danger series", `[{"type":"chart","key":"spend","kind":"bar","series":[{"name":"Compute","tone":"danger","points":[{"label":"W1","value":1}]}]}]`)
 	deny("link in a cell", `[{"type":"table","key":"top","columns":[{"title":"Service"}],"rows":[["see https://example.com"]]}]`)
+	deny("red node", `[{"type":"graph","key":"flow","nodes":[{"id":"ingest","title":"Ingest","color":"red"},{"id":"bill","title":"Bill"}],"edges":[{"from":"ingest","to":"bill"}]}]`)
 	deny("node action", `[{"type":"graph","key":"flow","nodes":[{"id":"a","title":"A","action":{"id":"a","open":"https://example.com"}}]}]`)
 	deny("chart for a table", `[{"type":"chart","key":"top","kind":"bar","series":[{"points":[{"label":"W1","value":1}]}]}]`)
 	deny("button key", `[{"type":"text","key":"why","text":"Why?"}]`)

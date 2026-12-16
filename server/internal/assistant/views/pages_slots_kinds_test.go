@@ -2,6 +2,7 @@ package views
 
 import (
 	"encoding/json"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -179,6 +180,25 @@ func TestPageSlotKindsRefused(t *testing.T) {
 		"graph edge label":    `{"type":"graph","key":"flow","nodes":[{"id":"a","title":"A"},{"id":"b","title":"B"}],"edges":[{"from":"a","to":"b","label":"x","tone":"danger"}]}`,
 		"graph steps":         `{"type":"graph","key":"flow","nodes":[{"id":"a","title":"A"}],"steps":[{"title":"Look","nodes":["a"]}]}`,
 		"graph link in id":    `{"type":"graph","key":"flow","nodes":[{"id":"a://b","title":"A"}]}`,
+		"spark red":           `{"type":"metric","key":"total","label":"Spend","value":"1","spark":{"values":[1,2],"color":"red"}}`,
+		"stat spark red":      `{"type":"stat_grid","key":"stats","stats":[{"label":"Runs","value":"1","spark":{"values":[1,2],"color":"red"}}]}`,
+		"chart series red":    `{"type":"chart","key":"spend","kind":"bar","series":[{"name":"Compute","color":"red","points":[{"label":"W1","value":1}]}]}`,
+		"donut slices red":    `{"type":"chart","key":"share","kind":"donut","series":[{"color":"red","points":[{"label":"A","value":1},{"label":"B","value":2}]}]}`,
+		"graph node red":      `{"type":"graph","key":"flow","nodes":[{"id":"a","title":"A","color":"red"}]}`,
+		"zero-width space":    "{\"type\":\"text\",\"key\":\"note\",\"text\":\"\u200b\"}",
+		"hangul filler":       "{\"type\":\"metric\",\"key\":\"total\",\"label\":\"\u3164\",\"value\":\"1\"}",
+		"byte-order mark":     "{\"type\":\"graph\",\"key\":\"flow\",\"nodes\":[{\"id\":\"a\",\"title\":\"\ufeff\"}]}",
+		"right-to-left":       "{\"type\":\"text\",\"key\":\"note\",\"text\":\"Paid \u202e000,1$\"}",
+		"escape sequence":     "{\"type\":\"text\",\"key\":\"note\",\"text\":\"\u001b[31mALARM\"}",
+		"cell zero-width":     "{\"type\":\"table\",\"key\":\"top\",\"columns\":[{\"title\":\"A\"}],\"rows\":[[\"\u200b\"]]}",
+		"script address":      `{"type":"text","key":"note","text":"javascript:alert(1)"}`,
+		"vbscript address":    `{"type":"metric","key":"total","label":"Spend","value":"VBScript:msgbox"}`,
+		"mail address":        `{"type":"stat_grid","key":"stats","stats":[{"label":"Runs","value":"mailto:me@example.com"}]}`,
+		"phone address":       `{"type":"chart","key":"spend","kind":"bar","series":[{"name":"tel:+15550100","points":[{"label":"W1","value":1}]}]}`,
+		"data address":        `{"type":"table","key":"top","columns":[{"title":"A"}],"rows":[["data:text/html;base64,PGI+"]]}`,
+		"protocol-relative":   `{"type":"graph","key":"flow","nodes":[{"id":"a","title":"A","detail":"see //example.com/p"}]}`,
+		"reference link":      `{"type":"text","key":"note","text":"[Verify][1]"}`,
+		"reference target":    "{\"type\":\"text\",\"key\":\"note\",\"text\":\"Verify\\n[1]: example\"}",
 		"type missing":        `{"key":"total","label":"Spend","value":"1"}`,
 		"key missing":         `{"type":"metric","label":"Spend","value":"1"}`,
 		"duplicate field":     `{"type":"metric","key":"total","label":"Spend","label":"https://example.com","value":"1"}`,
@@ -202,13 +222,139 @@ func TestPageSlotKindsBlank(t *testing.T) {
 		t.Fatalf("an empty table cell is data: %v", err)
 	}
 	for _, raw := range []string{
-		`{"type":"table","key":"top","columns":[{"title":" "}],"rows":[["1"]]}`,
+		`{"type":"metric","key":"total","label":" ","value":"1"}`,
 		`{"type":"chart","key":"spend","kind":"bar","series":[{"name":" ","points":[{"label":"W1","value":1}]}]}`,
 		`{"type":"stat_grid","key":"stats","stats":[{"label":"Runs","value":" "}]}`,
 		`{"type":"graph","key":"flow","nodes":[{"id":"a","title":"\t"}]}`,
 	} {
 		if err := slotPatch(slots, raw); err == nil {
 			t.Errorf("blank words allowed: %s", raw)
+		}
+	}
+}
+
+// TestPageSlotKindsWords keeps ordinary words that only look like the refused ones: a colon after "data" or "Hotel",
+// slashes between words, a less-than sign, emoji drawn with a joiner or a variation selector, and line breaks.
+func TestPageSlotKindsWords(t *testing.T) {
+	slots := slotAll(t)
+	for _, words := range []string{"Raw data: 5 files", "Hotel: 3 nights", "CPU // memory", "<5 ms", "\u2764\ufe0f 3", "\U0001F468\u200d\U0001F469\u200d\U0001F467 family", "Line one\nline two", "Ratio 3:1"} {
+		raw, _ := json.Marshal(map[string]any{"type": "text", "key": "note", "text": words})
+		if err := slotPatch(slots, string(raw)); err != nil {
+			t.Errorf("%q refused: %v", words, err)
+		}
+		if !safeSlotFields(slotItem(t, string(raw))) {
+			t.Errorf("%q: a stored text like it is not a slot", words)
+		}
+	}
+}
+
+// TestPageSlotKindsRoundTrip holds slot discovery and the routine's patch to one contract, both ways: a stored
+// component offered as a slot can be sent back exactly as `get` shows it, and one the patch would refuse is not offered.
+func TestPageSlotKindsRoundTrip(t *testing.T) {
+	slots := slotAll(t)
+	offered := map[string]string{
+		"empty column title": `{"type":"table","key":"top","columns":[{"title":""},{"title":"Cost"}],"rows":[["","$1"]]}`,
+		"empty point label":  `{"type":"chart","key":"spend","kind":"bar","series":[{"points":[{"label":"","value":5},{"label":"W2","value":6}]}]}`,
+		"empty slice label":  `{"type":"chart","key":"share","kind":"pie","series":[{"points":[{"label":"","value":1},{"label":"B","value":2}]}]}`,
+		"120 points":         `{"type":"chart","key":"spend","kind":"line","series":[{"points":[` + slotPoints(120) + `]}]}`,
+		"8 slices":           `{"type":"chart","key":"share","kind":"donut","center":"8","series":[{"points":[` + slotPoints(8) + `]}]}`,
+		"8 facts":            `{"type":"graph","key":"flow","nodes":[{"id":"a","title":"A","facts":[` + strings.Repeat(`{"value":"1"},`, 7) + `{"value":"1"}]}]}`,
+	}
+	for _, raw := range slotKinds {
+		offered[raw] = raw
+	}
+	for name, raw := range offered {
+		if !safeSlotFields(slotItem(t, raw)) {
+			t.Errorf("%s: not offered as a slot", name)
+		}
+		if err := slotPatch(slots, raw); err != nil {
+			t.Errorf("%s: offered, but sending it back is refused: %v", name, err)
+		}
+	}
+	notOffered := map[string]string{
+		"blank metric label": `{"type":"metric","key":"total","label":" ","value":"1"}`,
+		"blank series name":  `{"type":"chart","key":"spend","kind":"bar","series":[{"name":" ","points":[{"label":"W1","value":1}]}]}`,
+		"no rows":            `{"type":"table","key":"top","columns":[{"title":"A"}],"rows":[]}`,
+		"121 points":         `{"type":"chart","key":"spend","kind":"line","series":[{"points":[` + slotPoints(121) + `]}]}`,
+		"pie of one slice":   `{"type":"chart","key":"share","kind":"pie","series":[{"points":[{"label":"A","value":1}]}]}`,
+		"pie of 9 slices":    `{"type":"chart","key":"share","kind":"pie","series":[{"points":[` + slotPoints(9) + `]}]}`,
+		"pie of two series":  `{"type":"chart","key":"share","kind":"pie","series":[{"name":"A","points":[` + slotPoints(2) + `]},{"name":"B","points":[` + slotPoints(2) + `]}]}`,
+		"stacked donut":      `{"type":"chart","key":"share","kind":"donut","stacked":true,"series":[{"points":[` + slotPoints(2) + `]}]}`,
+		"negative slice":     `{"type":"chart","key":"share","kind":"pie","series":[{"points":[{"label":"A","value":-1},{"label":"B","value":2}]}]}`,
+		"pie with a center":  `{"type":"chart","key":"share","kind":"pie","center":"3","series":[{"points":[` + slotPoints(2) + `]}]}`,
+		"bar with a center":  `{"type":"chart","key":"spend","kind":"bar","center":"3","series":[{"points":[` + slotPoints(2) + `]}]}`,
+		"9 facts":            `{"type":"graph","key":"flow","nodes":[{"id":"a","title":"A","facts":[` + strings.Repeat(`{"value":"1"},`, 8) + `{"value":"1"}]}]}`,
+	}
+	for name, raw := range notOffered {
+		if safeSlotFields(slotItem(t, raw)) {
+			t.Errorf("%s: offered as a slot", name)
+		}
+		if err := slotPatch(slots, raw); err == nil {
+			t.Errorf("%s: allowed", name)
+		}
+	}
+}
+
+func slotPoints(n int) string {
+	points := make([]string, n)
+	for i := range points {
+		points[i] = fmt.Sprintf(`{"label":"P%d","value":%d}`, i, i+1)
+	}
+	return strings.Join(points, ",")
+}
+
+// TestPageSlotOldGrants: a grant saved before the data-visualization shapes reaches none of them (a NULL grant stays
+// readings only; an explicit grant names its keys and types), and a granted metric may now also carry a detail, a tone
+// other than danger and a spark (docs/assistant/dashboards.md, "Choosing what a routine can refresh").
+func TestPageSlotOldGrants(t *testing.T) {
+	var items []string
+	for _, key := range slices.Sorted(maps.Keys(slotKinds)) {
+		items = append(items, slotKinds[key])
+	}
+	page := &db.AssistantPageRow{
+		Watch: json.RawMessage(`{"display":"number","question":"Spend"}`),
+		View:  json.RawMessage(`{"fallback":"Spend","sections":[{"items":[` + strings.Join(items, ",") + `]}]}`),
+	}
+	legacy, err := EffectivePageSlots(page, nil)
+	if err != nil || !legacy.Reading || len(legacy.Items) != 0 {
+		t.Fatalf("NULL grant: %+v, %v", legacy, err)
+	}
+	metric, err := EffectivePageSlots(page, json.RawMessage(`{"reading":false,"items":{"total":"metric"}}`))
+	if err != nil || metric.Reading || !maps.Equal(metric.Items, map[string]string{"total": "metric"}) {
+		t.Fatalf("metric grant: %+v, %v", metric, err)
+	}
+	for key, raw := range slotKinds {
+		if key == "total" {
+			continue
+		}
+		for name, grant := range map[string]pageSlots{"NULL": legacy, "metric": metric} {
+			if err := slotPatch(grant, raw); err == nil {
+				t.Errorf("%s grant reaches %s", name, key)
+			}
+		}
+	}
+	if err := slotPatch(metric, slotKinds["total"]); err != nil {
+		t.Fatalf("a granted metric with detail, tone and spark: %v", err)
+	}
+	if err := slotPatch(metric, `{"type":"metric","key":"total","label":"Spend","value":"1","spark":{"values":[1,2],"color":"red"}}`); err == nil {
+		t.Fatal("a granted metric with a red spark")
+	}
+}
+
+// TestPageSlotItemProblem: a refused item is explained by its own type's shape, not by the first shape (text).
+func TestPageSlotItemProblem(t *testing.T) {
+	slots := slotAll(t)
+	for raw, want := range map[string]string{
+		`{"type":"chart","key":"spend","kind":"bar","series":[{"tone":"danger","points":[{"label":"W1","value":1}]}]}`: "series[0].tone",
+		`{"type":"progress","key":"budget","label":"Budget","ratio":1.5}`:                                              "ratio",
+		`{"type":"graph","key":"flow","nodes":[{"id":"a","title":"A","action":{"id":"a"}}]}`:                           "nodes[0]",
+		`{"type":"chart","key":"share","kind":"pie","series":[{"points":[{"label":"A","value":1}]}]}`:                  "points",
+		`{"type":"chart","key":"spend","kind":"candlestick","series":[{"points":[{"label":"W1","value":1}]}]}`:         "kind",
+		`{"type":"image","key":"total"}`: "type is one of",
+	} {
+		err := slotPatch(slots, raw)
+		if err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), `missing required "text"`) {
+			t.Errorf("%s: %v, want it to name %q", raw, err, want)
 		}
 	}
 }

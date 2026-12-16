@@ -21,19 +21,34 @@ owner's grant covers that key:
 | `metric` | `label`, `value`, `detail`, `tone`, `spark` (`values`, `fill`, `tone`, `color`) |
 | `progress` | `label`, `ratio` (0 to 1), `detail`, `tone`, `style` |
 | `stat_grid` | `stats` (`label`, `value`, `detail`, `tone`, `spark`) |
-| `chart` | `kind` (`line`, `bar`, `area`, `pie` or `donut`), `series` (`name`, `tone`, `color`, `points` of `label`, `value`, `display`), `title`, `unit`, `stacked`, `detail`, `center` |
-| `table` | `columns` (`title`, `align`), `rows`, `caption` |
-| `graph` | `nodes` (`id`, `title`, `subtitle`, `tone`, `color`, `progress`, `group`, `started_at`, `ended_at`, `detail`, `facts` of `label` and `value`), `edges` (`from`, `to`), `layout`, `direction`, `selected`, `folded` |
+| `chart`, `kind` `line`, `bar` or `area` | `series` (1 to 4: `name`, `tone`, `color`, up to 120 `points` of `label`, `value`, `display`), `title`, `unit`, `stacked`, `detail` |
+| `chart`, `kind` `pie` or `donut` | one `series` of 2 to 8 slices (values not below 0), `title`, `unit`, `detail`; a donut also `center` |
+| `table` | `columns` (`title`, `align`), `rows` (at least one), `caption` |
+| `graph` | `nodes` (`id`, `title`, `subtitle`, `tone`, `color`, `progress`, `group`, `started_at`, `ended_at`, `detail`, up to 8 `facts` of `label` and `value`), `edges` (`from`, `to`), `layout`, `direction`, `selected`, `folded` |
 
 Every other field is refused, nested ones included: actions, controls, buttons, links, icons, badges, images, HTML and
-bindings. Tones are `neutral`, `positive` or `caution`, never `danger`. No string anywhere in the component may hold a
-link (`://`), a Markdown link target (`](`) or something that reads as a tag (`<` followed by a letter, `/`, `!` or `?`),
-and every string except a table cell needs visible text. A stored component outside these shapes (a candlestick chart,
-a table with cell styles, a graph with node actions or links) is not offered as a display field at all. The patched
-page must still pass the page floor (`wire.ParseAgentPage`: 64 KB, 300 components a page). One schema
+bindings. Tones are `neutral`, `positive` or `caution`, never `danger`; named colors are every color except `red`,
+which the apps draw as `danger` (a graph node's `danger` tone is the red hue). No string anywhere in the component may
+hold a link (`://`, a `javascript:`, `vbscript:` or `mailto:` address, a `data:` or `tel:` address, an address
+starting with `//`), a Markdown link (`](`, a reference link `][` or a `[name]:` line), something that reads as a tag
+(`<` followed by a letter, `/`, `!` or `?`), or a character that draws nothing or changes the text's direction
+(control and format characters, zero-width spaces, the byte-order mark, Hangul fillers; tabs, line breaks, the
+zero-width joiner and the emoji variation selectors stay). Every string needs visible text except a table's cells
+and column titles and a chart point's label, which the page itself may leave empty.
+
+The same rules decide what is offered and what is accepted, both ways: a stored component outside them (a candlestick
+chart, a table with cell styles, a graph with node actions or links, a blank metric label) is not offered as a display
+field at all, and a component that is offered can be sent back exactly as `get` shows it. The patched page must still
+pass the page floor (`wire.ParseAgentPage`: 64 KB, 300 components a page). One schema
 (`server/internal/assistant/views/pages_slots_kinds.go`) decides both which stored components are display fields and
-what the routine's `page patch` accepts in their place; the owner's menu names each field by its key and a word for its
-type ("spend (chart)").
+what the routine's `page patch` accepts in their place; a refused item is explained by its own type's shape. The
+owner's menu names each field by its key and a word for its type ("spend (chart)").
+
+Grants record keys and types, not fields. A grant saved before these shapes (#33627) therefore keeps naming what it
+named: a NULL grant stays readings only, and a granted `metric` key can now also refresh its `detail`, its `tone`
+(`neutral`, `positive` or `caution`) and its `spark`, with the same key and type. No existing grant covers a
+`progress`, `stat_grid`, `chart`, `table` or `graph` until the owner grants it in **Choose what can refresh** (or keeps
+a new page with a bound routine).
 
 The manager locks the kept page and its grant together before using the existing reading and patch writers. Revocation and refresh are serialized. An already committed refresh remains visible. A refresh that reaches the lock after revocation, removal or pause cannot write. Use `expected_version` for a conditional refresh and `get` to inspect the currently authorized values.
 
