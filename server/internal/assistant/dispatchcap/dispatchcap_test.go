@@ -1,8 +1,9 @@
 package dispatchcap
 
 import (
-	"github.com/nwverse/persona/server/internal/assistantwire"
 	"testing"
+
+	"github.com/nwverse/persona/server/internal/assistantwire"
 )
 
 func TestWorkspaceReceipt(t *testing.T) {

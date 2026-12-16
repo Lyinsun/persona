@@ -28,7 +28,7 @@ func TestWorkspaceOutput(t *testing.T) {
 			t.Errorf("incorrect write classification for %s", line)
 		}
 	}
-	for _, line := range []string{"cat a", "cat a >> out", "cat a > ../out", "cat a > .env", "cat a > .git/config", "cat a > .claude/settings", "cat a > auth.json", "cat a > alias/file", "cat a > dangling", "cat a > /etc/config", "cat a > $(pwd)", "cat $(id) > out", "cat a > x 2> y", "cat a > out; rm a", "rm a > out", "git push > out", "cat a > $out", "cat a &> out", "cat a 3> out", "cat .env > out", "cat a > out &", "(cat a) > out"} {
+	for _, line := range []string{"cat a", "cat a >> out", "cat a > ../out", "cat a > .env", "cat a > .git/config", "cat a > .claude/settings", "cat a > auth.json", "cat alias/file > out", "cat a > alias/file", "cat a > dangling", "cat a > /etc/config", "cat a > $(pwd)", "cat $(id) > out", "cat a > x 2> y", "cat a > out; rm a", "rm a > out", "git push > out", "cat a > $out", "cat a &> out", "cat a 3> out", "cat .env > out", "cat a > out &", "(cat a) > out"} {
 		if SafeWorkspaceWrite(workspaceInput(line), cwd) {
 			t.Errorf("accepted %s", line)
 		}
@@ -61,7 +61,7 @@ func TestWorkspaceNativePaths(t *testing.T) {
 func TestFixedReadLoop(t *testing.T) {
 	cwd := t.TempDir()
 	for _, line := range []string{`for f in a b; do cat "$f"; wc -l $f; done`, `for file in a.json b.json; do jq '.name' "${file}"; done`} {
-		if !Safe(workspaceInput(line), cwd) {
+		if !Safe(workspaceInput(line), cwd) || SafeCard(workspaceInput(line), cwd, false) || !SafeCard(workspaceInput(line), cwd, true) {
 			t.Errorf("rejected %s", line)
 		}
 	}

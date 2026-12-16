@@ -60,3 +60,10 @@ func TestWorkspaceWriteMode(t *testing.T) {
 		}
 	}
 }
+
+func TestLoopPaths(t *testing.T) {
+	cwd := t.TempDir()
+	if !LoopPaths("Bash", json.RawMessage(`{"command":"for f in a b; do cat $f; done"}`), cwd) || LoopPaths("Bash", json.RawMessage(`{"command":"for f in a; do cat $f > out; done"}`), cwd) {
+		t.Fatal("unexpected loop path proof")
+	}
+}

@@ -1,8 +1,9 @@
 package shellread
 
 import (
-	"mvdan.cc/sh/v3/syntax"
 	"strings"
+
+	"mvdan.cc/sh/v3/syntax"
 )
 
 // OutputQuery accepts a single simple command and exactly one literal output.

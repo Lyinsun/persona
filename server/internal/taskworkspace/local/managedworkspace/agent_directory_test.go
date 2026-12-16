@@ -72,3 +72,14 @@ func TestAgentDirectorySpaceBoundaries(t *testing.T) {
 		}
 	}
 }
+
+func TestAgentDirectoryLinkedRoot(t *testing.T) {
+	root := t.TempDir()
+	alias := filepath.Join(t.TempDir(), "assistant-m-ab")
+	if err := os.Symlink(root, alias); err != nil {
+		t.Fatal(err)
+	}
+	if !ProtectedAlias(filepath.Join(root, "nested", "child"), alias, filepath.Base(alias)) || ProtectedAlias(root+"-other", alias, filepath.Base(alias)) {
+		t.Fatal("incorrect assistant subtree boundary")
+	}
+}

@@ -7,6 +7,7 @@ package readonlyguard
 import (
 	"encoding/json"
 	"slices"
+	"strings"
 
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/readonlycmd"
@@ -70,4 +71,19 @@ func WorkspaceWrite(mode, tool string, raw json.RawMessage, cwd string) bool {
 		return readonlycmd.WorkspaceTool(tool, raw, cwd)
 	}
 	return false
+}
+
+// LoopPaths proves loop operands at the execution site. Other shell commands
+// keep their existing card policy.
+func LoopPaths(tool string, raw json.RawMessage, cwd string) bool {
+	if tool != "Bash" {
+		return false
+	}
+	var input struct {
+		Command string `json:"command"`
+	}
+	if json.Unmarshal(raw, &input) != nil || !strings.HasPrefix(strings.TrimSpace(input.Command), "for ") {
+		return false
+	}
+	return readonlycmd.Safe(raw, cwd)
 }

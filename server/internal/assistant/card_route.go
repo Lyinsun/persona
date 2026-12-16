@@ -65,7 +65,7 @@ func (s *Service) capabilityDecide(ctx context.Context, ix proto.Interaction) (p
 		if s.isInboxOrigin(ctx, ix.MachineID, ix.SessionID, false) || bashCommand(ix.ToolInput) == "" {
 			return proto.Resolution{}, false, nil
 		}
-		safe = readonlycmd.Safe(ix.ToolInput, ix.Cwd)
+		safe = readonlycmd.SafeCard(ix.ToolInput, ix.Cwd, ix.LoopPathsVerified)
 	}
 	sess, ok := s.nodeSession(s.canonical(ix.MachineID), ix.SessionID)
 	verified := ok && ix.WorkspaceWriteVerified && sess.PermissionMode != proto.ModePlan && sess.Cwd != "" && sess.Cwd == ix.Cwd

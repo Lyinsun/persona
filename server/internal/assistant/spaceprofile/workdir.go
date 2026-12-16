@@ -86,7 +86,7 @@ func (x WorkdirVerdict) known(where string) {
 // JudgeAgentWorkdir decides whether cwd may host an agent under layout.
 //
 // Rules (unified across a2a_send, agent_start, task_plan, and continuation):
-//   - An assistant home directory (<state>/assistant, <state>/assistant-m-<hex>) is always refused.
+//   - Assistant home directories and all their descendants are refused.
 //   - A space directory itself (<state>/health, <state>/tracks/<slug>, or a registered profile's DirName) is always
 //     refused because it hosts assistant conversations.
 //   - Subdirectories inside a space are permitted if and only if they fall under that space's configured WorkdirRoot

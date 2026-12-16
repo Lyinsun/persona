@@ -107,7 +107,7 @@ func (policy scope) safeFind(args []string, cwd string) bool {
 // The zero scope is a permission card. Only the executing node can
 // interpret symlinks, home and state directories on its own filesystem.
 type scope struct {
-	stdinOnly                   bool
+	stdinOnly, strictWorkspace  bool
 	root, home, space, rootHint string
 	denied                      *bool
 	state                       []string
@@ -260,6 +260,9 @@ func (policy scope) resolve(arg, cwd string) (string, bool) {
 	}
 	physical, ok := physicalPath(target)
 	if !ok || protected(policy.mask(physical)) {
+		return "", false
+	}
+	if policy.strictWorkspace && !within(physical, policy.root) {
 		return "", false
 	}
 	if sp := identity.SpaceAt(physical); sp != "" && sp != policy.space {

@@ -289,6 +289,8 @@ type Interaction struct {
 	// card can show the target, mentions and full body up front. It is display-only and grants nothing; runtime-
 	// supplied values are discarded.
 	MessagePreview *ApprovalMessagePreview `json:"message_preview,omitempty"`
+	// LoopPathsVerified confirms the executing node checked fixed loop operands.
+	LoopPathsVerified bool `json:"loop_paths_verified,omitempty"`
 	// WorkspaceWriteVerified is set only by the executing node for a native
 	// permission request in a writable mode. Older nodes leave it false.
 	WorkspaceWriteVerified bool `json:"workspace_write_verified,omitempty"`

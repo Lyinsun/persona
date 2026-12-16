@@ -27,8 +27,13 @@ func SafeWorkspaceWrite(raw json.RawMessage, cwd string) bool {
 	default:
 		return false
 	}
-	policy := scope{rootHint: cwd}
-	return policy.safeReadonlySegment(words, cwd)
+	root, err := filepath.EvalSymlinks(cwd)
+	if err != nil {
+		return false
+	}
+	lexical := scope{rootHint: cwd}
+	physical := scope{root: root, strictWorkspace: true}
+	return lexical.safeReadonlySegment(words, cwd) && physical.safeReadonlySegment(words, root)
 }
 
 // WorkspaceTool verifies only the native tools with one unambiguous path.

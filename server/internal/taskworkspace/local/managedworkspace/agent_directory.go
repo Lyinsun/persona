@@ -95,3 +95,17 @@ func protectedSpaceDirectory(path string, states ...string) bool {
 		dir = parent
 	}
 }
+
+// ProtectedAlias also covers an assistant directory that is itself a
+// symbolic link and a worker entering through the physical target.
+func ProtectedAlias(cwd, expected, name string) bool {
+	if name != "assistant" && !strings.HasPrefix(name, "assistant-m-") {
+		return false
+	}
+	root, err := filepath.EvalSymlinks(expected)
+	if err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(root, cwd)
+	return err == nil && filepath.IsLocal(rel)
+}

@@ -34,13 +34,23 @@ func Evaluate(raw json.RawMessage, cwd string, external ExternalClassifier) Verd
 	return scope{rootHint: cwd}.evaluate(raw, cwd, external)
 }
 func (policy scope) evaluate(raw json.RawMessage, cwd string, external ExternalClassifier) Verdict {
+	return policy.evaluatePaths(raw, cwd, external, func(file string) bool { return workspaceFile(file, cwd) })
+}
+
+// SafeCard cannot inspect a remote filesystem. Require the node's proof for
+// loop paths and still check the expanded commands against the card policy.
+func SafeCard(raw json.RawMessage, cwd string, loopVerified bool) bool {
+	return scope{rootHint: cwd}.evaluatePaths(raw, cwd, nil, func(string) bool { return loopVerified }).Allowed
+}
+
+func (policy scope) evaluatePaths(raw json.RawMessage, cwd string, external ExternalClassifier, check func(string) bool) Verdict {
 	value, ok := shellread.InputCommand(raw, false)
 	var line string
 	syntax := Verdict{Code: "deny_shell_syntax", Subject: "Bash"}
 	if !ok || json.Unmarshal(value, &line) != nil {
 		return syntax
 	}
-	segments, ok := shellread.CheckedPipeline(line, stdinStage, func(file string) bool { return workspaceFile(file, cwd) })
+	segments, ok := shellread.CheckedPipeline(line, stdinStage, check)
 	if !ok {
 		return syntax
 	}
