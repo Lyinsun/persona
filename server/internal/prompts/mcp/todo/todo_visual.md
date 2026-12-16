@@ -16,7 +16,7 @@ Refresh your assigned todo's UI v14 canvas only at meaningful progress, blockers
         "sections": {"type": "array", "items": {"type": "object", "required": ["items"], "properties": {
           "items": {"type": "array", "minItems": 1, "items": {"type": "object", "required": ["type"], "properties": {
             "type": {"type": "string"},
-            "text": {"type": ["string", "object"], "description": "Non-empty text or BindableString $expr (required for type=text)."}
+            "text": {"type": ["string", "object"], "description": "Required for type=text: non-empty text or BindableString $expr."}
           }}}
         }}}
       }

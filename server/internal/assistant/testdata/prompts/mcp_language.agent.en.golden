@@ -637,7 +637,7 @@
                             "string",
                             "object"
                           ],
-                          "description": "Non-empty text or BindableString $expr (required for type=text)."
+                          "description": "Required for type=text: non-empty text or BindableString $expr."
                         }
                       }
                     }
