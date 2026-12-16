@@ -150,6 +150,7 @@ func reversibleSettingAutoApproved(key string) bool {
 }
 
 type reversibleSetting struct {
+	menu        *settings.MenuIntent
 	before      json.RawMessage
 	after       json.RawMessage
 	checkRaw    json.RawMessage
@@ -731,6 +732,14 @@ func (s *Service) labsOwnSettings() []ownSetting {
 	return result
 }
 
+func (s *Service) updateApprovedSetting(ctx context.Context, assign func(*Settings) error, check func(Settings) error, menu *settings.MenuIntent) error {
+	_, err := s.updateSettingsSaveChecked(ctx, assign, profileEditOptions{check: check, menu: menu})
+	if menu != nil && errors.Is(err, settings.ErrProfileConflict) {
+		return approvalops.ErrStale
+	}
+	return err
+}
+
 func (s *Service) prepareLabsChange(lab settings.LabChange[Settings]) (*ownChange, error) {
 	if summary, unchanged := lab.Unchanged(); unchanged {
 		return &ownChange{summary: summary}, nil
@@ -739,25 +748,15 @@ func (s *Service) prepareLabsChange(lab settings.LabChange[Settings]) (*ownChang
 		return nil, errors.New("no database on this hub")
 	}
 	before, after := lab.Preview()
+	broadcast := func(ctx context.Context) { broadcastSettingsChanged(ctx, s) }
 	change := &ownChange{decisionClass: proto.DecisionInPerson, applyChecksProposal: true, proposalDigest: lab.Digest(),
 		preview: &settingChangePreview{before: before, after: after}, cardText: lab.CardText,
-		apply: func(ctx context.Context) (string, error) {
-			_, err := s.updateSettingsChecked(ctx, func(v *Settings) error {
-				lab.Assign(v)
-				return nil
-			}, lab.Check)
-			if err != nil {
-				return "", err
-			}
-			broadcastSettingsChanged(ctx, s)
-			s.settingsChanged(ctx)
-			return lab.Applied(), nil
-		},
+		apply: lab.Apply(s.updateApprovedSetting, broadcast, s.settingsChanged),
 	}
 	if before, after, current, reversible := lab.Reversible(); reversible {
 		change.decisionClass = proto.DecisionOwnerKnows
-		change.reversible = &reversibleSetting{before: before, after: after, current: current, assign: func(v *Settings) error { lab.Assign(v); return nil },
-			applied: lab.Applied(), afterSave: func(ctx context.Context) { broadcastSettingsChanged(ctx, s) }}
+		change.reversible = &reversibleSetting{before: before, after: after, current: current, assign: lab.Assign, menu: lab.Menu(),
+			applied: lab.Applied(), afterSave: broadcast}
 	}
 	return change, nil
 }
@@ -842,9 +841,9 @@ func settingCardTitle(o ownSetting, l i18n.Lang) string {
 
 func (s *Service) batchSettingsHooks(call ToolCall) settings.BatchHooks {
 	return settings.NewBatchHooks(
-		func(ctx context.Context) context.Context {
-			s.prefs.profile.Expire()
-			return models.WithOwnerProfilePlan(ctx)
+		func(ctx context.Context, req settings.BatchRequest) (context.Context, error) {
+			err := s.prefs.profile.PrepareBatchProfile(ctx, req, s.store, withProfileDigest, s.logf, errAssistantSettingsUnread)
+			return models.WithOwnerProfilePlan(ctx), err
 		},
 		func(ctx context.Context, action, key string, value json.RawMessage) error {
 			return s.checkPersonaSettingLocation(ctx, call, personaSettingsInput{Action: action, Key: key, Value: value})
@@ -1135,10 +1134,10 @@ func (s *Service) applyAutomaticReversibleSetting(ctx context.Context, call Tool
 	card := proto.Interaction{ID: "ix_" + randomHex(6), MachineID: call.MachineID, SessionID: call.SessionID,
 		Private: s.justMeNow(call.MachineID, call.SessionID), Summary: proposal}
 	return settings.AutoReversible(ctx, s.fleetStore(), s.logf,
-		settings.NewAutoReversibleSave(s.updateSettingsChecked, s.settingsChanged, s.autoApproveReversibleSettings),
+		settings.NewAutoReversibleSave(s.updateApprovedSetting, s.settingsChanged, s.autoApproveReversibleSettings),
 		card, key, action, switchKey, class,
 		r.toolName, r.operation, r.restoreTool, r.restoreArgs, r.before, r.after, r.checkRaw,
-		r.applied, r.customSave, r.afterSave, r.assign, r.current)
+		r.applied, r.customSave, r.afterSave, r.assign, r.current, r.menu)
 }
 
 func (s *Service) setCapabilityPinning(ctx context.Context, raw json.RawMessage) (*ownChange, error) {

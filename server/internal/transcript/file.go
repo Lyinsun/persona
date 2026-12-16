@@ -269,7 +269,11 @@ func (f *File) refresh(strict bool) ([]proto.Item, Span, error) {
 		if f.tree == nil {
 			f.tree = &branchTree{}
 		}
-		if trackLine(f.tree, &f.meta, items, &f.items, &fresh) { // on a branch that was gone back over (branch.go)
+		drop, changed := trackLine(f.tree, &f.meta, items, &f.items, &fresh)
+		if changed && f.Path != "" {
+			f.itemIdx().dirty = true
+		}
+		if drop { // on a branch that was gone back over (branch.go)
 			continue
 		}
 		// New items go out with their images (subscribers that did not ask for lazy images get them whole); the
@@ -286,12 +290,12 @@ func (f *File) refresh(strict bool) ([]proto.Item, Span, error) {
 		}
 	}
 	f.partial = append([]byte(nil), data...)
-	f.persistItemIndex(fh, st)
 	if st.Size() != f.offset { // a writer appended while the read was in progress
 		if latest, err := fh.Stat(); err == nil && latest.Size() == f.offset {
 			st = latest
 		}
 	}
+	f.persistItemIndex(fh, st)
 	if st.Size() == f.offset {
 		f.readMtime = st.ModTime()
 	}

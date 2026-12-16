@@ -934,7 +934,12 @@ function RichMarkdown({ text, small, compact, mid, cwd, streaming, fade, skipFad
     return outward ? { ...merged, ...OUTWARD_COMPONENTS } : merged;
   }, [mid, cwd, ro, over, outward, sharePreview]);
   const motion = useReplyMotion() && !skipFade;
-  const wordFade = useWordFade(Boolean(streaming) && motion, Boolean(fade && !streaming) && motion, text);
+  const fadeOnce = Boolean(fade && !streaming) && motion;
+  const wordFade = useWordFade(Boolean(streaming) && motion, fadeOnce, text);
+  // A whole-block fade draws on the main thread while it runs; when it ends, FinishedMarkdown keeps the same rich
+  // fallback in place until the worker-compiled tree is ready, so the block never falls back to raw Markdown.
+  const [fadeReadyText, setFadeReadyText] = useState<string | null>(null);
+  const fadeFallback = fadeOnce && fadeReadyText !== text;
   // Keep the settled blocks in the same parser slots so their paragraphs and hydrated diagrams stay mounted.
   // splitChunks keeps cross-block references, footnotes and HTML in a single document.
   const streamed = useRef(false);
@@ -942,9 +947,9 @@ function RichMarkdown({ text, small, compact, mid, cwd, streaming, fade, skipFad
   const keepChunks = Boolean(streaming || streamed.current);
   const cacheOn = markdownCache.on;
   const needsChunks = Boolean(keepChunks || wordFade);
-  // Streaming, fading and the rollback switch (markdownCache.on = false) still parse on the main thread; finished
-  // blocks compile in the Markdown worker (or the synchronous fallback) and only render here.
-  const mainThreadMarkdown = needsChunks || !cacheOn;
+  // Streaming, fading (including the handoff to the finished block) and the rollback switch (markdownCache.on = false)
+  // still parse on the main thread; other finished blocks compile in the Markdown worker and only render here.
+  const mainThreadMarkdown = needsChunks || !cacheOn || fadeFallback;
   const md = useMemo(
     () => (mainThreadMarkdown ? prepareChunkMarkdown(text, Boolean(streaming), Boolean(lineBreaks), Boolean(sharePreview)) : ""),
     [mainThreadMarkdown, text, streaming, lineBreaks, sharePreview],
@@ -988,6 +993,9 @@ function RichMarkdown({ text, small, compact, mid, cwd, streaming, fade, skipFad
     if (keepChunks && !over) return splitChunks(md);
     return [{ start: 0, content: md }];
   }, [md, keepChunks, needsChunks, over]);
+  const fallback = fadeFallback && cacheOn
+    ? <ReactMarkdown remarkPlugins={remarkPlugins} rehypePlugins={rehypePlugins} components={components} urlTransform={urlTransform}>{md}</ReactMarkdown>
+    : undefined;
   return (
     <HighlightWanted.Provider value={fenced && inBlock}>
       <ReplyPicturesContext.Provider value={picturesContext}>
@@ -1029,6 +1037,8 @@ function RichMarkdown({ text, small, compact, mid, cwd, streaming, fade, skipFad
             highlightPlugin={highlight}
             imagesPlugin={(images ?? null) as unknown as Pluggable | null}
             wantsAgentEmbed={wantsAgentEmbed}
+            fallback={fallback}
+            onTreeReady={fadeOnce ? setFadeReadyText : undefined}
           />
         ) : (
           <ReactMarkdown remarkPlugins={remarkPlugins} rehypePlugins={rehypePlugins} components={components} urlTransform={urlTransform}>
@@ -1059,6 +1069,10 @@ type FinishedMarkdownProps = {
   highlightPlugin: Pluggable | null;
   imagesPlugin: Pluggable | null;
   wantsAgentEmbed: boolean;
+  /** Rich main-thread Markdown to keep drawn while the first worker compile of this text is pending. */
+  fallback?: ReactElement;
+  /** Told once a compiled tree for the current text has rendered, so the caller can drop its fallback work. */
+  onTreeReady?: (text: string) => void;
 };
 
 /** A finished Markdown block: compiled to the render IR in the lazy worker (or synchronously when there is no Worker),
@@ -1081,8 +1095,14 @@ function FinishedMarkdown({
   highlightPlugin,
   imagesPlugin,
   wantsAgentEmbed,
+  fallback,
+  onTreeReady,
 }: FinishedMarkdownProps) {
   const [worker] = useState(() => markdownWorkerSupported());
+  // The last rendered tree for this exact text: a compile-key change (path links, plugin state) keeps it on screen
+  // until the new compile lands, and a text change drops it at once.
+  const lastTreeRef = useRef<{ text: string; tree: RenderRoot } | null>(null);
+  if (lastTreeRef.current && lastTreeRef.current.text !== text) lastTreeRef.current = null;
   const prepKey = markdownPrepKey(text, lineBreaks, sharePreview);
   let prepared = getPreparedMarkdown(prepKey);
   let fallbackPrepared: ReturnType<typeof prepareMarkdown> | undefined;
@@ -1146,8 +1166,14 @@ function FinishedMarkdown({
     return () => controller.abort();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [needsCompile, compileKey, prepKey, text, lineBreaks, sharePreview, imagesMode, wantsAgentEmbed, highlightPlugin, over, mid, cwd, worker]);
-  const tree = liveTree ?? syncTree;
+  const freshTree = liveTree ?? syncTree;
+  const tree = freshTree ?? lastTreeRef.current?.tree;
+  if (freshTree) lastTreeRef.current = { text, tree: freshTree };
+  useEffect(() => {
+    if (freshTree) onTreeReady?.(text);
+  }, [freshTree, text, onTreeReady]);
   if (tree) return renderMarkdown(tree, components, urlTransform);
+  if (fallback) return fallback;
   return <MarkdownText text={text} small={small} compact={compact} />;
 }
 

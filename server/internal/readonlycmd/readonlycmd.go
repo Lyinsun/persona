@@ -1901,7 +1901,8 @@ func stdinStage(w []string) bool {
 		return w[0] == "tr" || len(a) == 0
 	case "yq":
 		return shellread.YqQuery(w)
-	case "paste", "expand", "unexpand", "sort", "uniq", "cut", "nl", "tac", "fold", "fmt":
+	case "paste", "expand", "unexpand", "sort", "uniq", "cut", "nl", "tac", "fold", "fmt",
+		"sha1sum", "sha256sum", "sha512sum", "md5sum", "shasum":
 		return scope{stdinOnly: true}.safeReadonlySegment(w, "")
 	}
 	return shellread.StreamFilter(w)

@@ -133,8 +133,12 @@ func (b *ProfileCache[P]) Reload(ctx context.Context, store func() platform.Stor
 }
 
 func (b *ProfileCache[P]) Load(ctx context.Context, store func() platform.Store, withDigest func(P, *int) P, logf func(string, ...any)) (*P, bool) {
+	return b.load(ctx, store, withDigest, logf, false)
+}
+
+func (b *ProfileCache[P]) load(ctx context.Context, store func() platform.Store, withDigest func(P, *int) P, logf func(string, ...any), retry bool) (*P, bool) {
 	var firstGen uint64
-	var hasFirstGen, retry bool
+	var hasFirstGen bool
 	for {
 		st := store()
 		b.mu.Lock()

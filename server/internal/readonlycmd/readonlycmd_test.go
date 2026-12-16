@@ -1133,3 +1133,55 @@ func TestReadonlyCmdTreeBundledFlags(t *testing.T) {
 		}
 	}
 }
+
+func TestReadonlyCmdPipedChecksumsKubeAndVersion(t *testing.T) {
+	cwd := "/code/app"
+	for _, cmd := range []string{
+		`git show HEAD:go.sum | sha256sum`,
+		`cat src/main.go | sha1sum`,
+		`cat src/main.go | sha512sum`,
+		`cat src/main.go | md5sum`,
+		`cat src/main.go | shasum -a 256`,
+		`cat src/main.go | shasum --algorithm=256`,
+		`cat src/main.go | sha256sum -`,
+		`cat src/main.go | sha256sum -b -`,
+		`kubectl -n demo get pods`,
+		`kubectl --namespace=demo logs app --tail 10`,
+		`go version`,
+		`helm version`,
+		`terraform version`,
+		`gh version`,
+		`cargo version`,
+		`gcloud version`,
+	} {
+		raw, _ := json.Marshal(map[string]string{"command": cmd})
+		if !Safe(raw, cwd) {
+			t.Errorf("expected safe command to be allowed: %q", cmd)
+		}
+		if res := EvaluateForDispatch(raw, cwd, nil); !res.Allowed {
+			t.Errorf("expected EvaluateForDispatch to allow %q, got %+v", cmd, res)
+		}
+	}
+	for _, cmd := range []string{
+		`cat src/main.go | sha256sum .env`,
+		`cat src/main.go | sha256sum src/other.go`,
+		`cat src/main.go | sha256sum -c checksums.txt`,
+		`cat src/main.go | sha256sum -c`,
+		`cat src/main.go | shasum -c checksums.txt`,
+		`cat src/main.go | shasum --check`,
+		`cat src/main.go | shasum -a 256 -- -`,
+		`cat src/main.go | md5sum --check checksums.txt`,
+		`kubectl -n demo get secrets`,
+		`kubectl -n secret get pods`,
+		`kubectl --kubeconfig /tmp/prod get pods`,
+		`kubectl --kubeconfig ~/.kube/prod get pods`,
+		`kubectl -n demo delete pod web`,
+		`go version /bin/ls`,
+		`npm version`,
+	} {
+		raw, _ := json.Marshal(map[string]string{"command": cmd})
+		if Safe(raw, cwd) {
+			t.Errorf("expected unsafe command to be blocked: %q", cmd)
+		}
+	}
+}

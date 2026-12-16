@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -238,7 +239,8 @@ func ApplyReversible(ctx context.Context, writer decisionHistory, ix proto.Inter
 }
 
 // ApplyReversibleWith records an audited cardless reversible operation before executing save, then marks the record
-// "saved" or "not_saved". If the write-ahead history insert fails, save is never invoked.
+// "saved" or "not_saved" only for a known outcome. A lost commit reply leaves
+// the original "attempted" record for reconciliation without replaying the edit.
 func ApplyReversibleWith(ctx context.Context, writer decisionHistory, ix proto.Interaction, a ReversibleAudit,
 	logf func(string, ...any), save func(context.Context) error) error {
 	if a.switchKey == "" {
@@ -293,6 +295,9 @@ func ApplyReversibleWith(ctx context.Context, writer decisionHistory, ix proto.I
 		return fmt.Errorf("%w: write the reversible-setting history record: %v", approval.ErrNotApplied, err)
 	}
 	err := save(ctx)
+	if errors.Is(err, ErrCommitUnknown) {
+		return err
+	}
 	outcome := "not_saved"
 	if err == nil {
 		outcome = "saved"

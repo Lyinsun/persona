@@ -648,7 +648,10 @@ func TestDistBudget(t *testing.T) {
 	// (503,718 B -> 507,538 B, exact measured size).
 	// Re-checking head() after expiring an incompatible queue head in `integrations/antigravity/src/prompt-session.ts`
 	// (`lib/prompt-session.js`, #33670) adds 2 B packed (507,718 B -> 507,720 B, exact measured size with Go 1.27.4).
-	const budget = 507_720
+	// Bounding foreground latency: waiting a bounded native-error window in Antigravity prepareTranscript and
+	// preempting lower-priority huge transcript reads for foreground reads (`integrations/antigravity/lib/{runtime,map}.js`)
+	// add 394 B packed (503,718 B -> 504,112 B, exact measured size with Go 1.27.4).
+	const budget = 508_114
 	_, out := generateIntegrations(t)
 	entries, err := os.ReadDir(out)
 	if err != nil {

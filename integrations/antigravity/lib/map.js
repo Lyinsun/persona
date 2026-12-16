@@ -554,9 +554,12 @@ async function readTranscriptDeltaAsync(brainDir, full, cursor, opts = {}) {
     }
     if (size > cursor.byteLength && cursor.hasWakeReceipts) return { kind: "fallback" };
     const isHuge = willBeHugeRead(info, fileMeta, cursor, minBytes);
-    const ctrl = makeWorkCtrl(effPrio, reqSignal, opts?._parentCtrl);
+    const makeCtrl = () => makeWorkCtrl(effPrio, reqSignal, opts?._parentCtrl);
+    let ctrl = makeCtrl();
     try {
-      return await withTranscriptReadSlot(ctrl, async (waited) => {
+      for (;;) {
+        try {
+          return await withTranscriptReadSlot(ctrl, async (waited) => {
         let curInfo = info, curReceipt = receiptInfo;
         if (waited) {
           try { curInfo = await statAsync(target, { bigint: true }); } catch { return { kind: "fallback" }; }
@@ -710,7 +713,14 @@ async function readTranscriptDeltaAsync(brainDir, full, cursor, opts = {}) {
         } finally {
           await handle.close();
         }
-      }, isHuge);
+          }, isHuge);
+        } catch (err) {
+          if (!isPreemptedError(err)) throw err;
+          if (reqSignal?.aborted) throw abortErr(reqSignal);
+          ctrl.cleanup?.();
+          ctrl = makeCtrl();
+        }
+      }
     } finally {
       ctrl.cleanup?.();
     }
@@ -828,6 +838,24 @@ const MAX_ASYNC_TRANSCRIPT_READS = 2;
 const MAX_LOW_TRANSCRIPT_READS = 1;
 const MAX_HUGE_TRANSCRIPT_READS = 1;
 
+function preemptedError() {
+  return Object.assign(new Error("transcript read preempted for foreground work"), { code: "preempted" });
+}
+
+function isPreemptedError(err) {
+  return err?.code === "preempted";
+}
+
+// A higher-priority huge read must not wait for a lower-priority huge parse to finish.
+// Abort the lower-priority attempt; its owner retries transparently once the higher-priority
+// read releases the single huge slot, so at most MAX_HUGE_TRANSCRIPT_READS buffers are alive.
+function preemptHugeReadFor(prio) {
+  if (!activeHugeCtrl || activeHugeReads < MAX_HUGE_TRANSCRIPT_READS) return;
+  if (prio <= activeHugeCtrl.prio) return;
+  const victim = activeHugeCtrl;
+  if (!victim.signal?.aborted) victim.abort(preemptedError());
+}
+
 function canStartReadSlot(prio, isHuge = false) {
   if (activeTranscriptReads >= MAX_ASYNC_TRANSCRIPT_READS) return false;
   if (isHuge && activeHugeReads >= MAX_HUGE_TRANSCRIPT_READS) return false;
@@ -849,7 +877,10 @@ function pumpTranscriptReadWaiters() {
         if (w.ctrl.prio === 3) break;
       }
     }
-    if (bestIdx < 0) return;
+    if (bestIdx < 0) {
+      for (const w of transcriptReadWaiters) if (w.isHuge) preemptHugeReadFor(w.ctrl.prio);
+      return;
+    }
     const [next] = transcriptReadWaiters.splice(bestIdx, 1);
     activeTranscriptReads++;
     const countedLow = next.ctrl.prio === 0;
@@ -876,9 +907,7 @@ async function withTranscriptReadSlot(ctrl, read, isHuge = false) {
     }
   } else {
     waited = true;
-    if (isHuge && activeHugeCtrl && ctrl.prio > activeHugeCtrl.prio) {
-      promoteWorkCtrl(activeHugeCtrl, ctrl.prio);
-    }
+    if (isHuge) preemptHugeReadFor(ctrl.prio);
     countedLow = await new Promise((resolve, reject) => {
       let settled = false;
       const cleanup = () => {
@@ -895,9 +924,7 @@ async function withTranscriptReadSlot(ctrl, read, isHuge = false) {
         reject(abortErr(ctrl.signal));
       };
       const onPromote = () => {
-        if (isHuge && activeHugeCtrl && ctrl.prio > activeHugeCtrl.prio) {
-          promoteWorkCtrl(activeHugeCtrl, ctrl.prio);
-        }
+        if (isHuge) preemptHugeReadFor(ctrl.prio);
         pumpTranscriptReadWaiters();
       };
       const entry = {
@@ -1115,16 +1142,24 @@ async function loadTranscriptAsync(brainDir, target, info, receiptFile, receiptI
   }
 
   let parsed, hasher, hash, headHash, tailAnchor, anchorState, byteLength, rememberedPrefixHash;
+  const readBuffer = async () => {
+    try {
+      return ctrl?.signal ? await readFileAsync(target, { signal: ctrl.signal }) : await readFileAsync(target);
+    } catch (err) {
+      if (ctrl?.signal?.aborted) throw abortErr(ctrl.signal);
+      throw err;
+    }
+  };
   if (size > streamThreshold) {
     ({ parsed, hasher, hash, headHash, tailAnchor, anchorState, byteLength, rememberedPrefixHash } =
       await readWholeTranscriptStreamAsync(target, remembered, ctrl, minBytes));
   } else {
-    let buffer = await readFileAsync(target);
+    let buffer = await readBuffer();
     if (ctrl?.signal?.aborted) throw abortErr(ctrl.signal);
     if (buffer.length === 0 && cached?.baseSteps?.length > 0 && ageMs < RACY_SEC_MS) {
       await new Promise((r) => setTimeout(r, 30));
       if (ctrl?.signal?.aborted) throw abortErr(ctrl.signal);
-      buffer = await readFileAsync(target);
+      buffer = await readBuffer();
       if (ctrl?.signal?.aborted) throw abortErr(ctrl.signal);
       if (buffer.length === 0) return reuse();
     }
@@ -1198,22 +1233,33 @@ async function readCheckpointSliceAsync(target, byteStart, byteEnd, expectedStep
   const reqPrio = normalizePriority(opts?.priority ?? "high");
   const effPrio = Math.max(reqPrio, opts?._parentCtrl?.prio ?? 0);
   const endHigh = effPrio >= 2 ? beginHighWork() : null;
-  const ctrl = makeWorkCtrl(effPrio, reqSignal, opts?._parentCtrl);
+  const isHuge = length > HUGE_TRANSCRIPT_READ_BYTES;
+  const makeCtrl = () => makeWorkCtrl(effPrio, reqSignal, opts?._parentCtrl);
+  let ctrl = makeCtrl();
   try {
-    return await withTranscriptReadSlot(ctrl, async () => {
-      const handle = await openAsync(target, "r");
+    for (;;) {
       try {
-        const buf = await readRangeAsync(handle, byteStart, length, ctrl);
-        if (buf.length !== length) return null;
-        const parsed = await parseTranscriptBufferAsync(buf, undefined, "", "", undefined, undefined, ctrl);
-        if (parsed.out.length !== expectedStepCount || parsed.branch || parsed.committedTail || parsed.committedRestored) {
-          return null;
-        }
-        return parsed.out;
-      } finally {
-        await handle.close();
+        return await withTranscriptReadSlot(ctrl, async () => {
+          const handle = await openAsync(target, "r");
+          try {
+            const buf = await readRangeAsync(handle, byteStart, length, ctrl);
+            if (buf.length !== length) return null;
+            const parsed = await parseTranscriptBufferAsync(buf, undefined, "", "", undefined, undefined, ctrl);
+            if (parsed.out.length !== expectedStepCount || parsed.branch || parsed.committedTail || parsed.committedRestored) {
+              return null;
+            }
+            return parsed.out;
+          } finally {
+            await handle.close();
+          }
+        }, isHuge);
+      } catch (err) {
+        if (!isPreemptedError(err)) throw err;
+        if (reqSignal?.aborted) throw abortErr(reqSignal);
+        ctrl.cleanup?.();
+        ctrl = makeCtrl();
       }
-    }, length > HUGE_TRANSCRIPT_READ_BYTES);
+    }
   } catch (err) {
     if (err?.code === "cancelled" || reqSignal?.aborted) throw err;
     return null;
@@ -1301,7 +1347,7 @@ async function readTranscriptAsync(brainDir, full = false, opts = {}) {
       } else {
         const hit = settledAsyncTranscript(target, info, fileStatKey(info), wakeVersion(receiptInfo, volatileWakes.get(brainDir)));
         if (hit) return withTranscriptCompact(hit, compact);
-        const ctrl = makeWorkCtrl(currentPrio(), undefined, opts?._parentCtrl);
+        let ctrl = makeWorkCtrl(currentPrio(), undefined, opts?._parentCtrl);
         const entry = {
           ctrl,
           waiters: 0,
@@ -1312,15 +1358,28 @@ async function readTranscriptAsync(brainDir, full = false, opts = {}) {
           promise: null,
         };
         const isHuge = willBeHugeRead(info, fileStatKey(info), transcriptCache.get(target), minBytes);
-        entry.promise = withTranscriptReadSlot(ctrl, async waited => {
-          // A synchronous turn poll can advance the cache while a list read
-          // awaits stat. Confirm an apparent truncation before dropping the prefix.
-          if (waited || transcriptCache.get(target)?.byteLength > info.size) {
-            info = await stat(target);
-            receiptInfo = await transcriptReceiptInfo(receiptFile);
+        entry.promise = (async () => {
+          for (;;) {
+            try {
+              return await withTranscriptReadSlot(ctrl, async waited => {
+                // A synchronous turn poll can advance the cache while a list read
+                // awaits stat. Confirm an apparent truncation before dropping the prefix.
+                if (waited || transcriptCache.get(target)?.byteLength > info.size) {
+                  info = await stat(target);
+                  receiptInfo = await transcriptReceiptInfo(receiptFile);
+                }
+                return loadTranscriptAsync(brainDir, target, info, receiptFile, receiptInfo, opts?.cold === true, readSeq, ctrl, streamThreshold, minBytes);
+              }, isHuge);
+            } catch (err) {
+              if (!isPreemptedError(err)) throw err;
+              if (reqSignal?.aborted) throw abortErr(reqSignal);
+              const nextPrio = Math.max(ctrl.prio, currentPrio());
+              ctrl.cleanup?.();
+              ctrl = makeWorkCtrl(nextPrio, undefined, opts?._parentCtrl);
+              entry.ctrl = ctrl;
+            }
           }
-          return loadTranscriptAsync(brainDir, target, info, receiptFile, receiptInfo, opts?.cold === true, readSeq, ctrl, streamThreshold, minBytes);
-        }, isHuge).finally(() => {
+        })().finally(() => {
           entry.settled = true;
           ctrl.cleanup?.();
           if (transcriptFlights.get(key) === entry) transcriptFlights.delete(key);

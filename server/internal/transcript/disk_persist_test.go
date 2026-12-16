@@ -523,6 +523,533 @@ func TestDiskIndexConcurrentFilesAndClosedHandles(t *testing.T) {
 	}
 }
 
+func TestDiskItemsIndexRewindAndWithdrawnIntegrity(t *testing.T) {
+	t.Run("cold_scan_excludes_hidden_and_marks_withdrawn", func(t *testing.T) {
+		store := useTempDiskIndex(t, 64<<20)
+		smallColdWindow(t)
+		path := filepath.Join(t.TempDir(), "cold-rewind-withdrawn.jsonl")
+		pad := strings.Repeat("cold-pad-", 10)
+		var rows strings.Builder
+		fmt.Fprintln(&rows, `{"type":"user","uuid":"u-root","message":{"role":"user","content":"Root prompt"}}`)
+		fmt.Fprintln(&rows, `{"type":"assistant","uuid":"a-root","parentUuid":"u-root","message":{"role":"assistant","content":[{"type":"text","text":"Root reply."}]}}`)
+		// Abandoned branch (answered, then rewound by u-keep).
+		fmt.Fprintln(&rows, `{"type":"user","uuid":"u-gone","parentUuid":"a-root","message":{"role":"user","content":"Abandoned prompt"}}`)
+		fmt.Fprintln(&rows, `{"type":"assistant","uuid":"a-gone","parentUuid":"u-gone","message":{"role":"assistant","content":[{"type":"text","text":"Abandoned reply."}]}}`)
+		// Active replacement branch.
+		fmt.Fprintln(&rows, `{"type":"user","uuid":"u-keep","parentUuid":"a-root","message":{"role":"user","content":"Kept prompt"}}`)
+		fmt.Fprintln(&rows, `{"type":"assistant","uuid":"a-keep","parentUuid":"u-keep","message":{"role":"assistant","content":[{"type":"text","text":"Kept reply."}]}}`)
+		// Unanswered user prompt withdrawn by sibling u-retry.
+		fmt.Fprintln(&rows, `{"type":"user","uuid":"u-withdrawn","parentUuid":"a-keep","message":{"role":"user","content":"Withdrawn prompt"}}`)
+		fmt.Fprintln(&rows, `{"type":"user","uuid":"u-retry","parentUuid":"a-keep","message":{"role":"user","content":"Retry prompt"}}`)
+		fmt.Fprintln(&rows, `{"type":"assistant","uuid":"a-retry","parentUuid":"u-retry","message":{"role":"assistant","content":[{"type":"text","text":"Retry reply."}]}}`)
+		parent := "a-retry"
+		for i := range 60 {
+			u, a := fmt.Sprintf("u-%03d", i), fmt.Sprintf("a-%03d", i)
+			fmt.Fprintf(&rows, `{"type":"user","uuid":%q,"parentUuid":%q,"message":{"role":"user","content":"Question %03d"}}`+"\n", u, parent, i)
+			fmt.Fprintf(&rows, `{"type":"assistant","uuid":%q,"parentUuid":%q,"message":{"role":"assistant","content":[{"type":"text","text":"Answer %03d %s"}]}}`+"\n", a, u, i, pad)
+			parent = a
+		}
+		if err := os.WriteFile(path, []byte(rows.String()), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		f1 := NewFile(path)
+		if _, err := f1.Refresh(); err != nil {
+			t.Fatal(err)
+		}
+		if f1.coldBase() < 15 {
+			t.Fatalf("fixture did not open cold enough: base=%d", f1.coldBase())
+		}
+		if _, err := f1.CompactUserInputs(context.Background(), 0); err != nil {
+			t.Fatal(err)
+		}
+
+		// Cold restart with both cold-projections and items on disk.
+		f2 := NewFile(path)
+		if _, err := f2.Refresh(); err != nil {
+			t.Fatal(err)
+		}
+		if it, err := f2.Full("u-gone#0"); err == nil {
+			t.Fatalf("cold Full resurrected abandoned u-gone#0: %+v", it)
+		}
+		if it, err := f2.Full("a-gone#0"); err == nil {
+			t.Fatalf("cold Full resurrected abandoned a-gone#0: %+v", it)
+		}
+		w, err := f2.Full("u-withdrawn#0")
+		if err != nil {
+			t.Fatalf("cold Full(u-withdrawn#0) error: %v", err)
+		}
+		if !w.Withdrawn {
+			t.Fatalf("cold Full(u-withdrawn#0).Withdrawn = false, want true")
+		}
+
+		// Even if cold-projections is absent/evicted, the items index itself must not resurrect
+		// abandoned entries or lose Withdrawn.
+		store.DeleteRecord("cold-projections", path)
+		f3 := NewFile(path)
+		if _, err := f3.Refresh(); err != nil {
+			t.Fatal(err)
+		}
+		if it, err := f3.Full("u-gone#0"); err == nil {
+			t.Fatalf("cold Full without cold-projections resurrected u-gone#0: %+v", it)
+		}
+		if it, err := f3.Full("a-gone#0"); err == nil {
+			t.Fatalf("cold Full without cold-projections resurrected a-gone#0: %+v", it)
+		}
+		w3, err := f3.Full("u-withdrawn#0")
+		if err != nil {
+			t.Fatalf("cold Full(u-withdrawn#0) without cold-projections error: %v", err)
+		}
+		if !w3.Withdrawn {
+			t.Fatalf("cold Full(u-withdrawn#0) without cold-projections Withdrawn = false, want true")
+		}
+	})
+
+	t.Run("appended_rewind_prunes_persisted_items_index", func(t *testing.T) {
+		useTempDiskIndex(t, 64<<20)
+		smallColdWindow(t)
+		path := filepath.Join(t.TempDir(), "append-rewind.jsonl")
+		pad := strings.Repeat("append-pad-", 10)
+		var rows strings.Builder
+		fmt.Fprintln(&rows, `{"type":"user","uuid":"u-root","message":{"role":"user","content":"Root"}}`)
+		fmt.Fprintln(&rows, `{"type":"assistant","uuid":"a-root","parentUuid":"u-root","message":{"role":"assistant","content":[{"type":"text","text":"Root reply."}]}}`)
+		fmt.Fprintln(&rows, `{"type":"user","uuid":"u-old","parentUuid":"a-root","message":{"role":"user","content":"Soon abandoned"}}`)
+		fmt.Fprintln(&rows, `{"type":"assistant","uuid":"a-old","parentUuid":"u-old","message":{"role":"assistant","content":[{"type":"text","text":"Soon abandoned reply."}]}}`)
+		fmt.Fprintln(&rows, `{"type":"system","subtype":"turn_duration","uuid":"td-old","parentUuid":"a-old","durationMs":100}`)
+		if err := os.WriteFile(path, []byte(rows.String()), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		// Index u-old and a-old before the rewind happens.
+		f1 := NewFile(path)
+		if _, err := f1.Refresh(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f1.Full("u-old#0"); err != nil {
+			t.Fatalf("pre-rewind Full(u-old#0): %v", err)
+		}
+
+		// Append a rewind branching from a-root (abandons u-old/a-old) plus enough turns to push
+		// u-old/a-old into the cold prefix on restart.
+		var tail strings.Builder
+		fmt.Fprintln(&tail, `{"type":"user","uuid":"u-new","parentUuid":"a-root","message":{"role":"user","content":"Rewound prompt"}}`)
+		fmt.Fprintln(&tail, `{"type":"assistant","uuid":"a-new","parentUuid":"u-new","message":{"role":"assistant","content":[{"type":"text","text":"Rewound reply."}]}}`)
+		parent := "a-new"
+		for i := range 50 {
+			u, a := fmt.Sprintf("u-tail-%03d", i), fmt.Sprintf("a-tail-%03d", i)
+			fmt.Fprintf(&tail, `{"type":"user","uuid":%q,"parentUuid":%q,"message":{"role":"user","content":"Tail %03d"}}`+"\n", u, parent, i)
+			fmt.Fprintf(&tail, `{"type":"assistant","uuid":%q,"parentUuid":%q,"message":{"role":"assistant","content":[{"type":"text","text":"Tail answer %03d %s"}]}}`+"\n", a, u, i, pad)
+			parent = a
+		}
+		fh, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := fh.WriteString(tail.String()); err != nil {
+			fh.Close()
+			t.Fatal(err)
+		}
+		fh.Close()
+
+		if _, err := f1.Refresh(); err != nil {
+			t.Fatal(err)
+		}
+
+		// Restart cold: u-old#0 and a-old#0 must stay hidden, not resurrected from the persisted items index.
+		f2 := NewFile(path)
+		if _, err := f2.Refresh(); err != nil {
+			t.Fatal(err)
+		}
+		if f2.coldBase() < 10 {
+			t.Fatalf("expected cold open after append, base=%d", f2.coldBase())
+		}
+		if it, err := f2.Full("u-old#0"); err == nil {
+			t.Fatalf("Full resurrected rewound u-old#0 after append: %+v", it)
+		}
+		if it, err := f2.Full("a-old#0"); err == nil {
+			t.Fatalf("Full resurrected rewound a-old#0 after append: %+v", it)
+		}
+	})
+
+	t.Run("unwithdrawn_blob_item_clears_stale_withdrawn_flag", func(t *testing.T) {
+		useTempDiskIndex(t, 64<<20)
+		path := filepath.Join(t.TempDir(), "unwithdrawn-blob.jsonl")
+		huge := strings.TrimSpace(strings.Repeat("oversized withdrawn prompt ", 5000))
+		hugeJSON, _ := json.Marshal(huge)
+		var rows strings.Builder
+		fmt.Fprintln(&rows, `{"type":"user","uuid":"u-root","message":{"role":"user","content":"Root"}}`)
+		fmt.Fprintln(&rows, `{"type":"assistant","uuid":"a-root","parentUuid":"u-root","message":{"role":"assistant","content":[{"type":"text","text":"Root reply."}]}}`)
+		fmt.Fprintf(&rows, `{"type":"user","uuid":"u-big","parentUuid":"a-root","message":{"role":"user","content":%s}}`+"\n", hugeJSON)
+		// Sibling prompt initially withdraws u-big.
+		fmt.Fprintln(&rows, `{"type":"user","uuid":"u-sib","parentUuid":"a-root","message":{"role":"user","content":"Sibling"}}`)
+		if err := os.WriteFile(path, []byte(rows.String()), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		f := NewFile(path)
+		if _, err := f.Refresh(); err != nil {
+			t.Fatal(err)
+		}
+		got, err := f.Full("u-big#0")
+		if err != nil || !got.Withdrawn || got.Text != huge {
+			t.Fatalf("initial withdrawn Full: withdrawn=%v len=%d err=%v", got.Withdrawn, len(got.Text), err)
+		}
+
+		// A zero-item assistant line hanging from u-big un-withdraws it without emitting a new item.
+		fh, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = fh.WriteString(`{"type":"assistant","uuid":"a-empty","parentUuid":"u-big","message":{"role":"assistant","content":[]}}` + "\n")
+		fh.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.Refresh(); err != nil {
+			t.Fatal(err)
+		}
+
+		// Reloaded blob must reflect un-withdrawn state (Withdrawn == false), not stale loc.withdrawn.
+		got2, err := f.Full("u-big#0")
+		if err != nil {
+			t.Fatalf("post-reply Full(u-big#0): %v", err)
+		}
+		if got2.Withdrawn {
+			t.Fatalf("post-reply Full(u-big#0).Withdrawn = true, want false")
+		}
+	})
+
+	t.Run("cross_boundary_external_rewind_not_resurrected_on_cold_open", func(t *testing.T) {
+		useTempDiskIndex(t, 64<<20)
+		smallColdWindow(t)
+		path := filepath.Join(t.TempDir(), "cross-boundary-rewind.jsonl")
+		pad := strings.Repeat("cross-pad-", 10)
+		var rows strings.Builder
+		fmt.Fprintln(&rows, `{"type":"user","uuid":"u-root","message":{"role":"user","content":"Root"}}`)
+		fmt.Fprintln(&rows, `{"type":"assistant","uuid":"a-root","parentUuid":"u-root","message":{"role":"assistant","content":[{"type":"text","text":"Root reply."}]}}`)
+		fmt.Fprintln(&rows, `{"type":"user","uuid":"u-target","parentUuid":"a-root","message":{"role":"user","content":"Target soon rewound"}}`)
+		fmt.Fprintln(&rows, `{"type":"assistant","uuid":"a-target","parentUuid":"u-target","message":{"role":"assistant","content":[{"type":"text","text":"Target reply."}]}}`)
+		parent := "a-target"
+		for i := range 60 {
+			u, a := fmt.Sprintf("u-%03d", i), fmt.Sprintf("a-%03d", i)
+			fmt.Fprintf(&rows, `{"type":"user","uuid":%q,"parentUuid":%q,"message":{"role":"user","content":"Question %03d"}}`+"\n", u, parent, i)
+			fmt.Fprintf(&rows, `{"type":"assistant","uuid":%q,"parentUuid":%q,"message":{"role":"assistant","content":[{"type":"text","text":"Answer %03d %s"}]}}`+"\n", a, u, i, pad)
+			parent = a
+		}
+		if err := os.WriteFile(path, []byte(rows.String()), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		// Seed items + cold-projections while u-target is still active.
+		f1 := NewFile(path)
+		if _, err := f1.Refresh(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f1.CompactUserInputs(context.Background(), 0); err != nil {
+			t.Fatal(err)
+		}
+
+		// External writer appends a rewind branching back to a-root in the cold prefix.
+		fh, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = fh.WriteString(`{"type":"user","uuid":"u-rewind","parentUuid":"a-root","message":{"role":"user","content":"Rewind back to root"}}` + "\n")
+		fh.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// Fresh cold-opened File must NOT resurrect u-target#0 from the older items index.
+		f2 := NewFile(path)
+		if _, err := f2.Refresh(); err != nil {
+			t.Fatal(err)
+		}
+		if f2.coldBase() < 15 {
+			t.Fatalf("expected cold open, base=%d", f2.coldBase())
+		}
+		if it, err := f2.Full("u-target#0"); err == nil {
+			t.Fatalf("cold Full resurrected externally rewound u-target#0: %+v", it)
+		}
+	})
+
+	t.Run("external_rewind_pushed_into_cold_prefix_not_laundered", func(t *testing.T) {
+		useTempDiskIndex(t, 64<<20)
+		smallColdWindow(t)
+		path := filepath.Join(t.TempDir(), "pushed-rewind.jsonl")
+		pad := strings.Repeat("push-pad-", 10)
+		var rows strings.Builder
+		fmt.Fprintln(&rows, `{"type":"user","uuid":"u-root","message":{"role":"user","content":"Root"}}`)
+		fmt.Fprintln(&rows, `{"type":"assistant","uuid":"a-root","parentUuid":"u-root","message":{"role":"assistant","content":[{"type":"text","text":"Root reply."}]}}`)
+		fmt.Fprintln(&rows, `{"type":"user","uuid":"u-target","parentUuid":"a-root","message":{"role":"user","content":"Soon abandoned"}}`)
+		fmt.Fprintln(&rows, `{"type":"assistant","uuid":"a-target","parentUuid":"u-target","message":{"role":"assistant","content":[{"type":"text","text":"Soon abandoned reply."}]}}`)
+		parent := "a-target"
+		for i := range 50 {
+			u, a := fmt.Sprintf("u-%03d", i), fmt.Sprintf("a-%03d", i)
+			fmt.Fprintf(&rows, `{"type":"user","uuid":%q,"parentUuid":%q,"message":{"role":"user","content":"Q %03d"}}`+"\n", u, parent, i)
+			fmt.Fprintf(&rows, `{"type":"assistant","uuid":%q,"parentUuid":%q,"message":{"role":"assistant","content":[{"type":"text","text":"A %03d %s"}]}}`+"\n", a, u, i, pad)
+			parent = a
+		}
+		if err := os.WriteFile(path, []byte(rows.String()), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		// Seed items at S1 while u-target is active.
+		f1 := NewFile(path)
+		if _, err := f1.Refresh(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f1.CompactUserInputs(context.Background(), 0); err != nil {
+			t.Fatal(err)
+		}
+
+		// External writer appends a rewind plus >windowBytes linear follow-up turns so
+		// the new hot window is purely linear.
+		var ext strings.Builder
+		fmt.Fprintln(&ext, `{"type":"user","uuid":"u-rew","parentUuid":"a-root","message":{"role":"user","content":"Rewind"}}`)
+		fmt.Fprintln(&ext, `{"type":"assistant","uuid":"a-rew","parentUuid":"u-rew","message":{"role":"assistant","content":[{"type":"text","text":"Rewind reply."}]}}`)
+		parent = "a-rew"
+		for i := range 40 {
+			u, a := fmt.Sprintf("u-after-%03d", i), fmt.Sprintf("a-after-%03d", i)
+			fmt.Fprintf(&ext, `{"type":"user","uuid":%q,"parentUuid":%q,"message":{"role":"user","content":"After %03d"}}`+"\n", u, parent, i)
+			fmt.Fprintf(&ext, `{"type":"assistant","uuid":%q,"parentUuid":%q,"message":{"role":"assistant","content":[{"type":"text","text":"After A %03d %s"}]}}`+"\n", a, u, i, pad)
+			parent = a
+		}
+		fh, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = fh.WriteString(ext.String())
+		fh.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// Cold restart must not launder S1 cold entries into S2 or resurrect u-target#0.
+		f2 := NewFile(path)
+		if _, err := f2.Refresh(); err != nil {
+			t.Fatal(err)
+		}
+		if it, err := f2.Full("u-target#0"); err == nil {
+			t.Fatalf("cold Full resurrected pushed-down rewound u-target#0: %+v", it)
+		}
+	})
+
+	t.Run("cold_scan_applies_hot_window_cross_boundary_rewind_to_items", func(t *testing.T) {
+		store := useTempDiskIndex(t, 64<<20)
+		smallColdWindow(t)
+		path := filepath.Join(t.TempDir(), "hot-rewind-cold-scan.jsonl")
+		pad := strings.Repeat("hotrew-pad-", 10)
+		var rows strings.Builder
+		fmt.Fprintln(&rows, `{"type":"user","uuid":"u-root","message":{"role":"user","content":"Root"}}`)
+		fmt.Fprintln(&rows, `{"type":"assistant","uuid":"a-root","parentUuid":"u-root","message":{"role":"assistant","content":[{"type":"text","text":"Root reply."}]}}`)
+		fmt.Fprintln(&rows, `{"type":"user","uuid":"u-target","parentUuid":"a-root","message":{"role":"user","content":"Target rewound in hot window"}}`)
+		fmt.Fprintln(&rows, `{"type":"assistant","uuid":"a-target","parentUuid":"u-target","message":{"role":"assistant","content":[{"type":"text","text":"Target reply."}]}}`)
+		parent := "a-target"
+		for i := range 60 {
+			u, a := fmt.Sprintf("u-%03d", i), fmt.Sprintf("a-%03d", i)
+			fmt.Fprintf(&rows, `{"type":"user","uuid":%q,"parentUuid":%q,"message":{"role":"user","content":"Q %03d"}}`+"\n", u, parent, i)
+			fmt.Fprintf(&rows, `{"type":"assistant","uuid":%q,"parentUuid":%q,"message":{"role":"assistant","content":[{"type":"text","text":"A %03d %s"}]}}`+"\n", a, u, i, pad)
+			parent = a
+		}
+		// Rewind sits in the hot window and targets a-root in the cold prefix.
+		fmt.Fprintln(&rows, `{"type":"user","uuid":"u-hot-rew","parentUuid":"a-root","message":{"role":"user","content":"Hot rewind"}}`)
+		if err := os.WriteFile(path, []byte(rows.String()), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		f1 := NewFile(path)
+		if _, err := f1.Refresh(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f1.CompactUserInputs(context.Background(), 0); err != nil {
+			t.Fatal(err)
+		}
+
+		// Even with cold-projections removed, items persisted by coldScan must exclude u-target.
+		store.DeleteRecord("cold-projections", path)
+		f2 := NewFile(path)
+		if _, err := f2.Refresh(); err != nil {
+			t.Fatal(err)
+		}
+		if it, err := f2.Full("u-target#0"); err == nil {
+			t.Fatalf("cold Full resurrected hot-rewound u-target#0 without cold-projections: %+v", it)
+		}
+	})
+
+	t.Run("ephemeral_withdraw_does_not_leak_to_shared_disk_items", func(t *testing.T) {
+		store := useTempDiskIndex(t, 64<<20)
+		smallColdWindow(t)
+		path := filepath.Join(t.TempDir(), "ephemeral-withdraw.jsonl")
+		pad := strings.Repeat("eph-pad-", 10)
+		var rows strings.Builder
+		fmt.Fprintln(&rows, `{"type":"user","uuid":"u-root","message":{"role":"user","content":"Root"}}`)
+		fmt.Fprintln(&rows, `{"type":"assistant","uuid":"a-root","parentUuid":"u-root","message":{"role":"assistant","content":[{"type":"text","text":"Root reply."}]}}`)
+		parent := "a-root"
+		for i := range 60 {
+			u, a := fmt.Sprintf("u-%03d", i), fmt.Sprintf("a-%03d", i)
+			fmt.Fprintf(&rows, `{"type":"user","uuid":%q,"parentUuid":%q,"message":{"role":"user","content":"Q %03d"}}`+"\n", u, parent, i)
+			fmt.Fprintf(&rows, `{"type":"assistant","uuid":%q,"parentUuid":%q,"message":{"role":"assistant","content":[{"type":"text","text":"A %03d %s"}]}}`+"\n", a, u, i, pad)
+			parent = a
+		}
+		// Unanswered tail prompt eligible for ephemeral File.Withdraw.
+		fmt.Fprintf(&rows, `{"type":"user","uuid":"u-tail","parentUuid":%q,"message":{"role":"user","content":"Tail prompt"}}`+"\n", parent)
+		if err := os.WriteFile(path, []byte(rows.String()), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		f1 := NewFile(path)
+		if _, err := f1.Refresh(); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := f1.Withdraw("u-tail"); !ok {
+			t.Fatal("expected ephemeral Withdraw(u-tail) to succeed")
+		}
+		if _, err := f1.CompactUserInputs(context.Background(), 0); err != nil {
+			t.Fatal(err)
+		}
+		store.DeleteRecord("cold-projections", path)
+
+		// A fresh File instance must NOT inherit f1's ephemeral terminal withdrawal hint.
+		f2 := NewFile(path)
+		if _, err := f2.Refresh(); err != nil {
+			t.Fatal(err)
+		}
+		got, err := f2.Full("u-tail#0")
+		if err != nil {
+			t.Fatalf("fresh Full(u-tail#0): %v", err)
+		}
+		if got.Withdrawn {
+			t.Fatalf("fresh File inherited ephemeral Withdraw on u-tail#0")
+		}
+	})
+
+	t.Run("loadOlder_after_external_rewind_does_not_stamp_stale_items_at_new_size", func(t *testing.T) {
+		useTempDiskIndex(t, 64<<20)
+		smallColdWindow(t)
+		path := filepath.Join(t.TempDir(), "loadolder-external-rewind.jsonl")
+		pad := strings.Repeat("lo-pad-", 10)
+		var rows strings.Builder
+		fmt.Fprintln(&rows, `{"type":"user","uuid":"u-root","message":{"role":"user","content":"Root"}}`)
+		fmt.Fprintln(&rows, `{"type":"assistant","uuid":"a-root","parentUuid":"u-root","message":{"role":"assistant","content":[{"type":"text","text":"Root reply."}]}}`)
+		fmt.Fprintln(&rows, `{"type":"user","uuid":"u-target","parentUuid":"a-root","message":{"role":"user","content":"Target soon rewound"}}`)
+		fmt.Fprintln(&rows, `{"type":"assistant","uuid":"a-target","parentUuid":"u-target","message":{"role":"assistant","content":[{"type":"text","text":"Target reply."}]}}`)
+		parent := "a-target"
+		for i := range 50 {
+			u, a := fmt.Sprintf("u-%03d", i), fmt.Sprintf("a-%03d", i)
+			fmt.Fprintf(&rows, `{"type":"user","uuid":%q,"parentUuid":%q,"message":{"role":"user","content":"Q %03d"}}`+"\n", u, parent, i)
+			fmt.Fprintf(&rows, `{"type":"assistant","uuid":%q,"parentUuid":%q,"message":{"role":"assistant","content":[{"type":"text","text":"A %03d %s"}]}}`+"\n", a, u, i, pad)
+			parent = a
+		}
+		if err := os.WriteFile(path, []byte(rows.String()), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		f1 := NewFile(path)
+		if _, err := f1.Refresh(); err != nil {
+			t.Fatal(err)
+		}
+
+		// External writer appends a rewind plus >windowBytes of turns BEFORE f1 calls Full/loadOlder.
+		var ext strings.Builder
+		fmt.Fprintln(&ext, `{"type":"user","uuid":"u-rew","parentUuid":"a-root","message":{"role":"user","content":"Rewind"}}`)
+		fmt.Fprintln(&ext, `{"type":"assistant","uuid":"a-rew","parentUuid":"u-rew","message":{"role":"assistant","content":[{"type":"text","text":"Rewind reply."}]}}`)
+		parent = "a-rew"
+		for i := range 40 {
+			u, a := fmt.Sprintf("u-ext-%03d", i), fmt.Sprintf("a-ext-%03d", i)
+			fmt.Fprintf(&ext, `{"type":"user","uuid":%q,"parentUuid":%q,"message":{"role":"user","content":"Ext %03d"}}`+"\n", u, parent, i)
+			fmt.Fprintf(&ext, `{"type":"assistant","uuid":%q,"parentUuid":%q,"message":{"role":"assistant","content":[{"type":"text","text":"Ext A %03d %s"}]}}`+"\n", a, u, i, pad)
+			parent = a
+		}
+		fh, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = fh.WriteString(ext.String())
+		fh.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// f1's stale loadOlder (offset == S1 < S2) must not persist pre-rewind u-target stamped at S2.
+		_, _ = f1.Full("u-target#0")
+
+		f2 := NewFile(path)
+		if _, err := f2.Refresh(); err != nil {
+			t.Fatal(err)
+		}
+		if it, err := f2.Full("u-target#0"); err == nil {
+			t.Fatalf("cold Full resurrected u-target#0 stamped by stale loadOlder: %+v", it)
+		}
+	})
+
+	t.Run("same_size_v1_items_record_from_pre_fix_upgrade_is_invalidated", func(t *testing.T) {
+		store := useTempDiskIndex(t, 64<<20)
+		smallColdWindow(t)
+		path := filepath.Join(t.TempDir(), "upgrade-v1-items.jsonl")
+		pad := strings.Repeat("v1-pad-", 10)
+		var rows strings.Builder
+		fmt.Fprintln(&rows, `{"type":"user","uuid":"u-root","message":{"role":"user","content":"Root"}}`)
+		fmt.Fprintln(&rows, `{"type":"assistant","uuid":"a-root","parentUuid":"u-root","message":{"role":"assistant","content":[{"type":"text","text":"Root reply."}]}}`)
+		deadLine := `{"type":"user","uuid":"u-dead","parentUuid":"a-root","message":{"role":"user","content":"Abandoned branch item"}}`
+		deadOff := int64(rows.Len())
+		fmt.Fprintln(&rows, deadLine)
+		fmt.Fprintln(&rows, `{"type":"assistant","uuid":"a-dead","parentUuid":"u-dead","message":{"role":"assistant","content":[{"type":"text","text":"Dead reply."}]}}`)
+		fmt.Fprintln(&rows, `{"type":"user","uuid":"u-live","parentUuid":"a-root","message":{"role":"user","content":"Live branch"}}`)
+		fmt.Fprintln(&rows, `{"type":"assistant","uuid":"a-live","parentUuid":"u-live","message":{"role":"assistant","content":[{"type":"text","text":"Live reply."}]}}`)
+		parent := "a-live"
+		for i := range 45 {
+			u, a := fmt.Sprintf("u-%03d", i), fmt.Sprintf("a-%03d", i)
+			fmt.Fprintf(&rows, `{"type":"user","uuid":%q,"parentUuid":%q,"message":{"role":"user","content":"Q %03d"}}`+"\n", u, parent, i)
+			fmt.Fprintf(&rows, `{"type":"assistant","uuid":%q,"parentUuid":%q,"message":{"role":"assistant","content":[{"type":"text","text":"A %03d %s"}]}}`+"\n", a, u, i, pad)
+			parent = a
+		}
+		if err := os.WriteFile(path, []byte(rows.String()), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		// Seed a synthetic pre-fix version-1 "items" record stamped at the exact current file
+		// size/stat containing the abandoned branch item locator u-dead#0.
+		fh, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		st, err := fh.Stat()
+		if err != nil {
+			fh.Close()
+			t.Fatal(err)
+		}
+		sample, ok := diskindex.Sample(fh, st.Size())
+		fh.Close()
+		if !ok {
+			t.Fatal("Sample failed")
+		}
+		v1Payload := encodeItemIndex(&itemIndex{
+			locs: map[string]itemLocation{
+				"u-dead#0": {off: deadOff, n: len(deadLine), seq: 3},
+			},
+			stems: map[string]itemStem{},
+		})
+		v1Payload[0] = 1
+		v1Meta := diskindex.NewMeta(inode(st), st.Size(), st.ModTime(), diskindex.FileChangeTime(st), sample, []byte{1})
+		if err := store.PutRecord("items", path, v1Meta, v1Payload); err != nil {
+			t.Fatal(err)
+		}
+
+		f := NewFile(path)
+		if _, err := f.Refresh(); err != nil {
+			t.Fatal(err)
+		}
+		if it, err := f.Full("u-dead#0"); err == nil {
+			t.Fatalf("cold Full resurrected abandoned u-dead#0 from same-size v1 items record: %+v", it)
+		}
+		// Active cold item must still be found via fallback and persist a v2 record.
+		if it, err := f.Full("u-live#0"); err != nil || it.Text != "Live branch" {
+			t.Fatalf("Full(u-live#0) = (%+v, %v), want Live branch", it, err)
+		}
+	})
+}
+
 func BenchmarkIndexedFullAfterRestart(b *testing.B) {
 	b.StopTimer()
 	root := filepath.Join(b.TempDir(), "index")

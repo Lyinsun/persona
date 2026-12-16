@@ -432,15 +432,17 @@ func setOf(uuids []string) map[string]bool {
 }
 
 // trackLine puts a line just parsed into the tree. drop says it is on an abandoned branch: its items must not be
-// kept. When it abandons an earlier branch, that branch's items are taken out of *kept and *sent (either may be nil).
-func trackLine(t *branchTree, meta *Meta, items []proto.Item, kept, sent *[]proto.Item) (drop bool) {
+// kept. changed reports whether the line hid an earlier branch or flipped any withdrawal flag.
+// When it abandons an earlier branch, that branch's items are taken out of *kept and *sent (either may be nil).
+func trackLine(t *branchTree, meta *Meta, items []proto.Item, kept, sent *[]proto.Item) (drop, changed bool) {
 	tl := meta.tree
 	meta.tree = treeLine{}
 	if tl.uuid == "" || tl.sidechain || meta.Sidechain || meta.Codex {
-		return false
+		return false, false
 	}
 	drop, newly := t.add(tl.rec(items))
 	if len(newly) > 0 {
+		changed = true
 		gone := setOf(newly)
 		if kept != nil {
 			*kept = withoutLines(*kept, gone)
@@ -451,6 +453,7 @@ func trackLine(t *branchTree, meta *Meta, items []proto.Item, kept, sent *[]prot
 	}
 	// A message marked or unmarked withdrawn (withdrawn.go): its items, kept and in this batch, and the line's own.
 	if len(t.flips) > 0 {
+		changed = true
 		var k, s []proto.Item
 		if kept != nil {
 			k = *kept
@@ -465,7 +468,14 @@ func trackLine(t *branchTree, meta *Meta, items []proto.Item, kept, sent *[]prot
 			items[i].Withdrawn = true
 		}
 	}
-	return drop
+	return drop, changed
+}
+
+// hasEphemeralState reports whether t carries terminal-only manual rewind or
+// withdrawal hints that are not encoded in the JSONL file and must not be
+// persisted into the shared per-path items index.
+func (t *branchTree) hasEphemeralState() bool {
+	return t != nil && (len(t.manual) > 0 || len(t.told) > 0)
 }
 
 // primaryPromptItemID returns the item ID of the primary visible user text block on a parsed line,
