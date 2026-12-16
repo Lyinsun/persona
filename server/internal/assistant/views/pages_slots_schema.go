@@ -3,6 +3,7 @@ package views
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math/big"
 	"strings"
 	"unicode/utf8"
@@ -31,10 +32,8 @@ func pageSlotSchema(base json.RawMessage, id string) json.RawMessage {
 		{"type":"object","additionalProperties":false,"required":["status"],"properties":{"status":{"type":"string","enum":["ok","warning","problem"]},"text":{"type":"string","minLength":1,"maxLength":80,"pattern":"\\S"}}},
 		{"type":"object","additionalProperties":false,"required":["rows"],"properties":{"rows":{"type":"array","maxItems":20,"items":{"type":"array","minItems":1,"maxItems":4,"items":{"type":"string","minLength":1,"maxLength":80,"pattern":"\\S"}}}}}
 	]}`)
-	props["items"] = json.RawMessage(`{"type":"array","maxItems":50,"items":{"oneOf":[
-		{"type":"object","additionalProperties":false,"required":["type","key","text"],"properties":{"type":{"const":"text"},"key":{"type":"string","minLength":1,"pattern":"\\S"},"text":{"type":"string","minLength":1,"pattern":"\\S"}}},
-		{"type":"object","additionalProperties":false,"required":["type","key","label","value"],"properties":{"type":{"const":"metric"},"key":{"type":"string","minLength":1,"pattern":"\\S"},"label":{"type":"string","minLength":1,"pattern":"\\S"},"value":{"type":"string","minLength":1,"pattern":"\\S"}}}
-	]}}`)
+	props["items"] = json.RawMessage(`{"type":"array","maxItems":50,"items":` + string(pageSlotItems) + `}`)
+	schema["$defs"] = pageSlotDefs
 	schema["oneOf"] = json.RawMessage(`[
 		{"type":"object","additionalProperties":false,"properties":{"action":{"const":"get"},"id":{"type":"string"}}},
 		{"properties":{"action":{"const":"patch"}},"anyOf":[{"required":["reading"]},{"required":["items"],"properties":{"items":{"minItems":1},"alert_text":false}}]}
@@ -42,12 +41,17 @@ func pageSlotSchema(base json.RawMessage, id string) json.RawMessage {
 	return PageJSON(schema)
 }
 
+// slotBlank says whether a routine's arguments have a string with nothing to read in them. A table's cells are the
+// exception: an empty cell is data.
 func slotBlank(value any) bool {
 	switch data := value.(type) {
 	case string:
 		return strings.TrimSpace(data) == ""
 	case map[string]any:
-		for _, child := range data {
+		for field, child := range data {
+			if field == "rows" && data["type"] == "table" {
+				continue
+			}
 			if slotBlank(child) {
 				return true
 			}
@@ -74,8 +78,11 @@ func validatePageSlotArgs(id string, args json.RawMessage) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	if jsonsubset.Validate(schema, payload) != "" || slotBlank(payload) {
-		return 0, errors.New("invalid routine arguments: get takes only id; patch requires at least one allowed reading or item")
+	if problem := jsonsubset.Validate(schema, payload); problem != "" || slotBlank(payload) {
+		if problem == "" {
+			problem = "a blank string"
+		}
+		return 0, fmt.Errorf("invalid routine arguments (%s): get takes only id; patch requires at least one allowed reading or item", problem)
 	}
 	fields := payload.(map[string]any)
 	if number, ok := fields["expected_version"].(json.Number); ok && fields["idempotency_key"] == nil {

@@ -198,7 +198,7 @@ func (r *pageRequest) pageSlotMenu(page *db.AssistantPageRow) (extension.ActionR
 			}
 			if !scope.Reading && len(scope.Items) == 1 {
 				for key, kind := range scope.Items {
-					title = i18n.T(r.l, "assistant-page-watch.only_slot", i18n.Args{"key": key, "type": kind})
+					title = i18n.T(r.l, "assistant-page-watch.only_slot", i18n.Args{"key": key, "type": watchWord(r.l, "slot_kind_"+kind)})
 				}
 			}
 			id := slotChoiceID(page, scope)

@@ -9,7 +9,31 @@ phase 1 is described first, phase 2 (pages a routine refreshes, with alerts: #13
 
 Open the kept dashboard and choose **Choose what can refresh**. Select readings only, a single named display field, or all currently eligible fields and readings. Each selection replaces the previous permission. **Stop background access** revokes access immediately, including while the page is paused. Resuming the page does not restore a revoked grant.
 
-Keeping a dashboard with a bound routine records the watch and eligible display fields present at that time. Older grants and routines subsequently attached by a writing conversation are limited to watch readings until the owner selects specific display fields. The routine can read the authorized readings and fields during its existing run window. Its `page` tool never returns taps, form values or button definitions. Only unambiguous plain `text` and `metric` components with the authorized key and type are replaceable. Changing the page layout, a link or an action requires the owning conversation.
+Keeping a dashboard with a bound routine records the watch and eligible display fields present at that time. Older grants and routines subsequently attached by a writing conversation are limited to watch readings until the owner selects specific display fields. The routine can read the authorized readings and fields during its existing run window. Its `page` tool never returns taps, form values or button definitions. Changing the page layout, a link or an action requires the owning conversation.
+
+A display field is a component whose key appears once on the page (root or detail pages) and that has one of the closed
+data shapes below (#33627). The routine replaces it whole, with the same key and the same type, and only while the
+owner's grant covers that key:
+
+| Type | Fields the routine may write |
+| --- | --- |
+| `text` | `text` |
+| `metric` | `label`, `value`, `detail`, `tone`, `spark` (`values`, `fill`, `tone`, `color`) |
+| `progress` | `label`, `ratio` (0 to 1), `detail`, `tone`, `style` |
+| `stat_grid` | `stats` (`label`, `value`, `detail`, `tone`, `spark`) |
+| `chart` | `kind` (`line`, `bar`, `area`, `pie` or `donut`), `series` (`name`, `tone`, `color`, `points` of `label`, `value`, `display`), `title`, `unit`, `stacked`, `detail`, `center` |
+| `table` | `columns` (`title`, `align`), `rows`, `caption` |
+| `graph` | `nodes` (`id`, `title`, `subtitle`, `tone`, `color`, `progress`, `group`, `started_at`, `ended_at`, `detail`, `facts` of `label` and `value`), `edges` (`from`, `to`), `layout`, `direction`, `selected`, `folded` |
+
+Every other field is refused, nested ones included: actions, controls, buttons, links, icons, badges, images, HTML and
+bindings. Tones are `neutral`, `positive` or `caution`, never `danger`. No string anywhere in the component may hold a
+link (`://`), a Markdown link target (`](`) or something that reads as a tag (`<` followed by a letter, `/`, `!` or `?`),
+and every string except a table cell needs visible text. A stored component outside these shapes (a candlestick chart,
+a table with cell styles, a graph with node actions or links) is not offered as a display field at all. The patched
+page must still pass the page floor (`wire.ParseAgentPage`: 64 KB, 300 components a page). One schema
+(`server/internal/assistant/views/pages_slots_kinds.go`) decides both which stored components are display fields and
+what the routine's `page patch` accepts in their place; the owner's menu names each field by its key and a word for its
+type ("spend (chart)").
 
 The manager locks the kept page and its grant together before using the existing reading and patch writers. Revocation and refresh are serialized. An already committed refresh remains visible. A refresh that reaches the lock after revocation, removal or pause cannot write. Use `expected_version` for a conditional refresh and `get` to inspect the currently authorized values.
 
@@ -178,6 +202,7 @@ tap is received within its request, a thousand writes stay within the event budg
 | Phase 2: alerts | `server/internal/assistant/views/pages_alert.go` |
 | Phase 2: Overview cards | `server/internal/assistant/views/pages_overview.go` |
 | Phase 2: `page patch` | `server/internal/assistant/views/pages_patch.go` |
+| Phase 2: display fields a routine may refresh, the owner's choice | `server/internal/assistant/views/pages_slots.go`, `pages_slots_kinds.go`, `pages_slots_ui.go` |
 | Phase 2: the bound routine, its grant and run header | `server/internal/assistant/pageroutine/pages_routine.go`; prompt `server/internal/prompts/assistant/page_routine_run.md` |
 
 ## Phase 2: watch pages (#13020)
@@ -246,8 +271,10 @@ one), and a routine's `page_id` never changes. A bound routine:
 - never pushes and never posts to the Inbox: its push is `asked`, `notify_user` is not listed to its runs, its
   failures show on the page footer instead of a push, and its Inbox setting is off; `report`, `todo_id` and `push` /
   `inbox` other than those are refused;
-- runs in its own conversation. The header lists the authorized display keys and types that still match the page.
-  Only a grant covering readings includes the watch question, format, unit or columns and the instruction to record a reading.
+- runs in its own conversation. The header (English, whatever the owner's language; the run keeps the page's own
+  language for the words it writes) lists the authorized display keys and types that still match the page and the
+  shapes they take. Only a grant covering readings includes the watch question, format, unit or columns and the
+  instruction to record a reading.
 - skips the run without a push if the page is a draft, paused or removed, or if no authorized fields remain.
 
 **With a draft.** The conversation calls `page create` (with the watch) and then, in the same turn,
@@ -311,7 +338,7 @@ These places are listed only to a request that asks with `?pages_overview=1` on 
 the web sends and the iPhone and Android apps do not, so they never show up in the apps' Settings, where those apps
 draw extensions' Overview cards. The web Overview arranges and hides them as any card; every kept page's footer has a
 **Show on Overview** switch, drawn only for a request whose `context.platform` is the web or the desktop app. Content
-writes, patches, renames, removal (including conversation deletion), restoration and version restoration invalidate
+writes, patches (a bound routine's refresh of a chart, table or other display field included), renames, removal (including conversation deletion), restoration and version restoration invalidate
 an enabled card through the existing coalesced `extension_ui` path. No refresh timer, model call or per-card digest
 read is added.
 
@@ -326,8 +353,8 @@ A kept page's footer (phase 1's, the hub's own) adds, before Pin / Rename / Remo
   A run that ends without an update leaves "The check didn't update the page". A failed check offers **Retry**.
   A page accepts up to six checks an hour, one at a time. The tap, run start and update are timed separately
   (principle 7) and logged once a day as tap to start and start to reading, p50 / p95 / max (`pageRefreshDayLine`).
-  A page with neither a watch nor a keyed `text` / `metric` item gives its routine nothing to update, so every refresh
-  would be refused: its footer has no Refresh now and says why instead (`persona.refresh_note`). A refused refresh is
+  A page with neither a watch nor a display field ("Choosing what a routine can refresh") gives its routine nothing to
+  update, so every refresh would be refused: its footer has no Refresh now and says why instead (`persona.refresh_note`). A refused refresh is
   `403 no_grant` with the reason in the owner's language (nothing to update, not allowed to update, or the page changed
   meanwhile), and the manager logs every refused pages request with its status, code and reason;
 - **Pause updates** (`persona.pause`): the page is paused by the owner; the routine's runs are skipped and every write

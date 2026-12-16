@@ -504,7 +504,7 @@ func (c *Component) PrepareRun(ctx context.Context, t schedule.Task) (header str
 	case p.Paused:
 		return "", i18n.Err("assistant-page-routine.skip_paused")
 	}
-	data := prompts.PageRoutineRun{Language: string(c.host.Lang(ctx)), PageID: p.ID}
+	data := prompts.PageRoutineRun{PageID: p.ID}
 	err = st.WithAssistantPageSlots(ctx, p.ID, t.ID, func(_ context.Context, page *db.AssistantPageRow, raw json.RawMessage) error {
 		slots, err := views.EffectivePageSlots(page, raw)
 		if err != nil {
