@@ -383,5 +383,20 @@
   "task_workspace_enable_label": "在任务工作台中统一管理",
   "task_workspace_enable_hint": "在模块设置中开启任务工作台，即可集中管理方向笔记、消息自动建任务和任务通知。",
   "task_attention_title": "任务注意力",
-  "task_attention_footer": "控制任务动态何时自动清未看、静默等待、合并为摘要或折叠子任务；适用于当前助手在各设备上的体验。"
+  "task_attention_footer": "控制任务动态何时自动清未看、静默等待、合并为摘要或折叠子任务；适用于当前助手在各设备上的体验。",
+  "needs_you_lifecycle_title": "「需要你」与决策生命周期",
+  "needs_you_lifecycle_footer": "以下开关均默认关闭；适用于当前助手在各设备上的体验。",
+  "allow_oral_outside_decision_settle": "允许主对话口头拍板转为「已拍板·执行中」",
+  "allow_oral_outside_decision_settle_hint": "开启后允许主对话记录口头拍板，将外部决策卡立即转为「已拍板·执行中」并移出「需要你」计数，待外部执行完自动关闭。安全提示：仅限主对话显式引用你的原话，不替代外部最终执行。",
+  "ask_todo_ttl_hours_switch": "未回答普通提问到期自动关闭",
+  "ask_todo_ttl_hours_switch_hint": "未回答的普通提问待办超过设定小时数后自动过期关闭（开启时默认 48 小时；不可逆/对外写等受保护提问自动豁免）。",
+  "ask_todo_ttl_hours_input": "过期时长（小时）",
+  "ask_todo_ttl_hours_input_hint": "请输入 1 到 720 之间的整数小时。",
+  "ask_todo_ttl_hours_save": "保存",
+  "ask_todo_ttl_hours_range": "请输入 1 到 720 之间的整数小时。",
+  "ask_todo_close_on_progress": "同一会话继续推进时自动关闭旧提问",
+  "ask_todo_close_on_progress_hint": "同一台机器的同一会话继续推进时，自动关闭旧的提问待办。",
+  "ask_todo_supersede_same_root": "同根因或显式替代时自动合并关闭旧提问",
+  "ask_todo_supersede_same_root_hint": "新决策或新提问声明同根因或显式替代时，自动合并关闭旧的重复提问待办。",
+  "needs_you_lifecycle_unconfirmed": "助手未能确认这项设置更改，请重新加载后再试。"
 }

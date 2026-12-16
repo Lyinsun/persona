@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/nwverse/persona/server/internal/assistant/askround"
 	"net/http"
 	"slices"
 	"strings"
@@ -52,6 +53,7 @@ func (s *Service) listedTodos(ctx context.Context, briefs bool) ([]listedTodo, e
 
 // listedTodosOf is listedTodos of the to-dos whose ids are in ids alone; nil is every to-do.
 func (s *Service) listedTodosOf(ctx context.Context, briefs bool, ids map[string]bool) ([]listedTodo, error) {
+	s.sweepAskLifecycle(ctx, time.Now(), askround.Trigger{})
 	return s.collectTodoRows(ctx, briefs, ids, s.location(ctx))
 }
 
@@ -97,6 +99,19 @@ func (s *Service) hydrateTodoReadRows(ctx context.Context, list []listedTodo, br
 		return s.todoAsksInZone(ctx, loc, ids)
 	})
 	for i := range list {
+		if a, ok := s.askCopy(list[i].ID); ok {
+			list[i].OutsideExecuting = a.OutsideExecuting && list[i].DoneAt == nil
+			if a.OutsideAnswer != nil {
+				list[i].OutsideOption = a.OutsideAnswer.Option
+				if list[i].OutsideExecuting {
+					list[i].WaitingKind = db.WaitingKindExternal
+					list[i].WaitingOn = i18n.T(s.lang(ctx), "assistant-todos.outside_decided_executing", i18n.Args{"option": a.OutsideAnswer.Option})
+				}
+			}
+		}
+		if a, ok := s.askTodoOf(ctx, list[i].ID); ok {
+			list[i].LifecycleProtected, list[i].AskRootKey = list[i].LifecycleProtected || a.Protected, a.RootKey
+		}
 		if a, ok := asks[list[i].ID]; ok {
 			list[i].Ask = &a
 		}

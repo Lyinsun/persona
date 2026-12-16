@@ -1,4 +1,4 @@
-package assistant
+package askround_test
 
 import (
 	"go/ast"
@@ -99,6 +99,7 @@ func methodsNamed(t *testing.T, dir string, consts map[string]string, funcs ...s
 // (deviceCallFrom, channelsDeviceCall) or the manager that holds the fleet (localFleetDeviceCall) must answer it; the
 // lists the apps read are answered by both, since either may hold the fleet (docs/lessons/agents.md, #12918).
 func TestHubDeviceMethodsAreAnswered(t *testing.T) {
+	t.Chdir("..")
 	consts := wireConstants(t)
 	hub := methodsNamed(t, "../hub", consts, "deviceCallFrom", "channelsDeviceCall")
 	manager := methodsNamed(t, ".", consts, "localFleetDeviceCall")
@@ -112,7 +113,7 @@ func TestHubDeviceMethodsAreAnswered(t *testing.T) {
 	if len(missing) > 0 {
 		t.Errorf("HubDeviceMethods %v are answered by neither hub.deviceCallFrom nor localFleetDeviceCall", missing)
 	}
-	for _, m := range []string{DeviceInteractionsList, DeviceSessionsList, DeviceSessionGet} {
+	for _, m := range []string{assistantwire.DeviceInteractionsList, assistantwire.DeviceSessionsList, assistantwire.DeviceSessionGet} {
 		if !hub[m] || !manager[m] {
 			t.Errorf("%s must be answered by both hub.deviceCallFrom (%v) and localFleetDeviceCall (%v)", m, hub[m], manager[m])
 		}

@@ -113,6 +113,13 @@ export interface TaskSummary {
   title: TaskTitle;
   phase: CoreTaskPhase;
   updated_at: string;
+  /**
+   * The owner has decided and execution in the outside app is still in progress. Absent for older managers and other
+   * task states.
+   */
+  outside_executing?: boolean;
+  /** The selected outside decision option, while outside execution is in progress. */
+  outside_option?: string;
   /** The manager-selected wait when one is known. */
   wait?: CoreTaskWait;
   /**

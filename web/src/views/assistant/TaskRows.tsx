@@ -14,7 +14,7 @@ import type { NeedsYouItem, RunningTask } from "../../lib/assistant-entries";
 import { field, startFailure, startInFlight, useFeed, type FeedItem, type TaskPlan } from "../../lib/feed";
 import { removeTask, retryKey, retryTask } from "../../lib/feed-actions";
 import { backgroundWorkLine, type BackgroundWork } from "../../lib/background-work";
-import { acceptedAtRest, awaitsReview, dockAgents, type DockAgent, isRemovable, mostUrgentAgent, openAsk, orphanedLine, personalVerificationAsk, type SessionLookup, stoppedReason, todoSupervisorLabel, TODO_STATUS_INFO, updateTodo, waitingLine, type Todo, type TodoStatus, updateTodoReply } from "../../lib/todos";
+import { acceptedAtRest, awaitsReview, dockAgents, type DockAgent, isOutsideExecuting, isRemovable, mostUrgentAgent, openAsk, orphanedLine, outsideExecutingLabel, personalVerificationAsk, type SessionLookup, stoppedReason, todoSupervisorLabel, TODO_STATUS_INFO, updateTodo, waitingLine, type Todo, type TodoStatus, updateTodoReply } from "../../lib/todos";
 import { sayStillRunning } from "../../lib/still-running";
 import { errorText } from "../../lib/api";
 import { usageLimitLabel } from "../../lib/usage-limit";
@@ -165,11 +165,14 @@ export function ProgressTaskRow({ card, conversation, activity, countsOpen, supe
   const planned = card.plan_id !== undefined && card.index !== undefined ? plans[card.plan_id]?.tasks[card.index] : undefined;
   const title = todo?.title ?? planned?.title ?? t("assistant-tasks.task_fallback");
   const accepted = !!todo && ((!!todo.done_at && todo.supervision?.state === "accepted") || acceptedAtRest(todo, task?.status ?? "not_started"));
+  const outsideExecuting = !!todo && isOutsideExecuting(todo);
+  const outsideExecLabel = outsideExecuting && todo ? outsideExecutingLabel(todo) : undefined;
   let state = task?.status ?? (card.state === "followup" ? "follow_up" : card.state);
   const reporting = todo?.result_report && todo.result_report.state !== "delivered";
   if (todo && accepted) state = "accepted";
   else if (todo?.done_at && todo.supervision?.state === "cancelled") state = "cancelled";
   else if (reporting) state = "waiting";
+  else if (outsideExecuting) state = "working";
   else if (!todo && card.plan_id && plans[card.plan_id]?.state === "dismissed") state = "cancelled";
   if (queued) state = "queued";
   const placementWait = !todo?.done_at ? taskPlacementWait(planned) : undefined;
@@ -243,7 +246,7 @@ export function ProgressTaskRow({ card, conversation, activity, countsOpen, supe
   const settled = state === "cancelled" || todoFinished;
   // what Persona and the hub say about the task, in the owner's language; after it come only the Agent's own words
   // (its checklist's step, what it runs, what it last said) and the conversation's report
-  const said = settled ? undefined : conclusion ?? limit ?? subtaskLine ?? liveLine ?? parked ?? waits ?? nobody ?? stopped ?? progressText ?? ask;
+  const said = settled ? undefined : conclusion ?? limit ?? subtaskLine ?? liveLine ?? parked ?? waits ?? nobody ?? stopped ?? progressText ?? ask ?? outsideExecLabel;
   const agentWords = settled || said !== undefined ? undefined : task?.lead?.plan?.current?.trim() || progressOf(task?.lead)?.text?.trim() || undefined;
   // Q4 (#24549, #24551): the hub works the Agent's step into one line in the owner's language and sends the words it
   // quotes apart, so the folded line can say what is happening without the Agent's own words. The summary follows the
@@ -267,7 +270,7 @@ export function ProgressTaskRow({ card, conversation, activity, countsOpen, supe
   const subtitle = !reporting && (todo?.wait == null || liveWork || activeSubtask) && <Suspense fallback={null}><TaskActivityDetail activity={liveWork} detail={line} pr={prLabel} todo={todo?.wait == null && active && todo?.supervision?.parked?.waiting_on === "date" ? todo : undefined} /></Suspense>;
   const stateLabel = isNew ? stateName("just_finished") : rowIsFinished
     ? accepted ? t("assistant-tasks.review_accepted") : state === "cancelled" ? t("assistant-tasks.review_cancelled") : stateName("done")
-    : reporting ? stateName("waiting") : reviewing ? t("assistant-tasks.review_supervisor") : task?.supervisorLabel ??
+    : reporting ? stateName("waiting") : reviewing ? t("assistant-tasks.review_supervisor") : outsideExecLabel ?? task?.supervisorLabel ??
       (placementWait && agentKey === "waiting" ? stateName("waiting") : agentKey === "not_started" && todo ? todoLook(todo, "not_started", task?.wait).label : agentRowLabel(agentKey, task?.wait));
   const usageLimitMark = !rowIsFinished && state === "usage_limit";
   // the In progress tray's row opens in place where it has steps or keeps the Agent's words for its opened part

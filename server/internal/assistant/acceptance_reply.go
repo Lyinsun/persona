@@ -42,6 +42,21 @@ func (s *Service) conclusionQuestion(ctx context.Context, ev *botcard.MessageEve
 	if ask.manualTerminalAnswer(text, todo.Agents) && (!question || literal == ask.Recommend || slices.ContainsFunc(ask.Options, func(o DecisionOption) bool { return o.Label == literal })) {
 		return false // acceptReply refuses the option; a question must repeat the displayed label verbatim
 	}
+	if decideAsk(&ask) {
+		cls := ClassifyCardReply(text, ask.Options, ask.Recommend)
+		if cls.Ambiguous {
+			return false
+		}
+		if cls.MatchedOption != "" {
+			content.Text = cls.MatchedOption
+			return false
+		}
+		if s.preserveQuestionRepliesOn(ctx) && cls.IsQuestion {
+			// Delegate to acceptReply -> answerDecisionText so Feishu uses the same locked
+			// preservation state machine (pausing auto-default deadlines, recording question, keeping card open).
+			return false
+		}
+	}
 	if !question {
 		if passWords.MatchString(text) && (!decideAsk(&ask) || ask.Recommend != "") {
 			return false
@@ -127,8 +142,44 @@ func (s *Service) acceptReply(ctx context.Context, messageID, text string, media
 		s.chat().Note(ctx, larkhost.Target{}, messageID, i18n.Localize(errFindingDropOwnerRequired, l))
 		return true
 	}
+	var cls CardReplyClassification
+	if decideAsk(&ask) {
+		cls = ClassifyCardReply(text, ask.Options, ask.Recommend)
+	}
+	if decideAsk(&ask) && cls.Ambiguous {
+		s.chat().Note(ctx, larkhost.Target{}, messageID, i18n.T(l, "assistant-reports.decision_option_ambiguous", i18n.Args{"reply": decisionText(text)}))
+		return true
+	}
+	preserveQ := decideAsk(&ask) && s.preserveQuestionRepliesOn(ctx) && cls.IsQuestion
+	// Explicit option matches run BEFORE passWords so a non-recommended option labeled "OK" (or matched
+	// by option ID) selects that option rather than falling into acceptTry's recommendation path, and
+	// explicit recommended option labels on native cards settle via chooseOption rather than generic feedback.
+	if decideAsk(&ask) && !preserveQ && cls.MatchedOption != "" {
+		option := cls.MatchedOption
+		// Chat-text option replies do not inspect a card's outbound preview; fail closed.
+		result, err := s.chooseOption(withoutCompositeOneShot(ctx), id, ask.AskedAt.UTC().Format(timeKeyLayout), option)
+		switch {
+		case errors.Is(err, errAcceptStore):
+			s.chat().Note(ctx, larkhost.Target{}, messageID, i18n.T(l, "http-status.unavailable"))
+		case inDoubtNote(l, err) != "":
+			s.chat().Note(ctx, larkhost.Target{}, messageID, inDoubtNote(l, err))
+		case err != nil:
+			s.chat().Note(ctx, larkhost.Target{}, messageID, i18n.T(l, "assistant-reports.accept_not_taken", i18n.Args{"error": clip(oneLine(i18n.Localize(err, l)), 120)}))
+		case result.undelivered != nil:
+			why := decisionNotDeliveredReason(result.undelivered, l)
+			s.chat().Note(ctx, larkhost.Target{}, messageID, i18n.T(l, "assistant-reports.accept_decided_not_sent", i18n.Args{"error": why}))
+		case !result.taken:
+			s.chat().Note(ctx, larkhost.Target{}, messageID, i18n.T(l, "assistant-feishu_cards.already_handled"))
+		default:
+			if option != ask.Recommend {
+				ask.Chosen, ask.OptionTaken = option, true
+			}
+			s.chat().Note(ctx, larkhost.Target{}, messageID, withMediaDropped(l, acceptedNote(l, &ask), media))
+		}
+		return true
+	}
 	// "OK" to a decision with nothing recommended takes nothing: it is their answer, and goes on as one.
-	if passWords.MatchString(text) && !(decideAsk(&ask) && ask.Recommend == "") {
+	if !preserveQ && passWords.MatchString(text) && !(decideAsk(&ask) && ask.Recommend == "") {
 		// Approval on a pre-reopen card is answered but neither accepts nor reopens; a gone todo keeps old behavior.
 		if ok {
 			if a, _ := s.acceptAskLocked(id); a != nil && acceptAskStale(a, t) { // acceptFor read the asks
@@ -154,28 +205,9 @@ func (s *Service) acceptReply(ctx context.Context, messageID, text string, media
 		}
 		return true
 	}
-	if decideAsk(&ask) && ask.Check != "" {
-		if option := exactDecisionOption(text, ask.Options); option != "" {
-			// Chat-text option replies do not inspect a card's outbound preview; fail closed.
-			result, err := s.chooseOption(withoutCompositeOneShot(ctx), id, ask.AskedAt.UTC().Format(timeKeyLayout), option)
-			switch {
-			case errors.Is(err, errAcceptStore):
-				s.chat().Note(ctx, larkhost.Target{}, messageID, i18n.T(l, "http-status.unavailable"))
-			case err != nil:
-				s.chat().Note(ctx, larkhost.Target{}, messageID, i18n.T(l, "assistant-reports.accept_not_taken", i18n.Args{"error": clip(oneLine(i18n.Localize(err, l)), 120)}))
-			case !result.taken:
-				s.chat().Note(ctx, larkhost.Target{}, messageID, i18n.T(l, "assistant-feishu_cards.already_handled"))
-			default:
-				if option != ask.Recommend {
-					ask.Chosen, ask.OptionTaken = option, true
-				}
-				s.chat().Note(ctx, larkhost.Target{}, messageID, withMediaDropped(l, acceptedNote(l, &ask), media))
-			}
-			return true
-		}
-	}
-	// The shared text path locks the task and records replies that need no Agent relay.
-	if decideAsk(&ask) && (ask.OutsideID != "" || ask.Check != "") {
+	// The shared text path locks the task and records replies that need no Agent relay,
+	// including preserved clarifying questions on both outside decisions and native supervision cards.
+	if decideAsk(&ask) && (ask.OutsideID != "" || ask.Check != "" || preserveQ) {
 		result, err := s.answerDecisionText(ctx, id, ask.AskedAt.UTC().Format(timeKeyLayout), text)
 		switch {
 		case errors.Is(err, errAcceptStore):
@@ -184,6 +216,12 @@ func (s *Service) acceptReply(ctx context.Context, messageID, text string, media
 			s.chat().Note(ctx, larkhost.Target{}, messageID, i18n.T(l, "assistant-reports.accept_not_taken", i18n.Args{"error": clip(oneLine(i18n.Localize(err, l)), 120)}))
 		case !result.taken:
 			s.chat().Note(ctx, larkhost.Target{}, messageID, i18n.T(l, "assistant-feishu_cards.already_handled"))
+		case result.stays:
+			key := "assistant-reports.decision_question_kept"
+			if result.staysNotified {
+				key = "assistant-reports.decision_question_preserved"
+			}
+			s.chat().Note(ctx, larkhost.Target{}, messageID, i18n.T(l, key, i18n.Args{"question": decisionText(text)}))
 		case ask.OutsideID != "":
 			s.chat().Note(ctx, larkhost.Target{}, messageID, i18n.T(l, "assistant-reports.outside_answered"))
 		default:
@@ -318,6 +356,8 @@ func withMediaDropped(l i18n.Lang, note string, media bool) string {
 // non-nil only for a decision that was recorded and handed to its supervisor because no Agent could receive it.
 type acceptResult struct {
 	taken             bool
+	stays             bool
+	staysNotified     bool
 	undelivered       error
 	supervisorHandled bool
 	delivery          string         // "pending" when the answer is durable but Agent delivery is not confirmed

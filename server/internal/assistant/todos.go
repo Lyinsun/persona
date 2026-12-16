@@ -73,6 +73,7 @@ type TodoAgent struct {
 }
 
 type Todo struct {
+	assistantwire.NeedsYouLifecycle
 	assistantwire.TodoCategoryAssignment // legacy To-dos read metadata, filled in only for the owner
 	criterionObservations                []assistantwire.CriterionArtifact
 
@@ -419,23 +420,24 @@ func (s *Service) loadTodosLocked(ctx context.Context) error {
 	for _, tr := range tlist {
 		images, imageData := todoImageMetadata(tr.ID, tr.Images)
 		tmap[tr.ID] = &Todo{
-			ID:          tr.ID,
-			Title:       tr.Title,
-			Notes:       tr.Notes,
-			DoneAt:      tr.DoneAt,
-			CreatedAt:   tr.CreatedAt,
-			UpdatedAt:   tr.UpdatedAt,
-			Origin:      tr.Origin,
-			PlanID:      tr.PlanID,
-			StartError:  tr.StartError,
-			DoneBy:      tr.DoneBy,
-			DoneReason:  tr.DoneReason,
-			ReopenedAt:  tr.ReopenedAt,
-			Spaces:      make([]TodoSpace, 0),
-			Agents:      make([]TodoAgent, 0),
-			Images:      images,
-			imageData:   imageData,
-			ExternalRun: cloneExternalRun(tr.ExternalRun),
+			ID:                tr.ID,
+			Title:             tr.Title,
+			Notes:             tr.Notes,
+			NeedsYouLifecycle: assistantwire.NeedsYouLifecycle{LifecycleProtected: tr.LifecycleProtected},
+			DoneAt:            tr.DoneAt,
+			CreatedAt:         tr.CreatedAt,
+			UpdatedAt:         tr.UpdatedAt,
+			Origin:            tr.Origin,
+			PlanID:            tr.PlanID,
+			StartError:        tr.StartError,
+			DoneBy:            tr.DoneBy,
+			DoneReason:        tr.DoneReason,
+			ReopenedAt:        tr.ReopenedAt,
+			Spaces:            make([]TodoSpace, 0),
+			Agents:            make([]TodoAgent, 0),
+			Images:            images,
+			imageData:         imageData,
+			ExternalRun:       cloneExternalRun(tr.ExternalRun),
 		}
 		tmap[tr.ID].setPlan(tr)
 	}
@@ -892,6 +894,7 @@ func (s *Service) addTodoRowLocked(row db.TodoRow) Todo {
 	t := &Todo{ID: id, Title: row.Title, Notes: row.Notes, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt, Origin: row.Origin,
 		PlanID: row.PlanID, Spaces: []TodoSpace{}, Agents: []TodoAgent{}, Images: images, imageData: imageData,
 		ExternalRun: cloneExternalRun(row.ExternalRun)}
+	t.LifecycleProtected = row.LifecycleProtected
 	t.setPlan(row)
 	s.todos.todos[id] = t
 	s.todos.indexTodoLocked(t, true)
@@ -2196,6 +2199,7 @@ func (s *Service) setTodoRowLocked(id string, row db.TodoRow, guard func(*Todo) 
 	if reopened {
 		reopenedEvent = reopenedDetail(t, row) // before t changes: who had closed it, and when
 	}
+	t.LifecycleProtected = row.LifecycleProtected
 	t.DoneAt = row.DoneAt
 	t.StartError = row.StartError
 	t.DoneBy, t.DoneReason, t.ReopenedAt = row.DoneBy, row.DoneReason, row.ReopenedAt

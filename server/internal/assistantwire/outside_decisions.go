@@ -61,8 +61,9 @@ func (s OutsideDecisionState) Valid() bool {
 
 // The answer provenance of an outside decision.
 const (
-	OutsideAnswerOwner   = "owner"
-	OutsideAnswerDefault = "default"
+	OutsideAnswerOralOwnerMain = "oral_owner_main"
+	OutsideAnswerOwner         = "owner"
+	OutsideAnswerDefault       = "default"
 )
 
 // OutsideDecisionOptionID is an option's stable protocol identifier, independent of its localized label.
@@ -81,16 +82,19 @@ type OutsideDecisionOption struct {
 // disables it for this decision. Reversible is required and describes the action
 // itself, not whether the caller wants that default.
 type OutsideDecisionRequest struct {
-	TodoID        wireids.TodoID          `json:"todo_id,omitempty"`
-	Ref           string                  `json:"ref,omitempty"`
-	Title         string                  `json:"title"`
-	Background    string                  `json:"background"`
-	WhyOwner      string                  `json:"why_owner"`
-	Options       []OutsideDecisionOption `json:"options"`
-	Recommend     string                  `json:"recommend"`
-	CostOfWaiting string                  `json:"cost_of_waiting"`
-	Reversible    *bool                   `json:"reversible"`
-	AllowDefault  *bool                   `json:"allow_default,omitempty"`
+	RootKey           string                  `json:"root_key,omitempty"`
+	DedupKey          string                  `json:"dedup_key,omitempty"`
+	SupersedesTodoIDs []string                `json:"supersedes_todo_ids,omitempty"`
+	TodoID            wireids.TodoID          `json:"todo_id,omitempty"`
+	Ref               string                  `json:"ref,omitempty"`
+	Title             string                  `json:"title"`
+	Background        string                  `json:"background"`
+	WhyOwner          string                  `json:"why_owner"`
+	Options           []OutsideDecisionOption `json:"options"`
+	Recommend         string                  `json:"recommend"`
+	CostOfWaiting     string                  `json:"cost_of_waiting"`
+	Reversible        *bool                   `json:"reversible"`
+	AllowDefault      *bool                   `json:"allow_default,omitempty"`
 }
 
 // OutsideDecisionSourceKind is the authenticated kind of an outside caller. A
@@ -128,6 +132,7 @@ type OutsideDecisionAnswer struct {
 	OptionID   OutsideDecisionOptionID `json:"option_id,omitempty"`
 	Response   string                  `json:"response,omitempty"`
 	Text       string                  `json:"text,omitempty"`
+	OralQuote  string                  `json:"oral_quote,omitempty"`
 	AnsweredBy string                  `json:"answered_by"`
 	AnsweredAt time.Time               `json:"answered_at"`
 }
@@ -135,23 +140,24 @@ type OutsideDecisionAnswer struct {
 // OutsideDecision is the caller's durable polling view. TodoID is the caller's
 // association; AskTodoID is the backing row the existing clients answer.
 type OutsideDecision struct {
-	ID            OutsideDecisionID       `json:"id"`
-	TodoID        wireids.TodoID          `json:"todo_id,omitempty"`
-	AskTodoID     wireids.TodoID          `json:"ask_todo_id"`
-	State         OutsideDecisionState    `json:"state"`
-	Source        OutsideDecisionSource   `json:"source"`
-	Title         string                  `json:"title"`
-	Background    string                  `json:"background"`
-	WhyOwner      string                  `json:"why_owner"`
-	Options       []OutsideDecisionOption `json:"options"`
-	Recommend     string                  `json:"recommend"`
-	CostOfWaiting string                  `json:"cost_of_waiting"`
-	Reversible    bool                    `json:"reversible"`
-	Default       string                  `json:"default"`
-	Deadline      time.Time               `json:"deadline,omitzero"`
-	CreatedAt     time.Time               `json:"created_at"`
-	WithdrawnAt   time.Time               `json:"withdrawn_at,omitzero"`
-	Answer        *OutsideDecisionAnswer  `json:"answer,omitempty"`
+	OutsideExecuting bool                    `json:"outside_executing,omitempty"`
+	ID               OutsideDecisionID       `json:"id"`
+	TodoID           wireids.TodoID          `json:"todo_id,omitempty"`
+	AskTodoID        wireids.TodoID          `json:"ask_todo_id"`
+	State            OutsideDecisionState    `json:"state"`
+	Source           OutsideDecisionSource   `json:"source"`
+	Title            string                  `json:"title"`
+	Background       string                  `json:"background"`
+	WhyOwner         string                  `json:"why_owner"`
+	Options          []OutsideDecisionOption `json:"options"`
+	Recommend        string                  `json:"recommend"`
+	CostOfWaiting    string                  `json:"cost_of_waiting"`
+	Reversible       bool                    `json:"reversible"`
+	Default          string                  `json:"default"`
+	Deadline         time.Time               `json:"deadline,omitzero"`
+	CreatedAt        time.Time               `json:"created_at"`
+	WithdrawnAt      time.Time               `json:"withdrawn_at,omitzero"`
+	Answer           *OutsideDecisionAnswer  `json:"answer,omitempty"`
 }
 
 // UnmarshalJSON keeps the former pointer fields' null semantics: encoding/json

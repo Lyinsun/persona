@@ -3,7 +3,7 @@
 // never from what an agent says about itself. The rules are the SOP's table, in its order; the first that holds wins.
 
 import { acceptanceStands, decisionDismissed, latestReview, reviewState } from "./supervision";
-import { activeDecisionLater, heldDelivery, isCancelled, isClosedForHistory, isSupersededFailedStart, normalizedPR, openAsk, openMergePRs, PR_STATUS_FRESH_MS, todoDueBy, todoStatus, waitsForOwner, type PRFacts, type SessionLookup, type Todo, type TodoStatus } from "./todos";
+import { activeDecisionLater, heldDelivery, isCancelled, isClosedForHistory, isOutsideExecuting, isSupersededFailedStart, normalizedPR, openAsk, openMergePRs, PR_STATUS_FRESH_MS, todoDueBy, todoStatus, waitsForOwner, type PRFacts, type SessionLookup, type Todo, type TodoStatus } from "./todos";
 export { normalizedPR, openMergePRs, PR_STATUS_FRESH_MS };
 import { TODO_LIST_SECTIONS, TODO_REASONS } from "./todo-view-wire";
 
@@ -171,6 +171,7 @@ export function triage(todo: Todo, lookup: SessionLookup | undefined, now: numbe
   const concern = todo.kind === "concern" && !todo.done_at;
 
   if (isCancelled(todo)) return at("cancelled", "cancelled");
+  if (isOutsideExecuting(todo)) return at("working", "agent_running");
   if (status === "failed") {
     // the same piece of work finished in a related to-do (`supersededFailedStarts`): history, nothing left to retry
     if (superseded) return at("done", "superseded");
@@ -349,7 +350,7 @@ export function viewWaitsOnOwner(todo: Todo): OwnerWait | null | undefined {
 export function hubNeedsYou(todo: Todo, open: (id: string) => boolean): boolean | undefined {
   const v = todo.view;
   if (!v || !VIEW_SECTIONS.has(v.section) || !VIEW_REASONS.has(v.reason)) return undefined;
-  if (v.section !== "needs_you" || todo.quiet || isClosedForHistory(todo)) return false;
+  if (v.section !== "needs_you" || todo.quiet || isClosedForHistory(todo) || isOutsideExecuting(todo)) return false;
   return !(todo.part_of && todo.part_of !== todo.id && !todo.id.startsWith("todo_od_") && open(todo.part_of));
 }
 

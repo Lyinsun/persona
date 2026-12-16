@@ -709,6 +709,7 @@ export interface TodoAskAnswered {
   /**
    * none: no Agent could receive the answer, which is recorded and handed to the to-do's supervisor to pass on.
    * pending: the answer is recorded but Agent delivery is not confirmed and may be retried after echo reconciliation.
+   * stays: the owner's reply was preserved as a clarifying question without settling or closing the decision card.
    * Absent when it reached the Agent or nothing had to be sent.
    */
   delivered?: string;

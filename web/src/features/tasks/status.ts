@@ -4,7 +4,7 @@ import { t } from "../../i18n";
 import { stateName } from "../../lib/state-labels";
 import { parseCoreTaskIdleReason, parseCoreTaskPhase, type CoreTaskIdleReason } from "../../lib/task-core-wire";
 import { parseTaskWaitKind, type CoreTaskWait } from "../../lib/task-wait-wire";
-import type { TaskSummary } from "./types";
+import type { TaskSummary, TaskSummaryCompat } from "./types";
 
 /** The words for each reason: the shared state names where one exists (lib/state-labels.ts), the plain idle phase for
  *  a task nobody has started, and the Tasks page's own words for the rest. */
@@ -33,8 +33,29 @@ export function taskIdleText(task: Pick<TaskSummary, "phase" | "idle">): string 
   return typeof reason === "string" ? idleWords(reason) : undefined;
 }
 
+export function isOutsideExecutingTask(
+  task: Pick<TaskSummaryCompat, "phase" | "outside_executing" | "view">,
+): boolean {
+  if (task.phase === "done" || task.phase === "cancelled") return false;
+  return Boolean(task.outside_executing || task.view?.line?.key === "outside_decided_executing");
+}
+
+export function outsideExecutingTaskLabel(
+  task: Pick<TaskSummaryCompat, "outside_executing" | "outside_option" | "waiting_on" | "view">,
+): string | undefined {
+  if (!task.outside_executing && task.view?.line?.key !== "outside_decided_executing") return undefined;
+  const waitingOn = task.waiting_on?.trim();
+  if (waitingOn) return waitingOn;
+  const option = task.outside_option?.trim() || task.view?.line?.args?.option?.trim();
+  if (option) return t("todos.outside_decided_executing", { option });
+  return t("todos.outside_decided_executing_plain");
+}
+
 /** The task's status label: why it is idle when the hub says, else its phase. */
-export function taskStatusLabel(task: Pick<TaskSummary, "phase" | "idle">): string {
+export function taskStatusLabel(task: Pick<TaskSummaryCompat, "phase" | "idle" | "outside_executing" | "outside_option" | "waiting_on" | "view">): string {
+  if (isOutsideExecutingTask(task)) {
+    return outsideExecutingTaskLabel(task) ?? t("todos.outside_decided_executing_plain");
+  }
   const idle = taskIdleText(task);
   if (idle) return idle;
   const phase = parseCoreTaskPhase(task.phase);

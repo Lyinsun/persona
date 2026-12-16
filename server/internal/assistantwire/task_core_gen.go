@@ -130,6 +130,11 @@ type TaskSummary struct {
 	Title     TaskTitle     `json:"title"`
 	Phase     CoreTaskPhase `json:"phase"`
 	UpdatedAt time.Time     `json:"updated_at"`
+	// The owner has decided and execution in the outside app is still in progress. Absent for older managers and other
+	// task states.
+	OutsideExecuting bool `json:"outside_executing,omitempty"`
+	// The selected outside decision option, while outside execution is in progress.
+	OutsideOption string `json:"outside_option,omitempty"`
 	// The manager-selected wait when one is known.
 	Wait *CoreTaskWait `json:"wait,omitempty"`
 	// Why the task is idle, on an idle task when the manager knows. Absent on other phases and from older managers: a

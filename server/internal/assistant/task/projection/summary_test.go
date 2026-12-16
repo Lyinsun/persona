@@ -1,6 +1,7 @@
 package projection
 
 import (
+	"encoding/json"
 	"reflect"
 	"testing"
 	"time"
@@ -160,5 +161,52 @@ func TestSummaryShowsTheRecordedExternalWait(t *testing.T) {
 	facts.WaitingKind, facts.WaitingOn = "", ""
 	if open := Summary("assistant", &facts, todoview.View(facts, now), todoview.Wait(facts, now), false); open.Phase != assistantwire.CoreTaskPhaseIdle || open.Wait != nil {
 		t.Fatalf("with no wait recorded: %+v", open)
+	}
+}
+
+// The flat list must carry the same decided-executing presentation as the to-do
+// projection, and stop carrying it when the backing task closes.
+func TestSummaryCarriesOutsideExecutionUntilClosed(t *testing.T) {
+	now := time.Date(2026, 12, 12, 9, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name      string
+		id        string
+		closed    bool
+		option    string
+		executing bool
+	}{
+		{name: "selected option", id: "todo_od_release", option: "Approve release", executing: true},
+		{name: "without option", id: "todo_od_release", executing: true},
+		{name: "withdrawn", id: "todo_od_release", closed: true, option: "Approve release"},
+		{name: "unrelated task", id: "todo_regular", option: "Approve release"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			facts := todoview.Facts{ID: tc.id, Title: "Release", CreatedAt: now, UpdatedAt: now,
+				OutsideExecuting: true, OutsideOption: tc.option}
+			if tc.closed {
+				facts.DoneAt = &now
+			}
+			got := Summary("assistant", &facts, todoview.View(facts, now), nil, false)
+			if got.OutsideExecuting != tc.executing || tc.executing && got.OutsideOption != tc.option || !tc.executing && got.OutsideOption != "" {
+				t.Fatalf("outside execution = %+v, want executing=%v option=%q", got, tc.executing, tc.option)
+			}
+			if tc.executing && got.Phase != assistantwire.CoreTaskPhaseWorking || tc.closed && got.Phase != assistantwire.CoreTaskPhaseDone {
+				t.Fatalf("phase=%q closed=%v executing=%v", got.Phase, tc.closed, tc.executing)
+			}
+			raw, err := json.Marshal(got)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var wire map[string]any
+			if err := json.Unmarshal(raw, &wire); err != nil {
+				t.Fatal(err)
+			}
+			if tc.executing && wire["outside_executing"] != true {
+				t.Fatalf("missing execution flag: %s", raw)
+			}
+			if !tc.executing && (wire["outside_executing"] != nil || wire["outside_option"] != nil) {
+				t.Fatalf("stale execution fields: %s", raw)
+			}
+		})
 	}
 }

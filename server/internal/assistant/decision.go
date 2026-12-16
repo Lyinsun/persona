@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
+	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistant/todo/projection"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -839,7 +840,11 @@ func (s *Service) answerDecisionTextFromAppLocked(ctx context.Context, id, asked
 	if a, err := s.askRound(ctx, id, asked); err != nil {
 		return acceptResult{}, err
 	} else if a != nil && a.OutsideID != "" {
-		return s.answerOutside(ctx, id, asked, outsideAnswer{Text: decisionText(text)}, false)
+		ans := outsideAnswer{Text: decisionText(text)}
+		if s.preserveQuestionRepliesOn(ctx) && IsCardQuestionReply(text, a.Options, a.Recommend) {
+			ans.Response = respondExplainFirst
+		}
+		return s.answerOutside(ctx, id, asked, ans, false)
 	}
 	st := s.todoDB()
 	if st == nil {
@@ -898,8 +903,17 @@ func (s *Service) answerDecisionTextLocked(ctx context.Context, st todoStore, t 
 		return FeedItem{}, acceptResult{}, err
 	}
 	if a.OutsideID != "" {
-		result, err := s.answerOutside(ctx, id, asked, outsideAnswer{Text: decisionText(text)}, false)
+		ans := outsideAnswer{Text: decisionText(text)}
+		if s.preserveQuestionRepliesOn(ctx) && IsCardQuestionReply(text, a.Options, a.Recommend) {
+			ans.Response = respondExplainFirst
+		}
+		result, err := s.answerOutside(ctx, id, asked, ans, false)
 		return FeedItem{}, result, err
+	}
+	if s.preserveQuestionRepliesOn(ctx) {
+		if cls := ClassifyCardReply(text, a.Options, a.Recommend); cls.IsQuestion {
+			return s.preserveDecisionQuestionLocked(ctx, t, a, text, cls.Reason)
+		}
 	}
 	if a.manualTerminalAnswer(text, t.Agents) {
 		return FeedItem{}, acceptResult{}, i18n.Err("assistant-reports.manual_terminal_resume")
@@ -965,6 +979,72 @@ func (s *Service) answerDecisionTextLocked(ctx context.Context, st todoStore, t 
 	}
 	s.endAskWithTextDelivery(ctx, id, a.AskedAt, "", row.Choice, delivery)
 	return item, result, nil
+}
+
+func (s *Service) preserveQuestionRepliesOn(ctx context.Context) bool {
+	return settings.Enabled(s.settings(ctx).PreserveQuestionReplies)
+}
+
+// preserveDecisionQuestionLocked keeps a native decision card open (stays = true, AcceptedAt stays zero) when
+// preserve_question_replies is enabled and the owner sends a clarifying question instead of choosing an option.
+// It pauses any automatic default deadline and signals the supervisor with the owner's question so the owner can
+// continue deciding on the original card once answered.
+func (s *Service) preserveDecisionQuestionLocked(ctx context.Context, t Todo, a *acceptAsk, text, reason string) (FeedItem, acceptResult, error) {
+	id := t.ID
+	now := time.Now().UTC()
+	qText := decisionText(text)
+	v, _, err := s.updateSupervisionGuarded(ctx, id, nil, func(v *Supervision) bool {
+		if n := len(v.Reviews); n > 0 && v.Reviews[n-1].Verdict == reviewNeedsUser {
+			r := &v.Reviews[n-1]
+			r.OwnerResponse, r.OwnerResponseAt = respondExplainFirst, now
+			r.RestateAt = now
+		}
+		// Keep v.State untouched (stays = true): the owner has not settled the decision yet.
+		return true
+	}, db.TodoSupervisionGuard{AnswerAskID: projection.DecisionAskID(a.AskedAt)})
+	if errors.Is(err, db.ErrTodoStateConflict) {
+		return FeedItem{}, acceptResult{}, errAskStale
+	}
+	if err != nil {
+		return FeedItem{}, acceptResult{}, fmt.Errorf("%w: %w", errAcceptStore, err)
+	}
+	s.deadlineAnswered(ctx, id, a.AskedAt)
+	b := &s.accept
+	b.mu.Lock()
+	cur := b.asks[id]
+	if cur == nil || !cur.AskedAt.Equal(a.AskedAt) || !cur.AcceptedAt.IsZero() {
+		b.mu.Unlock()
+		return FeedItem{}, acceptResult{}, nil
+	}
+	previous := copyAcceptAsk(cur)
+	cur.Response = respondExplainFirst
+	if err := s.saveAcceptErrLocked(ctx); err != nil {
+		*cur = previous
+		b.mu.Unlock()
+		return FeedItem{}, acceptResult{}, fmt.Errorf("%w: %w", errAcceptStore, err)
+	}
+	cp := copyAcceptAsk(cur)
+	b.mu.Unlock()
+	s.askChanged(ctx)
+	s.updateAskCards(ctx, id, cp)
+	ag := lastAgent(t)
+	s.workEvent(ag.MachineID, ag.SessionID, workOwnerCannot, map[string]any{
+		"todo":       id,
+		"response":   respondExplainFirst,
+		"question":   qText,
+		"reason":     reason,
+		"supervisor": v.Supervisor,
+		"why_owner":  a.WhyOwner,
+	})
+	s.logf("task %s: preserved owner question (%s), card stays open", id, reason)
+	s.signal(superviseSignal{
+		Todo:     id,
+		Kind:     sigOwnerCannot,
+		Key:      fmt.Sprintf("%s_q@%s@%d", respondExplainFirst, a.AskedAt.UTC().Format(time.RFC3339Nano), now.UnixNano()),
+		Detail:   respondExplainFirst + ": " + qText,
+		Decision: s.signalDecision(ctx, a),
+	})
+	return FeedItem{}, acceptResult{taken: true, stays: true, staysNotified: true, supervisorHandled: true}, nil
 }
 
 // endAsk marks task id's decision asked at as answered (response: the fixed answer it got, or chosen: the option

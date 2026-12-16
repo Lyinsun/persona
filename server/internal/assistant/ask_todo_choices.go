@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"github.com/nwverse/persona/server/internal/assistant/askround"
 	"maps"
 	"slices"
 	"strings"
@@ -20,27 +21,8 @@ import (
 // askTodoQuestions preserves the form on new records and recovers older ones from their own expired card.
 // Missing history leaves a free-text question, never options guessed from localized notes.
 func (s *Service) askTodoQuestions(ctx context.Context, a askTodo) []proto.Question {
-	if len(a.QuestionDetails) > 0 {
-		return a.QuestionDetails
-	}
-	if st, ok := s.store().(interactionRecorder); ok {
-		rec, err := st.InteractionRecord(ctx, a.Interaction)
-		if err == nil && rec != nil && rec.Status == "expired" && rec.Interaction.MachineID == a.MachineID &&
-			rec.Interaction.SessionID == a.SessionID && len(rec.Interaction.Questions) == len(a.Questions) {
-			matches := true
-			for i, q := range rec.Interaction.Questions {
-				matches = matches && strings.TrimSpace(q.Question) == a.Questions[i]
-			}
-			if matches {
-				return rec.Interaction.Questions
-			}
-		}
-	}
-	var questions []proto.Question
-	for _, q := range a.Questions {
-		questions = append(questions, proto.Question{Question: q})
-	}
-	return questions
+	st, _ := s.store().(interactionRecorder)
+	return askround.Questions(ctx, a, st)
 }
 
 func (s *Service) addExpiredQuestionAsks(ctx context.Context, ids map[string]bool, out map[string]todoAsk) {
@@ -61,7 +43,7 @@ func (s *Service) addExpiredQuestionAsks(ctx context.Context, ids map[string]boo
 	for _, a := range records {
 		t, exists := s.todoNow(a.TodoID)
 		// A default reserves the answer even after its sending claim expires; DueAt alone may only mean a reminder.
-		if !exists || t.DoneAt != nil || a.ByDefault || !a.AnsweredAt.IsZero() || !a.DroppedAt.IsZero() || a.held(time.Now()) || len(a.Questions) == 0 {
+		if !exists || t.DoneAt != nil || a.ByDefault || !a.AnsweredAt.IsZero() || !a.DroppedAt.IsZero() || a.Held(time.Now(), askClaimHold) || len(a.Questions) == 0 {
 			continue
 		}
 		if _, has := out[a.TodoID]; has {
@@ -94,18 +76,7 @@ func (s *Service) addExpiredQuestionAsks(ctx context.Context, ids map[string]boo
 // and not handled yet); "never" once nothing will be, for a question that cannot be undone or one whose default failed
 // (askDefaultFailed leaves DueAt set and is not retried), both of which keep waiting past the deadline and so keep
 // showing it. None for a question asked without one.
-func expiredQuestionDeadline(a askTodo) (time.Time, string) {
-	switch {
-	case a.Deadline.IsZero():
-		return time.Time{}, ""
-	case !a.Reversible || !a.DueAt.IsZero():
-		return a.Deadline, defaultNever
-	case len(a.Recommends) > 0:
-		return a.Deadline, defaultTaken
-	default:
-		return a.Deadline, ""
-	}
-}
+func expiredQuestionDeadline(a askTodo) (time.Time, string) { return askround.ExpiredDeadline(a) }
 
 // openExpiredQuestion returns a's expired ask record and open to-do when asked names its current waiting round.
 // Callers must hold reviewDismissals.actions when committing an answer; read-only callers still get an accurate snapshot.
@@ -123,7 +94,7 @@ func (s *Service) openExpiredQuestion(ctx context.Context, id, asked string) (as
 	t, open := s.todoNow(id)
 	at, err := time.Parse(time.RFC3339Nano, asked)
 	if !exists || !open || t.DoneAt != nil || err != nil || !at.Equal(a.AskedAt) ||
-		a.ByDefault || !a.AnsweredAt.IsZero() || !a.DroppedAt.IsZero() || a.held(time.Now()) {
+		a.ByDefault || !a.AnsweredAt.IsZero() || !a.DroppedAt.IsZero() || a.Held(time.Now(), askClaimHold) {
 		return askTodo{}, Todo{}, false, nil
 	}
 	return a, t, true, nil
@@ -269,12 +240,15 @@ func (s *Service) commitExpiredQuestionAnswer(ctx context.Context, st todoStore,
 		defer s.askTodos.mu.Unlock()
 		s.relays.mu.Lock()
 		defer s.relays.mu.Unlock()
+		if !s.loadAskTodosLocked(ctx) {
+			return errAcceptStore
+		}
 		if !s.relayLocked(ctx) {
 			return errAcceptStore
 		}
 		records := slices.Clone(s.askTodos.list)
 		i := slices.IndexFunc(records, func(r askTodo) bool { return r.TodoID == a.TodoID })
-		if i < 0 {
+		if i < 0 || !records[i].AnsweredAt.IsZero() || !records[i].DroppedAt.IsZero() || records[i].ClaimedAt.IsZero() || !records[i].ClaimedAt.Equal(a.ClaimedAt) {
 			return errAcceptStore
 		}
 		records[i].AnsweredAt, records[i].ClaimedAt = now, time.Time{}

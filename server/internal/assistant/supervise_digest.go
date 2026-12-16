@@ -1633,7 +1633,11 @@ func (s *Service) digestEntryRecheck(ctx context.Context, g superviseSignal, web
 		e.Decisions = s.todoDecisionsContext(ctx, t.ID)
 	}
 	if g.Kind == sigOwnerCannot { // the owner's answer is the signal, not a reason in brackets
-		e.Detail, e.Response = "", g.Detail
+		if resp, extra, ok := strings.Cut(g.Detail, ": "); ok {
+			e.Response, e.Detail = resp, extra
+		} else {
+			e.Detail, e.Response = "", g.Detail
+		}
 	}
 	if g.Kind == sigCheck {
 		e.Report = g.Report

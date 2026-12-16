@@ -157,7 +157,8 @@ const (
 	DeviceSessionGet         = assistantwire.DeviceSessionGet
 	DeviceAssistantPrepare   = assistantwire.DeviceAssistantPrepare
 	DeviceAssistantWarm      = assistantwire.DeviceAssistantWarm
-	DeviceAssistantMemory    = assistantwire.DeviceAssistantMemory
+	DeviceAssistantMemory      = assistantwire.DeviceAssistantMemory
+	DeviceAssistantMemoryAudit = assistantwire.DeviceAssistantMemoryAudit
 	DeviceAssistantCompact   = assistantwire.DeviceAssistantCompact
 	DeviceAssistantHandoff   = assistantwire.DeviceAssistantHandoff
 	DeviceLaunchersList      = assistantwire.DeviceLaunchersList

@@ -1,6 +1,7 @@
 package node
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -848,5 +849,53 @@ func TestMemoryMergeBacksUpAMemoryThatIsALink(t *testing.T) {
 	before := filepath.Join(runs[0], "before")
 	if noteMissing(before, "x.md") || noteMissing(before, "keep.md") || readNote(t, before, "x.md") != "the memory's original\n" || readNote(t, before, "keep.md") != "kept\n" {
 		t.Fatalf("before/ holds %v", dirState(t, before))
+	}
+}
+
+// TestAssistantMemoryAuditIsStrictlyReadOnlyAndSkipsMerge proves op="audit" bypasses mergedMemoryDir,
+// never mutates MEMORY.md or merges other profiles, ignores symlinks, and reports exact size/orphan counts.
+func TestAssistantMemoryAuditIsStrictlyReadOnlyAndSkipsMerge(t *testing.T) {
+	n := newOneMemoryNode(t)
+	now := time.Now().Truncate(time.Second)
+	indexBody := "- [Keep](keep.md) — linked\n"
+	writeNote(t, n.shared, "MEMORY.md", indexBody, now)
+	writeNote(t, n.shared, "keep.md", "kept\n", now)
+	writeNote(t, n.shared, "orphan.md", "unlinked\n", now)
+	writeNote(t, n.shared, "memory-merge.md", "merge report\n", now)
+	// Place a newer copy in another profile: op="audit" MUST NOT merge or rewrite MEMORY.md.
+	writeNote(t, n.private, "other_profile.md", "should not be merged by audit\n", now.Add(time.Minute))
+	outside := filepath.Join(t.TempDir(), "escape.md")
+	_ = os.WriteFile(outside, []byte("secret"), 0o600)
+	_ = os.Symlink(outside, filepath.Join(n.shared, "escape.md"))
+
+	res, err := n.auditMemoryDir(n.cwd)
+	if err != nil {
+		t.Fatalf("auditMemoryDir: %v", err)
+	}
+	if res["has_index"] != true || res["index_bytes"] != int64(len(indexBody)) || res["index_lines"] != 1 {
+		t.Fatalf("unexpected index metrics: %+v", res)
+	}
+	if res["total_files"] != 2 || res["orphan_files"] != 1 {
+		t.Fatalf("expected total_files=2 orphan_files=1, got %+v", res)
+	}
+	// Dedicated RPC dispatch path (assistant.memory.audit) must also route to auditMemoryDir without merging.
+	rawParams, _ := json.Marshal(map[string]string{"cwd": n.cwd})
+	rpcResAny, err := n.handleMethod(context.Background(), "assistant.memory.audit", rawParams)
+	if err != nil {
+		t.Fatalf("handleMethod assistant.memory.audit: %v", err)
+	}
+	rpcRes := rpcResAny.(map[string]any)
+	if rpcRes["total_files"] != 2 || rpcRes["orphan_files"] != 1 {
+		t.Fatalf("unexpected RPC audit metrics: %+v", rpcRes)
+	}
+	// Strictly read-only: no merge runs created, other_profile.md not merged, MEMORY.md untouched.
+	if runs := mergeRunDirs(t, n); len(runs) != 0 {
+		t.Fatalf("audit must not run memory merge: runs=%v", runs)
+	}
+	if !noteMissing(n.shared, "other_profile.md") {
+		t.Fatal("audit merged other_profile.md into shared memory")
+	}
+	if got := readNote(t, n.shared, "MEMORY.md"); got != indexBody {
+		t.Fatalf("audit modified MEMORY.md: %q", got)
 	}
 }

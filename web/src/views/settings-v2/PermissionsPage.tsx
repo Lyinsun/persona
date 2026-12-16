@@ -29,6 +29,10 @@ interface PermissionsProfile {
   owner_reply_approval?: boolean;
   persistent_owner_action_cards?: boolean;
   owner_reply_approval_phrases?: string[];
+  allow_oral_outside_decision_settle?: boolean;
+  ask_todo_ttl_hours?: number;
+  ask_todo_close_on_progress?: boolean;
+  ask_todo_supersede_same_root?: boolean;
 }
 
 export interface PermissionsPageProps {
@@ -57,6 +61,7 @@ function PermissionsPageInner({ manager }: { manager: string }) {
   const [inlinePreviewMaxCharsError, setInlinePreviewMaxCharsError] = useState("");
   const [selfDMBusy, setSelfDMBusy] = useState(false);
   const [ownerApprovalBusy, setOwnerApprovalBusy] = useState(false);
+  const [lifecycleBusy, setLifecycleBusy] = useState(false);
   const [outboundRevision, setOutboundRevision] = useState(0);
   const readonlyHintId = useId();
   const changed = useCallback(() => setOutboundRevision((n) => n + 1), []);
@@ -218,6 +223,48 @@ function PermissionsPageInner({ manager }: { manager: string }) {
       throw e;
     } finally {
       setOwnerApprovalBusy(false);
+    }
+  };
+
+  const setLifecycleBool = async (
+    field: "allow_oral_outside_decision_settle" | "ask_todo_close_on_progress" | "ask_todo_supersede_same_root",
+    on: boolean,
+  ) => {
+    if (lifecycleBusy || readOnly) return;
+    const before = info?.[field];
+    setLifecycleBusy(true);
+    setInfo((cur) => (cur ? { ...cur, [field]: on } : cur));
+    try {
+      const r = await scopedApi<PermissionsProfile>("/assistant", { method: "PUT", json: { [field]: on } });
+      if (r.manager !== manager || r[field] !== on) {
+        throw new Error(t("settings-assistantsettings.needs_you_lifecycle_unconfirmed"));
+      }
+      setInfo((cur) => (cur ? { ...cur, [field]: r[field] } : cur));
+    } catch (e) {
+      setInfo((cur) => (cur ? { ...cur, [field]: before } : cur));
+      toast(t("settings-assistantsettings.save_failed", { error: errorText(e) }), "error");
+    } finally {
+      setLifecycleBusy(false);
+    }
+  };
+
+  const setAskTodoTtlHours = async (hours: number) => {
+    if (lifecycleBusy || readOnly) return;
+    const before = info?.ask_todo_ttl_hours;
+    setLifecycleBusy(true);
+    setInfo((cur) => (cur ? { ...cur, ask_todo_ttl_hours: hours } : cur));
+    try {
+      const r = await scopedApi<PermissionsProfile>("/assistant", { method: "PUT", json: { ask_todo_ttl_hours: hours } });
+      if (r.manager !== manager || r.ask_todo_ttl_hours !== hours) {
+        throw new Error(t("settings-assistantsettings.needs_you_lifecycle_unconfirmed"));
+      }
+      setInfo((cur) => (cur ? { ...cur, ask_todo_ttl_hours: r.ask_todo_ttl_hours } : cur));
+    } catch (e) {
+      setInfo((cur) => (cur ? { ...cur, ask_todo_ttl_hours: before } : cur));
+      toast(t("settings-assistantsettings.save_failed", { error: errorText(e) }), "error");
+      throw e;
+    } finally {
+      setLifecycleBusy(false);
     }
   };
 
@@ -395,6 +442,81 @@ function PermissionsPageInner({ manager }: { manager: string }) {
           </Group>
         )}
 
+      {/* 5. Opt-in Needs you & ask-todo lifecycle controls */}
+      {info && !error && (
+        <Group
+          anchor="needs-you-lifecycle"
+          title={t("settings-assistantsettings.needs_you_lifecycle_title")}
+          footer={t("settings-assistantsettings.needs_you_lifecycle_footer")}
+        >
+          <Row
+            anchor="oral-outside-decision-settle"
+            label={t("settings-assistantsettings.allow_oral_outside_decision_settle")}
+            hint={t("settings-assistantsettings.allow_oral_outside_decision_settle_hint")}
+            wrapLabel
+            wrapHint
+          >
+            <Switch
+              on={info.allow_oral_outside_decision_settle === true}
+              disabled={readOnly || lifecycleBusy}
+              onChange={(on) => void setLifecycleBool("allow_oral_outside_decision_settle", on)}
+              label={t("settings-assistantsettings.allow_oral_outside_decision_settle")}
+            />
+          </Row>
+          <Row
+            anchor="ask-todo-ttl-hours"
+            label={t("settings-assistantsettings.ask_todo_ttl_hours_switch")}
+            hint={t("settings-assistantsettings.ask_todo_ttl_hours_switch_hint")}
+            wrapLabel
+            wrapHint
+          >
+            <Switch
+              on={(info.ask_todo_ttl_hours ?? 0) > 0}
+              disabled={readOnly || lifecycleBusy}
+              onChange={(on) => {
+                void setAskTodoTtlHours(on ? 48 : 0).catch(() => {});
+              }}
+              label={t("settings-assistantsettings.ask_todo_ttl_hours_switch")}
+            />
+          </Row>
+          {(info.ask_todo_ttl_hours ?? 0) > 0 && (
+            <AskTodoTtlHoursField
+              value={info.ask_todo_ttl_hours ?? 48}
+              disabled={readOnly || lifecycleBusy}
+              onSave={setAskTodoTtlHours}
+            />
+          )}
+          <Row
+            anchor="ask-todo-close-on-progress"
+            label={t("settings-assistantsettings.ask_todo_close_on_progress")}
+            hint={t("settings-assistantsettings.ask_todo_close_on_progress_hint")}
+            wrapLabel
+            wrapHint
+          >
+            <Switch
+              on={info.ask_todo_close_on_progress === true}
+              disabled={readOnly || lifecycleBusy}
+              onChange={(on) => void setLifecycleBool("ask_todo_close_on_progress", on)}
+              label={t("settings-assistantsettings.ask_todo_close_on_progress")}
+            />
+          </Row>
+          <Row
+            anchor="ask-todo-supersede-same-root"
+            label={t("settings-assistantsettings.ask_todo_supersede_same_root")}
+            hint={t("settings-assistantsettings.ask_todo_supersede_same_root_hint")}
+            wrapLabel
+            wrapHint
+          >
+            <Switch
+              on={info.ask_todo_supersede_same_root === true}
+              disabled={readOnly || lifecycleBusy}
+              onChange={(on) => void setLifecycleBool("ask_todo_supersede_same_root", on)}
+              label={t("settings-assistantsettings.ask_todo_supersede_same_root")}
+            />
+          </Row>
+        </Group>
+      )}
+
       {/* The loaded panels own their anchors so a deep link highlights the control when it arrives. */}
       <PageBoundary page="outbound-messages">
         <Suspense
@@ -480,5 +602,81 @@ function OwnerApprovalPhrasesField({
         </Button>
       </div>
     </div>
+  );
+}
+
+function AskTodoTtlHoursField({
+  value,
+  disabled,
+  onSave,
+}: {
+  value: number;
+  disabled: boolean;
+  onSave: (hours: number) => Promise<void>;
+}) {
+  const hintId = useId();
+  const [draft, setDraft] = useState(String(value));
+  const [saving, setSaving] = useState(false);
+  useEffect(() => {
+    if (!saving) setDraft(String(value));
+  }, [value, saving]);
+
+  const trimmed = draft.trim();
+  const parsed = Number(trimmed);
+  const valid = trimmed !== "" && Number.isInteger(parsed) && parsed >= 1 && parsed <= 720;
+  const changed = valid && parsed !== value;
+
+  const commit = async () => {
+    if (!valid || !changed || disabled || saving) return;
+    setSaving(true);
+    try {
+      await onSave(parsed);
+    } catch {
+      // Parent displays the confirmed state and error toast.
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Row
+      label={t("settings-assistantsettings.ask_todo_ttl_hours_input")}
+      hint={valid ? t("settings-assistantsettings.ask_todo_ttl_hours_input_hint") : t("settings-assistantsettings.ask_todo_ttl_hours_range")}
+      hintId={hintId}
+      wrapHint
+      stackOnNarrow
+    >
+      <div className="flex items-center gap-2">
+        <input
+          type="number"
+          inputMode="numeric"
+          min={1}
+          max={720}
+          step={1}
+          aria-label={t("settings-assistantsettings.ask_todo_ttl_hours_input")}
+          aria-describedby={hintId}
+          aria-invalid={!valid || undefined}
+          className={cx("w-24 text-right tabular-nums", settingsFieldClass)}
+          value={draft}
+          disabled={disabled || saving}
+          onChange={(e) => setDraft(e.target.value)}
+          onBlur={() => void commit()}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              void commit();
+            }
+          }}
+        />
+        <Button
+          size="sm"
+          tone="secondary"
+          disabled={disabled || saving || !changed}
+          onClick={() => void commit()}
+        >
+          {t("settings-assistantsettings.ask_todo_ttl_hours_save")}
+        </Button>
+      </div>
+    </Row>
   );
 }

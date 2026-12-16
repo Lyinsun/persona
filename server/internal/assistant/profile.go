@@ -81,6 +81,14 @@ func (s *Service) savedEffectiveLauncher(ctx context.Context) (string, bool) {
 
 // Settings are the assistant's settings, as saved.
 type Settings struct {
+	AllowOralOutsideDecisionSettle *bool   `json:"allow_oral_outside_decision_settle,omitempty"`
+	AskTodoTTLHours                *int    `json:"ask_todo_ttl_hours,omitempty"`
+	AskTodoCloseOnProgress         *bool   `json:"ask_todo_close_on_progress,omitempty"`
+	AskTodoSupersedeSameRoot       *bool   `json:"ask_todo_supersede_same_root,omitempty"`
+	PreserveQuestionReplies        *bool   `json:"preserve_question_replies,omitempty"`
+	BranchAskUserMode              string  `json:"branch_ask_user_mode,omitempty"`
+	BranchAskUserGuidance          *string `json:"branch_ask_user_guidance,omitempty"`
+
 	PromiseCheck *bool `json:"promise_check,omitempty"`
 	// WorkspaceRules are used only by explicit backend preparation.
 	WorkspaceRules workspacenaming.Rules `json:"workspace_rules,omitempty"`
@@ -1212,6 +1220,13 @@ func stateDirOn(home, dataDir, name string) string {
 }
 
 type assistantView struct {
+	AllowOralOutsideDecisionSettle bool   `json:"allow_oral_outside_decision_settle"`
+	AskTodoTTLHours                int    `json:"ask_todo_ttl_hours"`
+	AskTodoCloseOnProgress         bool   `json:"ask_todo_close_on_progress"`
+	AskTodoSupersedeSameRoot       bool   `json:"ask_todo_supersede_same_root"`
+	PreserveQuestionReplies        bool   `json:"preserve_question_replies"`
+	BranchAskUserMode              string `json:"branch_ask_user_mode"`
+
 	assistantwire.TodoReadMetadata
 	MachineHandoffs           bool                    `json:"machine_handoffs,omitempty"`
 	WorkspaceNamingVersion    string                  `json:"workspace_naming_version"`
@@ -1431,7 +1446,7 @@ func (s *Service) viewWithSettingsAndTopics(ctx context.Context, v Settings, wit
 	rotation := idleAutoRotateOf(v)
 	policy := supervisionDigestPolicyOf(v)
 	staleThresholds := staleTodoThresholdsOf(v)
-	out := assistantView{MachineHandoffs: machineHandoffs && sp == "", WorkspaceNamingVersion: workspacenaming.Version, EffectiveWorkspaceRules: effectiveRules, SystemDefaults: new(workspacenaming.Defaults()), Settings: v, Manager: s.managerIdentity(), PermissionDefaults: s.permissionDefaults(), Conversations: []proto.Session{}, NotesEffective: s.notes(ctx), MainTasksQuiet: quietOn(v.MainTasksQuiet), SupervisedTasksQuietUnread: v.supervisedTasksQuietUnreadOn(),
+	out := assistantView{AllowOralOutsideDecisionSettle: settings.Enabled(v.AllowOralOutsideDecisionSettle), AskTodoTTLHours: settings.TTLHours(v.AskTodoTTLHours), AskTodoCloseOnProgress: settings.Enabled(v.AskTodoCloseOnProgress), AskTodoSupersedeSameRoot: settings.Enabled(v.AskTodoSupersedeSameRoot), PreserveQuestionReplies: settings.Enabled(v.PreserveQuestionReplies), BranchAskUserMode: settings.BranchAskUserMode(v.BranchAskUserMode), MachineHandoffs: machineHandoffs && sp == "", WorkspaceNamingVersion: workspacenaming.Version, EffectiveWorkspaceRules: effectiveRules, SystemDefaults: new(workspacenaming.Defaults()), Settings: v, Manager: s.managerIdentity(), PermissionDefaults: s.permissionDefaults(), Conversations: []proto.Session{}, NotesEffective: s.notes(ctx), MainTasksQuiet: quietOn(v.MainTasksQuiet), SupervisedTasksQuietUnread: v.supervisedTasksQuietUnreadOn(),
 		InternalFleetAutonomy:         s.hello(ctx).Assistant.InternalFleetAutonomy,
 		TodoReadMetadata:              todoReadMetadataOf(v),
 		ApprovalPlainExplain:          v.ApprovalPlainExplain != nil && *v.ApprovalPlainExplain,
@@ -1809,6 +1824,20 @@ func (s *Service) memory(ctx context.Context, op map[string]any, out any) error 
 	}
 	op["cwd"] = cwd
 	return s.call(ctx, d.ID, DeviceAssistantMemory, op, out)
+}
+
+// memoryAudit invokes the dedicated strictly read-only assistant.memory.audit RPC on the assistant's machine.
+// Older nodes reject the unknown method without touching disk or running mergedMemoryDir.
+func (s *Service) memoryAudit(ctx context.Context, out any) error {
+	d, ok := s.device(ctx, s.settings(ctx).MachineID)
+	if !ok {
+		return errNoAssistantMachine
+	}
+	cwd := s.spaceCwd(ctx, d, "")
+	if cwd == "" {
+		return errMemoryMachineOffline
+	}
+	return s.call(ctx, d.ID, DeviceAssistantMemoryAudit, map[string]any{"cwd": cwd}, out)
 }
 
 // assistantDefaultLauncher returns the main chat's effective default launcher without mutating s.prefs' cache.

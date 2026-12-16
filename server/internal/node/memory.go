@@ -2,6 +2,8 @@ package node
 
 import (
 	"errors"
+	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -72,6 +74,11 @@ func (n *Node) memoryDir(cwd string) string {
 func (n *Node) assistantMemory(a memoryOp) (any, error) {
 	if a.Cwd == "" || !identity.IsAssistantDir(filepath.Clean(a.Cwd)) {
 		return nil, errors.New("memory is only available for the assistant directory")
+	}
+	if a.Op == "audit" {
+		// Strictly read-only: bypass mergedMemoryDir and memoryMu so auditing never merges,
+		// creates backups, or rewrites MEMORY.md.
+		return n.auditMemoryDir(a.Cwd)
 	}
 	n.memoryMu.Lock()
 	defer n.memoryMu.Unlock()
@@ -157,4 +164,125 @@ func dropIndexLine(index, name string) error {
 		keep = append(keep, l)
 	}
 	return os.WriteFile(index, []byte(strings.Join(keep, "\n")), 0o600)
+}
+
+const (
+	memoryAuditMaxReadBytes int64 = 512 * 1024
+	memoryMergeReportFile         = "memory-merge.md"
+)
+
+// auditMemoryDir performs a strictly read-only, root-confined audit of the assistant's memory directory.
+// It never runs mergedMemoryDir, never follows symlinks, never opens non-regular files (e.g. FIFOs),
+// bounds MEMORY.md reads to memoryAuditMaxReadBytes, and never reads other .md file contents.
+func (n *Node) auditMemoryDir(cwd string) (map[string]any, error) {
+	dir := n.memoryDir(cwd)
+	dirRoot, err := os.OpenRoot(dir)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return map[string]any{
+				"has_index":    false,
+				"index_bytes":  int64(0),
+				"index_lines":  0,
+				"total_files":  0,
+				"orphan_files": 0,
+			}, nil
+		}
+		return nil, err
+	}
+	defer dirRoot.Close()
+
+	entries, err := fs.ReadDir(dirRoot.FS(), ".")
+	if err != nil {
+		return nil, err
+	}
+	var (
+		hasIndex      bool
+		indexBytes    int64
+		indexLines    int
+		indexText     string
+		indexTooLarge bool
+		noteNames     []string
+	)
+	for _, ent := range entries {
+		name := ent.Name()
+		if ent.IsDir() || !strings.HasSuffix(strings.ToLower(name), ".md") {
+			continue
+		}
+		info, err := dirRoot.Lstat(name)
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		if name != "MEMORY.md" {
+			if name != memoryMergeReportFile {
+				noteNames = append(noteNames, name)
+			}
+			continue
+		}
+		hasIndex = true
+		if info.Size() > memoryAuditMaxReadBytes {
+			indexBytes = info.Size()
+			indexTooLarge = true
+			continue
+		}
+		f, err := openRootReadOnlyNoBlock(dirRoot, name)
+		if err != nil {
+			return nil, err
+		}
+		opened, statErr := f.Stat()
+		if statErr != nil || !opened.Mode().IsRegular() {
+			_ = f.Close()
+			hasIndex = false
+			continue
+		}
+		if opened.Size() > memoryAuditMaxReadBytes {
+			_ = f.Close()
+			indexBytes = opened.Size()
+			indexTooLarge = true
+			continue
+		}
+		buf, readErr := io.ReadAll(io.LimitReader(f, memoryAuditMaxReadBytes+1))
+		_ = f.Close()
+		if readErr != nil {
+			return nil, readErr
+		}
+		if int64(len(buf)) > memoryAuditMaxReadBytes {
+			indexBytes = max(opened.Size(), int64(len(buf)))
+			indexTooLarge = true
+			continue
+		}
+		indexBytes = int64(len(buf))
+		indexText = string(buf)
+		if len(buf) > 0 {
+			indexLines = strings.Count(indexText, "\n")
+			if indexText[len(indexText)-1] != '\n' {
+				indexLines++
+			}
+		}
+	}
+
+	orphans := 0
+	if !indexTooLarge {
+		lines := strings.Split(indexText, "\n")
+		for _, name := range noteNames {
+			linked := false
+			if hasIndex {
+				for _, line := range lines {
+					if memoryIndexLinks(line, name) {
+						linked = true
+						break
+					}
+				}
+			}
+			if !linked {
+				orphans++
+			}
+		}
+	}
+	return map[string]any{
+		"has_index":    hasIndex,
+		"index_bytes":  indexBytes,
+		"index_lines":  indexLines,
+		"total_files":  len(noteNames),
+		"orphan_files": orphans,
+	}, nil
 }

@@ -333,6 +333,7 @@ export function filterTaskSummaries(
     if (filter === "done") {
       if (!isTerminalTaskPhase(task.phase)) return false;
     } else if (filter === "needs_you") {
+      if (task.outside_executing || (task as { view?: { line?: { key?: string } } }).view?.line?.key === "outside_decided_executing") return false;
       if (!isNeedsYouTaskPhase(task.phase)) return false;
     } else {
       if (isTerminalTaskPhase(task.phase)) return false;

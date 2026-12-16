@@ -20,6 +20,11 @@ func Summary(manager assistantwire.TaskManagerID, facts *todoview.Facts, view as
 		ID: assistantwire.TaskID(facts.ID), Manager: manager, Title: assistantwire.TaskTitle(facts.Title),
 		UpdatedAt: facts.UpdatedAt.UTC(), Phase: phaseOf(facts, view),
 	}
+	if task.Phase == assistantwire.CoreTaskPhaseWorking && view.Line != nil &&
+		view.Line.Key == string(assistantwire.TodoLineOutsideDecidedExecuting) {
+		task.OutsideExecuting = true
+		task.OutsideOption = view.Line.Args["option"]
+	}
 	switch task.Phase {
 	case assistantwire.CoreTaskPhaseWaiting:
 		task.Wait = waitOf(wait, gate)

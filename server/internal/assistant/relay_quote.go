@@ -38,7 +38,8 @@ const (
 // covers its complete source text, even when the quote kept or queued for delivery is clipped.
 type relayRequest struct {
 	BriefRequest
-	PartRef string `json:"part_ref,omitempty"`
+	PartRef  string `json:"part_ref,omitempty"`
+	FullText string `json:"-"` // complete unmodified source owner message before excerpting or clipping
 }
 
 func (q *relayRequest) reference() string {
@@ -267,6 +268,9 @@ func (s *Service) resolveQuote(ctx context.Context, self, quote string) (*relayR
 	if err != nil {
 		return nil, err
 	}
+	if req.FullText == "" {
+		req.FullText = req.Text
+	}
 	req.limitText()
 	if !slices.Contains(req.Via, self) {
 		req.Via = append(req.Via, self)
@@ -281,8 +285,8 @@ func (s *Service) quoteCandidate(ctx context.Context, self string, it proto.Item
 		return nil
 	}
 	if words := ownerMessageText(it); words != "" {
-		// Keep the full text available for selection. Only the selected words are clipped for the brief.
-		return &relayRequest{BriefRequest: BriefRequest{Text: words, At: it.TS.UTC(), Conversation: self, MessageID: it.ID}}
+		// Keep the full text available for selection and oral-settlement verification.
+		return &relayRequest{BriefRequest: BriefRequest{Text: words, At: it.TS.UTC(), Conversation: self, MessageID: it.ID}, FullText: words}
 	}
 	return s.receivedQuote(ctx, it, prompts.ItemSource(it))
 }

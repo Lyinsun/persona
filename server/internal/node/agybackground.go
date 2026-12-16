@@ -80,6 +80,17 @@ func agyToolString(raw json.RawMessage) string {
 	return value
 }
 
+func agyToolBool(raw json.RawMessage) bool {
+	if len(raw) == 0 || string(raw) == "null" {
+		return false
+	}
+	var b bool
+	if json.Unmarshal(raw, &b) == nil {
+		return b
+	}
+	return strings.EqualFold(strings.TrimSpace(agyToolString(raw)), "true")
+}
+
 func agyToolFloat(raw json.RawMessage) (float64, bool) {
 	if len(raw) == 0 || string(raw) == "null" {
 		return 0, false
@@ -146,6 +157,10 @@ type agyBackgroundTasks struct {
 	// (agyinput.go).
 	over  map[string]bool
 	typed map[string]time.Time
+	// daemons and matchedTools preserve internal call provenance (IsDaemon, exact tool name)
+	// without adding wire fields to proto.BackgroundTask.
+	daemons      map[string]bool
+	matchedTools map[string]string
 }
 
 // taskOver says whether the transcript shows task id ended, or agy typing into it at or after since (when the task's
@@ -176,6 +191,8 @@ type agyTaskRecord struct {
 	maxIterations int
 	deadline      time.Time
 	subagentID    string
+	matchedTool   string
+	isDaemon      bool
 }
 
 func (r *agyTaskRecord) recordSeen(at time.Time, order int) {
@@ -452,8 +469,11 @@ func agyBackgroundAt(steps []agyStep, conversation, dir string, brain *os.Root, 
 						task.OutputFile = agyTaskLog(strings.TrimSpace(value), dir, conversation, name, brain)
 					}
 				}
+				matchedTool := ""
+				isDaemon := false
 				if call != nil {
-					setAgyTaskKind(&task, call.Name, call.Args)
+					matchedTool = call.Name
+					isDaemon = setAgyTaskKind(&task, call.Name, call.Args)
 				}
 				oneShot, condition, duration, maxIterations := agyScheduleConfig(task.Description, call, conversation)
 				record = &agyTaskRecord{
@@ -462,6 +482,8 @@ func agyBackgroundAt(steps []agyStep, conversation, dir string, brain *os.Root, 
 					oneShot:       oneShot,
 					condition:     condition,
 					maxIterations: maxIterations,
+					matchedTool:   matchedTool,
+					isDaemon:      isDaemon,
 				}
 				if oneShot && duration > 0 && !at.IsZero() {
 					record.deadline = at.Add(duration)
@@ -579,6 +601,18 @@ func agyBackgroundAt(steps []agyStep, conversation, dir string, brain *os.Root, 
 			} else if result.nextExpiry.IsZero() || expiry.Before(result.nextExpiry) {
 				result.nextExpiry = expiry
 			}
+		}
+		if record.isDaemon {
+			if result.daemons == nil {
+				result.daemons = make(map[string]bool)
+			}
+			result.daemons[strings.Clone(string(record.task.ID))] = true
+		}
+		if record.matchedTool != "" {
+			if result.matchedTools == nil {
+				result.matchedTools = make(map[string]string)
+			}
+			result.matchedTools[strings.Clone(string(record.task.ID))] = record.matchedTool
 		}
 		if record.task.EndedAt != nil {
 			result.ended = append(result.ended, record.task)
@@ -844,10 +878,14 @@ func agyScheduleConfig(description string, call *agyToolCall, conversation strin
 	return false, "", 0, maxIterations
 }
 
-func setAgyTaskKind(task *proto.BackgroundTask, tool string, raw json.RawMessage) {
+func setAgyTaskKind(task *proto.BackgroundTask, tool string, raw json.RawMessage) bool {
 	switch tool {
 	case "schedule":
 		task.Kind = proto.BackgroundTaskKindMonitor
+		var args map[string]json.RawMessage
+		if json.Unmarshal(raw, &args) == nil {
+			return agyToolBool(args["IsDaemon"])
+		}
 	case "run_workflow":
 		task.Kind = proto.BackgroundTaskKindWorkflow
 	case "invoke_subagent":
@@ -856,8 +894,10 @@ func setAgyTaskKind(task *proto.BackgroundTask, tool string, raw json.RawMessage
 		var args map[string]json.RawMessage
 		if json.Unmarshal(raw, &args) == nil {
 			task.Command = firstNonEmpty(agyToolString(args["CommandLine"]), agyToolString(args["command"]))
+			return agyToolBool(args["IsDaemon"])
 		}
 	}
+	return false
 }
 
 // The export can name only this task's log inside its conversation directory.

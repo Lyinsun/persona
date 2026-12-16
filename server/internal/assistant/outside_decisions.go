@@ -1,23 +1,20 @@
 package assistant
 
 import (
-	"cmp"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/nwverse/persona/server/internal/assistant/askround"
 	"net/http"
 	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/textfmt"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
@@ -111,7 +108,7 @@ func cloneOutsideDecisions(in map[string]*outsideDecision) map[string]*outsideDe
 func outsideView(rec *outsideDecision) assistantwire.OutsideDecision {
 	a := &rec.Ask
 	out := assistantwire.OutsideDecision{
-		ID: assistantwire.OutsideDecisionID(rec.ID), TodoID: wireids.TodoID(rec.TodoID),
+		OutsideExecuting: a.OutsideExecuting, ID: assistantwire.OutsideDecisionID(rec.ID), TodoID: wireids.TodoID(rec.TodoID),
 		AskTodoID: wireids.TodoID(rec.AskTodoID), State: assistantwire.OutsideDecisionPending,
 		Source: assistantwire.OutsideDecisionSource{Kind: assistantwire.OutsideDecisionSourceKind(rec.SourceKind), Name: rec.SourceName},
 		Title:  a.Reason, Background: a.OutsideBackground, WhyOwner: a.WhyOwner, Recommend: a.Recommend,
@@ -155,101 +152,22 @@ func outsideErrorReply(err error) assistantwire.OutsideDecisionReply {
 // reversibility are additional required facts; allow_default only controls the
 // automatic deadline, never whether a reversible answer is one tap.
 func normalizeOutsideDecision(in assistantwire.OutsideDecisionRequest) (reviewDecision, string, bool, string, error) {
-	if in.Reversible == nil {
-		return reviewDecision{}, "", false, "", outsideErr(http.StatusBadRequest, "invalid_decision", errors.New("reversible is required"))
-	}
-	reversible := *in.Reversible
-	in.Title = textfmt.StripTerminalEscapes(in.Title)
-	in.Background = textfmt.StripTerminalEscapes(in.Background)
-	in.WhyOwner = textfmt.StripTerminalEscapes(in.WhyOwner)
-	in.Recommend = textfmt.StripTerminalEscapes(in.Recommend)
-	in.CostOfWaiting = textfmt.StripTerminalEscapes(in.CostOfWaiting)
-	seenIDs := make(map[string]bool, len(in.Options))
-	for i := range in.Options {
-		in.Options[i].Label = textfmt.StripTerminalEscapes(in.Options[i].Label)
-		in.Options[i].LeadsTo = textfmt.StripTerminalEscapes(in.Options[i].LeadsTo)
-		id := string(in.Options[i].ID)
-		if id == "" {
-			continue
+	d, background, allow, fingerprint, err := askround.NormalizeOutside(in, func(in assistantwire.OutsideDecisionRequest) (reviewDecision, askround.OutsideNormalized, error) {
+		options := make([]DecisionOption, 0, len(in.Options))
+		for _, o := range in.Options {
+			options = append(options, DecisionOption{ID: assistantwire.TodoDecisionOptionID(o.ID), Label: o.Label, LeadsTo: o.LeadsTo})
 		}
-		if strings.TrimSpace(id) != id || len(id) > 64 || seenIDs[id] {
-			return reviewDecision{}, "", false, "", outsideErr(http.StatusBadRequest, "invalid_decision", errors.New("option ids must be unique, trimmed and at most 64 characters"))
+		d, err := readDecision(in.WhyOwner, in.Title, in.Recommend, in.CostOfWaiting, options)
+		shape := askround.OutsideNormalized{Reason: d.Reason, WhyOwner: d.WhyOwner, Recommend: d.Recommend, CostOfWaiting: d.CostOfWaiting, CostOfWaitingFull: d.CostOfWaitingFull, EvidenceDetail: d.EvidenceDetail}
+		for i, o := range d.Options {
+			shape.Options = append(shape.Options, assistantwire.OutsideDecisionOption{ID: assistantwire.OutsideDecisionOptionID(o.ID), Label: o.Label, LeadsTo: fullOptionLeadsToSlice(d.Options, d.OptionLeadsFull, i)})
 		}
-		for _, r := range id {
-			if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_' || r == '-' || r == '.' {
-				continue
-			}
-			return reviewDecision{}, "", false, "", outsideErr(http.StatusBadRequest, "invalid_decision", errors.New("option ids use only ASCII letters, digits, '.', '_' and '-'"))
-		}
-		seenIDs[id] = true
-	}
-	// An existing exact label keeps its legacy meaning. Otherwise recommend may
-	// name the stable id while the owner sees and answers the localized label.
-	labelRecommended := false
-	for _, option := range in.Options {
-		labelRecommended = labelRecommended || option.Label == in.Recommend
-	}
-	if !labelRecommended {
-		for _, option := range in.Options {
-			if option.ID != "" && string(option.ID) == in.Recommend {
-				in.Recommend = option.Label
-				break
-			}
-		}
-	}
-	options := make([]DecisionOption, 0, len(in.Options))
-	for _, o := range in.Options {
-		options = append(options, DecisionOption{ID: assistantwire.TodoDecisionOptionID(o.ID), Label: o.Label, LeadsTo: o.LeadsTo})
-	}
-	d, err := readDecision(in.WhyOwner, in.Title, in.Recommend, in.CostOfWaiting, options)
+		return d, shape, err
+	})
 	if err != nil {
-		return reviewDecision{}, "", false, "", outsideErr(http.StatusBadRequest, "invalid_decision", err)
+		err = outsideErr(http.StatusBadRequest, "invalid_decision", err)
 	}
-	seen := make(map[string]bool, len(d.Options))
-	for _, option := range d.Options {
-		// Owner replies and polling identify an option by label. Use the same
-		// whitespace/punctuation-insensitive comparison as exactDecisionOption.
-		key := strings.Map(func(r rune) rune {
-			if unicode.IsSpace(r) || unicode.IsPunct(r) {
-				return -1
-			}
-			return r
-		}, option.Label)
-		if seen[key] {
-			return reviewDecision{}, "", false, "", outsideErr(http.StatusBadRequest, "invalid_decision",
-				errors.New("option labels must be distinct ignoring whitespace and punctuation"))
-		}
-		seen[key] = true
-	}
-	background := clip(oneLine(in.Background), 500)
-	if background == "" {
-		return reviewDecision{}, "", false, "", outsideErr(http.StatusBadRequest, "invalid_decision", errors.New("background is required"))
-	}
-	if strings.Contains(in.Ref, "#") || utf8.RuneCountInString(in.Ref) > decisionRefMax {
-		return reviewDecision{}, "", false, "", outsideErr(http.StatusBadRequest, "invalid_decision",
-			fmt.Errorf("ref must be at most %d characters without '#'", decisionRefMax))
-	}
-	allowDefault := in.AllowDefault == nil || *in.AllowDefault
-	in.TodoID = wireids.TodoID(strings.TrimSpace(string(in.TodoID)))
-	in.Ref = strings.TrimSpace(in.Ref)
-	in.Title, in.Background, in.WhyOwner = d.Reason, background, d.WhyOwner
-	in.Recommend, in.CostOfWaiting, in.Options = d.Recommend, cmp.Or(d.CostOfWaitingFull, d.CostOfWaiting), nil
-	for i, o := range d.Options {
-		in.Options = append(in.Options, assistantwire.OutsideDecisionOption{
-			ID:      assistantwire.OutsideDecisionOptionID(o.ID),
-			Label:   o.Label,
-			LeadsTo: fullOptionLeadsToSlice(d.Options, d.OptionLeadsFull, i),
-		})
-	}
-	in.AllowDefault = &allowDefault
-	in.Reversible = &reversible
-	raw, _ := json.Marshal(in)
-	if d.EvidenceDetail != "" {
-		raw = append(raw, 0)
-		raw = append(raw, d.EvidenceDetail...)
-	}
-	sum := sha256.Sum256(raw)
-	return d, background, allowDefault, hex.EncodeToString(sum[:]), nil
+	return d, background, allow, fingerprint, err
 }
 
 func (s *Service) outsideByRefLocked(caller *outsideCaller, ref, fingerprint string) (*outsideDecision, error) {
@@ -358,6 +276,7 @@ func (s *Service) raiseOutsideDecision(ctx context.Context, caller *outsideCalle
 	stored := *b.outside[id]
 	stored.Ask = copyAcceptAsk(&b.outside[id].Ask)
 	b.mu.Unlock()
+	s.sweepAskLifecycle(ctx, now, askround.Trigger{NewID: askTodoID, Merge: askround.Merge{RootKey: in.RootKey, DedupKey: in.DedupKey, SupersedesTodoIDs: in.SupersedesTodoIDs}, OwnerVerified: caller.kind == assistantwire.OutsideDecisionSourceKindApp})
 	s.askChanged(ctx)
 	if _, err := s.pushDecisionErr(ctx, askTodoID); err != nil {
 		// The durable card is already raised. A push transport failure must not
@@ -385,7 +304,7 @@ func (s *Service) outsideForCaller(ctx context.Context, caller *outsideCaller, i
 
 // withdrawOutsideDecision fences the owner answer with the backing row's action
 // lock. Repeating a withdrawal is idempotent; withdrawing an answered decision
-// is a conflict, so a lost response cannot erase the answer the caller polls.
+// is a conflict except for completion of oral execution, which preserves the answer.
 func (s *Service) withdrawOutsideDecision(ctx context.Context, caller *outsideCaller, id string) (*outsideDecision, error) {
 	b := &s.accept
 	b.writing.Lock()
@@ -410,6 +329,33 @@ func (s *Service) withdrawOutsideDecision(ctx context.Context, caller *outsideCa
 		cp := *cur
 		cp.Ask = copyAcceptAsk(&cur.Ask)
 		b.mu.Unlock()
+		return &cp, nil
+	}
+	if !cur.Ask.AcceptedAt.IsZero() && (cur.Ask.OutsideExecuting || cur.Ask.OutsideAnswer != nil && cur.Ask.OutsideAnswer.AnsweredBy == assistantwire.OutsideAnswerOralOwnerMain) {
+		cp := *cur
+		cp.Ask = copyAcceptAsk(&cur.Ask)
+		b.mu.Unlock()
+		s.closeOutsideBacking(ctx, cp.AskTodoID)
+		if row, ok := s.todoNow(cp.AskTodoID); ok && row.DoneAt == nil {
+			return nil, outsideErr(http.StatusServiceUnavailable, "store_unavailable", errOutsideStore)
+		}
+		b.mu.Lock()
+		previous := copyAcceptAsk(&cur.Ask)
+		cur.Ask.OutsideExecuting = false
+		if a := b.asks[cp.AskTodoID]; a != nil {
+			a.OutsideExecuting = false
+		}
+		if err := s.saveAcceptErrLocked(ctx); err != nil {
+			cur.Ask = previous
+			if a := b.asks[cp.AskTodoID]; a != nil {
+				a.OutsideExecuting = previous.OutsideExecuting
+			}
+			b.mu.Unlock()
+			return nil, outsideErr(http.StatusServiceUnavailable, "store_unavailable", errors.Join(errOutsideStore, err))
+		}
+		cp.Ask = copyAcceptAsk(&cur.Ask)
+		b.mu.Unlock()
+		s.askChanged(ctx)
 		return &cp, nil
 	}
 	if !cur.Ask.AcceptedAt.IsZero() {
@@ -455,10 +401,15 @@ func (s *Service) answerOutside(ctx context.Context, id, asked string, answer ou
 		return acceptResult{}, nil
 	}
 	now := time.Now().UTC()
+	oral := askround.IsOral(ctx)
+	preserveQuestions := !byDefault && !oral && (answer.Response == "" || answer.Response == respondExplainFirst) && answer.Option == "" && strings.TrimSpace(answer.Text) != "" && s.preserveQuestionRepliesOn(ctx)
 	answer.AnsweredAt = now
 	answer.AnsweredBy = assistantwire.OutsideAnswerOwner
 	if byDefault {
 		answer.AnsweredBy = assistantwire.OutsideAnswerDefault
+	}
+	if oral {
+		answer.AnsweredBy = assistantwire.OutsideAnswerOralOwnerMain
 	}
 	b := &s.accept
 	b.mu.Lock()
@@ -468,6 +419,19 @@ func (s *Service) answerOutside(ctx context.Context, id, asked string, answer ou
 		return acceptResult{}, nil
 	}
 	previous := copyAcceptAsk(cur)
+	questionPreserved := false
+	questionReason := ""
+	if preserveQuestions {
+		if answer.Response == respondExplainFirst && strings.TrimSpace(answer.Text) != "" {
+			// Caller classified raw text before decisionText() 4000-rune clipping.
+			questionPreserved = true
+			questionReason = "preclassified_question"
+		} else if cls := ClassifyCardReply(answer.Text, cur.Options, cur.Recommend); cls.IsQuestion {
+			answer.Response = respondExplainFirst
+			questionPreserved = true
+			questionReason = cls.Reason
+		}
+	}
 	for _, option := range cur.Options {
 		if option.Label == answer.Option {
 			answer.OptionID = assistantwire.OutsideDecisionOptionID(option.ID)
@@ -483,6 +447,7 @@ func (s *Service) answerOutside(ctx context.Context, id, asked string, answer ou
 		}
 	} else {
 		cur.AcceptedAt = now
+		cur.OutsideExecuting = oral
 		cur.Response, cur.Chosen = answer.Response, ""
 		if answer.Option != "" && answer.Option != cur.Recommend {
 			cur.Chosen = answer.Option
@@ -497,24 +462,76 @@ func (s *Service) answerOutside(ctx context.Context, id, asked string, answer ou
 		return acceptResult{}, fmt.Errorf("%w: %w", errAcceptStore, err)
 	}
 	cp := copyAcceptAsk(cur)
-	caller, ref := "", ""
+	caller, ref, parentTodoID := "", "", ""
 	if rec := b.outside[cp.OutsideID]; rec != nil {
-		caller, ref = rec.Caller, rec.Ref
+		caller, ref, parentTodoID = rec.Caller, rec.Ref, rec.TodoID
 	}
 	b.mu.Unlock()
 	s.askChanged(ctx)
 	s.updateAskCards(ctx, id, cp)
+	if questionPreserved {
+		notified := s.notifyOutsideQuestion(ctx, id, parentTodoID, cp, answer.Text, questionReason)
+		return acceptResult{taken: true, stays: true, staysNotified: notified}, nil
+	}
 	if !stays {
 		s.todoPushOver(id)
 		s.recordOutsideDecision(ctx, id, &cp)
-		s.closeOutsideBacking(ctx, id)
+		if !oral {
+			s.closeOutsideBacking(ctx, id)
+		}
 		option := ""
 		if cp.OutsideAnswer != nil {
 			option = cp.OutsideAnswer.Option
 		}
 		s.handoffDecided(ctx, caller, ref, option)
 	}
-	return acceptSucceeded(), nil
+	return acceptResult{taken: true, stays: stays}, nil
+}
+
+const outsideQuestionTool = "outside_question"
+
+// notifyOutsideQuestion informs the responsible supervisor or main conversation when an owner replies
+// with a clarifying question on a pending outside-decision card so they can answer without closing the card.
+// It reports true only when a target handler existed and accepted the queued notification.
+func (s *Service) notifyOutsideQuestion(ctx context.Context, askTodoID, parentTodoID string, cp acceptAsk, question, reason string) bool {
+	s.logf("outside decision %s (%s): preserved owner question (%s), card stays open", cp.OutsideID, askTodoID, reason)
+	cfg := s.settings(ctx)
+	target := strings.TrimSpace(cfg.Main)
+	if parentTodoID != "" {
+		if parent, ok := s.todoNow(parentTodoID); ok && parent.Supervision != nil && strings.TrimSpace(parent.Supervision.Supervisor) != "" {
+			target = strings.TrimSpace(parent.Supervision.Supervisor)
+		}
+	}
+	if target == "" {
+		return false
+	}
+	title := clip(oneLine(cp.Reason), 80)
+	text := fmt.Sprintf("[Outside decision question] Decision %s (%s) stays open — owner asked: %s\nPlease explain/clarify for the owner without closing the card; the owner can still choose an option on the original card.", cp.OutsideID, askTodoID, decisionText(question))
+	msg := relayMsg{
+		From:      askTodoID,
+		FromTitle: title,
+		Tool:      outsideQuestionTool,
+		Text:      text,
+		At:        time.Now().UTC(),
+	}
+	if s.queueRelay(target, msg) > 0 {
+		s.publish(context.WithoutCancel(ctx))
+		machine := cfg.mainRouteMachine()
+		if target != cfg.Main {
+			machine = s.directionMachine(ctx, cfg, target)
+		}
+		if machine != "" {
+			if c, ok := s.session(ctx, machine, target); ok {
+				if c.Status != proto.StatusWorking && !c.Starting {
+					go s.drainRelays(machine, []proto.Session{c})
+				} else {
+					s.drainIfIdle(ctx, machine, target)
+				}
+			}
+		}
+		return true
+	}
+	return false
 }
 
 // recordOutsideDecision keeps the ordinary to-do decision history too. The

@@ -3,7 +3,8 @@
 import { stateOf } from "./format";
 import { serverWaitReason, waitName, type WaitReason } from "./state-labels";
 import { openMergePRs, triage, waitsOnOwner, type Triage } from "./todo-triage";
-import { agentWaits, heldDelivery, openPRLook, shownStatus, TODO_STATUS_INFO, todoRestLook, todoStatusLabel, type SessionLookup, type Todo, type TodoRepoGateLook, type TodoStatus, type TodoTone } from "./todos";
+import { agentWaits, heldDelivery, isOutsideExecuting, openPRLook, outsideExecutingLabel, shownStatus, TODO_STATUS_INFO, todoRestLook, todoStatusLabel, type SessionLookup, type Todo, type TodoRepoGateLook, type TodoStatus, type TodoTone } from "./todos";
+import { t } from "../i18n";
 
 export type { WaitReason, LegacyWaitReason } from "./state-labels";
 
@@ -105,6 +106,7 @@ export function waitTone(r: WaitReason): TodoTone {
  *  (`wait`, from waitOf; none reads as unknown), every other status's are todoStatusLabel's and the tone of `toneOf`'s
  *  TODO_STATUS_INFO, as each list took it before: shownStatus (the To-dos page), or the status itself (the overview). */
 export function todoLook(todo: Todo, status: TodoStatus, wait?: WaitReason, toneOf: TodoStatus = shownStatus(todo, status), now = Date.now(), repoGateLook?: TodoRepoGateLook): { label: string; tone: TodoTone } {
+  if (isOutsideExecuting(todo)) return { label: outsideExecutingLabel(todo) ?? t("todos.outside_decided_executing_plain"), tone: "amber" };
   if (status === "queued") return TODO_STATUS_INFO.queued;
   if (todo.wait != null) {
     if (!todo.done_at && todo.wait.kind === "pr_merge") {

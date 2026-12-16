@@ -214,6 +214,12 @@ nonisolated extension APIClient {
     /// after an unknown outcome gets the first one's answer; the answer is the conversation's new `routed` item.
     func route(conversation: String, todoID: String, text: String, askedAt: String?, opID: UUID,
                verification: Bool = false) async throws -> FeedItem {
+        try await routeWithDelivery(conversation: conversation, todoID: todoID, text: text, askedAt: askedAt,
+                                    opID: opID, verification: verification).item
+    }
+
+    func routeWithDelivery(conversation: String, todoID: String, text: String, askedAt: String?, opID: UUID,
+                           verification: Bool = false) async throws -> (item: FeedItem, delivered: String?) {
         struct Body: Encodable {
             var todoID: String
             var text: String
@@ -221,11 +227,15 @@ nonisolated extension APIClient {
             var verification: Bool?
             enum CodingKeys: String, CodingKey { case text, verification, todoID = "todo_id", askedAt = "asked_at" }
         }
-        struct Answer: Decodable { var item: FeedItem }
+        struct Answer: Decodable {
+            var item: FeedItem
+            var delivered: String?
+        }
         let body = Body(todoID: todoID, text: HubNaming.outbound(text, canonical: personaNaming),
                         askedAt: askedAt, verification: verification ? true : nil)
         let data = try await request("POST", "/api/v1/assistant/conversations/\(Self.todoPath(conversation))/route", body: body,
                                      timeout: Self.todoRelayWait, opID: opID)
-        return try JSON.decoder.decode(Answer.self, from: data).item
+        let decoded = try JSON.decoder.decode(Answer.self, from: data)
+        return (decoded.item, decoded.delivered)
     }
 }

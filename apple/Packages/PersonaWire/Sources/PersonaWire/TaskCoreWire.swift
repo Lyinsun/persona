@@ -246,18 +246,25 @@ public nonisolated struct TaskSummary: Codable, Hashable, Sendable {
     public var title: TaskTitle
     public var phase: CoreTaskPhase
     public var updatedAt: String
+    /// The owner has decided and execution in the outside app is still in progress. Absent for older managers and
+    /// other task states.
+    public var outsideExecuting: Bool?
+    /// The selected outside decision option, while outside execution is in progress.
+    public var outsideOption: String?
     /// The manager-selected wait when one is known.
     public var wait: CoreTaskWait?
     /// Why the task is idle, on an idle task when the manager knows. Absent on other phases and from older managers:
     /// a client then shows the phase alone.
     public var idle: CoreTaskIdle?
 
-    public init(id: TaskID = TaskID(""), manager: TaskManagerID = TaskManagerID(""), title: TaskTitle = TaskTitle(""), phase: CoreTaskPhase = .unknown(""), updatedAt: String = "", wait: CoreTaskWait? = nil, idle: CoreTaskIdle? = nil) {
+    public init(id: TaskID = TaskID(""), manager: TaskManagerID = TaskManagerID(""), title: TaskTitle = TaskTitle(""), phase: CoreTaskPhase = .unknown(""), updatedAt: String = "", outsideExecuting: Bool? = nil, outsideOption: String? = nil, wait: CoreTaskWait? = nil, idle: CoreTaskIdle? = nil) {
         self.id = id
         self.manager = manager
         self.title = title
         self.phase = phase
         self.updatedAt = updatedAt
+        self.outsideExecuting = outsideExecuting
+        self.outsideOption = outsideOption
         self.wait = wait
         self.idle = idle
     }
@@ -268,6 +275,8 @@ public nonisolated struct TaskSummary: Codable, Hashable, Sendable {
         case title
         case phase
         case updatedAt = "updated_at"
+        case outsideExecuting = "outside_executing"
+        case outsideOption = "outside_option"
         case wait
         case idle
     }
@@ -279,6 +288,8 @@ public nonisolated struct TaskSummary: Codable, Hashable, Sendable {
         self.title = try c.decode(TaskTitle.self, forKey: .title)
         self.phase = try c.decode(CoreTaskPhase.self, forKey: .phase)
         self.updatedAt = try c.decode(String.self, forKey: .updatedAt)
+        self.outsideExecuting = try c.decodeIfPresent(Bool.self, forKey: .outsideExecuting)
+        self.outsideOption = try c.decodeIfPresent(String.self, forKey: .outsideOption)
         self.wait = try c.decodeIfPresent(CoreTaskWait.self, forKey: .wait)
         self.idle = try c.decodeIfPresent(CoreTaskIdle.self, forKey: .idle)
     }

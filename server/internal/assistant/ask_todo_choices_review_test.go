@@ -99,7 +99,7 @@ func TestExpiredQuestionFailedDefaultReturnsToOwnerDespiteNonzeroDueAt(t *testin
 	e.s.askTodoDue(context.Background(), todo.ID, false, time.Now().Add(7*time.Hour))
 	waitFor(t, "the failed default returns its claim to the owner", func() bool {
 		a, _ := e.s.askTodoOf(context.Background(), todo.ID)
-		return !a.DueAt.IsZero() && !a.ByDefault && !a.held(time.Now())
+		return !a.DueAt.IsZero() && !a.ByDefault && !a.Held(time.Now(), askClaimHold)
 	})
 	again := newAskTodoEnv(t, database)
 	if view := expiredQuestionPayload(again, todo.ID); view.Ask == nil {
@@ -158,7 +158,7 @@ func TestExpiredQuestionClaimedAnswerSurvivesOwnerCloseOrDelete(t *testing.T) {
 				todo := e.onlyAskTodo()
 				interrupt := func() {
 					a, _ := e.s.askTodoOf(context.Background(), todo.ID)
-					if when == "before acceptance commit" && !a.held(time.Now()) ||
+					if when == "before acceptance commit" && !a.Held(time.Now(), askClaimHold) ||
 						when == "after acceptance commit" && a.AnsweredAt.IsZero() {
 						t.Fatalf("the owner action must interleave at %s: %+v", when, a)
 					}

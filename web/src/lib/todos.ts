@@ -224,6 +224,17 @@ export interface Todo {
   /** "auto" when the hub marked the task done because its work was judged finished, with why (docs/assistant/todos.md "Automatic completion"). */
   done_by?: string;
   done_reason?: string;
+  /** Set while an outside decision (`todo_od_*`) was orally settled in the main chat and awaits external execution completion. */
+  outside_executing?: boolean;
+  outside_option?: string;
+  waiting_kind?: string;
+  waiting_on?: string;
+  /** Replacement backing to-do ID when an open question was superseded. */
+  merged_into?: string;
+  /** Whether the question is protected from automatic TTL/progress/implicit-root closure. */
+  lifecycle_protected?: boolean;
+  /** Caller-declared root cause key for duplicate/supersede matching. */
+  root_key?: string;
   /** Cancellation is closed but not completed; the hub derives both fields for current and legacy rows (#5732). */
   cancelled_at?: string | null;
   cancelled_reason?: string;
@@ -479,10 +490,29 @@ export const TODO_TONE_CLASS: Record<TodoTone, string> = {
   attention: "text-status-needs-ink",
 };
 
+/** Whether an open outside-decision to-do (`todo_od_*`) is orally decided and executing externally. */
+export function isOutsideExecuting(todo: Pick<Todo, "done_at" | "outside_executing" | "view">): boolean {
+  if (todo.done_at) return false;
+  return Boolean(todo.outside_executing || todo.view?.line?.key === "outside_decided_executing");
+}
+
+/** Display label for an executing outside-decision to-do, preferring the server-localized `waiting_on`. */
+export function outsideExecutingLabel(
+  todo: Pick<Todo, "outside_executing" | "outside_option" | "waiting_on" | "view">,
+): string | undefined {
+  if (!todo.outside_executing && todo.view?.line?.key !== "outside_decided_executing") return undefined;
+  const waitingOn = todo.waiting_on?.trim();
+  if (waitingOn) return waitingOn;
+  const option = todo.outside_option?.trim() || todo.view?.line?.args?.option?.trim();
+  if (option) return t("todos.outside_decided_executing", { option });
+  return t("todos.outside_decided_executing_plain");
+}
+
 /** A task that waits for the user's review while nothing of it runs or asks, so it is the user's rather than just stopped
  *  or finished-unseen (#4896): a supervised one whose work was judged finished (#3124), or an open one whose result
  *  waits on them — to verify, to acknowledge, or to decide (its `ask`, #2056). */
 export function awaitsReview(todo: Todo, status: TodoStatus): boolean {
+  if (isOutsideExecuting(todo)) return false;
   const reviewRequired = reviewState(todo) === "pending_review" || !!openAsk(todo) || (todo.kind !== "concern" && todo.delivery?.state === "live");
   return !todo.done_at && !acceptanceStands(todo) && !waitsForOwner(todo) && reviewRequired && (status === "follow_up" || status === "unread" || status === "not_started");
 }
@@ -548,6 +578,7 @@ export function acceptedAtRest(todo: Todo, status: TodoStatus): boolean {
 
 /** An undismissed decision only the owner can move reads Waiting for you, consistently with triage and the snapshot (#5732). */
 export function waitsForOwner(todo: Todo): boolean {
+  if (isOutsideExecuting(todo)) return false;
   const outcome = openAsk(todo)?.outcome;
   return !todo.done_at && !activeDecisionLater(todo) && !decisionDismissed(todo) && (reviewState(todo) === "needs_user" || outcome === "decide" || outcome === "cannot");
 }
@@ -641,6 +672,7 @@ export function todoRestLook(todo: Todo, status: TodoStatus, now = Date.now(), r
  *  (or accepted and nothing runs again), open PR / parked state, or "Tracking" for an open concern with no active agent. */
 export function todoStatusLabel(todo: Todo, status: TodoStatus, now = Date.now(), repoGateLook?: TodoRepoGateLook): string {
   if (isCancelled(todo)) return t("lib-todos.review_cancelled");
+  if (isOutsideExecuting(todo)) return outsideExecutingLabel(todo) ?? t("todos.outside_decided_executing_plain");
   if (!todo.done_at && todo.supervision?.state === "user_check") return t("assistant-tasks.review_user_check");
   if (acceptedAtRest(todo, status)) return t("lib-todos.review_done");
   if (waitsForOwner(todo)) return stateName("needs_you");

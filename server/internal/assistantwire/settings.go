@@ -144,6 +144,9 @@ const (
 	DeviceAssistantWarm = "assistant.warm"
 	// DeviceAssistantMemory: {op, cwd, name?, content?} → the memory files (op list) or {}.
 	DeviceAssistantMemory = "assistant.memory"
+	// DeviceAssistantMemoryAudit: {cwd} → read-only MEMORY.md watermark & orphan .md count without running merge/repair.
+	// Older nodes return "unknown method" without touching disk.
+	DeviceAssistantMemoryAudit = "assistant.memory.audit"
 	// DeviceAssistantCompact: {session_id, only_running?, lang?} → {}; only_running refuses not_running instead of starting a
 	// process that is not running (an older node ignores it and starts one).
 	DeviceAssistantCompact = "assistant.compact"

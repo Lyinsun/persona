@@ -132,6 +132,10 @@ const fullAssistantProfile = {
   owner_reply_approval: false,
   persistent_owner_action_cards: false,
   owner_reply_approval_phrases: ["approve", "confirm"],
+  allow_oral_outside_decision_settle: false,
+  ask_todo_ttl_hours: 0,
+  ask_todo_close_on_progress: false,
+  ask_todo_supersede_same_root: false,
 };
 
 const modelConfigPayload = {
@@ -1089,6 +1093,53 @@ describe("Settings v2 PermissionsPage", () => {
     });
     await flush();
     expect(puts).toContainEqual({ lark_self_dm_auto_approve: true });
+
+    // Opt-in Needs you & ask-todo lifecycle switches (default OFF, each PUTs confirmed value)
+    const lifecycleGroup = host.querySelector('[data-settings-group="needs-you-lifecycle"]');
+    expect(lifecycleGroup).not.toBeNull();
+    const oralSwitch = host.querySelector<HTMLButtonElement>('[data-settings-row="oral-outside-decision-settle"] button[role="switch"]')!;
+    const ttlSwitch = host.querySelector<HTMLButtonElement>('[data-settings-row="ask-todo-ttl-hours"] button[role="switch"]')!;
+    const progressSwitch = host.querySelector<HTMLButtonElement>('[data-settings-row="ask-todo-close-on-progress"] button[role="switch"]')!;
+    const rootSwitch = host.querySelector<HTMLButtonElement>('[data-settings-row="ask-todo-supersede-same-root"] button[role="switch"]')!;
+    expect(oralSwitch.getAttribute("aria-checked")).toBe("false");
+    expect(ttlSwitch.getAttribute("aria-checked")).toBe("false");
+    expect(progressSwitch.getAttribute("aria-checked")).toBe("false");
+    expect(rootSwitch.getAttribute("aria-checked")).toBe("false");
+
+    await act(async () => { oralSwitch.click(); });
+    await flush();
+    expect(puts).toContainEqual({ allow_oral_outside_decision_settle: true });
+    expect(oralSwitch.getAttribute("aria-checked")).toBe("true");
+
+    await act(async () => { ttlSwitch.click(); });
+    await flush();
+    expect(puts).toContainEqual({ ask_todo_ttl_hours: 48 });
+    expect(ttlSwitch.getAttribute("aria-checked")).toBe("true");
+
+    const ttlInput = lifecycleGroup!.querySelector<HTMLInputElement>('input[type="number"]')!;
+    expect(ttlInput).not.toBeNull();
+    expect(ttlInput.value).toBe("48");
+    await act(async () => {
+      ttlInput.focus();
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+      setter.call(ttlInput, "72");
+      ttlInput.dispatchEvent(new Event("input", { bubbles: true }));
+      ttlInput.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await flush();
+    await act(async () => {
+      ttlInput.blur();
+    });
+    await flush();
+    expect(puts).toContainEqual({ ask_todo_ttl_hours: 72 });
+
+    await act(async () => { progressSwitch.click(); });
+    await flush();
+    expect(puts).toContainEqual({ ask_todo_close_on_progress: true });
+
+    await act(async () => { rootSwitch.click(); });
+    await flush();
+    expect(puts).toContainEqual({ ask_todo_supersede_same_root: true });
   });
 
   it("rolls back inline preview, max chars draft, and self-DM toggles when server PUT response omits confirmation", async () => {

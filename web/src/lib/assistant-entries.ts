@@ -6,7 +6,7 @@ import { cardBucket, taskCardSlots, type TaskCardMetadata } from "./task-cards";
 import { decisionDismissed, linkedParkInteraction, reviewState, withoutParkInteraction } from "./supervision";
 import { isFinishedCleared } from "./finished-cleared";
 import { finishedAt, hubNeedsYou, JUST_DONE_MS, openByView, supersededFailedStarts, triage } from "./todo-triage";
-import { activeDecisionLater, activeSubtaskStatus, awaitsReview, dockAgents, heldDelivery, heldForSupervisor, isAgentTask, isCancelled, isClosedForHistory, isSupersededFailedStart, makeSessionLookup, openAsk, taskReviewDecisionAsk, todoRank, todoStatus, withInteractionLookup, type SessionLookup, type Todo, type TodoStatus } from "./todos";
+import { activeDecisionLater, activeSubtaskStatus, awaitsReview, dockAgents, heldDelivery, heldForSupervisor, isAgentTask, isCancelled, isClosedForHistory, isOutsideExecuting, isSupersededFailedStart, makeSessionLookup, openAsk, taskReviewDecisionAsk, todoRank, todoStatus, withInteractionLookup, type SessionLookup, type Todo, type TodoStatus } from "./todos";
 import { byTime } from "./times";
 import { homeKey } from "./folded-rows";
 import { sameManager } from "./manager-choice";
@@ -145,6 +145,7 @@ export function unmetPrerequisiteIds(todo: Todo, byId: ReadonlyMap<string, Todo>
 /** An untouched personal to-do can be folded once live work, projected waits and legacy dispatch signals are ruled out. */
 export function isNotStartedTask(item: RunningTask, byId: ReadonlyMap<string, Todo>, plans?: Record<string, TaskPlan>): boolean {
   const todo = byId.get(item.todo.id) ?? item.todo;
+  if (isOutsideExecuting(todo)) return false;
   if (item.status !== "not_started" || item.activity || isClosedTodo(todo) || (!todo.view && isAgentTask(todo))) return false;
   if (todo.kind === "concern" || todo.item_type === "concern" || (todo.view && todo.view.reason !== "rest")) return false;
   if (todo.wait || todo.primary_wait || todo.result_report || todo.check || todo.supervision?.parked || reviewState(todo)) return false;
@@ -186,7 +187,7 @@ export function openSupervisorNeedsUser(todo: Todo): boolean {
  *  and the tray has nothing to answer, so it would keep the badge up for good (#12974). A `pending_review` is its
  *  supervisor's to do, however long it has waited (#8678). */
 export function taskAwaitsDecision(todo: Todo): boolean {
-  if (todo.done_at) return false;
+  if (todo.done_at || isOutsideExecuting(todo)) return false;
   const ask = openAsk(todo);
   const review = reviewState(todo);
   if (review === "user_check") {
@@ -375,12 +376,13 @@ export function assistantEntries(input: AssistantEntriesInput): AssistantEntries
     // #15638: an interrupted run (e.g. a transient 503) under a direction supervisor stays with that supervisor
     // until it escalates; an unsupervised personal terminal still waits on its owner.
     const supervisedInterrupted = status === "interrupted" && supervised;
-    const waits = status === "failed"
+    const outsideExecuting = isOutsideExecuting(todo);
+    const waits = !outsideExecuting && (status === "failed"
       ? bucket === "open" && !supervised
-      : !todo.done_at && WAITS_ON_YOU.has(status) && !supervisedInterrupted && !held;
-    const decision = taskAwaitsDecision(todo);
-    const deliveryApproval = heldDelivery(todo)?.unblock === "user";
-    const userCheck = !todo.done_at && reviewState(todo) === "user_check";
+      : !todo.done_at && WAITS_ON_YOU.has(status) && !supervisedInterrupted && !held);
+    const decision = !outsideExecuting && taskAwaitsDecision(todo);
+    const deliveryApproval = !outsideExecuting && heldDelivery(todo)?.unblock === "user";
+    const userCheck = !outsideExecuting && !todo.done_at && reviewState(todo) === "user_check";
     // The global badge skips quiet tasks. Explicit reviews can still ask the owner in the conversation tray. A quiet
     // user_check the hub itself still lists as needs_you (reason verify) is un-quieted here so that authoritative view
     // is honored — this also covers an older hub during rolling upgrade. With #15680's projection the hub instead sends
@@ -403,13 +405,16 @@ export function assistantEntries(input: AssistantEntriesInput): AssistantEntries
       if (asks.length || (!hiddenDecision && (waits || decision || deliveryApproval || userCheck))) {
         parentSteps.push({ item, rank: todoRank(todo, status), at: card.at });
       }
-    } else if (asks.length && !isClosedForHistory(todo)) asking.push(item);
-    else if (hub ?? (waits || decision || deliveryApproval)) {
+    } else if (asks.length && !isClosedForHistory(todo) && !outsideExecuting) asking.push(item);
+    else if (!outsideExecuting && (hub ?? (waits || decision || deliveryApproval))) {
       if (!hiddenDecision) deciding.push({ item, rank: todoRank(todo, status), at: card.at });
     }
     // Completed tasks awaiting optional owner verification (`user_check`) sit in their own calm To verify entry rather
     // than inflating urgent red Needs you or disappearing into In progress.
     else if (userCheck && !later) verify.push({ item: { kind: "task", key, todo, status, asks, countsOpen }, rank: todoRank(todo, status), at: card.at });
+    else if (outsideExecuting) {
+      open.push({ item: { kind: "task", key, card, todo, status: "working", countsOpen }, rank: todoRank(todo, "working"), at: card.at });
+    }
     else if (todo.result_report && todo.result_report.state !== "delivered") open.push({ item: { kind: "task", key, card, todo, status, countsOpen }, rank: todoRank(todo, status), at: card.at });
     // its supervisor's review (#8678): Persona's own work, not the owner's and not a wait on the upstream maintainer, so
     // its own group whatever the To-dos page files it under, even with a fresh open PR; once reviewed (accepted, or parked

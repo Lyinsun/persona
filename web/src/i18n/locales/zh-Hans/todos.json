@@ -229,5 +229,7 @@
   "acceptance_progress": "{count} 已满足",
   "bulk_select": "选择",
   "detail_origin_label": "来源对话：{title}",
-  "detail_origin_fallback": "来源对话"
+  "detail_origin_fallback": "来源对话",
+  "outside_decided_executing": "已拍板·执行中（{option}）",
+  "outside_decided_executing_plain": "已拍板·执行中"
 }

@@ -11,7 +11,7 @@ struct DecisionReplyTests {
         var taken = 0
     }
 
-    private func replies(_ sent: Sent, _ result: @escaping () throws -> Bool) -> DecisionReplies {
+    private func replies(_ sent: Sent, _ result: @escaping () throws -> DecisionReplies.Delivery) -> DecisionReplies {
         DecisionReplies(send: { todo, round, target, text, _ in
             sent.calls.append((todo, round, target, text))
             return try result()
@@ -30,7 +30,7 @@ struct DecisionReplyTests {
 
     @Test func aTakenAnswerSaysSoAndLeavesNoDraft() async {
         let sent = Sent()
-        let model = replies(sent) { true }
+        let model = replies(sent) { .delivered }
         model.open("k")
         model.setDraft("  Merge it after the review  ", for: "k")
         #expect(model.canSend("k"))
@@ -46,10 +46,23 @@ struct DecisionReplyTests {
 
     @Test func anAnswerNoAgentReceivedIsRecordedForTheSupervisor() async {
         let sent = Sent()
-        let model = replies(sent) { false }
+        let model = replies(sent) { .supervisorFallback }
         model.setDraft("Wait", for: "k")
         await model.submit(key: "k", todo: "t1", round: "r1", target: .ask("a1"))
         #expect(model.state("k") == .done(String(localized: "Recorded. It couldn't reach the Agent, so the supervisor will pass it on")))
+    }
+
+    @Test func aPreservedQuestionKeepsTheFieldOpen() async {
+        let sent = Sent()
+        let model = replies(sent) { .stays }
+        model.open("k")
+        model.setDraft("What is this?", for: "k")
+        await model.submit(key: "k", todo: "t1", round: "r1", target: .ask("a1"))
+        #expect(model.state("k") == nil)
+        #expect(model.draft("k").isEmpty)
+        model.setDraft("Option A", for: "k")
+        #expect(model.canSend("k"), "preserved question leaves the card open for a final decision")
+        #expect(sent.taken == 1)
     }
 
     @Test func aRoundAnsweredMeanwhileSaysAlreadyHandled() async {
@@ -97,7 +110,7 @@ struct DecisionReplyTests {
     /// What Escape and a lost focus do (the field calls `close` for both; the UI test of Escape needs a hardware
     /// keyboard): an empty field goes away, anything typed or sent keeps it.
     @Test func anEmptyFieldGoesAwayAndAnythingTypedStays() {
-        let model = replies(Sent()) { true }
+        let model = replies(Sent()) { .delivered }
         model.open("k")
         #expect(model.shows("k"))
         #expect(model.takesFocus("k"))

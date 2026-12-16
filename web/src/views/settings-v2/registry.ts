@@ -289,6 +289,12 @@ export function detectModifiedCategories(assistant?: Record<string, unknown> | n
     }
     if (assistant.default_permission_mode && assistant.default_permission_mode !== "default") modified.add("safety");
     if (assistant.owner_reply_approval === true) modified.add("safety");
+    if (assistant.allow_oral_outside_decision_settle === true
+      || (typeof assistant.ask_todo_ttl_hours === "number" && assistant.ask_todo_ttl_hours > 0)
+      || assistant.ask_todo_close_on_progress === true
+      || assistant.ask_todo_supersede_same_root === true) {
+      modified.add("safety");
+    }
     if (assistant.meeting_attendance_default && assistant.meeting_attendance_default !== "off") modified.add("modules");
     if (typeof assistant.main_compact_window === "number" && assistant.main_compact_window !== 400_000) modified.add("models");
   }

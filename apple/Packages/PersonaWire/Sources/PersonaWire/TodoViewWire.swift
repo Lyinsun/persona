@@ -1454,7 +1454,8 @@ public nonisolated struct TodoAskAnswered: Codable, Hashable, Sendable {
     public var outcome: String
     /// none: no Agent could receive the answer, which is recorded and handed to the to-do's supervisor to pass on.
     /// pending: the answer is recorded but Agent delivery is not confirmed and may be retried after echo
-    /// reconciliation. Absent when it reached the Agent or nothing had to be sent.
+    /// reconciliation. stays: the owner's reply was preserved as a clarifying question without settling or closing
+    /// the decision card. Absent when it reached the Agent or nothing had to be sent.
     public var delivered: String?
     /// With delivered pending: the reference of the answer's delivery receipt, by which the hub settles the receipts
     /// of the writes that were answered pending once the manager says how the delivery went (todo_answer_delivery,

@@ -459,7 +459,12 @@ func TestDistBudget(t *testing.T) {
 	// Keeping a transient node/hub or runtime-update failure distinct from a dismissed permission ask, and answering
 	// ACP with an error instead of a cancellation (`integrations/runtime-sdk/lib/runtime.js`,
 	// `integrations/antigravity/lib/runtime.js`, #28359) adds 375 B packed (497,650 B -> 498,025 B).
-	const budget = 498_025
+	// Antigravity stale background shell detection and conservative recovery (PR #26141: bounded periodic probe and
+	// async cancel write confirmation in acp.js, IsDaemon/matchedTool/path-validated output_file in background.js,
+	// O_NOFOLLOW+O_NONBLOCK+/proc/self/fd log probing & Linux /proc TTY deadlock verification with cancel confirmation
+	// & failed-send cooldown in stale-shell.js, and background_stalled_since surfacing in runtime.js) adds 8,847 B
+	// packed (498,025 B -> 506,872 B).
+	const budget = 506_872
 	_, out := generateIntegrations(t)
 	entries, err := os.ReadDir(out)
 	if err != nil {

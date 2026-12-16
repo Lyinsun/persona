@@ -6,8 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/nwverse/persona/server/internal/assistant/askround"
+	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -39,6 +42,7 @@ func (s *Service) toolTaskDecided(ctx context.Context, machine, self string, arg
 		Said      string `json:"said"`
 		Quote     string `json:"quote"`
 		ToldAgent bool   `json:"told_agent"`
+		askround.Merge
 	}
 	if err := json.Unmarshal(args, &a); err != nil {
 		return "", fmt.Errorf("arguments: %v", err)
@@ -63,6 +67,7 @@ func (s *Service) toolTaskDecided(ctx context.Context, machine, self string, arg
 		return "", fmt.Errorf("task %s is supervised by another conversation: record the owner's answer from the main conversation or its supervisor", t.ID)
 	}
 	ctx = context.WithValue(ctx, ownerChatDecisionContextKey{}, db.TodoDecisionRow{Reason: decisionText(a.Said)})
+	var verifiedQuote *relayRequest
 	if strings.TrimSpace(a.Quote) != "" {
 		quote, err := s.resolveQuote(ctx, self, a.Quote)
 		if err != nil {
@@ -72,6 +77,7 @@ func (s *Service) toolTaskDecided(ctx context.Context, machine, self string, arg
 			return "", errors.New("said must quote the owner's verified message")
 		}
 		s.keepQuote(ctx, self, *quote)
+		verifiedQuote = quote
 		ctx = context.WithValue(ctx, ownerChatDecisionContextKey{}, db.TodoDecisionRow{
 			Reason: decisionText(a.Said), SourceMessage: ownerChatDecisionPrefix + quote.reference(),
 		})
@@ -80,8 +86,28 @@ func (s *Service) toolTaskDecided(ctx context.Context, machine, self string, arg
 	// says so, so neither conversation takes the choice for one the Agent has. An open personal verification (user_check)
 	// has no multi-option decision ask; when the owner explicitly passes it in chat, settle it through acceptTry.
 	asked, ok := s.askCopy(t.ID)
+	directOwner := isDirectOwnerQuote(verifiedQuote, self)
 	if ok && asked.OutsideID != "" {
-		return "", fmt.Errorf("task %s is an outside decision: only its owner's Needs-you answer may settle it, not task_decided", t.ID)
+		proof := askround.OralProof{
+			VerifiedOwner: verifiedQuote != nil,
+			DirectOwner:   directOwner,
+			AskedAt:       asked.AskedAt,
+			Recommend:     asked.Recommend,
+		}
+		if verifiedQuote != nil {
+			proof.QuoteAt = verifiedQuote.At
+			proof.QuoteText = cmp.Or(verifiedQuote.FullText, verifiedQuote.Text)
+		}
+		askedKey := asked.AskedAt.UTC().Format(timeKeyLayout)
+		return askround.OralOutside(ctx, t.ID, self, a.Option, a.Said, asked.Options, settings.Enabled(s.settings(ctx).AllowOralOutsideDecisionSettle), s.isMain(ctx, self), proof, func(ctx context.Context, answer outsideAnswer) (bool, error) {
+			s.reviewDismissals.actions.acquire(t.ID)
+			defer s.reviewDismissals.actions.release(t.ID)
+			r, err := s.answerOutside(ctx, t.ID, askedKey, answer, false)
+			if r.taken {
+				s.sweepAskLifecycle(ctx, time.Now(), askround.Trigger{MachineID: machine, SessionID: self, NewID: t.ID, Merge: a.Merge, OwnerVerified: proof.VerifiedOwner && proof.DirectOwner})
+			}
+			return r.taken, err
+		})
 	}
 	if t.DoneAt == nil && t.Supervision.state(t) == reviewUserCheck {
 		return s.toolTaskDecidedUserCheck(ctx, machine, self, t.ID, a.Option, a.Said)
@@ -106,6 +132,9 @@ func (s *Service) toolTaskDecided(ctx context.Context, machine, self string, arg
 	}
 	if err != nil {
 		return "", err
+	}
+	if result.taken && s.isMain(ctx, self) {
+		s.sweepAskLifecycle(ctx, time.Now(), askround.Trigger{MachineID: machine, SessionID: self, NewID: t.ID, Merge: a.Merge, OwnerVerified: directOwner})
 	}
 	if !result.taken {
 		return "", fmt.Errorf("task %s has no decision waiting for the owner (answered, re-asked or closed meanwhile): nothing recorded", t.ID)
@@ -211,6 +240,15 @@ func (s *Service) decisionToldLocked(ctx context.Context, id, label, machine, se
 	s.endAsk(ctx, id, a.AskedAt, "", chosen)
 	completeDismissal()
 	return true, nil
+}
+
+// isDirectOwnerQuote reports whether q is a server-verified message spoken directly by the owner
+// in conversation self (resolveQuote appends self to Via, so direct messages have Via == nil or [self]).
+func isDirectOwnerQuote(q *relayRequest, self string) bool {
+	if q == nil || q.Conversation != self {
+		return false
+	}
+	return len(q.Via) == 0 || (len(q.Via) == 1 && q.Via[0] == self)
 }
 
 // recordToldDecision records the owner's exact choice without sending it to the Agent.
