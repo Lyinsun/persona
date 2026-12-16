@@ -1100,11 +1100,11 @@ func TaskDoneWithoutModel(
 	}
 	for i := range replyCount {
 		if cutOff(replyText(i)) {
-			return "not_done", "assistant-tasks.check_interrupted", false, true
+			return "not_done", "assistant-tasks.interrupted", false, true
 		}
 	}
 	if sentinelEnabled && !criteriaMet && replyCount > 0 && transcript.ReplyPlaceholder(replyText(replyCount-1)) {
-		return "not_done", "assistant-tasks.check_interrupted", true, true
+		return "not_done", "assistant-tasks.interrupted", true, true
 	}
 	return "", "", false, false
 }

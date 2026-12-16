@@ -343,4 +343,10 @@ func TestTurnEndInterruptedAndSettleVeto(t *testing.T) {
 	if got := AnnotateAbortedSubagentReceipt("Parent done", []string{"box / Aborted child"}); !strings.Contains(got, "Aborted child") {
 		t.Fatalf("AnnotateAbortedSubagentReceipt = %q", got)
 	}
+	if v, key, sentinel, ok := TaskDoneWithoutModel(1, func(int) string { return "API Error: 529" }, func(string) bool { return true }, false, true, false); !ok || v != "not_done" || key != "assistant-tasks.interrupted" || sentinel {
+		t.Fatalf("TaskDoneWithoutModel(cutoff) = (%q, %q, %v, %v)", v, key, sentinel, ok)
+	}
+	if v, key, sentinel, ok := TaskDoneWithoutModel(1, func(int) string { return "No response requested." }, func(string) bool { return false }, false, true, false); !ok || v != "not_done" || key != "assistant-tasks.interrupted" || !sentinel {
+		t.Fatalf("TaskDoneWithoutModel(sentinel) = (%q, %q, %v, %v)", v, key, sentinel, ok)
+	}
 }
