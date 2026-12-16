@@ -107,6 +107,7 @@
   "supervised_launcher_failure": "模型服务暂时无法执行此任务，Persona 正在处理。",
   "stopped": "随对话一起停下了",
   "stopped_turn": "随对话一起停下了，这一轮还没有任何输出",
+  "user_stopped": "已在 Agent 里停止",
   "check_agy_unlinked": "agy 终端尚未关联到对应的会话。",
   "check_no_reply": "没读到 Agent 的回复",
   "check_side_turn": "最后的回复没交代这个任务",

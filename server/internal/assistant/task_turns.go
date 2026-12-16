@@ -1098,49 +1098,25 @@ func (s *Service) proofMatchesLocked(c proto.Session, livePeer bool) bool {
 	return b.closed[ref] == plook || livePeer && taskapp.NonRunnableStoppedChild(c) && b.abortedStopped[ref] == plook
 }
 
-func (s *Service) noteClosedRowAt(c proto.Session, conn time.Time, gen uint64) {
-	s.noteProofRowAt(c, conn, gen, false)
-}
-func (s *Service) noteAbortedStoppedRowAt(c proto.Session, conn time.Time, gen uint64) {
-	s.noteProofRowAt(c, conn, gen, true)
-}
-
-func (s *Service) rowsProven(agents []proto.Session) []proto.Session {
-	b := &s.tasks.turns
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if len(b.closed) == 0 && len(b.abortedStopped) == 0 {
-		return agents
-	}
-	livePeer := hasLivePeer(agents)
-	var out []proto.Session
-	for i, c := range agents {
-		if (c.Status != proto.StatusUnknown && !taskapp.ProvenStoppedRow(c)) || !s.proofMatchesLocked(c, livePeer) {
-			continue
-		}
-		if out == nil {
-			out = slices.Clone(agents)
-		}
-		out[i].Status = proto.StatusIdle
-	}
-	if out == nil {
-		return agents
-	}
-	return out
-}
-
-func (s *Service) noteOpenRowAt(c proto.Session) {
+func (s *Service) noteOpenRowEpoch(c proto.Session, conn time.Time, gen uint64) {
 	if c.MachineID == "" || c.SessionID == "" {
 		return
 	}
 	b := &s.tasks.turns
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	gen, conn := s.machineProofEpochLocked(c.MachineID)
+	if curGen, curConn := s.machineProofEpochLocked(c.MachineID); curGen != gen || !curConn.Equal(conn) {
+		return
+	}
 	if b.openRow == nil {
 		b.openRow = map[SessionRef]openProof{}
 	}
 	b.openRow[SessionRef{MachineID: c.MachineID, SessionID: c.SessionID}] = openProof{look: proofLookOf(c, conn, gen), at: s.taskActivityNow()}
+}
+
+func (s *Service) noteOpenRowAt(c proto.Session) {
+	gen, conn := s.machineProofEpoch(c.MachineID)
+	s.noteOpenRowEpoch(c, conn, gen)
 }
 
 func (s *Service) invalidateMachineProofs(machine string) {
@@ -1203,24 +1179,44 @@ func (s *Service) abortedStoppedChildLabels(agents []proto.Session, rep proto.Se
 	return out
 }
 
+func (s *Service) rowsProven(agents []proto.Session) []proto.Session {
+	b := &s.tasks.turns
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if len(b.closed) == 0 && len(b.abortedStopped) == 0 {
+		return agents
+	}
+	livePeer, out := hasLivePeer(agents), []proto.Session(nil)
+	for i, c := range agents {
+		if (c.Status != proto.StatusUnknown && !taskapp.ProvenStoppedRow(c)) || !s.proofMatchesLocked(c, livePeer) {
+			continue
+		}
+		if out == nil {
+			out = slices.Clone(agents)
+		}
+		out[i].Status = proto.StatusIdle
+	}
+	if out != nil {
+		return out
+	}
+	return agents
+}
+
 // proveStoppedAgents applies rowsProven and verifies any uncached node-proven stopped, history-only, or archived row
 // against its transcript (requiring a native turn end on the current reachable connection; a non-representative
 // read-only stopped child with a live peer may settle as stopped-non-representative even if its last turn aborted).
 func (s *Service) proveStoppedAgents(ctx context.Context, agents []proto.Session) []proto.Session {
-	livePeer := hasLivePeer(agents)
-	agents = s.rowsProven(agents)
+	livePeer, agents, now := hasLivePeer(agents), s.rowsProven(agents), s.taskActivityNow()
 	var out []proto.Session
 	b := &s.tasks.turns
-	now := s.taskActivityNow()
 	for i, c := range agents {
 		if !taskapp.ProvenStoppedRow(c) || !s.machineFresh(c.MachineID) {
 			continue
 		}
 		ref := SessionRef{MachineID: c.MachineID, SessionID: c.SessionID}
 		gen, conn := s.machineProofEpoch(c.MachineID)
-		plook := proofLookOf(c, conn, gen)
 		b.mu.Lock()
-		cachedOpen := s.openRowCachedLocked(ref, plook, now)
+		cachedOpen := s.openRowCachedLocked(ref, proofLookOf(c, conn, gen), now)
 		b.mu.Unlock()
 		if cachedOpen {
 			continue
@@ -1232,31 +1228,19 @@ func (s *Service) proveStoppedAgents(ctx context.Context, agents []proto.Session
 		_, closed := turnEndForSession(c, items)
 		interrupted := closed && taskapp.TurnEndInterrupted(items)
 		if !closed || interrupted && !(livePeer && taskapp.NonRunnableStoppedChild(c)) {
-			b.mu.Lock()
-			curGen, curConn := s.machineProofEpochLocked(c.MachineID)
-			if curGen == gen && curConn.Equal(conn) {
-				if b.openRow == nil {
-					b.openRow = map[SessionRef]openProof{}
-				}
-				b.openRow[ref] = openProof{look: plook, at: s.taskActivityNow()}
-			}
-			b.mu.Unlock()
+			s.noteOpenRowEpoch(c, conn, gen)
 			continue
 		}
-		if interrupted {
-			s.noteAbortedStoppedRowAt(c, conn, gen)
-		} else {
-			s.noteClosedRowAt(c, conn, gen)
-		}
+		s.noteProofRowAt(c, conn, gen, interrupted)
 		if out == nil {
-			out = append([]proto.Session(nil), agents...)
+			out = slices.Clone(agents)
 		}
 		out[i].Status = proto.StatusIdle
 	}
-	if out == nil {
-		return agents
+	if out != nil {
+		return out
 	}
-	return out
+	return agents
 }
 
 // taskJudging marks the end of a turn of todo as being handled, from its receipt's reservation to its judgment

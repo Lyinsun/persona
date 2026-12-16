@@ -54,68 +54,67 @@ func (s *Service) runReconnectEndRecheck(ctx context.Context, w schedule.Delayed
 	if !s.machineFresh(machine) {
 		return true
 	}
-	type member struct {
-		sid       string
-		rev       int64
-		updatedAt time.Time
-	}
-	var members []member
-	if n := rec.ReconnectBatchCount(); n > 0 {
-		members = make([]member, 0, n)
-		for i := range n {
-			sid, _, rev, uat := rec.ReconnectBatchAt(i)
-			members = append(members, member{sid: sid, rev: rev, updatedAt: uat})
+	n, now := max(rec.ReconnectBatchCount(), 1), time.Now()
+	rows := make([]proto.Session, 0, n)
+	for i := range n {
+		sid, rev, uat := rec.SessionID, rec.RowRev, rec.RowUpdatedAt
+		if rec.ReconnectBatchCount() > 0 {
+			sid, _, rev, uat = rec.ReconnectBatchAt(i)
 		}
-	} else {
-		members = []member{{sid: rec.SessionID, rev: rec.RowRev, updatedAt: rec.RowUpdatedAt}}
-	}
-	now := time.Now()
-	rows := make([]proto.Session, 0, len(members))
-	for _, m := range members {
-		row, presence, err := s.sessionState(ctx, machine, m.sid)
+		row, presence, err := s.sessionState(ctx, machine, sid)
 		if presence == sessionPresenceUnknown || err != nil && presence != sessionPresenceMissing {
 			return true
 		}
 		if presence != sessionPresencePresent || row.Status == proto.StatusWorking ||
-			taskapp.SessionSettleVeto(row, now) || taskapp.SessionPendingWorkVeto(row) {
-			return false
-		}
-		if !taskapp.ReconnectRowUnchanged(row, m.rev, m.updatedAt) {
+			taskapp.SessionSettleVeto(row, now) || taskapp.SessionPendingWorkVeto(row) ||
+			!taskapp.ReconnectRowUnchanged(row, rev, uat) {
 			return false
 		}
 		rows = append(rows, row)
 	}
+	rep, retry, ok := s.verifyReconnectRows(ctx, machine, connAt, rows, false)
+	if !ok {
+		return retry
+	}
+	s.turnEndSeen(machine, rep, time.Now())
+	return false
+}
+
+// verifyReconnectRows checks that every row in a reconnect batch has a readable, closed, non-awaiting transcript
+// on connection connAt (allowing aborted non-runnable stopped children when a live peer exists) and picks the
+// representative session. On read failure it returns retry=true (and when scheduleOnReadFail is true, persists a
+// batch ReconnectConfirm recheck).
+func (s *Service) verifyReconnectRows(ctx context.Context, machine string, connAt time.Time, rows []proto.Session, scheduleOnReadFail bool) (rep proto.Session, retry, ok bool) {
 	gen, curConn := s.machineProofEpoch(machine)
-	livePeer := hasLivePeer(rows)
-	prev := s.fleetPrevious(machine)
+	if !connAt.IsZero() && !curConn.Equal(connAt) {
+		return proto.Session{}, false, false
+	}
+	livePeer, prev := hasLivePeer(rows), s.fleetPrevious(machine)
 	for _, row := range rows {
 		items, read := s.lastTurnItems(ctx, machine, row.SessionID)
 		if !read {
-			return true
+			if scheduleOnReadFail {
+				s.scheduleReconnectEndRecheck(ctx, machine, row, rows, curConn, time.Now().Add(receiptRetryAfter))
+			}
+			return proto.Session{}, true, false
 		}
 		if s.devs != nil && !connAt.IsZero() && !s.devs.ConnectedAt(machine).Equal(connAt) {
-			return false
+			return proto.Session{}, false, false
 		}
 		_, closed := turnEndForSession(row, items)
 		interrupted := closed && taskapp.TurnEndInterrupted(items)
 		if !closed || taskTurnAwaitingAnswer(items) || interrupted && !(livePeer && taskapp.NonRunnableStoppedChild(row)) {
-			return false
+			return proto.Session{}, false, false
 		}
-		if interrupted {
-			s.noteAbortedStoppedRowAt(row, curConn, gen)
-		} else if taskapp.ProvenStoppedRow(row) || row.Status == proto.StatusUnknown {
-			s.noteClosedRowAt(row, curConn, gen)
+		if interrupted || taskapp.ProvenStoppedRow(row) || row.Status == proto.StatusUnknown {
+			s.noteProofRowAt(row, curConn, gen, interrupted)
 		}
-		if p, ok := prev[row.SessionID]; ok && p.Status == proto.StatusWorking {
-			return false
+		if p, present := prev[row.SessionID]; !present && scheduleOnReadFail || present && p.Status == proto.StatusWorking {
+			return proto.Session{}, false, false
 		}
 	}
-	rep, ok := taskapp.SelectRepresentativeSession(rows, func(c proto.Session) bool { return !taskapp.ProvenStoppedRow(c) })
-	if !ok {
-		return false
-	}
-	s.turnEndSeen(machine, rep, time.Now())
-	return false
+	rep, ok = taskapp.SelectRepresentativeSession(rows, func(c proto.Session) bool { return !taskapp.ProvenStoppedRow(c) })
+	return rep, false, ok
 }
 
 func (s *Service) newReceiptRecheck(ctx context.Context, machine, sid string, at time.Time) schedule.DelayedWait {

@@ -978,6 +978,12 @@ func (s *Service) settleTurnReporting(ctx context.Context, machine, sid, unheard
 		if cut.SessionID == "" && taskTurnAwaitingAnswer(items) && quietTurnKind(items, stopped) == "" {
 			return settleHeld // stopped between its tools and its answer: held as below, with no start taken for it
 		}
+		if res := s.unheardPeersSettled(ctx, t, agents, provenStopped, last, cut.SessionID != ""); res != settleTaken {
+			return res
+		}
+		if !heard && taskapp.TurnEndInterrupted(items) && s.taskHasNoOpenRound(t.ID) {
+			return settleRefused // a late native abort after a round was already judged or closed never reopens the task
+		}
 		if !heard {
 			s.logf("task %s: its agent %s/%s ended a turn with no start heard: taken up", t.ID, last.MachineID, short(last.SessionID))
 			missedStart = true
@@ -1106,6 +1112,10 @@ func (s *Service) settleTurnReporting(ctx context.Context, machine, sid, unheard
 		return settleTaken
 	}
 	if nativeInterrupted && quiet != proto.TurnErrorStopped {
+		if unheard == "" && !worked && s.taskHasNoOpenRound(t.ID) {
+			s.releaseReceiptOnly(t.ID, reserved)
+			return settleRefused
+		}
 		s.forgetStop(last.MachineID, last.SessionID, stop)
 		e, again := s.takeTurn(cctx, t, last, items, end, named, since, turnInterrupted)
 		if again && (e.Receipt || e.Signal != nil) {
@@ -1330,34 +1340,63 @@ func (s *Service) closedWhileRead(id string) bool {
 	return true
 }
 
-// releaseReceipt gives back the receipt taskTurnSettled reserved for task id at reserved, when its second look at
-// the task's agents did not find them stopped: the node did not answer that time, or one works or waits again. The
-// stretch keeps its claim to a receipt, and the turn end is looked at once more after receiptRetryAfter: without
-// that, a link that dropped for a moment left the stretch with no receipt and no judgment for good, since nothing
-// tells of the same turn end again. A look that finds an agent at work ends there; its own turn end follows.
+// taskHasNoOpenRound reports whether task id is already closed or resting in a reviewed state with no open round.
+func (s *Service) taskHasNoOpenRound(id string) bool {
+	cur, ok := s.todoNow(id)
+	if !ok || cur.DoneAt != nil {
+		return true
+	}
+	if cur.Supervision == nil || cur.Supervision.ResumedAt != nil {
+		return false
+	}
+	st := cur.Supervision.state(cur)
+	return st != "" && st != reviewRework
+}
+
+// unheardPeersSettled verifies that every current non-proven-stopped peer agent also has a readable closed native
+// turn end (and is not awaiting an answer), matching reconnectedTaskEnd so sweep recovery cannot settle an open peer.
+func (s *Service) unheardPeersSettled(ctx context.Context, t Todo, agents []proto.Session, provenStopped map[[2]string]bool, last proto.Session, hasCut bool) turnSettle {
+	for _, c := range agents {
+		if c.MachineID == last.MachineID && c.SessionID == last.SessionID || provenStopped[[2]string{c.MachineID, c.SessionID}] {
+			continue
+		}
+		if !s.machineFresh(c.MachineID) {
+			return settleLater
+		}
+		peerItems, peerRead := s.lastTurnItems(ctx, c.MachineID, c.SessionID)
+		if !peerRead {
+			return settleLater
+		}
+		if _, peerClosed := turnEndForSession(c, peerItems); !peerClosed {
+			s.noteOpenRowAt(c)
+			return settleLater
+		}
+		_, peerStopped := s.stopFor(c.MachineID, c.SessionID, s.taskStretch(t))
+		if !hasCut && taskTurnAwaitingAnswer(peerItems) && quietTurnKind(peerItems, peerStopped) == "" {
+			return settleHeld
+		}
+	}
+	return settleTaken
+}
+
+// emitNativeInterruptedTurn records and reports a native turn abort (Claude Esc / Codex turn_aborted) without judging.
 func (s *Service) emitNativeInterruptedTurn(ctx context.Context, t Todo, last proto.Session, machineName string, items []proto.Item, read bool) {
 	s.logf("task %s: interrupted: native turn abort on %s/%s", t.ID, last.MachineID, short(last.SessionID))
 	where := [2]string{last.MachineID, last.SessionID}
-	body := receiptBody{
-		Title:   t.Title,
-		State:   "interrupted",
-		Summary: i18n.T(s.lang(ctx), "assistant-tasks.interrupted"),
-		Machine: machineName,
-		Error:   userStoppedNotice,
-		Cause:   causeUserStopped,
-	}
+	summary := i18n.T(s.lang(ctx), "assistant-tasks.user_stopped")
+	body := receiptBody{Title: t.Title, State: "interrupted", Summary: summary, Machine: machineName, Cause: causeUserStopped}
 	s.appendInterrupted(ctx, t, SessionRef{MachineID: last.MachineID, SessionID: last.SessionID}, body, false)
 	s.turnReceipted(ctx, t.ID)
-	if s.closedWhileRead(t.ID) {
+	if s.closedWhileRead(t.ID) || read && turnread.Silent(items) && s.taskInboxTurnEnded(ctx, t, last, items, true) {
 		return
 	}
-	if read && turnread.Silent(items) && s.taskInboxTurnEnded(ctx, t, last, items, true) {
-		return
-	}
-	s.taskInterruptedNotice(ctx, t, machineName, body, false)
-	s.taskReport(t, reportInterrupted, machineName, where, body.Error, nil)
+	notice := body
+	notice.Error = summary
+	s.taskInterruptedNotice(ctx, t, machineName, notice, false)
+	s.taskReport(t, reportInterrupted, machineName, where, summary, nil)
 }
 
+// releaseReceiptOnly clears the in-memory receipt reservation for task id without persisting a delayed retry wait.
 func (s *Service) releaseReceiptOnly(id string, reserved time.Time) {
 	s.tasks.mu.Lock()
 	if s.tasks.receipted[id].Equal(reserved) {
@@ -1366,6 +1405,11 @@ func (s *Service) releaseReceiptOnly(id string, reserved time.Time) {
 	s.tasks.mu.Unlock()
 }
 
+// releaseReceipt gives back the receipt taskTurnSettled reserved for task id at reserved, when its second look at
+// the task's agents did not find them stopped: the node did not answer that time, or one works or waits again. The
+// stretch keeps its claim to a receipt, and the turn end is looked at once more after receiptRetryAfter: without
+// that, a link that dropped for a moment left the stretch with no receipt and no judgment for good, since nothing
+// tells of the same turn end again. A look that finds an agent at work ends there; its own turn end follows.
 func (s *Service) releaseReceipt(ctx context.Context, id, machine, sid string, reserved time.Time) {
 	s.tasks.mu.Lock()
 	mine := s.tasks.receipted[id].Equal(reserved)

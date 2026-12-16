@@ -827,6 +827,8 @@ describe("withSessionTurnError", () => {
     const noOut = withSessionTurnError(base, { turn_error: "This turn had no output", turn_error_kind: "no_output" });
     expect(noOut[1].kind === "apiError" && noOut[1].info.transient).toBe(true);
     expect(noOut[1].kind === "apiError" && noOut[1].info.reason).toBe("This turn had no output");
+
+    expect(withSessionTurnError(base, { turn_error: "Stopped in the agent", turn_error_kind: "user_stopped" })).toBe(base);
   });
 });
 

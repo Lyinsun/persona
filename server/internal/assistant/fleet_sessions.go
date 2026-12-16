@@ -192,12 +192,8 @@ func (s *Service) setSessions(machine string, list []proto.Session) {
 	for _, sess := range standalone {
 		go s.reconnectedTurnEnd(machine, sess, now)
 	}
-	for todoID, group := range byTask {
-		if len(group) == 1 {
-			go s.reconnectedTurnEnd(machine, group[0], now)
-			continue
-		}
-		go s.reconnectedTaskEnd(machine, connected, todoID, group, now)
+	for _, group := range byTask {
+		go s.reconnectedTaskEnd(machine, connected, group, now)
 	}
 	s.roundsSeen(list)      // whose round each conversation is on (owner_preempt.go)
 	s.ownerRoundsSeen(list) // the owner-turn gates end with their rounds (relay_drain.go, #6394)
@@ -244,16 +240,11 @@ func (s *Service) reconnectedTurnEnd(machine string, sess proto.Session, observe
 	items, read := s.lastTurnItems(ctx, machine, sess.SessionID)
 	_, closed := turnEndForSession(sess, items)
 	if !read || !closed || taskapp.TurnEndInterrupted(items) {
-		if !read {
-			if _, ok := s.taskOf(ctx, machine, sess.SessionID); ok {
-				s.scheduleReconnectEndRecheck(ctx, machine, sess, nil, conn, time.Now().Add(receiptRetryAfter))
-			}
-		}
 		s.logf("agent %s/%s listed stopped as its node connected again, with no turn end in its transcript: not taken as one", machine, short(sess.SessionID))
 		return
 	}
 	if taskapp.ProvenStoppedRow(sess) || sess.Status == proto.StatusUnknown {
-		s.noteClosedRowAt(sess, conn, gen)
+		s.noteProofRowAt(sess, conn, gen, false)
 	}
 	if p, ok := s.fleetPrevious(machine)[sess.SessionID]; !ok || p.Status == proto.StatusWorking {
 		return // no longer listed, or working again: that is its turn now
@@ -266,42 +257,19 @@ func (s *Service) reconnectedTurnEnd(machine string, sess proto.Session, observe
 // reconnectedTaskEnd aggregates all unsure reconnect stops for one open task on one machine connection batch so a
 // closed child cannot trigger settlement while its parent (or sibling) on the same reconnect batch is open, unreadable,
 // or interrupted.
-func (s *Service) reconnectedTaskEnd(machine string, conn time.Time, todoID string, group []proto.Session, observedAt time.Time) {
-	ctx := context.Background()
-	gen, curConn := s.machineProofEpoch(machine)
-	if !conn.IsZero() && !curConn.Equal(conn) {
-		return
-	}
-	prev := s.fleetPrevious(machine)
-	livePeer := hasLivePeer(group)
+func (s *Service) reconnectedTaskEnd(machine string, conn time.Time, group []proto.Session, observedAt time.Time) {
+	ctx, now := context.Background(), time.Now()
 	for _, sess := range group {
-		if taskapp.SessionSettleVeto(sess, time.Now()) || taskapp.SessionPendingWorkVeto(sess) {
-			return
-		}
-		items, read := s.lastTurnItems(ctx, machine, sess.SessionID)
-		_, closed := turnEndForSession(sess, items)
-		interrupted := closed && taskapp.TurnEndInterrupted(items)
-		if !read || !closed || taskTurnAwaitingAnswer(items) || interrupted && !(livePeer && taskapp.NonRunnableStoppedChild(sess)) {
-			if !read {
-				s.scheduleReconnectEndRecheck(ctx, machine, sess, group, curConn, time.Now().Add(receiptRetryAfter))
-			}
-			s.logf("agent %s/%s listed stopped as its node connected again, with no turn end in its transcript: not taken as one", machine, short(sess.SessionID))
-			return
-		}
-		if interrupted {
-			s.noteAbortedStoppedRowAt(sess, curConn, gen)
-		} else if taskapp.ProvenStoppedRow(sess) || sess.Status == proto.StatusUnknown {
-			s.noteClosedRowAt(sess, curConn, gen)
-		}
-		if p, ok := prev[sess.SessionID]; !ok || p.Status == proto.StatusWorking {
+		if taskapp.SessionSettleVeto(sess, now) || taskapp.SessionPendingWorkVeto(sess) {
 			return
 		}
 	}
-	rep, ok := taskapp.SelectRepresentativeSession(group, func(c proto.Session) bool { return !taskapp.ProvenStoppedRow(c) })
+	rep, _, ok := s.verifyReconnectRows(ctx, machine, conn, group, true)
 	if !ok {
+		s.logf("agent %s/%s listed stopped as its node connected again, with no turn end in its transcript: not taken as one", machine, short(group[0].SessionID))
 		return
 	}
-	if p, ok := s.fleetPrevious(machine)[rep.SessionID]; !ok || p.Status == proto.StatusWorking {
+	if p, present := s.fleetPrevious(machine)[rep.SessionID]; !present || p.Status == proto.StatusWorking {
 		return
 	}
 	s.turnEndSeen(machine, rep, time.Now())

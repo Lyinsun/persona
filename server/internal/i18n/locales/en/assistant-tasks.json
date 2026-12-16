@@ -107,6 +107,7 @@
   "supervised_launcher_failure": "The model service could not run this task. Persona is handling the interruption.",
   "stopped": "Stopped along with its conversation",
   "stopped_turn": "Stopped with its conversation before it had any output",
+  "user_stopped": "Stopped in the agent",
   "check_agy_unlinked": "The agy terminal pane isn't linked to its conversation.",
   "check_no_reply": "Couldn’t read the agent’s reply",
   "check_side_turn": "The last reply didn’t report on this task",

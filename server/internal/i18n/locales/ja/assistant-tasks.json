@@ -107,6 +107,7 @@
   "supervised_launcher_failure": "モデルサービスがこのタスクを実行できませんでした。Persona が対応しています。",
   "stopped": "会話と一緒に停止しました",
   "stopped_turn": "会話と一緒に停止しました。このターンにはまだ出力がありません",
+  "user_stopped": "エージェントで停止しました",
   "check_agy_unlinked": "agy の端末と会話が紐付いていません。",
   "check_no_reply": "エージェントの返信を読めませんでした",
   "check_side_turn": "最後の返信はこのタスクの報告ではありません",

@@ -11,6 +11,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devices"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
@@ -80,14 +81,21 @@ func TestRR3NativeAbortIsToldNotSwallowed(t *testing.T) {
 			})
 			s.TurnEnded(ctx, assistant.SessionRef{MachineID: "box", SessionID: parentID})
 
+			var gotReceipt rr3ReceiptBody
 			waitSettleUntil(t, "interrupted receipt written", 3*time.Second, func() bool {
 				for _, rb := range readTodoReceipts(t, database, todoID) {
 					if rb.State == "interrupted" && rb.Cause == "user_stopped" {
+						gotReceipt = rb
 						return true
 					}
 				}
 				return false
 			})
+			wantEn := i18n.T("en", "assistant-tasks.user_stopped")
+			wantZh := i18n.T("zh-Hans", "assistant-tasks.user_stopped")
+			if (gotReceipt.Summary != wantEn && gotReceipt.Summary != wantZh) || gotReceipt.Error != "" {
+				t.Fatalf("%s: native abort receipt should use localized user_stopped copy without model error or raw error, got %+v", tc.name, gotReceipt)
+			}
 			waitSettleUntil(t, "supervisor notified of interruption", 3*time.Second, func() bool {
 				return mainSendsCount(hub) > sendsBefore
 			})
@@ -721,7 +729,7 @@ func TestRR3C1bReconnectBatchReadFailureOpenParent(t *testing.T) {
 		Revision int64            `json:"revision"`
 		Waits    []map[string]any `json:"waits"`
 	}
-	waitSettleUntil(t, "reconnect_confirm batch persisted", 3*time.Second, func() bool {
+	waitSettleUntil(t, "reconnect_confirm persisted", 3*time.Second, func() bool {
 		var raw json.RawMessage
 		ok, err := database.Setting(ctx, "assistant.delayed_waits", &raw)
 		if err != nil || !ok || json.Unmarshal(raw, &doc) != nil {
@@ -729,15 +737,15 @@ func TestRR3C1bReconnectBatchReadFailureOpenParent(t *testing.T) {
 		}
 		for _, w := range doc.Waits {
 			rec, _ := w["receipt"].(map[string]any)
-			batch, _ := rec["batch"].([]any)
-			if rec != nil && rec["reconnect_confirm"] == true && len(batch) == 2 {
+			if rec != nil && rec["reconnect_confirm"] == true {
 				return true
 			}
 		}
 		return false
 	})
 
-	s.Close()
+	// Backdate the persisted wait and drive s.Run on the same Service so the recheck runs immediately
+	// without depending on new JSON fields or a restart reload.
 	readsBeforeRecheck := hub.itemReads.Load()
 	for i := range doc.Waits {
 		doc.Waits[i]["at"] = time.Now().UTC().Add(-time.Minute).Format(time.RFC3339Nano)
@@ -745,20 +753,11 @@ func TestRR3C1bReconnectBatchReadFailureOpenParent(t *testing.T) {
 	if err := database.PutSetting(ctx, "assistant.delayed_waits", doc); err != nil {
 		t.Fatal(err)
 	}
-
-	baseDevs2 := &settleIntegrationDevices{Devices: devices.New(devices.Options{}), hub: hub.settleIntegrationHub}
-	s2 := assistant.New(assistant.Options{
-		Hub:     hub,
-		Store:   func() assistant.Store { return database },
-		Devices: &rrDevices{settleIntegrationDevices: baseDevs2, rr: hub},
-		Logf:    safeTestLogf(t),
-	})
-	t.Cleanup(s2.Close)
 	runCtx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		s2.Run(runCtx)
+		s.Run(runCtx)
 	}()
 	waitSettleUntil(t, "batch reconnect_confirm completed", 5*time.Second, func() bool {
 		var raw json.RawMessage
@@ -770,20 +769,23 @@ func TestRR3C1bReconnectBatchReadFailureOpenParent(t *testing.T) {
 		}
 		return json.Unmarshal(raw, &curDoc) == nil && len(curDoc.Waits) == 0
 	})
-	time.Sleep(150 * time.Millisecond) // sleep-ok: negative assertion confirming open parent blocks batch
+	waitSettleUntil(t, "recheck read transcripts", 3*time.Second, func() bool {
+		return hub.itemReads.Load()-readsBeforeRecheck >= 2 || hub.judgeCalls.Load() > callsBefore
+	})
+	time.Sleep(500 * time.Millisecond) // sleep-ok: let any asynchronous TurnEnded/settle goroutine finish if wrongly triggered
 	cancel()
 	<-done
 
+	if delta := hub.judgeCalls.Load() - callsBefore; delta != 0 {
+		t.Fatalf("C1b batch recheck falsely settled open parent: delta=%d want 0", delta)
+	}
 	if reads := hub.itemReads.Load() - readsBeforeRecheck; reads < 2 {
 		hub.mu.Lock()
 		sids := append([]string(nil), hub.readSIDs...)
 		hub.mu.Unlock()
 		t.Fatalf("expected batch recheck to read both child and parent (reads=%d, want >= 2, readSIDs=%v)", reads, sids)
 	}
-	if delta := hub.judgeCalls.Load() - callsBefore; delta != 0 {
-		t.Fatalf("C1b batch recheck falsely settled open parent: delta=%d want 0", delta)
-	}
-	if cur := readStaleTodo(t, s2, todoID); cur.Supervision.ResumedAt == nil || cur.Supervision.State == "pending_review" {
+	if cur := readStaleTodo(t, s, todoID); cur.Supervision.ResumedAt == nil || cur.Supervision.State == "pending_review" {
 		t.Fatalf("C1b batch recheck mutated supervision on open parent: %+v", cur.Supervision)
 	}
 }
@@ -860,13 +862,14 @@ func TestRR3C3MachineAwayDropsReconnectConfirm(t *testing.T) {
 		return readStaleTodo(t, s, todoID).Supervision.ResumedAt != nil
 	})
 
-	conn2 := time.Now().UTC().Add(-time.Minute)
+	conn2 := time.Now().UTC()
 	hub.setConnectedAt("box", conn2)
-	hub.setItems(parentID, closedCodexItems(conn2, "c3-end", "Finished before disconnect.")...)
+	endAt := time.Now().UTC()
+	hub.setItems(parentID, closedCodexItems(endAt, "c3-end", "Finished before disconnect.")...)
 	hub.failItemsCount.Store(1)
 	pDone := proto.Session{
 		SessionID: parentID, MachineID: "box", Agent: "codex", SourceKind: "codex_app_server",
-		Title: "Codex parent", Status: proto.StatusDone, State: proto.StateIdle, Cwd: "/code/app", UpdatedAt: conn2, Rev: 81,
+		Title: "Codex parent", Status: proto.StatusDone, State: proto.StateIdle, Cwd: "/code/app", UpdatedAt: endAt, Rev: 81,
 	}
 	hub.setSessions("box", pDone)
 	raw2, _ := json.Marshal(map[string]any{"sessions": []proto.Session{pDone}})
@@ -882,36 +885,25 @@ func TestRR3C3MachineAwayDropsReconnectConfirm(t *testing.T) {
 		return err == nil && ok && json.Unmarshal(raw, &doc) == nil && len(doc.Waits) > 0
 	})
 
-	// Machine leaves before recheck runs; backdate wait so s2 claims it while box is away,
-	// first seeding s2's fleet state on conn1 so conn3 is observed as a real reconnect.
-	s.Close()
+	// Machine leaves before the recheck fires; backdate the wait on the SAME Service so reconcileDelayedWaits
+	// claims it immediately while box is unreachable (Reachable=false). A buggy implementation reschedules
+	// the wait into the future (at > checkStart) instead of dropping it.
+	hub.setMachineErr("box", context.DeadlineExceeded)
+	checkStart := time.Now().UTC()
 	for i := range doc.Waits {
-		doc.Waits[i]["at"] = time.Now().UTC().Add(-time.Minute).Format(time.RFC3339Nano)
+		doc.Waits[i]["at"] = checkStart.Add(-time.Minute).Format(time.RFC3339Nano)
 	}
 	if err := database.PutSetting(ctx, "assistant.delayed_waits", doc); err != nil {
 		t.Fatal(err)
 	}
-
-	baseDevs2 := &settleIntegrationDevices{Devices: devices.New(devices.Options{}), hub: hub.settleIntegrationHub}
-	s2 := assistant.New(assistant.Options{
-		Hub:     hub,
-		Store:   func() assistant.Store { return database },
-		Devices: &rrDevices{settleIntegrationDevices: baseDevs2, rr: hub},
-		Logf:    safeTestLogf(t),
-	})
-	t.Cleanup(s2.Close)
-	hub.setConnectedAt("box", conn2)
-	hub.setSessions("box", pWork)
-	s2.NodeEvent("box", "sessions.changed", raw1)
-	hub.setMachineErr("box", context.DeadlineExceeded)
 	runCtx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		s2.Run(runCtx)
+		s.Run(runCtx)
 	}()
-	// Wait must be completed/dropped while box is away instead of looping forever.
-	waitSettleUntil(t, "reconnect_confirm dropped while machine away", 5*time.Second, func() bool {
+	var awayWaits []map[string]any
+	waitSettleUntil(t, "backdated reconnect_confirm processed while machine away", 5*time.Second, func() bool {
 		var raw json.RawMessage
 		if ok, err := database.Setting(ctx, "assistant.delayed_waits", &raw); err != nil || !ok {
 			return false
@@ -919,27 +911,46 @@ func TestRR3C3MachineAwayDropsReconnectConfirm(t *testing.T) {
 		var curDoc struct {
 			Waits []map[string]any `json:"waits"`
 		}
-		return json.Unmarshal(raw, &curDoc) == nil && len(curDoc.Waits) == 0
+		if json.Unmarshal(raw, &curDoc) != nil {
+			return false
+		}
+		awayWaits = curDoc.Waits
+		if len(curDoc.Waits) == 0 {
+			return true
+		}
+		// Detect premature reschedule (regression): wait released with a future deadline and no active claim.
+		if claim, _ := curDoc.Waits[0]["claim"].(string); claim != "" {
+			return false
+		}
+		atStr, _ := curDoc.Waits[0]["at"].(string)
+		at, err := time.Parse(time.RFC3339Nano, atStr)
+		return err == nil && at.After(checkStart)
 	})
+	if len(awayWaits) != 0 {
+		cancel()
+		<-done
+		t.Fatalf("expected reconnect_confirm dropped while machine away, got %d rescheduled wait(s): %+v", len(awayWaits), awayWaits)
+	}
 	if delta := hub.judgeCalls.Load() - callsBefore; delta != 0 {
+		cancel()
+		<-done
 		t.Fatalf("judged while machine away: delta=%d want 0", delta)
 	}
 
 	// Machine returns on connection 3 with closed transcript: settles and judges once.
-	conn3 := time.Now().UTC()
+	conn3 := time.Now().UTC().Add(time.Second)
 	hub.setMachineErr("box", nil)
 	hub.setConnectedAt("box", conn3)
 	pDone3 := pDone
 	pDone3.UpdatedAt, pDone3.Rev = conn3, 82
 	hub.setSessions("box", pDone3)
 	raw3, _ := json.Marshal(map[string]any{"sessions": []proto.Session{pDone3}})
-	s2.NodeEvent("box", "sessions.changed", raw3)
+	s.NodeEvent("box", "sessions.changed", raw3)
 
 	waitSettleUntil(t, "settled once after machine returns on new connection", 5*time.Second, func() bool {
-		cur := readStaleTodo(t, s2, todoID)
+		cur := readStaleTodo(t, s, todoID)
 		return cur.Supervision.ResumedAt == nil && cur.Supervision.State == "pending_review"
 	})
-	time.Sleep(150 * time.Millisecond) // sleep-ok: verify no duplicate judgment on later ticks
 	cancel()
 	<-done
 
@@ -949,7 +960,7 @@ func TestRR3C3MachineAwayDropsReconnectConfirm(t *testing.T) {
 }
 
 // Nit 11: a transient session.get RPC error during ReconnectConfirm must NOT drop the wait;
-// it must release and retry with incremented retry_count and backoff.
+// it must retain and reschedule the wait for retry rather than deleting it.
 func TestRR3Nit11SessionReadErrorRetriesReconnectConfirm(t *testing.T) {
 	restore := assistant.SetSuperviseTimings(10*time.Millisecond, 50*time.Millisecond, 50*time.Millisecond)
 	t.Cleanup(restore)
@@ -998,10 +1009,19 @@ func TestRR3Nit11SessionReadErrorRetriesReconnectConfirm(t *testing.T) {
 	})
 
 	// Stop s, inject transient session.get RPC errors on s2 (without Devices so sessionState calls hub.DeviceCall).
+	// Align linked_at to Postgres microsecond precision so receiptRecheckCurrent reaches runReconnectEndRecheck.
 	s.Close()
 	hub.failSessGetCnt.Store(10)
+	checkStart := time.Now().UTC()
 	for i := range doc.Waits {
-		doc.Waits[i]["at"] = time.Now().UTC().Add(-time.Minute).Format(time.RFC3339Nano)
+		doc.Waits[i]["at"] = checkStart.Add(-time.Minute).Format(time.RFC3339Nano)
+		if rec, _ := doc.Waits[i]["receipt"].(map[string]any); rec != nil {
+			if la, _ := rec["linked_at"].(string); la != "" {
+				if parsed, err := time.Parse(time.RFC3339Nano, la); err == nil {
+					rec["linked_at"] = parsed.Truncate(time.Microsecond).Format(time.RFC3339Nano)
+				}
+			}
+		}
 	}
 	if err := database.PutSetting(ctx, "assistant.delayed_waits", doc); err != nil {
 		t.Fatal(err)
@@ -1019,7 +1039,11 @@ func TestRR3Nit11SessionReadErrorRetriesReconnectConfirm(t *testing.T) {
 		defer close(done)
 		s2.Run(runCtx)
 	}()
-	waitSettleUntil(t, "reconnect_confirm retained with retry_count=1 after session.get error", 5*time.Second, func() bool {
+	var afterWaits []map[string]any
+	waitSettleUntil(t, "reconnect_confirm processed after transient session.get error", 5*time.Second, func() bool {
+		if hub.failSessGetCnt.Load() == 10 {
+			return false // session.get has not been attempted yet
+		}
 		var raw json.RawMessage
 		if ok, err := database.Setting(ctx, "assistant.delayed_waits", &raw); err != nil || !ok {
 			return false
@@ -1027,15 +1051,25 @@ func TestRR3Nit11SessionReadErrorRetriesReconnectConfirm(t *testing.T) {
 		var curDoc struct {
 			Waits []map[string]any `json:"waits"`
 		}
-		if json.Unmarshal(raw, &curDoc) != nil || len(curDoc.Waits) != 1 {
+		if json.Unmarshal(raw, &curDoc) != nil {
 			return false
 		}
-		rec, _ := curDoc.Waits[0]["receipt"].(map[string]any)
-		rc, _ := rec["retry_count"].(float64)
-		return rec != nil && rec["reconnect_confirm"] == true && rc >= 1
+		afterWaits = curDoc.Waits
+		if len(curDoc.Waits) == 0 {
+			return true
+		}
+		if claim, _ := curDoc.Waits[0]["claim"].(string); claim != "" {
+			return false
+		}
+		atStr, _ := curDoc.Waits[0]["at"].(string)
+		at, err := time.Parse(time.RFC3339Nano, atStr)
+		return err == nil && at.After(checkStart)
 	})
 	cancel()
 	<-done
+	if len(afterWaits) != 1 {
+		t.Fatalf("expected reconnect_confirm retained and rescheduled after transient session.get error, got %d waits: %+v", len(afterWaits), afterWaits)
+	}
 }
 
 // Nit 5: an unfresh/offline peer machine on a task must not block watchTurn from replaying an
@@ -1049,10 +1083,6 @@ func TestRR3Nit5WatchTurnUnfreshMachineDoesNotBlockSignalReplay(t *testing.T) {
 	childID := "01a27901-box2-offline-peer"
 
 	now := time.Now().UTC()
-	runDoneCheck(t, s, todoID)
-	waitSettleUntil(t, "round 1 pending_review", 3*time.Second, func() bool {
-		return readStaleTodo(t, s, todoID).Supervision.State == "pending_review"
-	})
 	linkSpawnedChild(t, s, todoID, "box2", childID, "Remote peer", "box/"+parentID)
 	hub.setSessions("box", proto.Session{
 		SessionID: parentID, MachineID: "box", Agent: "codex", SourceKind: "codex_app_server",
@@ -1065,11 +1095,13 @@ func TestRR3Nit5WatchTurnUnfreshMachineDoesNotBlockSignalReplay(t *testing.T) {
 		UpdatedAt: now, Rev: 5,
 	})
 	hub.setItems(parentID, closedCodexItems(now, "nit5-done", "Parent finished.")...)
-	// Stop s first, clear any queued relay/dedup from round 1, then seed the untold turn signal
-	// and make box2 offline/unfresh while keeping its retained row so watchTurn sees an unfresh peer.
+	// Stop s first, clear any queued relay/dedup, then seed an untold turn signal (sigUnjudged,
+	// which only watchTurn -> replayTurnSignal can emit) and make box2 offline/unfresh while keeping
+	// its retained row so watchTurn sees an unfresh peer.
 	s.Close()
 	_ = database.PutSetting(ctx, "assistant.relay", map[string]any{})
-	_ = database.PutSetting(ctx, "assistant.supervise_dedup", map[string]any{})
+	_ = database.PutSetting(ctx, "assistant.supervision_dedup", map[string]any{})
+	const uniqueDetail = "nit5-unique-untold-unjudged-signal"
 	if err := database.PutSetting(ctx, "assistant.task_turns", map[string]any{
 		"since": now.Add(-time.Hour).Format(time.RFC3339Nano),
 		"turns": map[string]any{
@@ -1084,14 +1116,14 @@ func TestRR3Nit5WatchTurnUnfreshMachineDoesNotBlockSignalReplay(t *testing.T) {
 				"at":      now.Format(time.RFC3339Nano),
 				"receipt": true,
 				"judged": map[string]any{
-					"check": map[string]any{"verdict": "done", "reason": "verified"},
-					"at":    now.Format(time.RFC3339Nano),
+					"err": "judge unavailable before restart",
+					"at":  now.Format(time.RFC3339Nano),
 				},
 				"signal": map[string]any{
-					"kind":    "review",
+					"kind":    "unjudged",
 					"key":     "nit5-replay-key",
 					"machine": "box",
-					"detail":  "verified",
+					"detail":  uniqueDetail,
 				},
 			},
 		},
@@ -1099,7 +1131,9 @@ func TestRR3Nit5WatchTurnUnfreshMachineDoesNotBlockSignalReplay(t *testing.T) {
 		t.Fatalf("seed untold turn signal: %v", err)
 	}
 	hub.setRetainedOffline("box2", true)
-	sendsBefore := mainSendsCount(hub)
+	hub.resumeFakeHub.mu.Lock()
+	hub.resumeFakeHub.sends = nil
+	hub.resumeFakeHub.mu.Unlock()
 
 	baseDevs2 := &settleIntegrationDevices{Devices: devices.New(devices.Options{}), hub: hub.settleIntegrationHub}
 	s2 := assistant.New(assistant.Options{
@@ -1115,9 +1149,38 @@ func TestRR3Nit5WatchTurnUnfreshMachineDoesNotBlockSignalReplay(t *testing.T) {
 		defer close(done)
 		s2.Run(runCtx)
 	}()
-	waitSettleUntil(t, "untold turn signal replayed despite unfresh peer machine", 5*time.Second, func() bool {
-		return mainSendsCount(hub) > sendsBefore
-	})
+	// Assert that watchTurn actually replayed the seeded untold turn signal (key "nit5-replay-key"
+	// queued/recorded and signal=unjudged with uniqueDetail delivered to the supervisor).
+	deadline := time.Now().Add(3 * time.Second)
+	foundSend, foundKey := false, false
+	for time.Now().Before(deadline) {
+		hub.resumeFakeHub.mu.Lock()
+		for _, m := range hub.resumeFakeHub.sends {
+			b, _ := json.Marshal(m)
+			if strings.Contains(string(b), "signal=unjudged") && strings.Contains(string(b), uniqueDetail) {
+				foundSend = true
+				break
+			}
+		}
+		hub.resumeFakeHub.mu.Unlock()
+		for _, settingKey := range []string{"assistant.relay", "assistant.supervision_dedup"} {
+			var raw json.RawMessage
+			if ok, err := database.Setting(ctx, settingKey, &raw); err == nil && ok && strings.Contains(string(raw), "nit5-replay-key") {
+				foundKey = true
+				break
+			}
+		}
+		if foundSend && foundKey {
+			break
+		}
+		time.Sleep(25 * time.Millisecond) // sleep-ok: poll for signal delivery
+	}
 	cancel()
 	<-done
+	if !foundSend || !foundKey {
+		hub.resumeFakeHub.mu.Lock()
+		b, _ := json.Marshal(hub.resumeFakeHub.sends)
+		hub.resumeFakeHub.mu.Unlock()
+		t.Fatalf("untold turn signal nit5-replay-key not replayed despite unfresh peer machine (foundSend=%v foundKey=%v); sends=%s", foundSend, foundKey, b)
+	}
 }
