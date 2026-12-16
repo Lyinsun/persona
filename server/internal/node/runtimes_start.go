@@ -471,8 +471,7 @@ func (n *Node) noteRuntimeWorking(h *runtimeConn, id string, before *proto.Sessi
 			return
 		}
 		next := slices.Clone(h.sessions)
-		next[index].Status = proto.StatusWorking
-		next[index].UpdatedAt = time.Now().UTC()
+		next[index].Status, next[index].UpdatedAt = proto.StatusWorking, time.Now().UTC()
 		h.sessions = next
 		return
 	}
