@@ -476,6 +476,11 @@ done
 host="\${1:-}"; shift || true
 cmd="\${*:-true}"
 if [ "\${MOCK_SSH_FAIL_MV:-0}" = "1" ] && [[ "\$cmd" == *"mv -f"*"personad.new"* ]]; then
+  if [ "\${MOCK_CORRUPT_DBS_BACKED_ON_CUTOVER:-0}" = "1" ]; then
+    for f in "$envdir/ph/backup-fork/"*/dbs_backed; do
+      [ -f "\$f" ] && : > "\$f"
+    done
+  fi
   exit 1
 fi
 HOME="$envdir/d2" bash -c "\$cmd"
@@ -787,6 +792,43 @@ if [ "$rc" -eq 1 ] && [ "$(grep -c 'stop' "$e/logs/systemctl.log" || true)" -eq 
   pass "mock snapshot with malformed SHA256 digest (all filenames intact) rejected pre-stop (R3-04)"
 else
   fail "mock malformed SHA256 digest" "rc=$rc out=$(cat "$e/rb-badhex.out")"
+fi
+
+# 5v. 快照目录重名碰撞（无 COMPLETE 标记但含保留文件）：部署与手工回滚双路径均拒覆盖且绝不误删既有目录（R5-01）
+e_col=$(setup_mock_env "bk-collision-deploy")
+mkdir -p "$e_col/ph/backup-fork/20261216-999999"
+echo "PRESERVE_ME" > "$e_col/ph/backup-fork/20261216-999999/keep.txt"
+rc=0; PERSONA_TEST_BACKUP_TS="20261216-999999" run_mock_deploy "$e_col" "$e_col/out.txt" --deploy --confirm-manual || rc=$?
+if [ "$rc" -ne 0 ] && [ "$(cat "$e_col/service.state")" = "active" ] && \
+   [ -f "$e_col/ph/backup-fork/20261216-999999/keep.txt" ] && \
+   [ "$(cat "$e_col/ph/backup-fork/20261216-999999/keep.txt")" = "PRESERVE_ME" ]; then
+  pass "mock deploy snapshot collision refuses overwrite AND preserves existing unmanaged directory (R5-01)"
+else
+  fail "mock deploy snapshot collision" "rc=$rc svc=$(cat "$e_col/service.state") keep_exists=$([ -f "$e_col/ph/backup-fork/20261216-999999/keep.txt" ] && echo yes || echo no)"
+fi
+
+e_col_rb="$TMP_ROOT/mock-deploy-ok"
+bk_col_valid=$(ls -1d "$e_col_rb/ph/backup-fork/"[0-9]* | head -n 1)
+mkdir -p "$e_col_rb/ph/backup-fork/pre-rollback-fixed-collide"
+echo "PRESERVE_RB" > "$e_col_rb/ph/backup-fork/pre-rollback-fixed-collide/keep.txt"
+rc=0; PERSONA_TEST_PRE_RB_SUFFIX="fixed-collide" run_mock_deploy "$e_col_rb" "$e_col_rb/rb-collide.out" --rollback "$bk_col_valid" --confirm-manual || rc=$?
+if [ "$rc" -ne 0 ] && [ "$(cat "$e_col_rb/service.state")" = "active" ] && \
+   [ -f "$e_col_rb/ph/backup-fork/pre-rollback-fixed-collide/keep.txt" ] && \
+   [ "$(cat "$e_col_rb/ph/backup-fork/pre-rollback-fixed-collide/keep.txt")" = "PRESERVE_RB" ]; then
+  pass "mock manual rollback pre-rollback collision refuses overwrite AND preserves existing directory (R5-01)"
+else
+  fail "mock rollback snapshot collision" "rc=$rc svc=$(cat "$e_col_rb/service.state") keep_exists=$([ -f "$e_col_rb/ph/backup-fork/pre-rollback-fixed-collide/keep.txt" ] && echo yes || echo no)"
+fi
+
+# 5w. 预检通过后、进入 rollback_from_dir 恢复阶段 dbs_backed 不可读 -> 恢复引擎拒跑且零 pg_restore（R5-02）
+e_rb_dbs=$(setup_mock_env "rb-engine-empty-dbs")
+rc=0; MOCK_SSH_FAIL_MV=1 MOCK_CORRUPT_DBS_BACKED_ON_CUTOVER=1 run_mock_deploy "$e_rb_dbs" "$e_rb_dbs/out.txt" --deploy --confirm-manual || rc=$?
+restore_exec_cnt=$(grep -c '^rollback_pg_restore:' "$e_rb_dbs/logs/pg.log" || true)
+if [ "$rc" -ne 0 ] && [ "$restore_exec_cnt" -eq 0 ] && [ "$(cat "$e_rb_dbs/service.state")" = "stopped" ] && \
+   grep -q '无法读取有效恢复清单' "$e_rb_dbs/out.txt"; then
+  pass "mock rollback_from_dir directly rejects unreadable/empty dbs_backed with 0 pg_restore and stops service (R5-02)"
+else
+  fail "mock rollback_from_dir empty dbs_backed" "rc=$rc restores=$restore_exec_cnt svc=$(cat "$e_rb_dbs/service.state") out=$(cat "$e_rb_dbs/out.txt")"
 fi
 
 # 5p. 完整快照手工 --rollback 成功 -> 建 pre-rollback 恢复点、保留未知库不改名、成功恢复旧版本

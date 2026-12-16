@@ -307,6 +307,7 @@ DEPLOY_PHASE="INIT"
 RECOVERY_HANDLED=0
 BK=""
 PRE_RB_BK=""
+OWNED_BACKUP_DIR=""
 CUR=""
 CUR_HASH=""
 CUR_COMMIT=""
@@ -687,12 +688,13 @@ PY
 
 create_backup_snapshot() {
   local bk=$1 ver=$2 commit_sha=${3:-unknown}
-  # R4-03：排他创建全新快照目录，禁止原地覆盖或复用已有快照目录（防止遗留旧 COMPLETE）
+  # R4-03 & R5-01：排他创建全新快照目录，仅在本次排他创建成功后登记归属标记 OWNED_BACKUP_DIR
   mkdir -p "$(dirname "$bk")" || return 1
   if ! mkdir "$bk" 2>/dev/null; then
     log "backup error: 快照目录已存在，拒绝原地覆盖: $bk"
     return 1
   fi
+  OWNED_BACKUP_DIR="$bk"
   chmod 700 "$bk" || return 1
   printf '%s\n' "$ver" > "$bk/version" || return 1
   printf '%s\n' "$commit_sha" > "$bk/commit" || return 1
@@ -922,7 +924,8 @@ recover_stopped_backup() {
   RECOVERY_HANDLED=1
   enter_critical_section
   log "recover_stopped_backup: $why"
-  if [ -n "$BK" ] && [ ! -f "$BK/COMPLETE" ] && [[ "$BK" == "$BK_ROOT/"* ]]; then
+  # R5-01：仅清理本次排他创建的未完成目录，绝不删除非本次创建的既有同名目录
+  if [ -n "$BK" ] && [ "$OWNED_BACKUP_DIR" = "$BK" ] && [ ! -f "$BK/COMPLETE" ] && [[ "$BK" == "$BK_ROOT/"* ]]; then
     rm -rf -- "$BK" 2>/dev/null || true
   fi
   "$SYSTEMCTL_BIN" --user reset-failed personad.service personad.socket 2>/dev/null || true
@@ -991,7 +994,7 @@ on_exit() {
         recover_deploy_rollback "$reason"
         ;;
       ROLLBACK_PREPARING)
-        if [ -n "$PRE_RB_BK" ] && [ ! -f "$PRE_RB_BK/COMPLETE" ] && [[ "$PRE_RB_BK" == "$BK_ROOT/"* ]]; then
+        if [ -n "$PRE_RB_BK" ] && [ "$OWNED_BACKUP_DIR" = "$PRE_RB_BK" ] && [ ! -f "$PRE_RB_BK/COMPLETE" ] && [[ "$PRE_RB_BK" == "$BK_ROOT/"* ]]; then
           rm -rf -- "$PRE_RB_BK" 2>/dev/null || true
         fi
         if [ -n "$CUR" ]; then
@@ -1049,7 +1052,7 @@ if [ "$MODE" = "rollback" ]; then
 
   # R3-02：将初次停服与恢复阶段登记纳入同一保护区，消除中断窗口
   TS_RB=$(date +%Y%m%d-%H%M%S)
-  PRE_RB_BK="$BK_ROOT/pre-rollback-${TS_RB}-$$"
+  PRE_RB_BK="$BK_ROOT/pre-rollback-${PERSONA_TEST_PRE_RB_SUFFIX:-${TS_RB}-$$}"
   enter_critical_section
   if ! stop_and_confirm_stopped; then
     leave_critical_section 0
@@ -1411,7 +1414,7 @@ done
 [ -d "$PH/web" ] || fail_pre_cutover deploy "现网 $PH/web 目录不存在"
 [ "$(df -Pk "$PH" | awk 'NR==2{print $4}')" -gt "$MIN_FREE_KB" ] || fail_pre_cutover deploy "$PH 所在磁盘剩余不足"
 
-TS=$(date +%Y%m%d-%H%M%S)
+TS="${PERSONA_TEST_BACKUP_TS:-$(date +%Y%m%d-%H%M%S)}"
 BK="$BK_ROOT/$TS"
 mkdir -p "$BK_ROOT" || fail_pre_cutover backup "创建备份根目录 $BK_ROOT 失败"
 
