@@ -57,11 +57,11 @@
       },
       "rules": [
         {
-          "name": "confirm-openlark-send-messages",
+          "name": "confirm-ol-send-messages",
           "executables": ["ol", "ol.sh"],
           "regex": "(?i)(?:^|[\\s;&|('\"])(?:[^\\s;&|'\"()]*/)?ol(?:\\.sh)?\\s+(?:POST|PUT|PATCH|DELETE)\\s+['\"]?/(?:conversations/[^/\\s'\"]+/(?:messages|encrypted-messages|files|images|videos|audios|stickers|scheduled-messages|location)|messages|threads)(?:[\\s'\"?;&|)/]|$)",
           "action": "confirm",
-          "reason": "Sending Feishu messages via OpenLark requires confirmation"
+          "reason": "Sending Feishu messages via ol CLI requires confirmation"
         },
         {
           "name": "confirm-lark-cli-im-outbound",
@@ -81,7 +81,7 @@
 | 字段路径 | 类型 / 取值 | 默认值 | 说明 |
 | --- | --- | --- | --- |
 | `connector_gate[].feishu_allow_targets` | `object`（仅限飞书类 `connector` + `decision: "allow"`） | 未设置 | 结构化精确白名单：`conversation_ids`、`open_ids`、`bot_ids` 三桶严格隔离、禁止通配符或 shell 元字符；`allow_docs_write` 仅放行非破坏性文档/Wiki/表格/Base 内容写入，权限/删除/外部分享/私聊真人仍 Fail-Closed 拦截 |
-| `assistant.command_gate.feishu_allow_targets` | `object` | `null` | Node 侧飞书命令闸门（OpenLark / `lark-cli`）结构化白名单，语义与 `connector_gate[].feishu_allow_targets` 一致，不越过先匹配的 `deny`/`confirm` 规则 |
+| `assistant.command_gate.feishu_allow_targets` | `object` | `null` | Node 侧飞书命令闸门（`ol` / `lark-cli`）结构化白名单，语义与 `connector_gate[].feishu_allow_targets` 一致，不越过先匹配的 `deny`/`confirm` 规则 |
 | `assistant.command_gate.relax_ambiguous_script_gate` | `bool` | `false` | 放行经 AST 严格判定为只读探测的命令（如 `which ol lark-cli`），消除 `script_unknown` 误杀；任何写操作或非透明解释器仍维持拦截 |
 | `assistant.command_gate.disable_builtin_rules` | `bool` | `false` | 关闭非红线的内置启发式路径拦截规则，仅按 `rules` 显式列表放行/拦截（硬红线始终生效）；建议按需先通过 `disabled_builtin_rules` 精细禁用单个规则 |
 | `assistant.command_gate.disabled_builtin_rules` | `string[]`（最多 64 项） | `[]` | 按规则 ID 精准关闭指定非红线内置规则 |

@@ -150,11 +150,11 @@ def strip_sensitive(obj):
 
 default_rules = [
     {
-        "name": "confirm-openlark-send-messages",
+        "name": "confirm-ol-send-messages",
         "executables": ["ol", "ol.sh"],
         "regex": r"(?i)(?:^|[\s;&|('\"])(?:[^\s;&|'\"()]*/)?ol(?:\.sh)?\s+(?:POST|PUT|PATCH|DELETE)\s+['\"]?/(?:conversations/[^/\s'\"]+/(?:messages|encrypted-messages|files|images|videos|audios|stickers|scheduled-messages|location)|messages|threads)(?:[\s'\"?;&|)/]|$)",
         "action": "confirm",
-        "reason": "Sending Feishu messages via OpenLark requires confirmation",
+        "reason": "Sending Feishu messages via ol CLI requires confirmation",
     },
     {
         "name": "confirm-lark-cli-im-outbound",
@@ -713,7 +713,7 @@ PY
 sanitize_manager_config "$SOURCE_MANAGER_JSON" "$E2E_PH/managers/assistant/manager.json" "$USE_PROD_CONFIG"
 
 if python3 - "$E2E_PH/managers/assistant/manager.json" <<'PY'
-import json, os, stat, sys
+import json, os, re, stat, sys
 p = sys.argv[1]
 assert stat.S_IMODE(os.stat(p).st_mode) == 0o600, "manager.json mode != 0600"
 raw_text = open(p, "r", encoding="utf-8").read()
@@ -723,8 +723,9 @@ assert "database_url" not in d and "database_name" not in d, "db fields leaked"
 assert (d.get("inbox") or {}).get("agent", {}).get("enabled") is False, "inbox agent enabled"
 rules = ((d.get("assistant") or {}).get("command_gate") or {}).get("rules")
 assert isinstance(rules, list) and len(rules) >= 1, "command_gate rules missing"
-for bad in ("10.36.3.181", "devbox2", "postgres://"):
+for bad in ("devbox2", "postgres://"):
     assert bad not in raw_text, f"production string leaked: {bad}"
+assert not re.search(r"\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3})\b", raw_text), "private IPv4 leaked"
 PY
 then
   src_desc="builtin-default"

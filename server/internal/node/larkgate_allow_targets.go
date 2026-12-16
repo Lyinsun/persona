@@ -318,14 +318,14 @@ func isFeishuCommandGate(g proto.CommandGate) bool {
 	plugin := strings.ToLower(strings.TrimSpace(g.Plugin))
 	if plugin != "" {
 		switch plugin {
-		case "lark", "openlark", "feishu", "larkcli":
+		case "lark", "feishu", "larkcli":
 			return true
 		default:
 			return false
 		}
 	}
 	switch strings.ToLower(strings.TrimSpace(g.Command)) {
-	case "ol", "openlark", "lark", "feishu":
+	case "ol", "lark", "feishu":
 		return true
 	default:
 		return false
@@ -410,11 +410,11 @@ func scopedFeishuRuleMatchesCall(cfg proto.AssistantLark, r proto.FeishuScopedAl
 		if plugin == "" {
 			plugin = strings.ToLower(strings.TrimSpace(g.Command))
 			if plugin == "ol" {
-				plugin = "openlark"
+				plugin = "lark"
 			}
 		}
 		if conn != "*" && conn != plugin {
-			// "lark" connector rules apply to "lark" and "openlark" Feishu plugin gates only when explicitly matching.
+			// "lark" connector rules apply only when explicitly matching the "lark" plugin gate.
 			if !(conn == "lark" && plugin == "lark") {
 				return false
 			}
@@ -543,7 +543,7 @@ func extractFeishuAllowTarget(c larkCall) (kind, id string, ok bool) {
 	if clean == "/open-apis/im/v1/messages" {
 		return extractOpenAPISendAllowTarget(clean, c.Query, c.Body)
 	}
-	// OpenLark / agent API: POST /conversations/<id>/messages or POST /conversations/<id>/messages/<mid>/replies
+	// Agent Lark HTTP API: POST /conversations/<id>/messages or POST /conversations/<id>/messages/<mid>/replies
 	segs := strings.Split(strings.Trim(clean, "/"), "/")
 	if len(segs) == 3 && segs[0] == "conversations" && segs[2] == "messages" {
 		cid := segs[1]
@@ -763,7 +763,7 @@ func isFeishuDocsHTTPContentPath(cleanLowerPath string) bool {
 	if len(segs) == 0 {
 		return false
 	}
-	// OpenLark / agent docs endpoints:
+	// Agent Lark docs endpoints:
 	//   POST /docs, PATCH/PUT /docs/<id>, POST/PATCH/PUT /docs/<id>/blocks, /docx/...
 	if (segs[0] == "docs" || segs[0] == "docx") && len(segs) <= 3 {
 		if len(segs) == 1 {

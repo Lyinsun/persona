@@ -5,7 +5,7 @@
 # ==============================================================================
 #
 # 设计目标与安全红线：
-#   1. 只拉自有 Fork：默认仓库 /data00/home/jiangyongtao.von/Code/persona-fork，
+#   1. 只拉自有 Fork：默认仓库为脚本所在仓库根目录（可通过 --repo 或 PERSONA_FORK_REPO 覆盖），
 #      默认远端 origin，默认分支 von/main（可用 --ref <branch|sha> 覆盖）。
 #      执行前强制校验 origin 的 fetch 与 push URL 均精确指向 GitHub Lyinsun/persona；
 #      若指向 nwverse/persona 或任何非白名单仓库，立即 Fail-Closed 拒跑（exit 3）。
@@ -31,14 +31,16 @@ set -euo pipefail
 umask 077
 
 # ---------- 默认配置 ----------
-DEFAULT_REPO="/data00/home/jiangyongtao.von/Code/persona-fork"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+DEFAULT_REPO="$(cd "$SCRIPT_DIR/.." && pwd)"
 REPO="${PERSONA_FORK_REPO:-$DEFAULT_REPO}"
 REMOTE="${PERSONA_FORK_REMOTE:-origin}"
 REF="${PERSONA_FORK_REF:-von/main}"
 PH="${PERSONA_HOME_DEPLOY:-$HOME/.persona-hub}"
-HUB_URL="${PERSONA_HUB_URL:-http://10.36.3.181:18660}"
+HUB_URL="${PERSONA_HUB_URL:-http://127.0.0.1:18660}"
 D2="${PERSONA_REMOTE_HOST:-devbox2}"
-MACHINES_RAW="${PERSONA_MACHINES:-n36-003-181 devbox2}"
+LOCAL_NODE_ID="$(hostname -s 2>/dev/null || echo local-node)"
+MACHINES_RAW="${PERSONA_MACHINES:-$LOCAL_NODE_ID $D2}"
 read -r -a MACHINES <<<"$MACHINES_RAW"
 STATE="${PERSONA_FORK_DEPLOY_STATE:-$HOME/.local/state/persona-fork-deploy}"
 WT=""
@@ -48,7 +50,7 @@ KEEP="${PERSONA_BACKUP_KEEP:-5}"
 DBS=(persona persona_manager)
 LARK_ENV="${PERSONAL_LARK_ENV:-$HOME/.config/personal-lark-app.env}"
 LARK_API="https://open.feishu.cn/open-apis"
-EMAIL="${PERSONA_NOTIFY_EMAIL:-jiangyongtao.von@bytedance.com}"
+EMAIL="${PERSONA_NOTIFY_EMAIL:-}"
 VERIFY_TIMEOUT="${PERSONA_VERIFY_TIMEOUT:-180}"
 VERIFY_INTERVAL="${PERSONA_VERIFY_INTERVAL:-5}"
 MIN_FREE_KB="${PERSONA_MIN_FREE_KB:-2097152}"
@@ -95,14 +97,14 @@ usage() {
   deploy/persona-fork-deploy.sh --rollback <backup_dir> --confirm-manual [选项]
 
 选项：
-  --repo <dir>             Fork 本地仓库路径（默认 /data00/home/jiangyongtao.von/Code/persona-fork）
+  --repo <dir>             Fork 本地仓库路径（默认当前仓库根目录，可用 PERSONA_FORK_REPO 覆盖）
   --remote <name>          Git 远端名（默认 origin；强制校验指向 Lyinsun/persona）
   --ref <branch|sha>       目标分支或精确提交 SHA（默认 von/main）
   --worktree <dir>         隔离编译用 worktree 目录
   --output-dir <dir>       编译产物输出目录（仅 --build-only / --dry-run）
   --state-dir <dir>        日志/锁/构建缓存目录（默认 ~/.local/state/persona-fork-deploy）
   --persona-home <dir>     现网 Hub 数据目录（默认 ~/.persona-hub）
-  --hub-url <url>          现网 Hub URL（默认 http://10.36.3.181:18660）
+  --hub-url <url>          现网 Hub URL（默认 http://127.0.0.1:18660，可用 PERSONA_HUB_URL 覆盖）
   --no-fetch               不联网 fetch，直接使用本地 ref（仍校验 Fork URL）
   --skip-web               跳过前端构建（仅 --build-only / --dry-run）
   --skip-remote            跳过 devbox2 检查（仅 --dry-run）
@@ -368,6 +370,10 @@ notify() {
   local text=$1
   if [ "$NOTIFY" != 1 ] || [ "$MODE" = "build-only" ] || [ "$MODE" = "dry-run" ]; then
     log "notify (suppressed): ${text%%$'\n'*}"
+    return 0
+  fi
+  if [ -z "$EMAIL" ]; then
+    log "lark: 未配置 PERSONA_NOTIFY_EMAIL（跳过通知）"
     return 0
   fi
   local t

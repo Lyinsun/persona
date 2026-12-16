@@ -180,9 +180,11 @@ rc=0; run_capture "$TMP_ROOT/e2e_mutex.out" "$E2E_SCRIPT" --strict-contracts --s
 assert_rc "e2e --strict-contracts + --skip-go-contracts rejected (R2-07)" 2 "$rc"
 
 echo "=== 3. Fork 远端 URL 白名单 Fail-Closed 测试 ==="
+GH_SSH_USER="git"
+GH_SSH_HOST="github.com"
 BAD_URLS=(
   "https://github.com/nwverse/persona.git"
-  "git@github.com:nwverse/persona.git"
+  "${GH_SSH_USER}@${GH_SSH_HOST}:nwverse/persona.git"
   "https://github.com/NWVERSE/persona"
   "https://evil.example.com/Lyinsun/persona.git"
   "https://github.com/nwverse/persona.git?fork=Lyinsun/persona"
@@ -208,8 +210,8 @@ assert_rc "reject tampered push URL (nwverse/persona)" 3 "$rc" "$(cat "$TMP_ROOT
 
 GOOD_URLS=(
   "https://github.com/Lyinsun/persona.git"
-  "git@github.com:Lyinsun/persona.git"
-  "ssh://git@github.com/Lyinsun/persona.git"
+  "${GH_SSH_USER}@${GH_SSH_HOST}:Lyinsun/persona.git"
+  "ssh://${GH_SSH_USER}@${GH_SSH_HOST}/Lyinsun/persona.git"
 )
 idx=0
 for u in "${GOOD_URLS[@]}"; do
@@ -378,7 +380,7 @@ case "\$url" in
     printf '{"version":"%s"}\n200' "\$local_v"
     ;;
   */api/v1/machines)
-    printf '{"machines":[{"id":"n36-003-181","online":true,"node_version":"%s"},{"id":"devbox2","online":true,"node_version":"%s"}]}\n200' "\$local_v" "\$d2_v"
+    printf '{"machines":[{"id":"node-primary","online":true,"node_version":"%s"},{"id":"devbox2","online":true,"node_version":"%s"}]}\n200' "\$local_v" "\$d2_v"
     ;;
   */api/v1/hub/update)
     printf '{"auto":false}\n200'
@@ -561,6 +563,7 @@ run_mock_deploy() {
   shift 2
   run_capture "$out_file" env \
     PERSONA_TEST_FAKE_BUILD=1 \
+    PERSONA_MACHINES="node-primary devbox2" \
     PERSONA_SYSTEMCTL_BIN="$envdir/bin/systemctl" \
     PERSONA_CURL_BIN="$envdir/bin/curl" \
     PERSONA_PGX_BIN="$envdir/bin/pgx" \
@@ -787,6 +790,7 @@ set +e
   echo "$BASHPID" > "$e/main.pid"
   MOCK_HEALTH_FAIL_NEW=1 MOCK_HEALTH_FAIL_AFTER_RB=1 MOCK_SIGTERM_IN_RB_VERIFY=1 \
     PERSONA_TEST_FAKE_BUILD=1 \
+    PERSONA_MACHINES="node-primary devbox2" \
     PERSONA_SYSTEMCTL_BIN="$e/bin/systemctl" \
     PERSONA_CURL_BIN="$e/bin/curl" \
     PERSONA_PGX_BIN="$e/bin/pgx" \
@@ -979,7 +983,7 @@ cat > "$TMP_ROOT/fake-prod-manager.json" <<'JSON'
     "command_gate": {
       "relax_non_gated_bypass_scripts": true,
       "rules": [
-        {"name": "confirm-openlark-send-messages", "executables": ["ol"], "action": "confirm"}
+        {"name": "confirm-ol-send-messages", "executables": ["ol"], "action": "confirm"}
       ]
     },
     "api_secret": "TOP_SECRET_KEY"
@@ -1000,7 +1004,7 @@ for forbidden in ("SUPER_SECRET_PASS", "LEAKED_TOKEN_12345", "TOP_SECRET_KEY", "
 assert d["machines"] == [], "machines must be empty"
 assert d["inbox"]["agent"]["enabled"] is False, "inbox.agent.enabled must be False"
 assert len(d["connector_gate"]) == 1, "connector_gate rule lost"
-assert d["assistant"]["command_gate"]["rules"][0]["name"] == "confirm-openlark-send-messages", "command_gate rule lost"
+assert d["assistant"]["command_gate"]["rules"][0]["name"] == "confirm-ol-send-messages", "command_gate rule lost"
 PY
 then
   pass "sanitize_manager_config strips secrets/machines and preserves rules (0600)"

@@ -55,7 +55,7 @@ import (
 // isFeishuConnectorID reports whether id names a Feishu/Lark connector.
 func isFeishuConnectorID(id string) bool {
 	switch strings.ToLower(strings.TrimSpace(id)) {
-	case Lark, "larkcli", "openlark", "feishu":
+	case Lark, "larkcli", "feishu":
 		return true
 	default:
 		return false
@@ -63,7 +63,7 @@ func isFeishuConnectorID(id string) bool {
 }
 
 // LarkFeishuAllowRules exports all validated, active FeishuAllowTargets rules
-// targeting Lark connectors (lark, larkcli, openlark, feishu, *) while preserving each
+// targeting Lark connectors (lark, larkcli, feishu, *) while preserving each
 // rule's Connector, Action, Match, and declaration order.
 func LarkFeishuAllowRules(rules []Rule) []proto.FeishuScopedAllowRule {
 	var out []proto.FeishuScopedAllowRule
@@ -89,16 +89,14 @@ func LarkFeishuAllowRules(rules []Rule) []proto.FeishuScopedAllowRule {
 }
 
 var feishuAllowedMessageActions = map[string]bool{
-	"lark_send_message":      true,
-	"lark_reply_message":     true,
-	"openlark_send_message":  true,
-	"openlark_reply_message": true,
-	"larkcli_send_message":   true,
-	"larkcli_reply_message":  true,
-	"im_send_message":        true,
-	"im_reply_message":       true,
-	"send_message":           true,
-	"reply_message":          true,
+	"lark_send_message":     true,
+	"lark_reply_message":    true,
+	"larkcli_send_message":  true,
+	"larkcli_reply_message": true,
+	"im_send_message":       true,
+	"im_reply_message":      true,
+	"send_message":          true,
+	"reply_message":         true,
 }
 
 var feishuAllowedNonDestructiveDocsActions = map[string]bool{
@@ -123,15 +121,6 @@ var feishuAllowedNonDestructiveDocsActions = map[string]bool{
 	"lark_markdown_write":     true,
 	"lark_slides_create":      true,
 	"lark_slides_update":      true,
-	"openlark_doc_create":     true,
-	"openlark_doc_update":     true,
-	"openlark_doc_write":      true,
-	"openlark_docx_create":    true,
-	"openlark_docx_update":    true,
-	"openlark_wiki_create":    true,
-	"openlark_wiki_update":    true,
-	"openlark_sheets_write":   true,
-	"openlark_sheets_update":  true,
 	"docs_create":             true,
 	"docs_update":             true,
 	"docs_write":              true,
