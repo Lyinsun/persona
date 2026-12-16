@@ -1,8 +1,20 @@
-package hub
+// Package artifactcsp builds the exact Content-Security-Policy header of a published static page and of its
+// pre-publish preview (docs/server/web-publishing.md "Threat Model"): a pure function of the page's prefix, the
+// network level and its switches, kept out of the hub's root package.
+//
+//persona:layer library
+package artifactcsp
 
 import "strings"
 
-// buildArtifactCSP builds the exact per-page Content-Security-Policy header for
+// The network levels a publishing configuration names.
+const (
+	Offline  = "offline"
+	Standard = "standard"
+	Open     = "open"
+)
+
+// Build builds the exact per-page Content-Security-Policy header for
 // published static sites (/s/<token>/) and pre-publish previews (/p/<preview_token>/).
 //
 // Invariant:
@@ -20,7 +32,7 @@ import "strings"
 //   - At network level "standard", connect-src and form-action remain strictly inside sitePrefix.
 //   - Pre-publish previews (isPreview=true) omit allow-popups, allow-popups-to-escape-sandbox,
 //     and allow-downloads, and set frame-ancestors strictly to the configured App origins.
-func buildArtifactCSP(sitePrefix, networkLevel string, allowDownloads bool, cdnHosts []string, frameAncestors string, isPreview bool) string {
+func Build(sitePrefix, networkLevel string, allowDownloads bool, cdnHosts []string, frameAncestors string, isPreview bool) string {
 	if frameAncestors == "" {
 		frameAncestors = "'none'"
 	}
@@ -36,7 +48,7 @@ func buildArtifactCSP(sitePrefix, networkLevel string, allowDownloads bool, cdnH
 	sandboxDirective := "sandbox " + strings.Join(sandboxTokens, " ")
 
 	switch networkLevel {
-	case artifactNetOffline:
+	case Offline:
 		return strings.Join([]string{
 			"default-src 'none'",
 			"script-src " + sitePrefix + " 'unsafe-inline'",
@@ -52,7 +64,7 @@ func buildArtifactCSP(sitePrefix, networkLevel string, allowDownloads bool, cdnH
 			"frame-ancestors " + frameAncestors,
 			sandboxDirective,
 		}, "; ")
-	case artifactNetOpen:
+	case Open:
 		return strings.Join([]string{
 			"default-src " + sitePrefix + " https: data: blob:",
 			"script-src " + sitePrefix + " 'unsafe-inline' 'unsafe-eval' https: data: blob:",
@@ -68,7 +80,7 @@ func buildArtifactCSP(sitePrefix, networkLevel string, allowDownloads bool, cdnH
 			"frame-ancestors " + frameAncestors,
 			sandboxDirective,
 		}, "; ")
-	default: // artifactNetStandard
+	default: // Standard
 		cdnPart := ""
 		if len(cdnHosts) > 0 {
 			cdnPart = " " + strings.Join(cdnHosts, " ")

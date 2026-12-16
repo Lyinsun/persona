@@ -14,6 +14,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/compat"
+	"github.com/nwverse/persona/server/internal/hub/artifactcsp"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/pageruntime"
 	"github.com/nwverse/persona/server/internal/publicpage"
@@ -453,7 +454,7 @@ func (h *Hub) serveCenterArtifact(w http.ResponseWriter, r *http.Request, isPrev
 	if isPreview {
 		frameAncestors = h.artifactPreviewFrameAncestors()
 	}
-	csp := buildArtifactCSP(sitePrefix, networkLevel, allowDownloads, h.artifactCDNHosts(), frameAncestors, isPreview)
+	csp := artifactcsp.Build(sitePrefix, networkLevel, allowDownloads, h.artifactCDNHosts(), frameAncestors, isPreview)
 
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
