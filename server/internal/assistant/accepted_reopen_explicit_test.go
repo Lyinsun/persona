@@ -44,15 +44,7 @@ func plannedTask(t *testing.T, st Store) (*Service, *fakeHub, Todo) {
 		"machine": "box", "cwd": "/code/app", "why": "the repository is on box",
 		"done_when": []string{"PR merged", "light and dark screenshots in the PR"}, "expect_minutes": 30,
 	}}})
-	receipt, err := s.toolTaskPlan(context.Background(), "conv1", raw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(receipt, "needs the user's Start") {
-		if _, err := s.startPlan(context.Background(), planIDRe.FindString(receipt), nil, false); err != nil {
-			t.Fatal(err)
-		}
-	}
+	planAndStart(t, s, "conv1", raw)
 	waitFor(t, "the link", func() bool { return len(onlyTodo(s).Agents) == 1 })
 	todo := onlyTodo(s)
 	if todo.Agents[0].SessionID != longAgent || todo.PlanID == "" || todo.Supervision == nil || todo.Supervision.Supervisor != "conv1" {

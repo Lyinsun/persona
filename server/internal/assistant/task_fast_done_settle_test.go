@@ -76,15 +76,7 @@ func newFastSettleFixture(t *testing.T, delay time.Duration) *fastSettleFixture 
 		"done_when":      []string{"PR merged"},
 		"expect_minutes": 30,
 	}}})
-	receipt, err := s.toolTaskPlan(context.Background(), "conv1", raw)
-	if err != nil {
-		t.Fatalf("toolTaskPlan: %v", err)
-	}
-	if strings.Contains(receipt, "needs the user's Start") {
-		if _, err := s.startPlan(context.Background(), planIDRe.FindString(receipt), nil, false); err != nil {
-			t.Fatalf("startPlan: %v", err)
-		}
-	}
+	planAndStart(t, s, "conv1", raw)
 	synctest.Wait()
 	todo := onlyTodo(s)
 	if len(todo.Agents) != 1 || todo.Supervision == nil {

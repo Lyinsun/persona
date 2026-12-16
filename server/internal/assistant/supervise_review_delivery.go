@@ -66,22 +66,10 @@ func (p *reviewDelivery) checkCompletion(row db.TaskBriefRow, raw json.RawMessag
 }
 
 func observedDeliveryPRHeads(t Todo, prs []string) map[string]string {
-	var heads map[string]string
-	for _, pr := range prs {
-		key := normalizePRKey(pr)
-		if key == "" {
-			continue
-		}
-		if f, ok := todoObservedPRState(t, pr); ok {
-			if head := strings.TrimSpace(f.HeadOID); head != "" {
-				if heads == nil {
-					heads = map[string]string{}
-				}
-				heads[key] = head
-			}
-		}
-	}
-	return heads
+	return taskapp.ObservedDeliveryPRHeads(prs, normalizePRKey, func(pr string) string {
+		f, _ := todoObservedPRState(t, pr)
+		return f.HeadOID
+	})
 }
 
 func (s *Service) deliveryProof(ctx context.Context, t Todo, mode assistantwire.CompletionMode, revision *int64, prs, issues []string) (*reviewDelivery, error) {
