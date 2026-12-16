@@ -29,6 +29,7 @@ func (n *Node) invalidateAssistantLarkLocked() {
 	n.larkCfgAt = time.Time{}
 	n.larkCfgTryAt = time.Time{}
 	n.larkCfgInvalid = true
+	n.cliGrants = nil
 	n.larkCfg = denyAssistantLark(n.larkCfg)
 }
 

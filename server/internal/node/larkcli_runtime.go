@@ -100,13 +100,7 @@ func (n *Node) serveLarkCLIApproval(w http.ResponseWriter, r *http.Request, key 
 		decision = "allow" // Full access means no approval cards (#25228); deny rules and Inbox limits refused above
 	}
 	if decision != "allow" && known && !confirmWrites && !guest && origin != originInbox && mode != proto.ModePlan && !larkExplicitConfirm(cfg, c) {
-		effectivePolicy := cfg.Policy
-		if n.assistantLarkInvalid() {
-			effectivePolicy = proto.CommandGatePolicy{}
-		}
-		gen := n.assistantLarkGen()
-		profile, digest := cliRuntimeGrantBinding(cfg, effectivePolicy)
-		if gp := n.gateProxyIfInit(); gp != nil && gp.takeCLIRuntimeGrant(key.session, c.Method, c.Path, gen, profile, digest, c.Args) {
+		if n.takeCLIRuntimeGrant(key.session, c.Method, c.Path, c.Args) {
 			decision = "allow"
 		}
 	}

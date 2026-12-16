@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
@@ -324,23 +325,23 @@ func TestFeishuAllowTargetsCLIRuntimeShimParity(t *testing.T) {
 		t.Fatalf("expected 0 cards for static allowlisted shim call, got %d", len(fh.interactions()))
 	}
 
-	// 2. Replaying the same argv without a fresh static larkCheckOutcome must fail closed (grant was one-use).
-	if got := callShim(args); got.Allow {
-		t.Fatalf("one-use CLI runtime grant must not allow replay, got %+v", got)
+	// 2. Replaying the same argv without a fresh static larkCheckOutcome must fail closed and raise a card.
+	if got := callShim(args); got.Allow || len(fh.interactions()) != 1 {
+		t.Fatalf("one-use CLI runtime grant must not allow replay and must raise card, got %+v cards=%d", got, len(fh.interactions()))
 	}
 
-	// 3. Dynamic $FID command through larkCheckOutcome mints NO grant -> shim fails closed to card.
+	// 3. Dynamic $FID command through larkCheckOutcome mints NO grant -> shim fails closed with card.
 	dynCmd := `FID=oc_team_123; lark-cli im +messages-send --chat-id "$FID" --text "dynamic"`
 	if _, err := n.larkCheckOutcome(context.Background(), testThread, t.TempDir(), dynCmd,
 		proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)}); err != nil {
 		t.Fatal(err)
 	}
 	dynArgs := []string{"im", "+messages-send", "--chat-id", "oc_team_123", "--text", "dynamic"}
-	if got := callShim(dynArgs); got.Allow {
-		t.Fatalf("dynamic $FID CLI command must not auto-approve on shim, got %+v", got)
+	if got := callShim(dynArgs); got.Allow || len(fh.interactions()) != 2 {
+		t.Fatalf("dynamic $FID CLI command must raise card on shim, got %+v cards=%d", got, len(fh.interactions()))
 	}
 
-	// 4. Revoking feishu_allow_targets after minting but before consumption must fail closed (P1-R4-02).
+	// 4. Revoking feishu_allow_targets after minting but before consumption must fail closed with card (P1-R4-02/P2-R5-01).
 	if _, err := n.larkCheckOutcome(context.Background(), testThread, t.TempDir(), cmd,
 		proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)}); err != nil {
 		t.Fatal(err)
@@ -348,11 +349,11 @@ func TestFeishuAllowTargetsCLIRuntimeShimParity(t *testing.T) {
 	n.mu.Lock()
 	n.larkCfg.Policy.FeishuAllowTargets = nil
 	n.mu.Unlock()
-	if got := callShim(args); got.Allow {
-		t.Fatalf("allowlist grant must be rejected after revoking feishu_allow_targets: %+v", got)
+	if got := callShim(args); got.Allow || len(fh.interactions()) != 3 {
+		t.Fatalf("allowlist grant must raise card after revoking feishu_allow_targets: %+v cards=%d", got, len(fh.interactions()))
 	}
 
-	// 5. Config invalidation (larkCfgGen bump) revokes pending CLI runtime grants (P1-R4-02).
+	// 5. Generation bump with valid reloaded CLI config rejects superseded grant and raises card (P2-R5-01).
 	n.mu.Lock()
 	n.larkCfg.Policy.FeishuAllowTargets = targets
 	n.mu.Unlock()
@@ -361,9 +362,65 @@ func TestFeishuAllowTargetsCLIRuntimeShimParity(t *testing.T) {
 		t.Fatal(err)
 	}
 	n.mu.Lock()
-	n.invalidateAssistantLarkLocked()
+	n.larkCfgGen++
 	n.mu.Unlock()
-	if got := callShim(args); got.Allow {
-		t.Fatalf("pending CLI grant must be invalidated after invalidateAssistantLarkLocked: %+v", got)
+	if got := callShim(args); got.Allow || len(fh.interactions()) != 4 {
+		t.Fatalf("superseded generation grant must raise card under valid CLI config: %+v cards=%d", got, len(fh.interactions()))
+	}
+
+	// 6. invalidateAssistantLarkLocked atomically clears pending cliGrants and refuses directly when invalid (P1-R5-01/P2-R5-01).
+	if _, err := n.larkCheckOutcome(context.Background(), testThread, t.TempDir(), cmd,
+		proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+	n.mu.Lock()
+	if len(n.cliGrants) != 1 {
+		n.mu.Unlock()
+		t.Fatalf("expected 1 pending cliGrant before invalidation, got %d", len(n.cliGrants))
+	}
+	n.invalidateAssistantLarkLocked()
+	remaining := len(n.cliGrants)
+	n.mu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("invalidateAssistantLarkLocked must synchronously clear cliGrants, remaining=%d", remaining)
+	}
+	if got := callShim(args); got.Allow || len(fh.interactions()) != 4 {
+		t.Fatalf("invalidated config must refuse directly without creating a card: %+v cards=%d", got, len(fh.interactions()))
+	}
+
+	// 7. Deterministic concurrency test: concurrent invalidation vs takeCLIRuntimeGrant under n.mu (P1-R5-01).
+	for i := 0; i < 64; i++ {
+		n.mu.Lock()
+		n.larkCfgInvalid = false
+		n.larkCfgAt = time.Now()
+		n.larkCfg.CLI = &proto.LarkCLI{Bin: "/nonexistent/lark-cli"}
+		n.larkCfg.Policy.FeishuAllowTargets = targets
+		gen := n.larkCfgGen
+		profile, digest := cliRuntimeGrantBinding(n.larkCfg, n.larkCfg.Policy)
+		n.mu.Unlock()
+		n.grantCLIRuntime(testThread, "CLI", "/im/+messages-send", gen, profile, digest, args)
+
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Add(2)
+		var took bool
+		go func() {
+			defer wg.Done()
+			<-start
+			n.mu.Lock()
+			n.invalidateAssistantLarkLocked()
+			n.mu.Unlock()
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			took = n.takeCLIRuntimeGrant(testThread, "CLI", "/im/+messages-send", args)
+		}()
+		close(start)
+		wg.Wait()
+		// After invalidation has completed, no grant may ever remain consumable.
+		if n.takeCLIRuntimeGrant(testThread, "CLI", "/im/+messages-send", args) {
+			t.Fatalf("iteration %d: grant remained consumable after invalidation (initial took=%v)", i, took)
+		}
 	}
 }

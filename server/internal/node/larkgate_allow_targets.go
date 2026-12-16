@@ -61,12 +61,90 @@ import (
 	"context"
 	"encoding/json"
 	"net/url"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/voicelint"
 	"mvdan.cc/sh/v3/syntax"
 )
+
+type cliRuntimeGrant struct {
+	session      string
+	method       string
+	path         string
+	args         []string
+	cfgGen       uint64
+	profile      string
+	policyDigest string
+	until        time.Time
+}
+
+// grantCLIRuntime atomically records one single-use, exact-argv runtime approval grant under n.mu,
+// verifying that the node's config is still valid and at the same generation as when verified.
+func (n *Node) grantCLIRuntime(session, method, path string, cfgGen uint64, profile, policyDigest string, args []string) {
+	if n == nil || session == "" || len(args) == 0 || policyDigest == "" {
+		return
+	}
+	now := time.Now()
+	g := cliRuntimeGrant{
+		session:      session,
+		method:       strings.ToUpper(method),
+		path:         path,
+		args:         slices.Clone(args),
+		cfgGen:       cfgGen,
+		profile:      profile,
+		policyDigest: policyDigest,
+		until:        now.Add(gateGrantFor),
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.larkCfgInvalid || n.larkCfgGen != cfgGen {
+		return
+	}
+	n.cliGrants = slices.DeleteFunc(n.cliGrants, func(x cliRuntimeGrant) bool {
+		return now.After(x.until) || x.cfgGen != n.larkCfgGen
+	})
+	n.cliGrants = append(n.cliGrants, g)
+	if len(n.cliGrants) > gateGrantsMax {
+		n.cliGrants = n.cliGrants[len(n.cliGrants)-gateGrantsMax:]
+	}
+}
+
+// takeCLIRuntimeGrant atomically verifies config validity, generation, CLI profile, and policy
+// digest under n.mu and consumes one matching unexpired exact-argv grant. Because n.mu also
+// guards invalidateAssistantLarkLocked, concurrent invalidation and consumption are strictly linearizable.
+func (n *Node) takeCLIRuntimeGrant(session, method, path string, args []string) bool {
+	if n == nil || session == "" || len(args) == 0 {
+		return false
+	}
+	method = strings.ToUpper(method)
+	now := time.Now()
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.larkCfgInvalid {
+		n.cliGrants = nil
+		return false
+	}
+	gen := n.larkCfgGen
+	profile, policyDigest := cliRuntimeGrantBinding(n.larkCfg, n.larkCfg.Policy)
+	if policyDigest == "" {
+		return false
+	}
+	n.cliGrants = slices.DeleteFunc(n.cliGrants, func(g cliRuntimeGrant) bool {
+		return now.After(g.until) || g.cfgGen != gen
+	})
+	for i, g := range n.cliGrants {
+		if g.session == session && g.method == method && g.path == path &&
+			g.cfgGen == gen && g.profile == profile && g.policyDigest == policyDigest &&
+			slices.Equal(g.args, args) {
+			n.cliGrants = slices.Delete(n.cliGrants, i, i+1)
+			return true
+		}
+	}
+	return false
+}
 
 // tryAllowFeishuTargets checks whether every confirmation-pending call in ask is strictly
 // authorized by operator command_gate.feishu_allow_targets or scope-matching connector_gate
@@ -162,16 +240,16 @@ func (n *Node) tryMintCLIRuntimeGrants(
 			gen := n.assistantLarkGen()
 			profile, digest := cliRuntimeGrantBinding(cfg, effectivePolicy)
 			for _, c := range ask {
-				n.gates().grantCLIRuntime(session, c.Method, c.Path, gen, profile, digest, c.Args)
+				n.grantCLIRuntime(session, c.Method, c.Path, gen, profile, digest, c.Args)
 			}
 			return
 		}
 	}
 	if cfg.LarkSelfDMAutoApprove && len(v.calls) == 1 && len(ask) == 1 {
+		genBefore := n.assistantLarkGen()
 		if n.verifyStandaloneLarkSelfDM(ctx, cfg, mode, origin, command, confirmWrites, hasGatewayTier2, v, ask, nil, nil) {
-			gen := n.assistantLarkGen()
 			profile, digest := cliRuntimeGrantBinding(cfg, effectivePolicy)
-			n.gates().grantCLIRuntime(session, ask[0].Method, ask[0].Path, gen, profile, digest, ask[0].Args)
+			n.grantCLIRuntime(session, ask[0].Method, ask[0].Path, genBefore, profile, digest, ask[0].Args)
 		}
 	}
 }

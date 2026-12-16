@@ -535,6 +535,7 @@ type Node struct {
 	larkCfgTransportLive      bool
 	larkCfgTransportSeen      bool
 	larkAllowed               map[string]bool
+	cliGrants                 []cliRuntimeGrant
 	relaxCompoundReadOnlyGate atomic.Bool // opt-in PermissionTierGateway Legacy Adapter (default false, permission_tier_gateway.go)
 	// secrets is a test's own hand-offs; nil: the process's, shared by every connection (secretenv.go handoffs).
 	secrets *secretStage
