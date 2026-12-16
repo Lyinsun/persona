@@ -99,3 +99,48 @@ func TestFinishStartRequestAgyCompanionOfflineRemovesReceipt(t *testing.T) {
 		t.Fatalf("pre-dispatch receipt should be removed for an adjusted resend, stat err=%v", err)
 	}
 }
+
+// Only a refusal that ran nothing and invites a retry is dropped; every other recorded refusal is replayed as before.
+// The receipts are read by a Store other than the one that wrote them, as by a node process after an update, which
+// also covers the receipts nodes kept before #33341: their format is the same.
+func TestStartIdempotencyReplaysOnlyRefusalsThatMayHaveRun(t *testing.T) {
+	busy := json.RawMessage(`{"delivered":"none","retryable":true}`)
+	for _, tc := range []struct {
+		name   string
+		err    *rpc.Error
+		replay bool
+	}{
+		{"pool full", &rpc.Error{Code: proto.CodeAgyPoolFull, Message: "full (8/8 busy)", Data: busy}, false},
+		{"upgrading", &rpc.Error{Code: proto.CodeAgyUpgrading, Message: "upgrading", Data: busy}, false},
+		{"cold start timeout", &rpc.Error{Code: proto.CodeAgyColdStartTimeout, Message: "settling", Data: busy}, false},
+		{"pool full without data", &rpc.Error{Code: proto.CodeAgyPoolFull, Message: "full"}, false},
+		{"pool full but delivered", &rpc.Error{Code: proto.CodeAgyPoolFull, Message: "full",
+			Data: json.RawMessage(`{"delivered":"sent","retryable":true}`)}, true},
+		{"pool full but not retryable", &rpc.Error{Code: proto.CodeAgyPoolFull, Message: "full",
+			Data: json.RawMessage(`{"delivered":"none","retryable":false}`)}, true},
+		{"start timeout after dispatch", &rpc.Error{Code: proto.CodeAgyStartTimeout, Message: "timed out"}, true},
+		{"uncoded failure", &rpc.Error{Message: "engine failed"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			key := proto.NewStartIdempotencyKey(time.Now())
+			_, finish, err := (&Store{}).begin(t.Context(), dir, key)
+			if err != nil || finish == nil {
+				t.Fatalf("reserve: finish=%v err=%v", finish != nil, err)
+			}
+			startErr := error(tc.err)
+			if err := finish(nil, &startErr); err != nil {
+				t.Fatalf("record: %v", err)
+			}
+			receipt, again, err := (&Store{}).begin(t.Context(), dir, key)
+			switch {
+			case err != nil:
+				t.Fatalf("same key: %v", err)
+			case tc.replay && (receipt == nil || receipt.Error == nil || receipt.Error.Code != tc.err.Code || again != nil):
+				t.Fatalf("same key: receipt=%+v start=%v, want the recorded %q refusal replayed", receipt, again != nil, tc.err.Code)
+			case !tc.replay && (receipt != nil || again == nil):
+				t.Fatalf("same key: receipt=%+v start=%v, want a new start", receipt, again != nil)
+			}
+		})
+	}
+}

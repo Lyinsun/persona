@@ -135,3 +135,47 @@ func TestStartIdempotencyPruningPreservesUncertaintyAndSessionIdentity(t *testin
 		t.Fatalf("persisted session no longer identifies the pruned operation: %s, %v", raw, err)
 	}
 }
+
+// A runtime that refuses a start for want of room ran nothing, and the hub starts the task again with the same key
+// until there is room (#33341). The node keeps the refusal on record, so its reply still says idempotency_recorded,
+// but a later start with that key reaches the runtime instead of getting the old refusal back.
+func TestStartIdempotencyRetriesARuntimeBusyRefusal(t *testing.T) {
+	n, hub := runtimeNode(t)
+	n.dir = t.TempDir()
+	assistantHub(hub)
+	rt := dialRuntime(t, n, dshHello())
+	var calls atomic.Int32
+	rt.answer = func(method string, _ json.RawMessage) (any, error) {
+		if method != "session.start" {
+			return map[string]any{"ok": true}, nil
+		}
+		if calls.Add(1) == 1 {
+			return nil, &rpc.Error{Code: proto.CodeAgyPoolFull, Message: "Antigravity shared worker pool is full (8/8 busy)",
+				Data: json.RawMessage(`{"delivered":"none","retryable":true}`)}
+		}
+		return map[string]any{"session": proto.Session{SessionID: "runtime-2", Cwd: n.home, Launcher: "dsh",
+			Status: proto.StatusIdle}}, nil
+	}
+	key := proto.NewStartIdempotencyKey(time.Now())
+	params := map[string]any{"idempotency_key": key, "cwd": n.home, "launcher": "dsh", "prompt": "hello"}
+	_, err := nodeCall(t, n, "session.start", params)
+	var coded *rpc.Error
+	var data struct {
+		Recorded bool `json:"idempotency_recorded"`
+	}
+	if !errors.As(err, &coded) || coded.Code != proto.CodeAgyPoolFull || json.Unmarshal(coded.Data, &data) != nil || !data.Recorded {
+		t.Fatalf("first start: %v, want the runtime's recorded %s refusal", err, proto.CodeAgyPoolFull)
+	}
+	out, err := nodeCall(t, n, "session.start", params)
+	var res struct{ Session proto.Session }
+	if err != nil || json.Unmarshal(out, &res) != nil || res.Session.SessionID != "runtime-2" {
+		t.Fatalf("same key after a busy refusal: %s, %v; want the runtime's new session", out, err)
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("runtime starts = %d, want the retry to reach the runtime", calls.Load())
+	}
+	// The started session is now the key's receipt.
+	if out, err := nodeCall(t, n, "session.start", params); err != nil || json.Unmarshal(out, &res) != nil || res.Session.SessionID != "runtime-2" || calls.Load() != 2 {
+		t.Fatalf("same key after the start: %s, %v, runtime starts = %d", out, err, calls.Load())
+	}
+}
