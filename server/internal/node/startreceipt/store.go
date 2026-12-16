@@ -12,6 +12,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -92,6 +93,18 @@ func (s *Store) begin(ctx context.Context, dataDir string, key proto.StartIdempo
 			}
 		}
 		receipt, err := readStartReceipt(path)
+		if err == nil && busyRefusal(receipt) {
+			// The start was refused for want of room and ran nothing; the hub starts it again with this key until there
+			// is room (#33341). Replaying the refusal would refuse every retry, so the key starts afresh.
+			if err = os.Remove(path); err == nil {
+				err = syncDir(dir)
+			}
+			if err != nil {
+				b.mu.Unlock()
+				return nil, nil, err
+			}
+			err = os.ErrNotExist
+		}
 		if !errors.Is(err, os.ErrNotExist) {
 			b.mu.Unlock()
 			return receipt, nil, err
@@ -120,6 +133,33 @@ func (s *Store) begin(ctx context.Context, dataDir string, key proto.StartIdempo
 			return finishStartRequest(path, result, startErr)
 		}, nil
 	}
+}
+
+// busyCodes are the refusals of a start that always mean "no room right now, nothing was sent".
+var busyCodes = []string{proto.CodeAgyPoolFull, proto.CodeAgyUpgrading, proto.CodeAgyColdStartTimeout}
+
+// busyRefusal reports whether r records a runtime's refusal of a start for want of room right now, by the rule the
+// hub's runtime-busy queue retries on (assistant/runtimebusy.Refusal, which the node may not import; a test holds the
+// two together): one of busyCodes, or a code naming itself runtime_busy that says delivered "none" and retryable true,
+// and never one that says it was delivered or is not retryable. It stays the key's record, so the reply that made it
+// says idempotency_recorded as before, but it is never replayed (begin).
+func busyRefusal(r *startRequestReceipt) bool {
+	if r == nil || r.Error == nil || r.Error.Code == "" || r.Error.Code == "cancelled" {
+		return false
+	}
+	var data struct {
+		Delivered string `json:"delivered"`
+		Retryable *bool  `json:"retryable"`
+	}
+	if len(r.Error.Data) > 0 {
+		_ = json.Unmarshal(r.Error.Data, &data)
+	}
+	if data.Delivered != "" && data.Delivered != "none" || data.Retryable != nil && !*data.Retryable {
+		return false
+	}
+	code := r.Error.Code
+	named := code == "runtime_busy" || strings.HasSuffix(code, "_runtime_busy")
+	return slices.Contains(busyCodes, code) || named && data.Delivered == "none" && data.Retryable != nil && *data.Retryable
 }
 
 func expiredStartKey() error {
