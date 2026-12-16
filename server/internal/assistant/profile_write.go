@@ -20,6 +20,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/relaypriority"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
+	"github.com/nwverse/persona/server/internal/assistant/watchstall"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/modapi"
@@ -381,6 +382,10 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if m := in.QuestionTimeoutMinutes; m != nil && (*m < 0 || *m > maxQuestionTimeoutMinutes) {
 		apierr.Write(w, http.StatusBadRequest, i18n.Err("assistant-profile.bad_question_timeout_minutes"))
+		return
+	}
+	if msg := watchstall.ValidateWrite(in.WatchMaxWaitMinutes, in.WatchStallAfterMinutes, in.WatchStallEscalateMinutes); msg != "" {
+		apierr.Write(w, http.StatusBadRequest, errors.New(msg))
 		return
 	}
 	if m := in.RelayQueueAlertMinutes; m != nil && (*m < 0 || *m > relaypriority.MaxQueueAlertMinutes) {
@@ -952,6 +957,7 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		if in.ParkWatchAutoApprove != nil {
 			v.ParkWatchAutoApprove = in.ParkWatchAutoApprove
 		}
+		watchstall.ApplyPatch(&v.Settings, &in.Settings.Settings)
 		if in.RelayQueueAlertMinutes != nil {
 			v.RelayQueueAlertMinutes = in.RelayQueueAlertMinutes
 		}

@@ -102,7 +102,7 @@ func (s *Service) checkOwnerResultBeforeAccept(ctx context.Context, self string,
 	if err != nil {
 		return nil, fmt.Errorf("read task assignment before accepting: %w", err)
 	}
-	if !p.Tasks[i].Readonly || (!p.Tasks[i].UserRequested && t.Audience != db.AudienceHuman) {
+	if !p.Tasks[i].Readonly || (!p.Tasks[i].UserRequested && !p.Tasks[i].OwnerDelivery && t.Audience != db.AudienceHuman) {
 		return nil, nil
 	}
 	if state := t.Supervision.state(t); state == reviewUserCheck || state == reviewNeedsUser {

@@ -597,14 +597,47 @@ func (h *hubClient) send(ctx context.Context, machine, session, text, id string,
 	return h.callWithHeaders(ctx, "POST", sessionPath(machine, session)+"/messages", body, nil, voiceOriginHeaders(originDevice))
 }
 
+// assistantInfo is what GET /api/v1/assistant tells the voice extension: where the assistant runs, its main
+// conversation (empty until there is one), and the owner's IANA time zone ("" while unknown).
+type assistantInfo struct {
+	MachineID string `json:"machine_id"`
+	Main      string `json:"main"`
+	Timezone  string `json:"timezone"`
+}
+
+func (h *hubClient) assistantInfo(ctx context.Context) (assistantInfo, error) {
+	var out assistantInfo
+	err := h.call(ctx, "GET", "/api/v1/assistant", nil, &out)
+	return out, err
+}
+
 // assistant: where the Persona tab's assistant runs and its main conversation (empty until there is one).
 func (h *hubClient) assistant(ctx context.Context) (machine, main string, err error) {
-	var out struct {
-		MachineID string `json:"machine_id"`
-		Main      string `json:"main"`
+	info, err := h.assistantInfo(ctx)
+	return info.MachineID, info.Main, err
+}
+
+// userLocation is the owner's time zone from the hub's assistant settings, or nil when unknown or unreachable.
+func (h *hubClient) userLocation(ctx context.Context) *time.Location {
+	info, err := h.assistantInfo(ctx)
+	if err != nil {
+		return nil
 	}
-	err = h.call(ctx, "GET", "/api/v1/assistant", nil, &out)
-	return out.MachineID, out.Main, err
+	return parseUserLocation(info.Timezone)
+}
+
+// parseUserLocation loads an IANA time zone name from the hub's assistant settings. Empty, invalid, or Go's
+// process-local "Local" placeholder returns nil (unknown).
+func parseUserLocation(tz string) *time.Location {
+	tz = strings.TrimSpace(tz)
+	if tz == "" || strings.EqualFold(tz, "local") {
+		return nil
+	}
+	loc, err := time.LoadLocation(tz)
+	if err != nil {
+		return nil
+	}
+	return loc
 }
 
 // startMain starts an assistant conversation with prompt as its first message and makes it the main one.

@@ -37,6 +37,23 @@ func ExternalObject(kind, sourceURL string, otherBinding bool) bool {
 	return strings.TrimSpace(sourceURL) != "" || otherBinding
 }
 
+// StallBoundMax is the largest accepted per-watch stall bound (30 days), matching the park until ceiling.
+const StallBoundMax = 30 * 24 * 60 * 60
+
+// ValidateStallTiming checks the optional max_wait_s / stall_after_s bounds. Zero means "use the
+// setting default" and -1 disables that detector for this watch; positive values are seconds.
+func ValidateStallTiming(maxWaitS, stallAfterS int) error {
+	for name, v := range map[string]int{"max_wait_s": maxWaitS, "stall_after_s": stallAfterS} {
+		if v == 0 || v == -1 {
+			continue
+		}
+		if v < 60 || v > StallBoundMax {
+			return fmt.Errorf("watch %s must be -1 (off), 0 (default), or between 60 and %d seconds", name, StallBoundMax)
+		}
+	}
+	return nil
+}
+
 // Validate applies wire limits and trigger semantics to a stored watch condition. Stored matches stay literal:
 // rejecting or migrating them during polling would change existing parks. New admission uses ValidateNewMatch.
 // It returns the risk and normalized timing values even when a later check fails, so the caller can retain a

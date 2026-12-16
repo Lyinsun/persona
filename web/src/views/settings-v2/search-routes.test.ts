@@ -27,7 +27,7 @@ const owners: readonly [tab: Tab, route: SettingsV2Route, anchors: readonly stri
     "turn-loading-icon", "turn-loading-surface", "assistant-token-speed", "conversation-topics-bar", "nav-rail-side",
   ]],
   ["persona", { category: "automation" }, [
-    "inbox-twin", "routines", "watches", "park-watch-auto-approve", "quiet-tasks", "background-folded", "follow-up-behavior", "relay-replies",
+    "inbox-twin", "routines", "watches", "park-watch-auto-approve", "watch-stall-guard", "quiet-tasks", "background-folded", "follow-up-behavior", "relay-replies",
     "recent-task-chats", "next-suggestions", "dashboards", "start-requested", "workspace-preference", "workspace-cleanup-retention", "workspace-naming", "task-trust", "task-attention",
     "agents", "wait-until", "inbox-todo-forward", "advanced-automation", "main-supervises", "auto-supervision-mode", "supervision-triage",
     "supervision-digest", "delivery-gate", "orchestration-policy", "prompt-runtime-slim", "prompt-context-dedup", "prompt-worker-slim", "schedule-conclusion-relay", "schedule-launcher-fallback",

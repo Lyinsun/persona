@@ -370,11 +370,4 @@ func TestDirectionTreeResponsibleStateAndCounts(t *testing.T) {
 	}
 }
 
-func mustMarshalJSON(t *testing.T, v any) json.RawMessage {
-	t.Helper()
-	raw, err := json.Marshal(v)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return raw
-}
+func mustMarshalJSON(t *testing.T, v any) json.RawMessage { return standingJSON(t, v) }

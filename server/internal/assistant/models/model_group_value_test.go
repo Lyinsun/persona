@@ -5,11 +5,11 @@ import (
 	"testing"
 )
 
-// The moved parser keeps the exact accepted shapes and error wording the root settings binding had.
-func TestParseLarkStyleModelValue(t *testing.T) {
-	const label = "Lark /agent"
+// The shared parser keeps the exact accepted shapes and error wording the root settings binding had.
+func TestParseModelGroupValue(t *testing.T) {
+	const label = "Information processing"
 	parse := func(raw string) (ModelPatch, error) {
-		return ParseLarkStyleModelValue(json.RawMessage(raw), label)
+		return ParseModelGroupValue(json.RawMessage(raw), label)
 	}
 	patch, err := parse(`"launcher.x"`)
 	if err != nil || string(patch.Provider) != `"launcher.x"` {
@@ -33,7 +33,7 @@ func TestParseLarkStyleModelValue(t *testing.T) {
 		`nope`,
 	} {
 		if _, err := parse(bad); err == nil {
-			t.Fatalf("ParseLarkStyleModelValue(%q) accepted invalid value", bad)
+			t.Fatalf("ParseModelGroupValue(%q) accepted invalid value", bad)
 		}
 	}
 	// A provider-only object is valid and must parse without error.

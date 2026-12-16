@@ -224,20 +224,34 @@ func readTool(ctx context.Context, hub *hubClient, name, kind, id, query string)
 			res.Code, res.Reason = "failed", hubReason(err)
 			break
 		}
-		res.Todos = voiceTodos(todos, query, listMost)
+		matched := filterVoiceTodos(todos, query, listMost)
+		var loc *time.Location
+		if slices.ContainsFunc(matched, func(t todoRow) bool { return t.DueAt != nil && !t.DueAt.IsZero() }) {
+			loc = hub.userLocation(ctx)
+		}
+		res.Todos = formatVoiceTodos(matched, loc)
 	case "schedule_list":
 		list, err := hub.followups(ctx)
 		if err != nil {
 			res.Code, res.Reason = "failed", hubReason(err)
 			break
 		}
+		var matched []followup
 		for _, f := range list {
-			if len(res.Followups) == listMost {
+			if len(matched) == listMost {
 				break
 			}
 			if t := strings.TrimSpace(f.Title); t != "" {
-				res.Followups = append(res.Followups, prompts.VoiceFollowup{Title: clipRunes(oneLine(t), 120), At: spokenTime(f.At)})
+				f.Title = t
+				matched = append(matched, f)
 			}
+		}
+		var loc *time.Location
+		if slices.ContainsFunc(matched, func(f followup) bool { return !f.At.IsZero() }) {
+			loc = hub.userLocation(ctx)
+		}
+		for _, f := range matched {
+			res.Followups = append(res.Followups, prompts.VoiceFollowup{Title: clipRunes(oneLine(f.Title), 120), At: spokenTime(f.At, loc)})
 		}
 	}
 	return prompts.RenderVoiceReadResult(res)
@@ -254,10 +268,14 @@ func entryTitle(d kbEntry, id string) string {
 }
 
 // voiceTodos are at most most of todos (open, newest first) whose title has every word of query ("" all), as the
-// voice model is told them.
-func voiceTodos(todos []todoRow, query string, most int) []prompts.VoiceTodo {
+// voice model is told them, with due times formatted in loc (the owner's time zone, or explicit UTC when nil).
+func voiceTodos(todos []todoRow, query string, most int, loc *time.Location) []prompts.VoiceTodo {
+	return formatVoiceTodos(filterVoiceTodos(todos, query, most), loc)
+}
+
+func filterVoiceTodos(todos []todoRow, query string, most int) []todoRow {
 	words := strings.Fields(strings.ToLower(query))
-	var out []prompts.VoiceTodo
+	var out []todoRow
 	for _, t := range todos {
 		if len(out) == most {
 			break
@@ -266,22 +284,34 @@ func voiceTodos(todos []todoRow, query string, most int) []prompts.VoiceTodo {
 		if slices.ContainsFunc(words, func(w string) bool { return !strings.Contains(title, w) }) {
 			continue
 		}
+		out = append(out, t)
+	}
+	return out
+}
+
+func formatVoiceTodos(todos []todoRow, loc *time.Location) []prompts.VoiceTodo {
+	var out []prompts.VoiceTodo
+	for _, t := range todos {
 		v := prompts.VoiceTodo{Title: clipRunes(oneLine(t.Title), 80)}
 		if t.Ask != nil {
 			v.State = "waiting"
 		}
 		if t.DueAt != nil {
-			v.Due = spokenTime(*t.DueAt)
+			v.Due = spokenTime(*t.DueAt, loc)
 		}
 		out = append(out, v)
 	}
 	return out
 }
 
-// spokenTime is a time as the model is told it, on the hub's clock ("" for none): it says it the way people do.
-func spokenTime(t time.Time) string {
+// spokenTime is a time as the model is told it in the owner's time zone ("" for none): it says it the way people do.
+// When the owner's zone is unknown (loc == nil), it formats in UTC and says so rather than reading the machine's clock.
+func spokenTime(t time.Time, loc *time.Location) string {
 	if t.IsZero() {
 		return ""
 	}
-	return t.Local().Format("Mon 2006-01-02 15:04")
+	if loc == nil {
+		return t.UTC().Format("Mon 2006-01-02 15:04 UTC")
+	}
+	return t.In(loc).Format("Mon 2006-01-02 15:04")
 }

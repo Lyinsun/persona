@@ -35,7 +35,7 @@ type Host interface {
 	JobStore() Store
 	JobReady(context.Context) bool
 	JobCaller(context.Context) w.Caller
-	JobRoute(context.Context, string) (main, parent string, private bool)
+	JobRoute(context.Context, string) (main, parent string, private, toolAllowed bool)
 	JobSignal(string, string, w.Wake) bool
 	JobLink(context.Context, string, string) string
 	Logf(string, ...any)
@@ -47,11 +47,12 @@ type History interface {
 }
 
 type Module struct {
-	host    Host
-	history History
+	host       Host
+	history    History
+	extensions *Binding
 }
 
-func New(h Host, history History) Module { return Module{h, history} }
+func New(h Host, history History) Module { return Module{host: h, history: history} }
 func (Module) Name() seam.ModuleName     { return seam.NewModuleName("background-jobs") }
 func (m Module) Register(k seam.Kernel) {
 	k.Loop(seam.NewLoopName("bg-job-watch"), m.loop)
@@ -76,12 +77,20 @@ func (m Module) loop(ctx context.Context) {
 	source := ""
 	for ctx.Err() == nil {
 		m.round(ctx, source, time.Now(), time.Since(start) < 45*time.Second)
+		var hints <-chan w.JobHint
+		e := m.probes()
+		if e != nil {
+			hints = e.JobHints()
+		}
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
 			source = ""
 		case source = <-m.history.JobWakes():
+		case hint := <-hints:
+			m.drain(ctx, hint, hints, e)
+			source = ""
 		}
 	}
 }
@@ -99,6 +108,7 @@ func (m Module) round(ctx context.Context, source string, now time.Time, grace b
 	if len(jobs) == 0 {
 		return
 	}
+	batch := newRoundReads(m.probes(), jobs)
 	var samples []w.JobSnapshot
 	read := false
 	for _, j := range jobs {
@@ -106,6 +116,14 @@ func (m Module) round(ctx context.Context, source string, now time.Time, grace b
 			return
 		}
 		// A rolling downgrade must leave registrations from a newer probe alone.
+		if j.ProbeKind == "extension_rpc" || j.ProbeKind == "extension_read_tool" {
+			if batch.provider != nil {
+				if err := m.poll(ctx, st, j, nil, now, grace, batch); err != nil {
+					m.host.Logf("extension job %s: %v", j.ID, err)
+				}
+			}
+			continue
+		}
 		if j.ProbeKind != "builtin" || j.ProbeTarget != "kb_history" {
 			continue
 		}
@@ -113,7 +131,7 @@ func (m Module) round(ctx context.Context, source string, now time.Time, grace b
 			samples = m.snapshots(ctx)
 			read = true
 		}
-		if err := m.poll(ctx, st, j, samples, now, grace); err != nil {
+		if err := m.poll(ctx, st, j, samples, now, grace, batch); err != nil {
 			m.host.Logf("background job %s: %v", j.ID, err)
 		}
 	}
@@ -136,25 +154,51 @@ func sample(samples []w.JobSnapshot, source string) (w.JobSnapshot, bool) {
 
 // persist before dispatch, then record only durable admissions. A crash
 // between the two retries the same episode and reminder fingerprint.
-func (m Module) poll(ctx context.Context, st Store, j w.Job, samples []w.JobSnapshot, now time.Time, grace bool) error {
+func (m Module) poll(ctx context.Context, st Store, j w.Job, samples []w.JobSnapshot, now time.Time, grace bool, batch *roundReads) error {
 	if !j.Enabled {
 		return nil
 	}
 	j.UpdatedAt = now
-	main, parent, private := m.host.JobRoute(ctx, string(j.SupervisorID))
+	main, parent, private, toolAllowed := m.host.JobRoute(ctx, string(j.SupervisorID))
 	if j.ObservedState != w.StateCompleted {
-		s, ok := sample(samples, j.ProbeSpec.Source)
+		if j.ProbeKind == "extension_read_tool" && !toolAllowed {
+			j.Enabled = false
+			return st.SaveSupervisedJob(ctx, j)
+		}
+		var readErr error
+		observe := func(retry bool) (w.JobSnapshot, bool) {
+			if j.ProbeKind != "builtin" {
+				var s w.JobSnapshot
+				s, readErr = batch.read(ctx, j, retry)
+				return s, readErr == nil
+			}
+			if retry {
+				samples = m.snapshots(ctx)
+			}
+			return sample(samples, j.ProbeSpec.Source)
+		}
+		s, ok := observe(false)
 		// Re-read an unexpected stop immediately under the short deadline.
 		// Always re-read before escalation, even on a stop hint.
 		urgent := s.State == w.StateWaitingConfirmation || s.State == w.StateFailed || s.State == w.StatePaused
 		if ok && (urgent && s.State != j.ObservedState || modeladapt.Plan(j, main, parent, private).Escalate) {
-			s, ok = sample(m.snapshots(ctx), j.ProbeSpec.Source)
+			s, ok = observe(true)
 		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		var backoff interface{ RetryAfter() time.Time }
 		if !ok {
-			if !grace {
+			if errors.As(readErr, &backoff) {
+				// Three extension timeouts affect every job sharing the gate.
+				// Preserve an existing episode and allow escalation during cooldown.
+				if !grace {
+					j.ConsecutiveProbeErr = max(3, j.ConsecutiveProbeErr)
+				}
+			} else if !grace {
 				j.ConsecutiveProbeErr++
 			}
-			if grace || j.ConsecutiveProbeErr < 3 {
+			if j.ConsecutiveProbeErr < 3 {
 				j.LastPolledAt = &now
 				j.NextPollAt = now.Add(time.Duration(j.PollIntervalSec) * time.Second)
 				return st.SaveSupervisedJob(ctx, j)
@@ -164,6 +208,9 @@ func (m Module) poll(ctx context.Context, st Store, j w.Job, samples []w.JobSnap
 			j.ConsecutiveProbeErr = 0
 		}
 		j = modeladapt.Observe(j, s)
+		if backoff != nil {
+			scheduleRetry(&j, backoff.RetryAfter())
+		}
 	} else {
 		j.NextPollAt = now.Add(time.Minute)
 	}

@@ -41,6 +41,7 @@ func Observe(j w.Job, s w.JobSnapshot) w.Job {
 	} else {
 		j.IdleTicks = 0
 	}
+	s.Cursor = model.ParseText(s.Cursor).Wire()
 	progress := model.ParseProgress(s.Cursor != "" && s.Cursor != j.LastCursor, after(s.ProgressAt, j.LastProgressAt) && !s.ProgressAt.After(now), j.RequireCursorMove)
 	if j.CursorChangedAt == nil || progress.Advanced() {
 		j.CursorChangedAt = &now

@@ -13,6 +13,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/link"
+	"github.com/nwverse/persona/server/internal/node/agyprofile"
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/shellcmd"
@@ -229,13 +230,18 @@ func removeAgyProfile(home, id string, drain func(string) error, cleanup func(*o
 	if index < 0 && cleanup == nil {
 		return errors.New("agy-profile: unknown profile")
 	}
+	disabled := false
 	if index >= 0 && profiles[index].Enabled {
 		profiles[index].Enabled = false
 		if err := writeAgyProfiles(root, profiles); err != nil {
 			return err
 		}
+		disabled = true
 	}
 	if err := drain(id); err != nil {
+		if disabled {
+			return agyprofile.WrapDrainAfterCommit(err)
+		}
 		return err
 	}
 	if cleanup != nil {

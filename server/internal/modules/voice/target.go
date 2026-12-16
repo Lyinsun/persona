@@ -348,24 +348,30 @@ func (c *conversation) readExtras(ctx context.Context) func() snapExtras {
 	hub, l := c.pl.hub, c.language()
 	var wg sync.WaitGroup
 	var x snapExtras
+	var todos []todoRow
+	var loc *time.Location
 	wg.Add(3)
 	go func() {
 		defer wg.Done()
-		machine, main, err := hub.assistant(ctx)
-		if err != nil || machine == "" || main == "" {
-			return
-		}
-		page, err := hub.lastTurns(ctx, machine, main, c.snapshotTurns())
+		info, err := hub.assistantInfo(ctx)
 		if err != nil {
 			return
 		}
-		x.mainMachine, x.mainSession = machine, main
+		loc = parseUserLocation(info.Timezone)
+		if info.MachineID == "" || info.Main == "" {
+			return
+		}
+		page, err := hub.lastTurns(ctx, info.MachineID, info.Main, c.snapshotTurns())
+		if err != nil {
+			return
+		}
+		x.mainMachine, x.mainSession = info.MachineID, info.Main
 		x.main = mainLines(recentOf(l, page.Items))
 	}()
 	go func() {
 		defer wg.Done()
-		if todos, err := hub.openTodos(ctx); err == nil {
-			x.todos = voiceTodos(todos, "", todosMost)
+		if rows, err := hub.openTodos(ctx); err == nil {
+			todos = rows
 		}
 	}()
 	go func() {
@@ -381,6 +387,9 @@ func (c *conversation) readExtras(ctx context.Context) func() snapExtras {
 	}()
 	return func() snapExtras {
 		wg.Wait()
+		if len(todos) > 0 {
+			x.todos = voiceTodos(todos, "", todosMost, loc)
+		}
 		return x
 	}
 }

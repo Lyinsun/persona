@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nwverse/persona/server/internal/assistant/autonomy"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -34,7 +33,7 @@ func TestApprovedLeadersChangeHandsTheRemovedDirectionsOpenTasksToMain(t *testin
 	raw, _ := json.Marshal(map[string]any{"action": "set", "key": "assistant.leaders", "value": []string{"lead2"}})
 	out := make(chan string, 1)
 	go func() {
-		r := e.s.Tool(autonomy.WithExternalDataTurnContext(ctx), ToolCall{Name: "persona_settings", Arguments: raw, MachineID: "server", SessionID: "conv1"})
+		r := e.s.Tool(ctx, ToolCall{Name: "persona_settings", Arguments: raw, MachineID: "server", SessionID: "conv1"})
 		out <- r.Content[0].Text
 	}()
 	q, ok := awaitCard(e.s)

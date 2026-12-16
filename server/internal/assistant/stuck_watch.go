@@ -12,6 +12,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/supervisequeue"
 	taskprojection "github.com/nwverse/persona/server/internal/assistant/task/projection"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
+	"github.com/nwverse/persona/server/internal/assistant/watchstall"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -53,15 +54,16 @@ const (
 
 // stuckIncident is one stuck stretch of one to-do: what was told, to whom and when.
 type stuckIncident struct {
-	Key         string    `json:"key"`
-	Cause       string    `json:"cause"`
-	Supervisor  string    `json:"supervisor,omitempty"`
-	Detail      string    `json:"detail,omitempty"`
-	WokeAt      time.Time `json:"woke_at"`
-	EscalatedAt time.Time `json:"escalated_at,omitzero"`
-	HandledAt   time.Time `json:"handled_at,omitzero"`
-	ReceivedAt  time.Time `json:"received_at,omitzero"`
-	QueuedAt    time.Time `json:"queued_at,omitzero"`
+	Key                  string    `json:"key"`
+	Cause                string    `json:"cause"`
+	Supervisor           string    `json:"supervisor,omitempty"`
+	Detail               string    `json:"detail,omitempty"`
+	WokeAt               time.Time `json:"woke_at"`
+	EscalatedAt          time.Time `json:"escalated_at,omitzero"`
+	HandledAt            time.Time `json:"handled_at,omitzero"`
+	ReceivedAt           time.Time `json:"received_at,omitzero"`
+	QueuedAt             time.Time `json:"queued_at,omitzero"`
+	EscalateAfterSeconds int       `json:"escalate_after_seconds,omitempty"` // watch-stall window; 0 = stuckEscalateAfter
 }
 
 func (inc stuckIncident) matchesWake(g superviseSignal) bool {
@@ -208,10 +210,21 @@ func (s *Service) readStuckLedger(ctx context.Context, read func(*stuckLedger)) 
 
 // stuckCase is what the watch found stuck about one to-do now.
 type stuckCase struct {
-	cause   string
-	since   time.Time
-	key     string
-	minutes int
+	cause, key, detail string
+	since              time.Time
+	minutes            int
+}
+
+func (s *Service) watchStallCase(ctx context.Context, t Todo, now time.Time) (stuckCase, bool) {
+	p := t.Supervision.parking() // nil-safe receiver
+	if t.DoneAt != nil || p == nil || p.Evidence == nil {
+		return stuckCase{}, false
+	}
+	c, ok := watchstall.EvaluateWatch(s.settings(ctx).Settings, p.WatchStopped, p.Evidence.Kind, p.Evidence.Watch, p.WatchObservation, p.At, p.Until, now)
+	if !ok {
+		return stuckCase{}, false
+	}
+	return stuckCase{cause: c.Cause, key: c.Key, detail: c.Detail, since: c.Since, minutes: int(c.Elapsed.Minutes())}, true
 }
 
 // stuckHandledAt is the latest time its supervisor did something with the task: a review of any verdict (rework,
@@ -422,6 +435,10 @@ func (s *Service) stuckWatch(ctx context.Context, now time.Time, reads *stuckWat
 		}
 		if ok {
 			cases = append(cases, found{t: t, c: c, sup: s.effectiveSupervisor(ctx, cfg, t), agents: agents})
+			continue
+		}
+		if wc, wok := s.watchStallCase(ctx, t, now); wok {
+			cases = append(cases, found{t: t, c: wc, sup: s.effectiveSupervisor(ctx, cfg, t), agents: agents})
 		}
 	}
 	retries := map[string]*startAutoRetries{}
@@ -445,8 +462,11 @@ func (s *Service) stuckWatch(ctx context.Context, now time.Time, reads *stuckWat
 					continue // the next pass takes it
 				}
 				woke++
-				inc = &stuckIncident{Key: c.key, Cause: c.cause, Supervisor: f.sup, WokeAt: now.UTC(),
-					Detail: stuckDetail(t, c, retries[t.ID], f.agents, s.provenClosedSet(f.agents))}
+				detail := cmp.Or(c.detail, stuckDetail(t, c, retries[t.ID], f.agents, s.provenClosedSet(f.agents)))
+				inc = &stuckIncident{Key: c.key, Cause: c.cause, Supervisor: f.sup, WokeAt: now.UTC(), Detail: detail}
+				if watchstall.IsCause(c.cause) {
+					inc.EscalateAfterSeconds = int(watchstall.EscalateDuration(s.settings(ctx).Settings) / time.Second)
+				}
 				if doc.Incidents == nil {
 					doc.Incidents = map[string]*stuckIncident{}
 				}
@@ -462,7 +482,7 @@ func (s *Service) stuckWatch(ctx context.Context, now time.Time, reads *stuckWat
 				inc.HandledAt, changed = now.UTC(), true // its supervisor took it up, or it went to another one
 				continue
 			}
-			if now.Sub(inc.WokeAt) < stuckEscalateAfter || cfg.Main == "" {
+			if now.Sub(inc.WokeAt) < watchstall.EscalateAfter(inc.EscalateAfterSeconds, stuckEscalateAfter) || cfg.Main == "" {
 				continue
 			}
 			inc.EscalatedAt, changed = now.UTC(), true
@@ -527,15 +547,18 @@ func (s *Service) stuckSignalHolds(ctx context.Context, g superviseSignal) bool 
 	if !ok || t.Supervision == nil || t.Cancelled() || t.Supervision.state(t) == reviewUserCheck {
 		return false
 	}
-	if t.DoneAt != nil && !t.failedStart() || t.Supervision.Waits != nil || s.stuckStartQueued(ctx, t) {
-		return false
-	}
-	holds := false
+	holds, watchCause := false, false
 	var cause string
 	var wokeAt time.Time
 	s.readStuckLedger(ctx, func(doc *stuckLedger) {
 		inc := doc.Incidents[g.Todo]
-		if inc == nil || !inc.HandledAt.IsZero() || stuckHandledAt(t.Supervision).After(inc.WokeAt) ||
+		if inc == nil {
+			return
+		}
+		if watchstall.IsCause(inc.Cause) {
+			watchCause = true
+		}
+		if !inc.HandledAt.IsZero() || stuckHandledAt(t.Supervision).After(inc.WokeAt) ||
 			t.ReopenedAt != nil && t.ReopenedAt.After(inc.WokeAt) {
 			return
 		}
@@ -555,7 +578,17 @@ func (s *Service) stuckSignalHolds(ctx context.Context, g superviseSignal) bool 
 		}
 		cause, wokeAt = inc.Cause, inc.WokeAt
 	})
-	if !holds || cause != stuckNotStarted && cause != stuckOverdue {
+	if !watchCause && (t.DoneAt != nil && !t.failedStart() || t.Supervision.Waits != nil || s.stuckStartQueued(ctx, t)) {
+		return false
+	}
+	if !holds {
+		return false
+	}
+	if watchstall.IsCause(cause) {
+		_, still := s.watchStallCase(ctx, t, time.Now())
+		return still
+	}
+	if cause != stuckNotStarted && cause != stuckOverdue {
 		return holds
 	}
 	// A signal restored from the outbox can reach delivery before the first watch pass prunes the old incident.

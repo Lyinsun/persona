@@ -182,6 +182,7 @@ go server/internal/assistant/capabilitymatrix core
 go server/internal/assistant/captures core
 go server/internal/assistant/cardanswer core
 go server/internal/assistant/clientapps core
+go server/internal/assistant/clubagentread core
 go server/internal/assistant/cardburst core
 go server/internal/assistant/cardburst/integration core
 go server/internal/assistant/cardpolicy core
@@ -225,6 +226,7 @@ go server/internal/assistant/decisionbrief core
 go server/internal/assistant/decisionformat core
 go server/internal/assistant/delivered core
 go server/internal/assistant/deliveryverify core
+go server/internal/assistant/deploymentwake core
 go server/internal/assistant/devicelist core
 go server/internal/assistant/devupdate core
 go server/internal/assistant/dictationsocket core
@@ -356,7 +358,6 @@ go server/internal/assistant/northstarweekly core
 go server/internal/assistant/notifygate core
 go server/internal/assistant/notifylog core
 go server/internal/assistant/onboardpreset core
-go server/internal/assistant/organization core
 go server/internal/assistant/onboarding core
 go server/internal/assistant/organization core
 go server/internal/assistant/outboundonce core
@@ -642,7 +643,6 @@ go server/internal/extwire core
 go server/internal/githubwire core
 go server/internal/guestworkspace core
 go server/internal/imessagewire core
-go server/internal/guestworkspace core
 go server/internal/healthhost core
 go server/internal/herdr core
 go server/internal/herdrcore core
@@ -714,6 +714,8 @@ go server/internal/node core
 go server/internal/node/agycompactiontest core
 go server/internal/node/agypanebind core
 go server/internal/node/agyplan core
+go server/internal/node/agyprofile core
+go server/internal/node/agyprofiletest core
 go server/internal/node/agysubagent core
 go server/internal/node/bgmatch core
 go server/internal/node/checkpointrewind core

@@ -24,7 +24,7 @@ func newReadonlyFollowupService(t *testing.T) (*assistant.Service, *readonlyFoll
 	t.Helper()
 	h := &readonlyFollowupHub{
 		cleanupTestHub: &cleanupTestHub{workspaceStartHub: newWorkspaceStartHub("/example/home", "/code/app")},
-		items:          map[string][]proto.Item{},
+		items:          map[string][]proto.Item{"conv1": {{Role: "user", Kind: proto.KindText, Text: "Proceed"}}},
 	}
 	h.setSessions("server",
 		proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle, Cwd: "/home/server/.persona/assistant"},

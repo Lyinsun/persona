@@ -27,7 +27,7 @@ type parkWaitReading struct {
 var normalizeParkBlocker = parkwatch.NormalizeBlocker
 
 func reminderOnlyPark(e *ParkEvidence) bool {
-	return e != nil && (e.Kind == "pr_event" || e.PREvent != "" || e.Kind == "merge_review" || e.Kind == "person_reply")
+	return e != nil && parkwatch.ReminderOnly(e.Kind, e.PREvent)
 }
 
 func latestParkReading(v *Supervision) *TaskReview {

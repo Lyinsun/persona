@@ -394,6 +394,8 @@ class NativeHosts(unittest.TestCase):
             (CHAT, toolbar, 'let regex = #/\nButton()\n[")]\n/#'),
             (SCREEN, app_bar, 'val title = """ }\nIconButton(onClick = {}) { } """ // }\n'),
             (INDEX, collection, "let title = `} \n Button().onClick(f)`; /* sheets.push({ action: f }) */"),
+            (INDEX, collection, r"""const p = /['"`({]Button()\/[^/]*\/\*|$/g; /* glob foo/* Button() */"""),
+            (INDEX, collection, r'''const q = `x ${/["`}]Button()/.test(y) ? a / b : /^[a-z]:\//i.test(z)}`;'''),
             (CHAT, toolbar, r'let title = "\(localized("Button { action() }") )"'),
             (SCREEN, app_bar, 'val title = "${localized("IconButton(onClick = run)")}"'),
             (INDEX, collection, 'const copy = `text ${format(`Button().onClick(run)`)}`;'),
@@ -405,6 +407,32 @@ class NativeHosts(unittest.TestCase):
             guard.compare({}, {SCREEN: 'TopAppBar(actions = { IconButton() }) {'})
         with self.assertRaisesRegex(ValueError, 'unterminated regex'):
             guard.Source('let regex = ##/missing/#', 'swift')
+
+    def test_harmony_sources_parse_with_js_regex_literals_and_non_nested_comments(self):
+        # Division stays division while regex literals in expression positions skip quotes, backticks,
+        # escaped slashes, character-class slashes, and /* sequences cleanly.
+        division = guard.Source('const ratio = total / count + (a + b) / c;', 'ets')
+        self.assertEqual(division.words.count('/'), 2)
+        for sample in (
+            r'''const tok = /(?:[\w./]+|'[^']*'|"[^"\\$`]*")+/gy;''',
+            r"const path = !v.startsWith('//') && (/^[a-z]:\//i.test(v) || !/^[^/]+:/.test(v));",
+            r"/* matches glob foo/* cleanly */ const cleaned = raw.replace(/^\.\//, '');",
+            r"if (ok) { run(); } /[\"'`]/.test(text);",
+        ):
+            with self.subTest(sample=sample):
+                guard.Source(sample, 'ets')
+        root = ROOT / 'harmony' / 'entry' / 'src' / 'main' / 'ets'
+        failures = []
+        count = 0
+        for path in sorted(root.rglob('*')):
+            if path.suffix in ('.ts', '.ets'):
+                count += 1
+                try:
+                    guard.Source(path.read_text(encoding='utf-8'), path.suffix.lstrip('.'))
+                except ValueError as error:
+                    failures.append(f'{path.relative_to(ROOT)}: {error}')
+        self.assertGreater(count, 0)
+        self.assertEqual(failures, [])
 
     def test_conditional_content_controls_31079_and_31324(self):
         form = ETS + 'components/InteractionDecisionForm.ets'

@@ -2,6 +2,7 @@ package schedule
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -39,6 +40,16 @@ func (h *autonomyTestHost) IsGuest(context.Context, string, string) bool { retur
 func (h *autonomyTestHost) LastTurnItems(context.Context, string, string) ([]proto.Item, bool) {
 	return h.items, true
 }
+func (h *autonomyTestHost) Call(_ context.Context, _, method string, _ any, out any) error {
+	if method == assistantwire.DeviceSessionItems && out != nil {
+		raw, err := json.Marshal(map[string]any{"items": h.items})
+		if err != nil {
+			return err
+		}
+		return json.Unmarshal(raw, out)
+	}
+	return nil
+}
 
 // modelsTestHost is the models component's Host here: the platform's base (its store is what the launcher list is
 // read from). Nothing else of it is reached by the code under test.
@@ -53,7 +64,11 @@ func newAutonomyHost(t *testing.T, internalFleetAutonomy bool) *autonomyTestHost
 	t.Helper()
 	b := platformtest.NewBase(t)
 	b.SetHello(assistantwire.Hello{Assistant: assistantwire.Placement{InternalFleetAutonomy: internalFleetAutonomy}})
-	return &autonomyTestHost{base: b, models: models.New(&modelsTestHost{base: b})}
+	return &autonomyTestHost{
+		base:   b,
+		models: models.New(&modelsTestHost{base: b}),
+		items:  []proto.Item{{Role: "user", Kind: proto.KindText, Text: "Please set up this check"}},
+	}
 }
 
 func TestIsUnattendedAfterRestart(t *testing.T) {

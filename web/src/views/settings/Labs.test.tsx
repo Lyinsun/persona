@@ -18,6 +18,7 @@ import { resetRoster } from "../../lib/managers";
 import { MODEL_ROLES_FEATURE } from "../../lib/model-profiles";
 import { COLLABORATION_ROLES_SETTINGS_ANCHOR } from "../../lib/settings-href";
 import { getState, reset as resetStore } from "../../lib/store";
+import { SEARCH_INDEX } from "./search";
 import { LabsDialog, LabsSettings, type LabsModule } from "./Labs";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -68,7 +69,50 @@ const click = async (el: HTMLElement) => {
   await settle();
 };
 
+const detailsButton = (row: Element) =>
+  row.querySelector<HTMLButtonElement>("[data-configuration-details] button")!;
+
 describe("Settings › Labs", () => {
+  it("places all 26 experiments in the seven Settings categories with their original search targets", async () => {
+    setRosterDefault("assistant");
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({ manager: "assistant" }));
+    await render();
+
+    const categories = [...host.querySelectorAll<HTMLElement>('section[id^="labs-category-"]')];
+    const cards = categories.map((category) =>
+      [...category.querySelectorAll<HTMLElement>("[data-configuration]")].map((form) => form.dataset.configuration));
+    expect(cards).toEqual([
+      ["rpg_role_icons", "assistant-visual-answers", "assistant-readable-work-rows", "graph-narrow"],
+      ["focused_directions", "sidebar-keep-place", "code-projects", "sidebar-derived-nav", "side-workspace", "todo-detail-layout", "task_detail_tabs", "verify-drawer"],
+      ["assistant-timeline-highlights", "assistant-main-context-menu", "session-insights", "selection-menu"],
+      ["kb-topic-tree"],
+      ["assistant-collaboration-workspace", "assistant-covered-by-task", "review-report"],
+      ["assistant-agents-highlights", "terminal", "terminal-local-output"],
+      ["health-workspace", "health-dashboard", "assistant-health-strength-atlas"],
+    ]);
+    expect(host.querySelectorAll("[data-configuration]")).toHaveLength(26);
+    expect(host.querySelectorAll("[data-configuration] h2")).toHaveLength(0);
+    expect([...host.querySelectorAll("[data-configuration] h3")].map((heading) => heading.textContent)).toEqual([
+      t("settings-labs.visual_answers_group"),
+      t("settings-labs.collaboration_workspace_title"),
+    ]);
+
+    for (const { anchor } of SEARCH_INDEX.filter(({ tab }) => tab === "labs")) {
+      expect(host.querySelectorAll(`[data-settings-group="${anchor}"], [data-settings-row="${anchor}"], [id="${anchor}"]`), anchor).toHaveLength(1);
+    }
+
+    const disclosures = [...host.querySelectorAll<HTMLElement>("[data-configuration-details]")];
+    expect(disclosures).toHaveLength(30);
+    expect(disclosures.every((item) => item.querySelector('button[aria-expanded="false"]'))).toBe(true);
+    expect(host.querySelector("details, [data-configuration] dl")).toBeNull();
+    act(() => disclosures.forEach((item) => item.querySelector("button")!.click()));
+    for (const item of disclosures) {
+      expect([...item.querySelectorAll("dt")].map((term) => term.textContent)).toEqual([
+        t("settings-labs.scope"), t("settings-labs.activation"), t("settings-labs.rollback"),
+      ]);
+    }
+  });
+
   it("previews the default-off task tabs and reflects the saved selection", async () => {
     setRosterDefault("assistant");
     let task_detail_tabs: boolean | null = null;
@@ -97,6 +141,7 @@ describe("Settings › Labs", () => {
     const preview = () => lab.querySelector('[data-settings-preview="health-workspace"]')!;
     expect(toggle().getAttribute("aria-checked")).toBe("false");
     expect(preview().getAttribute("data-preview-value")).toBe("off");
+    await click(detailsButton(lab));
     expect(lab.textContent).toContain(t("settings-labs.scope_browser"));
     expect(lab.textContent).toContain(t("settings-labs.health_workspace_activation"));
     expect(lab.textContent).toContain(t("settings-labs.health_workspace_rollback"));
@@ -152,7 +197,9 @@ describe("Settings › Labs", () => {
       await render();
       expect(host.querySelector('[data-configuration="features"]')).toBeNull();
       await act(async () => root.render(<LabsDialog open onClose={() => {}} />));
-      expect(document.querySelector('[data-labs-dialog] [data-configuration="terminal"]')).not.toBeNull();
+      const terminal = document.querySelector('[data-labs-dialog] [data-configuration="terminal"]')!;
+      expect(terminal.querySelector("h2")?.textContent).toBe(t("settings-labs.area_agents"));
+      expect(terminal.querySelector("[data-group-title]")?.textContent).toBe(t("settings-labs.terminal_group"));
       expect(document.querySelector('[data-labs-dialog] [data-configuration="features"]')).toBeNull();
     } finally {
       resetModulesForTest();
@@ -163,20 +210,28 @@ describe("Settings › Labs", () => {
     await render();
     expect(host.textContent).toContain(t("settings-labs.intro"));
     expect(host.textContent).toContain(t("settings-labs.scope_note"));
-    expect(host.querySelector('[data-configuration="terminal"] h2')?.textContent).toBe(t("settings-labs.area_agents"));
+    expect(host.querySelector('#labs-category-agents [data-configuration="terminal"]')).not.toBeNull();
     expect(field().textContent).toContain(t("settings-labs.terminal_renderer"));
     expect(field().textContent).toContain(t("settings-labs.terminal_renderer_hint"));
   });
 
-  it("shows the module's default in the footer and its scope, activation and rollback as details", async () => {
+  it("opens and closes the terminal scope, activation and rollback without changing the choice", async () => {
     await render();
-    expect(field().textContent).toContain(`${t("settings-configuration.default")} ${t("settings-labs.terminal_renderer_webgl")}`);
+    const disclosure = detailsButton(field());
+    expect(disclosure.getAttribute("aria-expanded")).toBe("false");
+    expect(field().querySelector("dl")).toBeNull();
+    await click(disclosure);
+    expect(disclosure.getAttribute("aria-expanded")).toBe("true");
     expect([...field().querySelectorAll("dt")].map((d) => d.textContent)).toEqual([t("settings-labs.scope"), t("settings-labs.activation"), t("settings-labs.rollback")]);
     expect([...field().querySelectorAll("dd")].map((d) => d.textContent)).toEqual([
       t("settings-labs.scope_browser"),
       t("settings-labs.terminal_renderer_activation"),
       t("settings-labs.terminal_renderer_rollback"),
     ]);
+    await click(disclosure);
+    expect(disclosure.getAttribute("aria-expanded")).toBe("false");
+    expect(chosen()).toBe(t("settings-labs.terminal_renderer_webgl"));
+    expect(localStorage.getItem(KEY)).toBeNull();
   });
 
   it("offers Standard and WebGL as one named choice, WebGL chosen with nothing saved", async () => {
@@ -204,6 +259,7 @@ describe("Settings › Labs", () => {
     const label = t("settings-labs.terminal_local_output_title");
     const toggle = row.querySelector<HTMLButtonElement>(`[role="switch"][aria-label="${label}"]`)!;
     expect(row.textContent).toContain(t("settings-labs.terminal_local_output_hint"));
+    await click(detailsButton(row));
     expect([...row.querySelectorAll("dd")].map((d) => d.textContent)).toEqual([
       t("settings-labs.terminal_local_output_scope"),
       t("settings-labs.terminal_local_output_activation"),
@@ -639,6 +695,7 @@ describe("Settings › Labs", () => {
       const row = form.querySelector<HTMLElement>(`[data-configuration-field="${field}"]`)!;
       expect(row.textContent).toContain(t(`settings-labs.${field}_title`));
       expect(row.textContent).toContain(t(`settings-labs.${field}_hint`));
+      await click(detailsButton(row));
       expect([...row.querySelectorAll("dd")].map((d) => d.textContent)).toEqual([
         t(`settings-labs.${field}_scope`),
         t(`settings-labs.${field}_activation`),
@@ -680,6 +737,7 @@ describe("Settings › Labs", () => {
     chooseManager("assistant");
     await render();
     const row = host.querySelector<HTMLElement>('[data-configuration-field="health_strength_atlas"]')!;
+    await click(detailsButton(row));
     expect([...row.querySelectorAll("dd")].map((detail) => detail.textContent)).toEqual([
       t("settings-labs.health_strength_atlas_scope"),
       t("settings-labs.health_strength_atlas_activation"),
@@ -707,6 +765,7 @@ describe("Settings › Labs", () => {
     const row = host.querySelector<HTMLElement>('[data-configuration-field="focused_directions"]')!;
     const toggle = row.querySelector<HTMLButtonElement>('[role="switch"]')!;
     const current = () => row.querySelector('[data-settings-preview] [aria-current="true"]')?.textContent;
+    await click(detailsButton(row));
     expect(row.textContent).toContain(t("settings-labs.scope_browser"));
     expect(current()).toContain(t("settings-labs.graph_preview_before"));
     await click(toggle);
@@ -774,6 +833,7 @@ describe("Settings › Labs", () => {
       await render();
       const row = host.querySelector<HTMLElement>('[data-configuration-field="derived_nav"]')!;
       expect(row.textContent).toContain(t("settings-labs.sidebar_derived_nav_title"));
+      await click(detailsButton(row));
       expect([...row.querySelectorAll("dd")].map((d) => d.textContent)).toEqual([
         t("settings-labs.sidebar_derived_nav_scope"),
         t("settings-labs.sidebar_derived_nav_activation"),
@@ -808,6 +868,7 @@ describe("Settings › Labs", () => {
     try {
       await render();
       const row = host.querySelector<HTMLElement>('[data-configuration-field="derived_nav"]')!;
+      await click(detailsButton(row));
       expect([...row.querySelectorAll("dd")].map((d) => d.textContent)).toEqual([
         t("settings-labs.scope_browser"),
         t("settings-labs.sidebar_derived_nav_activation"),

@@ -84,7 +84,8 @@ func workflowPreferenceService(t *testing.T) (*Service, *fakeHub) {
 	}
 	s := newServiceOn(t, f, &workflowPreferenceMemStore{newContainerWorkspaceMemStore()})
 	s.briefsOptional = true
-	setSettings(t, s, func(v *Settings) { v.Main = "conv1" })
+	setSettings(t, s, func(v *Settings) { v.Main = "conv1"; v.MachineID = "server" })
+	seedInteractiveTurn(t, s, f, "server", "conv1", "Implement feature")
 	return s, f
 }
 
@@ -259,6 +260,7 @@ func TestTaskPlanSharedBranchMultiRepoInfersContainerWorkspace(t *testing.T) {
 	}
 
 	// Plan without workspace and without cwd: shared_branch infers workspace.container for the multi-repo to-do.
+	seedVerifiedOwnerTurn(t, h.s, h.f, h.s.mainMachine(t.Context()), "conv1", "Update API and web together")
 	raw, _ := json.Marshal(map[string]any{
 		"tasks": []any{
 			map[string]any{

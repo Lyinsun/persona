@@ -201,7 +201,7 @@ func (s *Service) approveParkWatchOrRecheck(ctx context.Context, ask parkWatchAs
 	}
 	url := strings.TrimSpace(*source)
 	switch {
-	case !parkSourceURL(url):
+	case !parkwatch.SourceURL(url):
 		return errors.New("recheck_url_if_approval_required requires the external job's HTTP(S) source URL")
 	case strings.TrimSpace(target) == "":
 		return errors.New("a scheduled recheck requires an explicit external job target")
@@ -431,8 +431,8 @@ type agentParkWatchRequest struct {
 }
 
 func (s *Service) parkAgentWatch(ctx context.Context, t Todo, machine, session string, input agentParkWatchRequest, reason string, now time.Time) (string, error) {
-	if t.DoneAt != nil || t.Supervision == nil || taskapp.OwnerActionHeld(t.Supervision.state(t)) {
-		return "", errors.New("watch requires your open supervised task without a pending review or owner decision")
+	if t.DoneAt != nil || t.Supervision == nil || taskapp.OwnerDecisionHeld(t.Supervision.state(t)) {
+		return "", errors.New("watch requires your open supervised task without a pending owner decision or owner verification")
 	}
 	evidence := &ParkEvidence{Kind: "watch", Target: input.Target, Wake: input.Wake, NextActor: nextActorExternal, Watch: &input.Condition}
 	p, err := readPark(reason, input.Until, parkExternalEvent, evidence, now)
@@ -446,7 +446,7 @@ func (s *Service) parkAgentWatch(ctx context.Context, t Todo, machine, session s
 	var admissionErr error
 	_, changed, err := s.updateSupervisionGuarded(ctx, t.ID, func(current Todo) bool {
 		bound, ok := s.taskOf(ctx, machine, session)
-		return ok && bound.ID == current.ID && current.DoneAt == nil && !taskapp.OwnerActionHeld(current.Supervision.state(current))
+		return ok && bound.ID == current.ID && current.DoneAt == nil && !taskapp.OwnerDecisionHeld(current.Supervision.state(current))
 	}, func(v *Supervision) bool {
 		var reading *parkWaitReading
 		reading, admissionErr = v.nextParkReading(p, nil)

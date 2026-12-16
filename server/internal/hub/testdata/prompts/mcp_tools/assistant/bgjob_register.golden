@@ -1,6 +1,6 @@
 {
   "name": "bgjob_register",
-  "description": "Monitor one history import for this supervisor. Shadow records observations silently. Use a short title without secrets.",
+  "description": "source/job_key[+tool]. Redact. shadow=mute",
   "input_schema": {
     "type": "object",
     "required": [
@@ -13,23 +13,28 @@
       "probe_kind": {
         "type": "string",
         "enum": [
-          "builtin"
+          "builtin",
+          "extension_rpc",
+          "extension_read_tool"
         ]
       },
       "probe_target": {
-        "type": "string",
-        "enum": [
-          "kb_history"
-        ]
+        "type": "string"
       },
       "probe_spec": {
         "type": "object",
-        "required": [
-          "source"
-        ],
         "properties": {
           "source": {
             "type": "string"
+          },
+          "job_key": {
+            "type": "string"
+          },
+          "tool": {
+            "type": "string"
+          },
+          "probe_args": {
+            "type": "object"
           }
         },
         "additionalProperties": false

@@ -1813,12 +1813,10 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 			return "", err
 		}
 	}
-	explicitCompacted, err := n.explicitCompactBeforeInput(ctx, p, text, images)
-	if err != nil {
-		return "", err
-	}
 	// A compaction this request just ran already settled the context; do not start a second one in the idle pass.
-	if !explicitCompacted {
+	if compacted, err := n.explicitCompactBeforeInput(ctx, p, text, images); err != nil {
+		return "", err
+	} else if !compacted {
 		if err := n.idleCompactBeforeInput(ctx, p); err != nil {
 			return "", err
 		}

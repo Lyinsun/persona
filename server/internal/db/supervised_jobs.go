@@ -118,3 +118,21 @@ func (d *DB) SaveSupervisedJob(ctx context.Context, j bgjobwire.Job) error {
 		return err
 	})
 }
+
+// WakeSupervisedJobs changes scheduling only. Fence stale observations with
+// the same revision and writer lease used by normal job edits.
+func (d *DB) WakeSupervisedJobs(ctx context.Context, h bgjobwire.JobHint) error {
+	lease := d.WriterLease()
+	if lease == nil {
+		return ErrWriterLeaseLost
+	}
+	return d.Transaction(ctx, func(tx pgx.Tx) error {
+		if err := d.checkWriterLeaseTx(ctx, tx, lease); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `UPDATE supervised_jobs SET next_poll_at=now(),revision=revision+1
+ WHERE enabled AND observed_state <> 'completed' AND probe_kind='extension_rpc'
+ AND probe_target=$1 AND probe_spec->>'job_key'=$2 AND next_poll_at>now()`, h.ExtensionID, h.JobKey)
+		return err
+	})
+}

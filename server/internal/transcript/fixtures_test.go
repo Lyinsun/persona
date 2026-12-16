@@ -82,7 +82,15 @@ type goldenMeta struct {
 
 func snapshot(f *File) golden {
 	m := f.Meta()
-	items, _, _ := f.Page(0, 1<<30)
+	var items []proto.Item
+	for before := 0; ; {
+		page, more, _ := f.Page(before, 1<<30)
+		items = append(append([]proto.Item(nil), page...), items...)
+		if !more || len(page) == 0 {
+			break
+		}
+		before = page[0].Seq
+	}
 	var resets *time.Time
 	if !m.TurnErrorResetsAt.IsZero() {
 		resets = &m.TurnErrorResetsAt

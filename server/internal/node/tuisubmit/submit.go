@@ -20,6 +20,8 @@ type options struct {
 	own             func(boxText string) bool
 	warnf           func(format string, args ...any)
 	typeableTimeout time.Duration
+	// cfg overrides the timing config in tests; production leaves it nil.
+	cfg *config
 }
 
 // WithStrict selects dual-evidence confirmation (true) or the legacy box-only
@@ -66,6 +68,12 @@ func Submit(ctx context.Context, pane Pane, target, text string, opts ...Option)
 	if !o.strict {
 		cfg = legacyConfig()
 	}
+	if o.cfg != nil {
+		cfg = *o.cfg
+	}
+	// /compact is a local Claude Code command whose transcript user row is
+	// written only after compaction finishes; an empty box proves acceptance.
+	cfg.compactCommand = isCompactCommandText(text)
 	var path string
 	var off int64
 	if o.anchor != nil {

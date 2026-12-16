@@ -797,18 +797,65 @@ public nonisolated enum UIPlacementOp: Codable, Hashable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let t = (try? decoder.container(keyedBy: TagKey.self).decode(String.self, forKey: .tag)) ?? ""
+        let decode: (Decoder, String) -> Self
         switch t {
-        case "set_visibility": self = (try? UIPlacementSetVisibility(from: decoder)).map { .setVisibility($0) } ?? .unknown(op: t)
-        case "move_before": self = (try? UIPlacementMoveBefore(from: decoder)).map { .moveBefore($0) } ?? .unknown(op: t)
-        case "set_limit": self = (try? UIPlacementSetLimit(from: decoder)).map { .setLimit($0) } ?? .unknown(op: t)
-        case "set_variant": self = (try? UIPlacementSetVariant(from: decoder)).map { .setVariant($0) } ?? .unknown(op: t)
-        case "set_slot": self = (try? UIPlacementSetSlot(from: decoder)).map { .setSlot($0) } ?? .unknown(op: t)
-        case "set_entry_variant": self = (try? UIPlacementSetEntryVariant(from: decoder)).map { .setEntryVariant($0) } ?? .unknown(op: t)
-        case "set_indent": self = (try? UIPlacementSetIndent(from: decoder)).map { .setIndent($0) } ?? .unknown(op: t)
-        case "clear_override": self = (try? UIPlacementClearOverride(from: decoder)).map { .clearOverride($0) } ?? .unknown(op: t)
-        case "adopt_recommendation": self = (try? UIPlacementAdoptRecommendation(from: decoder)).map { .adoptRecommendation($0) } ?? .unknown(op: t)
-        default: self = .unknown(op: t)
+        case "set_visibility": decode = Self.decodeSetVisibility
+        case "move_before": decode = Self.decodeMoveBefore
+        case "set_limit": decode = Self.decodeSetLimit
+        case "set_variant": decode = Self.decodeSetVariant
+        case "set_slot": decode = Self.decodeSetSlot
+        case "set_entry_variant": decode = Self.decodeSetEntryVariant
+        case "set_indent": decode = Self.decodeSetIndent
+        case "clear_override": decode = Self.decodeClearOverride
+        case "adopt_recommendation": decode = Self.decodeAdoptRecommendation
+        default: self = .unknown(op: t); return
         }
+        self = decode(decoder, t)
+    }
+
+    @inline(never)
+    private static func decodeSetVisibility(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? UIPlacementSetVisibility(from: decoder)).map { .setVisibility($0) } ?? .unknown(op: tag)
+    }
+
+    @inline(never)
+    private static func decodeMoveBefore(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? UIPlacementMoveBefore(from: decoder)).map { .moveBefore($0) } ?? .unknown(op: tag)
+    }
+
+    @inline(never)
+    private static func decodeSetLimit(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? UIPlacementSetLimit(from: decoder)).map { .setLimit($0) } ?? .unknown(op: tag)
+    }
+
+    @inline(never)
+    private static func decodeSetVariant(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? UIPlacementSetVariant(from: decoder)).map { .setVariant($0) } ?? .unknown(op: tag)
+    }
+
+    @inline(never)
+    private static func decodeSetSlot(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? UIPlacementSetSlot(from: decoder)).map { .setSlot($0) } ?? .unknown(op: tag)
+    }
+
+    @inline(never)
+    private static func decodeSetEntryVariant(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? UIPlacementSetEntryVariant(from: decoder)).map { .setEntryVariant($0) } ?? .unknown(op: tag)
+    }
+
+    @inline(never)
+    private static func decodeSetIndent(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? UIPlacementSetIndent(from: decoder)).map { .setIndent($0) } ?? .unknown(op: tag)
+    }
+
+    @inline(never)
+    private static func decodeClearOverride(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? UIPlacementClearOverride(from: decoder)).map { .clearOverride($0) } ?? .unknown(op: tag)
+    }
+
+    @inline(never)
+    private static func decodeAdoptRecommendation(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? UIPlacementAdoptRecommendation(from: decoder)).map { .adoptRecommendation($0) } ?? .unknown(op: tag)
     }
 
     public func encode(to encoder: Encoder) throws {

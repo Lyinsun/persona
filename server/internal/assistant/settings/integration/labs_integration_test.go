@@ -253,6 +253,18 @@ type labsTestHub struct {
 	events []string
 }
 
+func (h *labsTestHub) DeviceCall(ctx context.Context, call assistant.DeviceCall) (json.RawMessage, error) {
+	if call.Method == "session.items" {
+		var p struct {
+			SessionID string `json:"session_id"`
+		}
+		if json.Unmarshal(call.Params, &p) == nil && p.SessionID == "conv1" {
+			return json.RawMessage(`{"items":[{"role":"user","kind":"text","text":"Toggle this lab setting"}]}`), nil
+		}
+	}
+	return h.batchTestHub.DeviceCall(ctx, call)
+}
+
 func (h *labsTestHub) Broadcast(_ context.Context, b assistant.Broadcast) {
 	var event struct {
 		Type string `json:"type"`

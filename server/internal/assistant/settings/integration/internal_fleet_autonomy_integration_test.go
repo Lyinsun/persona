@@ -405,6 +405,18 @@ func (h *fleetTestHub) DeviceCall(ctx context.Context, call assistant.DeviceCall
 		h.started = append(h.started, call.Device+":"+p.Cwd)
 		h.mu.Unlock()
 		return json.RawMessage(`{"session_id":"agent_started_1"}`), nil
+	case "session.items":
+		var p struct {
+			SessionID string `json:"session_id"`
+		}
+		_ = json.Unmarshal(call.Params, &p)
+		h.mu.Lock()
+		known := slices.ContainsFunc(h.sessions[call.Device], func(s proto.Session) bool { return s.SessionID == p.SessionID })
+		h.mu.Unlock()
+		if !known {
+			return json.RawMessage(`{"items":[]}`), nil
+		}
+		return json.RawMessage(`{"items":[{"role":"user","kind":"text","text":"Run the tests"}]}`), nil
 	default:
 		return h.batchTestHub.DeviceCall(ctx, call)
 	}
@@ -463,19 +475,28 @@ func (d *fleetTestDevices) MachineResources(string) (*proto.Machine, *proto.Metr
 }
 
 func (d *fleetTestDevices) Sessions(id string) ([]proto.Session, bool) {
-	return slices.Clone(d.hub.sessions[id]), d.Has(id)
+	d.hub.mu.Lock()
+	out := slices.Clone(d.hub.sessions[id])
+	d.hub.mu.Unlock()
+	return out, d.Has(id)
 }
 
 func (d *fleetTestDevices) AppendSessions(dst []proto.Session, id string) ([]proto.Session, bool) {
-	return append(dst, d.hub.sessions[id]...), d.Has(id)
+	d.hub.mu.Lock()
+	out := append(dst, d.hub.sessions[id]...)
+	d.hub.mu.Unlock()
+	return out, d.Has(id)
 }
 
 func (d *fleetTestDevices) SessionsWhere(id string, keep func(*proto.Session) bool) ([]proto.Session, bool) {
 	if !d.Has(id) {
 		return nil, false
 	}
+	d.hub.mu.Lock()
+	sessions := slices.Clone(d.hub.sessions[id])
+	d.hub.mu.Unlock()
 	var out []proto.Session
-	for _, s := range d.hub.sessions[id] {
+	for _, s := range sessions {
 		cp := s
 		if keep(&cp) {
 			out = append(out, cp)
@@ -485,6 +506,8 @@ func (d *fleetTestDevices) SessionsWhere(id string, keep func(*proto.Session) bo
 }
 
 func (d *fleetTestDevices) Session(id, session string) (proto.Session, bool) {
+	d.hub.mu.Lock()
+	defer d.hub.mu.Unlock()
 	for _, s := range d.hub.sessions[id] {
 		if s.SessionID == session {
 			return s, true

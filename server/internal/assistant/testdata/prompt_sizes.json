@@ -20,10 +20,10 @@
   "assistant_claude_md.lark_cli#你能访问的数据（优先用 persona 的 MCP 工具：快、结构化、不用找 token）": 4386,
   "assistant_claude_md.lark_cli#做事方式": 3946,
   "assistant_claude_md.lark_cli#和用户互动": 2705,
-  "fixed_prefix.background": 79812,
-  "fixed_prefix.leader": 93052,
-  "fixed_prefix.main": 85147,
-  "fixed_prefix.side": 84538,
+  "fixed_prefix.background": 79744,
+  "fixed_prefix.leader": 92984,
+  "fixed_prefix.main": 85079,
+  "fixed_prefix.side": 84470,
   "mcp_tools.assistant#agent_archive": 2218,
   "mcp_tools.assistant#agent_autoname": 1266,
   "mcp_tools.assistant#agent_autoname_receipt": 1724,
@@ -121,7 +121,7 @@
   "mcp_tools.assistant#supervision_finish": 878,
   "mcp_tools.assistant#task_complete": 312,
   "mcp_tools.assistant#task_create": 288,
-  "mcp_tools.assistant#task_decided": 651,
+  "mcp_tools.assistant#task_decided": 698,
   "mcp_tools.assistant#task_decisions": 530,
   "mcp_tools.assistant#task_delete": 319,
   "mcp_tools.assistant#task_external_run": 761,
@@ -174,5 +174,5 @@
   "supervise.review_rework": 555,
   "supervise.rework": 396,
   "supervise.task_goal": 111,
-  "supervision_instructions": 14157
+  "supervision_instructions": 14089
 }

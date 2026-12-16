@@ -4638,7 +4638,7 @@
         },
         "option": {
           "type": "string",
-          "description": "exact option label"
+          "description": "exact option label; \"\" = said is their own answer (needs quote)"
         },
         "said": {
           "type": "string",
@@ -5981,7 +5981,7 @@
   },
   {
     "name": "bgjob_register",
-    "description": "Monitor one history import for this supervisor. Shadow records observations silently. Use a short title without secrets.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "description": "source/job_key[+tool]. Redact. shadow=mute\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
     "input_schema": {
       "type": "object",
       "required": [
@@ -5994,23 +5994,28 @@
         "probe_kind": {
           "type": "string",
           "enum": [
-            "builtin"
+            "builtin",
+            "extension_rpc",
+            "extension_read_tool"
           ]
         },
         "probe_target": {
-          "type": "string",
-          "enum": [
-            "kb_history"
-          ]
+          "type": "string"
         },
         "probe_spec": {
           "type": "object",
-          "required": [
-            "source"
-          ],
           "properties": {
             "source": {
               "type": "string"
+            },
+            "job_key": {
+              "type": "string"
+            },
+            "tool": {
+              "type": "string"
+            },
+            "probe_args": {
+              "type": "object"
             }
           },
           "additionalProperties": false

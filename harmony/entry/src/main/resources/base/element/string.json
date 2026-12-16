@@ -6810,7 +6810,7 @@
     },
     {
       "name": "decision_scope_commands",
-      "value": "All commands in this conversation"
+      "value": "Always allow covers every shell command in this conversation, not only the command shown here — including later commands that change or delete files."
     },
     {
       "name": "decision_scope_tool",
@@ -13455,6 +13455,10 @@
     {
       "name": "work_load_steps",
       "value": "Load steps"
+    },
+    {
+      "name": "work_awaiting_approval",
+      "value": "Waiting for approval"
     },
     {
       "name": "work_no_result",

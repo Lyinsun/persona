@@ -522,11 +522,17 @@ func briefServiceOn(t testing.TB, st Store, said string) (*Service, *fakeHub, ti
 // tool is a model's call of an assistant tool from conv1, as the hub passes it on.
 func tool(t testing.TB, s *Service, name string, args any) (string, bool) {
 	t.Helper()
+	return toolFrom(t, s, "conv1", name, args)
+}
+
+// toolFrom runs tool name as conversation session.
+func toolFrom(t testing.TB, s *Service, session, name string, args any) (string, bool) {
+	t.Helper()
 	raw, err := json.Marshal(args)
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := s.Tool(context.Background(), ToolCall{Name: name, Arguments: raw, MachineID: "server", SessionID: "conv1"})
+	r := s.Tool(context.Background(), ToolCall{Name: name, Arguments: raw, MachineID: "server", SessionID: session})
 	if len(r.Content) == 0 {
 		t.Fatalf("%s: no answer", name)
 	}
@@ -738,19 +744,34 @@ func workerArgs(extra map[string]any) json.RawMessage {
 	return raw
 }
 
+func assertTaskPlanAudited(t testing.TB, s *Service, planID string) {
+	t.Helper()
+	list, err := s.autonomyEngine().List(t.Context(), s.store(), autonomy.NewListFilter(20))
+	if err != nil || !slices.ContainsFunc(list.Entries, func(e assistantwire.AutonomousAuditEntry) bool {
+		return e.ActionKind == assistantwire.AutonomousActionTaskPlan && e.Target == planID
+	}) {
+		t.Fatalf("missing task_plan audit entry for %s: %+v (err=%v)", planID, list.Entries, err)
+	}
+}
+
+func startOrAssertAuditedPlan(t testing.TB, s *Service, res string) {
+	t.Helper()
+	if id := planIDRe.FindString(res); strings.Contains(res, "without asking") {
+		assertTaskPlanAudited(t, s, id)
+	} else if _, err := s.startPlan(context.Background(), id, nil, false); err != nil {
+		t.Fatalf("%s: %v", res, err)
+	}
+}
+
 // startTaskLeader makes a task leader of the main conversation's task (its agent s1 on box, listed and idle) and waits for
 // the link.
 func startTaskLeader(t *testing.T, s *Service, f *fakeHub) Todo {
 	t.Helper()
-	ctx := context.Background()
-	res, err := s.toolTaskPlan(outsideDataTurn(ctx), "conv1", leaderPlanArgs("leader"))
+	res, err := s.toolTaskPlan(context.Background(), "conv1", leaderPlanArgs("leader"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A writable task waits for the user's Start on its card.
-	if _, err := s.startPlan(ctx, planIDRe.FindString(res), nil, false); err != nil {
-		t.Fatalf("%s: %v", res, err)
-	}
+	startOrAssertAuditedPlan(t, s, res)
 	waitFor(t, "the leader's link", func() bool { return len(onlyTodo(s).Agents) == 1 })
 	f.setSessions("box", proto.Session{SessionID: "s1", MachineID: "box", Cwd: "/code/app", Agent: "claude", Title: "leader",
 		Status: proto.StatusIdle, UpdatedAt: time.Now()})
@@ -887,8 +908,8 @@ func repositoryDuplicateService(t *testing.T, links ...string) (*Service, *fakeH
 	t.Helper()
 	database := taskRecoveryDatabase(t) // a copy of the migrated template: these tests are about the plan, not the schema
 	s, f := newQuietServiceOn(t, database)
+	f.setItems(proto.Item{Role: "user", Kind: proto.KindText, Text: "Proceed"})
 	s.briefsOptional = false
-	s.autonomyEngine().MarkExternalDataTurn("server", "conv1", "outside data", time.Time{}) // plans wait for Start
 	todo, err := s.createTodo(t.Context(), "Repair the parser", "Existing work", "conv1", "")
 	if err != nil {
 		t.Fatal(err)
@@ -1274,7 +1295,7 @@ func dispatchTerminalTaskOn(t *testing.T, store Store, optIn, receipt bool) (*Se
 	})
 	const args = `{"tasks":[{"title":"Finish a synthetic task","prompt":"Write a task receipt","machine":"box","cwd":"/work",
 		"close_tab_on_accept":true,"terminal_cleanup":"closed","terminal_target":{"machine":"claimed"}}]}`
-	res, err := s.toolTaskPlan(outsideDataTurn(t.Context()), "conv1", json.RawMessage(args))
+	res, err := s.toolTaskPlan(t.Context(), "conv1", json.RawMessage(args))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1525,7 +1546,7 @@ func pureCoreJSON[T any](t *testing.T, data []byte) T {
 
 func workspaceQueueService(t *testing.T, database *db.DB) (*Service, *fakeHub) {
 	t.Helper()
-	f := newFakeHub()
+	f := newFakeHub().withMachine()
 	f.devices = []Device{
 		{ID: "server", Name: "Server", Home: "/home/me", Online: true, Reachable: true},
 		{ID: "box", Name: "Box", Home: "/home/me", Online: true, Reachable: true},
@@ -1555,12 +1576,16 @@ func workspaceQueueService(t *testing.T, database *db.DB) (*Service, *fakeHub) {
 		s = newStorelessService(t, f)
 	}
 	s.briefsOptional = true
-	setSettings(t, s, func(v *Settings) { v.Main = "conv1" })
+	setSettings(t, s, func(v *Settings) { v.Main, v.MachineID = "conv1", "server" })
+	seedVerifiedOwnerTurn(t, s, f, "server", "conv1", "Proceed")
 	return s, f
 }
 
 func planWorkspaceQueueTask(t *testing.T, s *Service, chat string, task map[string]any) (string, *TaskPlan) {
 	t.Helper()
+	if f, ok := s.hub.(*fakeHub); ok && chat != "" {
+		seedVerifiedOwnerTurn(t, s, f, s.mainMachine(context.Background()), chat, fmt.Sprint(task["title"]))
+	}
 	if _, ok := task["role"]; !ok {
 		task["role"] = "worker"
 	}
@@ -2794,6 +2819,39 @@ func (s *Service) toolTaskPlan(ctx context.Context, sessionID string, args json.
 		}
 	}
 	return s.toolTaskPlanFrom(ctx, s.mainMachine(ctx), sessionID, args)
+}
+
+func seedInteractiveTurn(t testing.TB, s *Service, f *fakeHub, machine, session, words string) string {
+	t.Helper()
+	machine = firstNonEmpty(machine, "server")
+	msgID := "cm_" + randomHex(6)
+	f.mu.Lock()
+	f.hello.Assistant.MachineID = firstNonEmpty(f.hello.Assistant.MachineID, machine)
+	if !slices.Contains(f.hello.Assistant.Machines, machine) {
+		f.hello.Assistant.Machines = append(f.hello.Assistant.Machines, machine)
+	}
+	if _, ok := f.sessions[machine]; !ok {
+		f.sessions[machine] = nil
+	}
+	if f.sentItems == nil {
+		f.sentItems = map[string][]proto.Item{}
+	}
+	f.sentItems[session] = []proto.Item{{ClientMsgID: msgID, Role: "user", Kind: proto.KindText, Text: words}}
+	f.mu.Unlock()
+	if s.store() != nil {
+		setSettings(t, s, func(v *Settings) { v.MachineID = machine })
+	}
+	return msgID
+}
+
+func seedVerifiedOwnerTurn(t testing.TB, s *Service, f *fakeHub, machine, session, words string) {
+	t.Helper()
+	msgID := seedInteractiveTurn(t, s, f, machine, session, words)
+	f.mu.Lock()
+	f.sentItems[session][0].ID = msgID
+	f.mu.Unlock()
+	s.originSet(context.Background(), firstNonEmpty(machine, "server"), session, OriginUser, "", "")
+	s.humanSent.note(session, msgID, words)
 }
 
 // newTaskService is an assistant on a fake hub with machine box, whose task agents are followed at once.

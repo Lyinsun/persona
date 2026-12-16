@@ -43,9 +43,7 @@ func planAgyLeader(t *testing.T, s *Service) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.startPlan(context.Background(), planIDRe.FindString(res), nil, false); err != nil {
-		t.Fatalf("%s: %v", res, err)
-	}
+	startOrAssertAuditedPlan(t, s, res)
 }
 
 func startAgyLeader(t *testing.T, s *Service, f *fakeHub) Todo {

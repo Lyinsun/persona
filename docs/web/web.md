@@ -4577,13 +4577,56 @@ Who it serves: everyday readers of English text anywhere in the app (Assistant r
 
 ## Markdown cache and on-demand highlighting (#2465)
 
-- **Finished blocks are parsed once per content** (`web/src/ui/markdown-cache.ts`): the React tree react-markdown's synchronous `Markdown()` makes of a finished block is kept in a module-level LRU, so a conversation opened again (the chat remounts per conversation) or a reply re-rendering for another reason draws the kept tree instead of parsing again. The key is the Markdown text, the remark plugin list it was parsed with (by identity), the rehype plugins that run (KaTeX in, the path-link set) and the machine and working directory the link components belong to; the link components are one object per machine and directory (`componentsFor` in `ui/Markdown.tsx`), so a kept tree and a fresh one use the same component types. At most 2,000,000 characters of keys and 4,000 blocks are kept (a 200-turn chat has about 600); a block over 250,000 characters is drawn but not kept. The budget counts characters, not bytes: the trees of a 200-turn chat (722 KB of Markdown) take about 9 MB of heap, about 13 bytes per character, so a full cache holds roughly 25 MB, enough for two long chats to switch between. Streaming and fading blocks (`StreamChunk`) are never kept: they change at every update. `markdownCache.on = false` draws every block through `<ReactMarkdown>` as before.
+- **Finished blocks are compiled off the main thread and cached** (`web/src/ui/markdown-cache.ts`,
+  `web/src/ui/markdown.worker.ts`, `web/src/ui/markdown-worker.ts`): a finished block's Markdown is preprocessed
+  (`ui/markdown-syntax.ts`: math normalization, bare-link detection, path scanning, language-fence check) and compiled
+  with micromark/remark (GFM, CJK-friendly emphasis, remark-math, optional reply breaks), bare link rewriting and the
+  rehype plugins (KaTeX/mhchem, reply images, path links, table breaks, linked code, the `rehype-highlight` rollback
+  switch) in a dedicated lazy Web Worker (`ui/markdown.worker.ts`, spawned through Vite's `new Worker(new URL(...))`
+  pattern by `ui/markdown-worker.ts` only when a finished block or near code block needs it, so it adds nothing to the
+  first screen or idle tier). The worker returns a lightweight structured-clone-safe render IR (`ui/markdown-ir.ts`):
+  tags, properties, text and children without positions or comments. The page only renders that IR with the
+  lightweight pure renderer (`ui/markdown-render.ts`), which matches react-markdown's markup; compiled trees and
+  preprocessing answers (paths, `hasMath`) are kept in `markdown-cache.ts` in a module-level LRU, so a conversation
+  opened again (the chat remounts per conversation) or a reply re-rendering for another reason draws the kept tree at
+  once without flicker or parsing again. The key is the source text, the plugin set (line breaks, share preview,
+  KaTeX, code highlighting, reply images, agent embeds, path links, read-only, overrides) and the machine and working
+  directory. At most 2,000,000 characters of keys and 4,000 blocks are kept (a 200-turn chat has about 600); a block
+  over 250,000 characters is drawn but not kept. Streaming and fading blocks and `markdownCache.on = false` still go
+  through react-markdown on the main thread: a reply that is still being written changes at every update and keeps its
+  mounted DOM at settlement. Without `Worker` (SSR, the tests, a browser without it) the same compile pipeline runs
+  synchronously in-process; if the worker fails to load or errors, its pending requests fall back to the main-thread
+  asynchronous compiler. Override rehype plugins (bilingual slots, plan sections) are live page functions and run on
+  the main thread after the worker returns the tree; they only transform the IR. Mermaid stays in its own isolated
+  iframe with its IndexedDB SVG cache (`lib/mermaid-frame.ts`, `lib/mermaid-cache.ts`), never in this DOM-less worker.
 - **Long replies keep their formatted prose** (#26219). Over 250,000 characters, the web separates card fences using their original
   item ordinals and groups the remaining prose at Markdown block boundaries. Reference links can use definitions from other parts of
-  the reply. Only a block that exceeds the parse limit on its own uses the plain view. Code at or above 60,000 UTF-8 bytes keeps its
-  language, Wrap and Copy with no highlighting. An oversized card shows its readable fallback when it is available near the start of
-  the card, or a short localized message.
-- **Code blocks color themselves near the viewport** (`web/src/ui/stream/highlight.ts`): replies no longer run rehype-highlight, which built a new lowlight with every common grammar for each block on each draw and made the grammars' arrival re-render every reply with code. Each fenced block's `CodeBlock` colors its own `<code>` with one shared lowlight (`lib/lowlight.ts`, the same instance the code views in `lib/code-view.ts` use) once the grammars are in and the block is within one height of its scroll container above or below what shows (one `IntersectionObserver` per container). A block finds its container by the mark on the chat, a fold or another scrolling box that holds Markdown (`data-chat-scroll`, `data-fold-scroll`, `data-scroll-box`; on a page without one, by computed style), and the chat's own blocks in an exchange it skips drawing are not measured until the exchange comes near (a block in a box of its own, such as an open quote, is still measured in that box, #2905). The grammars arriving draw only those blocks again; the rest are colored as they come near. Both are ordinary updates, not transitions: React draws every pending transition in one render, so as a long chat opened the blocks in view waited for KaTeX to draw every reply with a formula (#2905). A block mounted while the grammars are in and near is colored before its first frame is painted, so opening a chat again does not flash plain code. The markup is what rehype-highlight 7 drew: the `hljs` class first, `hljs-` token classes, no guessing of unnamed languages, `no-highlight` / `nohighlight` left plain, an unknown language keeps `hljs` with its text plain (checked byte for byte against the plugin on the plain, streaming and fade paths, `stream/markdown-stream.test.tsx`). Copying still takes the block's text, and path links skip code blocks either way. `codeHighlight.inBlock = false` goes back to the plugin.
+  the reply. Only a block that exceeds the parse limit on its own uses the plain view. Code blocks keep their language, Wrap and
+  Copy and are highlighted at any size (the worker path has no 60,000-byte highlighting cutoff); a Mermaid fence over
+  60,000 UTF-8 bytes stays a plain code block. An oversized card shows its readable fallback when it is available near
+  the start of the card, or a short localized message.
+- **Code blocks color themselves near the viewport** (`web/src/ui/stream/highlight.ts`): replies no longer run
+  rehype-highlight over each reply, which built a new lowlight with every common grammar for each block on each draw
+  and made the grammars' arrival re-render every reply with code. Each fenced block's `CodeBlock` colors its own
+  `<code>` with one shared lowlight once the block is within one height of its scroll container above or below what
+  shows (two `IntersectionObserver`s per container: one for visibility, one with a 100% margin for nearness). A block
+  finds its container by the mark on the chat, a fold or another scrolling box that holds Markdown
+  (`data-chat-scroll`, `data-fold-scroll`, `data-scroll-box`; on a page without one, by computed style), and the
+  chat's own blocks in an exchange it skips drawing are not measured until the exchange comes near (a block in a box
+  of its own, such as an open quote, is still measured in that box, #2905). In the worker, blocks are queued by
+  viewport priority (visible before near), processed in budgeted slices, and large results are delivered and applied
+  progressively in chunks (`ui/markdown-worker-service.ts`, `lib/markdown-highlight.ts`); an `AbortSignal` cancels a
+  request on unmount or when the block scrolls away, and finished results are kept in a bounded cache so remounts and
+  scroll-backs draw colored at once. There is no 60 KB abort cliff: large code is highlighted off the main thread
+  like any other block. Without `Worker` the grammars load on demand on the main thread as before, and the grammars
+  arriving draw only the blocks known to be near. Both are ordinary updates, not transitions: React draws every
+  pending transition in one render, so as a long chat opened the blocks in view waited for KaTeX to draw every reply
+  with a formula (#2905). A block mounted while the grammars are in and near is colored before its first frame is
+  painted, so opening a chat again does not flash plain code. The markup is what rehype-highlight 7 drew: the `hljs`
+  class first, `hljs-` token classes, no guessing of unnamed languages, `no-highlight` / `nohighlight` left plain, an
+  unknown language keeps `hljs` with its text plain (checked byte for byte against the plugin on the plain, streaming
+  and fade paths, `stream/markdown-stream.test.tsx`). Copying still takes the block's text, and path links skip code
+  blocks either way. `codeHighlight.inBlock = false` goes back to the plugin.
 - Measured on a synthetic 200-turn history (601 reply blocks, 722 KB of Markdown) with alternating A/B runs: see the PR of #2465 for the numbers and the commands.
 
 ## Theme color and text size

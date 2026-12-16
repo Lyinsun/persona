@@ -107,11 +107,12 @@ func TestALeadAHandoverWentIntoStartsItsPlans(t *testing.T) {
 			drainRelayTest(t, d.s, d.idle(d.leaderID))
 			d.f.setItems(received(t, d.f, d.mainID))
 		}, nil, false, true},
+		// A relay into a non-lead side conversation carries no verified handover or direct owner turn, so it waits for Start.
 		{"quoted words to a conversation that is no lead", "side", func(d *dispatchPolicyHarness, t *testing.T) {
 			d.f.setItems(ownerItem("m-owner", quotedWords))
 			d.send(t, d.mainID, d.sideID, `"text":"please fix the export","quote":"latest"`)
 			d.f.setItems(received(t, d.f, d.mainID))
-		}, nil, false, true},
+		}, nil, false, false},
 		{"the main conversation, after the lead handed it the words", "main", func(d *dispatchPolicyHarness, t *testing.T) {
 			d.handOver(t)
 			d.send(t, d.leaderID, d.mainID, `"text":"done; and the import needs the same","quote":"latest"`)

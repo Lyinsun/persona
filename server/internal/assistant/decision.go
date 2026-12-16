@@ -904,11 +904,12 @@ func (s *Service) answerDecisionTextLocked(ctx context.Context, st todoStore, t 
 	var item FeedItem
 	var sendErr error
 	at := decisionNow()
+	ref, proof := relayedDecisionRef(ctx), ownerChatDecisionProof(ctx) // task_decided's words name their source (#33302)
 	row := db.TodoDecisionRow{ID: "dec_" + randomHex(8), TodoID: id,
-		Question: cmp.Or(a.Reason, i18n.T(s.botLang(ctx), "assistant-reports.verdict_decide")),
-		Choice:   decisionText(text), Source: db.DecisionManual, SourceMessage: item.ID, CreatedAt: at}
+		Question: cmp.Or(a.Reason, i18n.T(s.botLang(ctx), "assistant-reports.verdict_decide")), Choice: decisionText(text),
+		Reason: proof.Reason, Source: db.DecisionManual, SourceMachine: ref.MachineID, SourceSession: ref.SessionID,
+		SourceMessage: cmp.Or(proof.SourceMessage, item.ID), CreatedAt: at}
 	if a.Check == "" {
-		row.Reason = ownerChatDecisionProof(ctx).Reason
 		result, _, err := s.takeRecordedDecisionAnswer(ctx, id, t, a, row, text, "")
 		if err != nil {
 			return FeedItem{}, acceptResult{}, err

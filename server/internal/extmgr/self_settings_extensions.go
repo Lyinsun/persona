@@ -333,7 +333,10 @@ func (h *Manager) extensionSettingsText(id string) (string, error) {
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "Settings of %s (%s); set changes only the fields given, null puts one back to its default:\n", extensionDisplayName(p), p.Record.ID)
-	saved := savedSettings(h.extensions.reg.SavedConfig(p))
+	saved, err := normalizeSavedConfig(p.Schema, h.extensions.reg.SavedConfig(p))
+	if err != nil {
+		return "", err
+	}
 	for _, f := range assistantExtensionFields(p.Schema.Fields) {
 		if f.Type == "object" {
 			fmt.Fprintf(&b, "- %s%s: a group of these fields (set takes {\"%s\": {<field>: <value>}})\n", f.Name, quotedTitle(f), f.Name)
@@ -348,12 +351,25 @@ func (h *Manager) extensionSettingsText(id string) (string, error) {
 			continue
 		}
 		writeFieldLine(&b, "", f, saved)
+		if f.ObjectList() {
+			for _, sub := range f.Items.Fields {
+				required := ""
+				if sub.Required {
+					required = " (required)"
+				}
+				fmt.Fprintf(&b, "  - %s%s: %s%s\n", sub.Name, quotedTitle(sub), fieldKind(sub), required)
+				if sub.Description != "" {
+					fmt.Fprintf(&b, "    %s\n", clip(oneLine(sub.Description), 300))
+				}
+			}
+		}
 	}
 	return strings.TrimRight(b.String(), "\n"), nil
 }
 
 func assistantExtensionFields(fields []extension.Field) []extension.Field {
-	return slices.DeleteFunc(slices.Clone(fields), func(f extension.Field) bool { return f.EntryList() || f.ObjectList() })
+	hidden := assistantPreservedListFields(fields)
+	return slices.DeleteFunc(slices.Clone(fields), func(f extension.Field) bool { return hidden[f.Name] })
 }
 
 func quotedTitle(f extension.Field) string {
@@ -403,6 +419,9 @@ func fieldKind(f extension.Field) string {
 		}
 		return kind
 	case "array":
+		if isAssistantEditableObjectList(f) {
+			return objectListKind(f)
+		}
 		if f.Items == nil {
 			return "a list"
 		}
@@ -417,6 +436,14 @@ func fieldKind(f extension.Field) string {
 		return kind
 	case "launcher":
 		return "a launcher name of this hub"
+	case "model":
+		kind := "a model id for " + f.LauncherField
+		if f.MachineField != "" {
+			kind += " on " + f.MachineField
+		}
+		return kind
+	case "effort":
+		return "reasoning effort for " + f.ModelField + " (auto, none, minimal, low, medium, high, xhigh, max)"
 	case "uri", "email", "hostname":
 		return "text, " + map[string]string{"uri": "a URL", "email": "an email address", "hostname": "a host name"}[f.Format]
 	}
@@ -487,10 +514,18 @@ func fieldNamed(fields []extension.Field, name string) *extension.Field {
 // sameValue says whether two values (either maybe missing) are the same JSON.
 func sameValue(a, b json.RawMessage) bool {
 	var x, y any
-	if len(a) > 0 && json.Unmarshal(a, &x) != nil {
+	decode := func(raw json.RawMessage, out *any) error {
+		if !json.Valid(raw) {
+			return errors.New("invalid JSON")
+		}
+		d := json.NewDecoder(bytes.NewReader(raw))
+		d.UseNumber()
+		return d.Decode(out)
+	}
+	if len(a) > 0 && decode(a, &x) != nil {
 		return false
 	}
-	if len(b) > 0 && json.Unmarshal(b, &y) != nil {
+	if len(b) > 0 && decode(b, &y) != nil {
 		return false
 	}
 	ab, _ := json.Marshal(x)
@@ -516,7 +551,10 @@ func (h *Manager) setExtensionSettings(id, title string, v json.RawMessage) (*se
 	if p.ReadOnly() {
 		return nil, fmt.Errorf("%s is set in manager.json: change it there (or in the admin page)", id)
 	}
-	before := savedSettings(p.Record.Config)
+	before, err := normalizeSavedConfig(p.Schema, p.Record.Config)
+	if err != nil {
+		return nil, err
+	}
 	fields := assistantExtensionFields(p.Schema.Fields)
 	next, err := patchSettings(fields, before, patch)
 	if err != nil {
@@ -558,8 +596,13 @@ func (h *Manager) setExtensionSettings(id, title string, v json.RawMessage) (*se
 			if p == nil {
 				return "", fmt.Errorf("no extension %s", id)
 			}
-			saved, revision := reg.ConfigSnapshot(p)
-			now := savedSettings(saved)
+			// The form projection can include a separate meeting consent switch.
+			// Only patch the stored configuration from this same immutable snapshot.
+			_, revision := reg.ConfigSnapshot(p)
+			now, err := normalizeSavedConfig(p.Schema, p.Record.Config)
+			if err != nil {
+				return "", err
+			}
 			// What the card showed is still so: one of these fields changed meanwhile (on another device) is not
 			// overwritten with a value the user did not see next to it.
 			for k := range patch {
@@ -567,7 +610,7 @@ func (h *Manager) setExtensionSettings(id, title string, v json.RawMessage) (*se
 					return "", fmt.Errorf("%s changed since the card was shown; nothing saved: get it again", k)
 				}
 			}
-			next, err := patchSettings(fields, now, patch)
+			next, err := patchSettings(assistantExtensionFields(p.Schema.Fields), now, patch)
 			if err != nil {
 				return "", err
 			}
@@ -578,7 +621,7 @@ func (h *Manager) setExtensionSettings(id, title string, v json.RawMessage) (*se
 			if err := h.checkExtensionSettings(p, raw); err != nil {
 				return "", err
 			}
-			cleared, err := reg.SaveConfig(ctx, id, raw, "assistant", true, revision)
+			cleared, err := reg.SaveConfigPreservingFields(ctx, id, raw, "assistant", assistantPreservedListFields(p.Schema.Fields), revision)
 			if err != nil {
 				return "", settingsError(err)
 			}
@@ -597,7 +640,7 @@ func (h *Manager) checkExtensionSettings(p *extension.Extension, raw json.RawMes
 			return errors.New(fe.Path + ": " + fe.Message)
 		}
 	}
-	if err := p.Schema.CheckPreservingEntries(raw); err != nil {
+	if err := p.Schema.CheckPreservingFields(raw, assistantPreservedListFields(p.Schema.Fields)); err != nil {
 		return settingsError(err)
 	}
 	return nil
@@ -642,6 +685,8 @@ func (h *Manager) settingChangesMasked(l i18n.Lang, fields []extension.Field, be
 		}
 		if fieldMasked {
 			lines = append(lines, changeSummary(l, label, proto.Redacted, proto.Redacted))
+		} else if isAssistantEditableObjectList(f) {
+			lines = append(lines, h.reviewList(l, f, label, was, now).summary...)
 		} else {
 			lines = append(lines, changeSummary(l, label, h.fieldValueText(l, f, was), h.fieldValueText(l, f, now)))
 		}
@@ -658,6 +703,7 @@ func (h *Manager) extensionChangePreview(l i18n.Lang, title string, fields []ext
 	beforeObj, afterObj := map[string]any{}, map[string]any{}
 	var notes []string
 	var hasVisible, hasSecret bool
+	var groups []settings.CardDiffGroup
 	var rows []settings.CardDiffField
 	var collect func(fields []extension.Field, b, a map[string]json.RawMessage, prefix, group string, masked bool)
 	collect = func(fields []extension.Field, b, a map[string]json.RawMessage, prefix, group string, masked bool) {
@@ -691,6 +737,15 @@ func (h *Manager) extensionChangePreview(l i18n.Lang, title string, fields []ext
 				continue
 			}
 			hasVisible = true
+			if isAssistantEditableObjectList(f) {
+				var note string
+				if f.Confirm != "" && turnsOn(f, was, now) {
+					note = f.Confirm
+				}
+				groups = append(groups, settings.CardDiffGroup{Title: title + " · " + label, Fields: h.reviewList(l, f, label, was, now).fields, Note: note})
+				beforeObj[path], afterObj[path] = was, now
+				continue
+			}
 			beforeText, afterText := h.fieldValueText(l, f, was), h.fieldValueText(l, f, now)
 			beforeObj[path], afterObj[path] = beforeText, afterText
 			rows = append(rows, settings.DiffField(label, settings.DiffDefault(l, beforeText), settings.DiffDefault(l, afterText)))
@@ -712,11 +767,11 @@ func (h *Manager) extensionChangePreview(l i18n.Lang, title string, fields []ext
 			break
 		}
 	}
-	if !hasLongText {
+	if !hasLongText && len(groups) == 0 {
 		return nil
 	}
 	// If a single string field changed, show its plain text directly so line-level diffs compare prose cleanly.
-	if len(beforeObj) == 1 && !hasSecret {
+	if len(groups) == 0 && len(beforeObj) == 1 && !hasSecret {
 		for k, bv := range beforeObj {
 			if bs, okB := bv.(string); okB {
 				if as, okA := afterObj[k].(string); okA {
@@ -725,13 +780,18 @@ func (h *Manager) extensionChangePreview(l i18n.Lang, title string, fields []ext
 			}
 		}
 	}
+	hasLists := len(groups) > 0
+	if len(rows) > 0 {
+		groups = append(groups, settings.CardDiffGroup{Title: title, Fields: rows, Note: strings.Join(notes, "\n")})
+	}
 	bJSON, _ := json.MarshalIndent(beforeObj, "", "  ")
 	aJSON, _ := json.MarshalIndent(afterObj, "", "  ")
 	return &settingPreview{
-		before: string(bJSON),
-		after:  string(aJSON),
-		note:   strings.Join(notes, "\n"),
-		diff:   settings.NewCardDiff(l, []settings.CardDiffGroup{{Title: title, Fields: rows, Note: strings.Join(notes, "\n")}}),
+		before:      string(bJSON),
+		after:       string(aJSON),
+		note:        strings.Join(notes, "\n"),
+		diff:        settings.NewCardDiff(l, groups),
+		listChanges: hasLists,
 	}
 }
 
@@ -742,6 +802,25 @@ func turnsOn(f extension.Field, was, now json.RawMessage) bool {
 		_ = json.Unmarshal(was, &b)
 		_ = json.Unmarshal(now, &a)
 		return a && !b
+	}
+	if isAssistantEditableObjectList(f) {
+		b, a := listRows(f, was), listRows(f, now)
+		if len(a) > len(b) {
+			return true
+		}
+		seen := map[string]int{}
+		for _, row := range b {
+			raw, _ := json.Marshal(row)
+			seen[string(raw)]++
+		}
+		for _, row := range a {
+			raw, _ := json.Marshal(row)
+			seen[string(raw)]--
+			if seen[string(raw)] < 0 {
+				return true
+			}
+		}
+		return false
 	}
 	var b, a []string
 	_ = json.Unmarshal(was, &b)

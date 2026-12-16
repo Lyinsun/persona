@@ -1450,6 +1450,7 @@ func newPlacementTestEnv(t *testing.T) *placementTestEnv {
 		{SessionID: "conv_pub", Title: "Public Chat", Assistant: true},
 		{SessionID: "conv_priv", Title: "Private Health Chat", Assistant: true, Space: SpaceHealth},
 	}
+	base.setItems(proto.Item{Role: "user", Kind: proto.KindText, Text: "Proceed"})
 	base.sessions["linux-heavy"] = nil
 	base.sessions["linux-idle"] = nil
 	base.sessions["mac-1"] = nil

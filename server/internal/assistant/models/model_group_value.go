@@ -8,11 +8,11 @@ import (
 	"io"
 )
 
-// ParseLarkStyleModelValue decodes the persona_settings value for a Lark-style model group (the Lark /agent and
-// private-chat guest purposes). It accepts a bare provider ID string, null (clear the override), or one JSON object
-// with only provider/model/effort. label names the purpose in error text. The root settings binding forwards the
-// parsed patch to the shared model-group edit path.
-func ParseLarkStyleModelValue(v json.RawMessage, label string) (ModelPatch, error) {
+// ParseModelGroupValue decodes the persona_settings value for a model group that accepts the sparse object form
+// (the four background groups, the Lark /agent and private-chat guest purposes). It accepts a bare provider ID
+// string, null (clear the override), or one JSON object with only provider/model/effort. label names the purpose in
+// error text. The root settings binding forwards the parsed patch to the shared model-group edit path.
+func ParseModelGroupValue(v json.RawMessage, label string) (ModelPatch, error) {
 	trimmed := bytes.TrimSpace(v)
 	if len(trimmed) == 0 {
 		return ModelPatch{}, errors.New(`value must be a provider ID, null, or {"provider"?, "model"?, "effort"?}`)

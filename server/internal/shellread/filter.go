@@ -195,12 +195,17 @@ func stdinGrep(args []string) bool {
 	return patternSeen
 }
 
-func stdinAwk(args []string) bool {
+func stdinAwk(args []string) bool { return awkReadArgs(args, false) }
+
+// AwkReads reports whether awk args run a safe print-only program over stdin or file operands.
+func AwkReads(args []string) bool { return awkReadArgs(args, true) }
+
+func awkReadArgs(args []string, allowFiles bool) bool {
 	if len(args) == 0 {
 		return false
 	}
 	if args[0] == "-F" {
-		if len(args) != 3 || args[1] == "" || strings.ContainsRune(args[1], 0) {
+		if len(args) < 3 || args[1] == "" || strings.ContainsRune(args[1], 0) {
 			return false
 		}
 		args = args[2:]
@@ -210,16 +215,54 @@ func stdinAwk(args []string) bool {
 		}
 		args = args[1:]
 	}
-	return len(args) == 1 && awkSafePrintRe.MatchString(args[0])
+	afterEnd := false
+	if allowFiles && len(args) > 0 && args[0] == "--" {
+		afterEnd = true
+		args = args[1:]
+	}
+	if len(args) == 0 || !awkSafePrintRe.MatchString(args[0]) {
+		return false
+	}
+	files := args[1:]
+	if !allowFiles {
+		return len(files) == 0
+	}
+	for _, f := range files {
+		if !afterEnd && f == "--" {
+			afterEnd = true
+			continue
+		}
+		if !afterEnd && strings.HasPrefix(f, "-") && f != "-" {
+			return false
+		}
+		if strings.Contains(f, "=") || strings.ContainsRune(f, 0) {
+			return false
+		}
+	}
+	return true
 }
 
-func stdinSed(args []string) bool {
+func stdinSed(args []string) bool { return sedReadArgs(args, false) }
+
+// SedReads reports whether sed args run safe read-only filter scripts over stdin or file operands.
+func SedReads(args []string) bool { return sedReadArgs(args, true) }
+
+func sedReadArgs(args []string, allowFiles bool) bool {
 	var scripts []string
 	hasE := false
 	seenPos := false
+	hasFile := false
+	afterEnd := false
 	for i := 0; i < len(args); i++ {
 		a := args[i]
-		if !seenPos && strings.HasPrefix(a, "--") {
+		if allowFiles && !afterEnd && a == "--" {
+			afterEnd = true
+			continue
+		}
+		if !afterEnd && strings.HasPrefix(a, "--") {
+			if seenPos || hasFile {
+				return false
+			}
 			flag, val, inline := strings.Cut(a, "=")
 			switch flag {
 			case "--quiet", "--silent", "--regexp-extended", "--unbuffered":
@@ -241,7 +284,10 @@ func stdinSed(args []string) bool {
 			}
 			continue
 		}
-		if !seenPos && strings.HasPrefix(a, "-") && len(a) > 1 {
+		if !afterEnd && strings.HasPrefix(a, "-") && len(a) > 1 {
+			if seenPos || hasFile {
+				return false
+			}
 			for j := 1; j < len(a); j++ {
 				switch a[j] {
 				case 'n', 'E', 'r', 'u':
@@ -264,7 +310,11 @@ func stdinSed(args []string) bool {
 			continue
 		}
 		if seenPos || hasE {
-			return false
+			if !allowFiles {
+				return false
+			}
+			hasFile = true
+			continue
 		}
 		seenPos = true
 		scripts = append(scripts, a)

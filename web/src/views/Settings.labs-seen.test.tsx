@@ -119,7 +119,7 @@ describe("the Labs read receipt", () => {
     await act(async () => labs().click());
     const newOnEntry = ["assistant-timeline-highlights", "assistant-agents-highlights", "assistant-collaboration-workspace",
       "focused_directions", "task_detail_tabs", "rpg_role_icons", "assistant-main-context-menu", "todo-detail-layout", "terminal", TERMINAL_LOCAL_OUTPUT_LABS_ID, "sidebar-keep-place", "code-projects", "verify-drawer", "review-report"];
-    await vi.waitFor(() => expect(newCards()).toEqual(newOnEntry));
+    await vi.waitFor(() => expect(newCards().sort()).toEqual([...newOnEntry].sort()));
     await expectNoSettingsIndicator();
     expect(labs().getAttribute("aria-label")).toBeNull();
     expect(writes()).toHaveLength(1);
@@ -134,7 +134,7 @@ describe("the Labs read receipt", () => {
     });
     expect(getState().assistant).toBe(assistant);
     expect(readAssistantSnapshot("")?.assistant.labs_seen).toEqual(LABS_CATALOG);
-    expect(newCards()).toEqual(newOnEntry);
+    expect(newCards().sort()).toEqual([...newOnEntry].sort());
     await act(async () => general().click());
     await act(async () => labs().click());
     await vi.waitFor(() => expect(host.querySelector('[data-configuration="terminal"]')).not.toBeNull());

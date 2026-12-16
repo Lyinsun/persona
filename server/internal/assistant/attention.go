@@ -35,11 +35,7 @@ func (s *Service) attentionProfile(ctx context.Context) *assistantwire.Attention
 // attentionDefersQuestion: immersive mode is in force and task t's question, reported from machine/session, is not
 // about the matter the user focuses on (agent_control.go). The component reads the two conversations of t it needs.
 func (s *Service) attentionDefersQuestion(ctx context.Context, t Todo, machine, session string) bool {
-	supervisor := ""
-	if t.Supervision != nil {
-		supervisor = t.Supervision.Supervisor
-	}
-	return s.attentionMode().DefersQuestion(ctx, t.Origin, supervisor, machine, session)
+	return s.attentionMode().DefersQuestion(ctx, t.Origin, supervisorOf(t), machine, session)
 }
 
 // attentionLoop ends a mode when its time is over (service_run.go).

@@ -364,6 +364,19 @@ func OwnerActionHeld(effectiveState string) bool {
 	return false
 }
 
+// OwnerDecisionHeld reports whether the owner personally holds the action: an owner-only decision
+// (needs_user) or the owner's own verification (user_check). Unlike OwnerActionHeld it does not
+// include pending_review, which is the supervisor conversation's review turn. A worker bound to its
+// own task may attach a new external watch while the supervisor's review is pending; the watch wake
+// returns the task to pending_review. Worker watch admission must still refuse the two owner states.
+func OwnerDecisionHeld(effectiveState string) bool {
+	switch effectiveState {
+	case "needs_user", UserCheckState:
+		return true
+	}
+	return false
+}
+
 // TaskHealthByState maps a task's effective supervision state to its prompt snapshot health label and rank.
 func TaskHealthByState(state string, triageNeedsUser bool, parkedHealth func() string) (label string, rank int, ok bool) {
 	switch state {

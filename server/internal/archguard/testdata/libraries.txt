@@ -25,6 +25,7 @@ internal/secretkey
 internal/textfmt
 internal/tokenuse
 internal/transcript
+internal/transcript/diskindex
 internal/visiblewrite
 internal/voicelint
 github.com/nwverse/persona/sdk/go/textfmt

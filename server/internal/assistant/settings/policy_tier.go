@@ -108,9 +108,6 @@ func fleetSetting(key string) bool {
 	if displaySetting(key) {
 		return !strings.HasPrefix(key, "labs.")
 	}
-	if _, ok := DirectionPromptID(key); ok {
-		return true
-	}
 	if _, ok := DirectionAutoReviewPolicyID(key); ok {
 		return true
 	}
@@ -149,11 +146,9 @@ func fleetSetting(key string) bool {
 		"assistant.tool_folding",
 		"assistant.main_handoff_skips_background",
 		"assistant.background_supervisor_keeps_context",
-		"assistant.leader_acceptance_prompt",
 		"assistant.auto_review_focus_prompt",
 		"assistant.max_rework_rounds",
 		"assistant.review_sample_percent",
-		"assistant.leaders",
 		"assistant.agent_tasks",
 		"assistant.task_lessons",
 		"assistant.sidebar_derived_nav",

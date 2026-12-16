@@ -184,7 +184,16 @@ func TestUpdateHandoverBusyReturnsToWaitingIdleAndRetries(t *testing.T) {
 	requireNoError(t, resultError(h.upd.check(ctx)))
 	requireNoError(t, h.upd.begin(ctx, false))
 
-	<-firstAttempt
+	// Bounded like the waits below: an update that never reaches the handover fails the test with where it stood
+	// instead of hanging the package (on Windows the fixture's #!/bin/sh binary does not run, so it stops at the check).
+	waitForUpdate(t, h.upd, "the first handover attempt", func() bool {
+		select {
+		case <-firstAttempt:
+			return true
+		default:
+			return false
+		}
+	})
 	waitForUpdate(t, h.upd, "waiting_idle after busy handover", func() bool {
 		v := h.upd.view()
 		return v.State == "waiting_idle" && len(v.Busy) == 1

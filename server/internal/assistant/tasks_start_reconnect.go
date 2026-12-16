@@ -227,7 +227,7 @@ func (s *Service) retryReconnectStarts(ctx context.Context, machine string) {
 			continue
 		}
 		for i, pt := range p.Tasks {
-			if !pt.reconnectQueued() || pt.Queue.Claimed || !time.Now().Before(pt.Queue.NextAt) {
+			if pt.StandingHoldPlanID != "" || !pt.reconnectQueued() || pt.Queue.Claimed || !time.Now().Before(pt.Queue.NextAt) {
 				continue
 			}
 			if m, ok := s.reconnectStartMachine(ctx, pt); ok && m.ID == machine && m.Reachable {

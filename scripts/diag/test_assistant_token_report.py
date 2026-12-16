@@ -112,6 +112,33 @@ class ReportTests(unittest.TestCase):
             r.add_file(str(p))
             return r.summary()
 
+    def test_lone_surrogates_keep_round_sizes_and_following_usage(self):
+        prompt = source("supervision") + SUPERVISION
+        claude = [user(prompt + "\ud800"), reply("m1", output=7)]
+        codex = [
+            {"type": "session_meta", "payload": {}},
+            {"type": "response_item", "payload": {"type": "message", "role": "user",
+                "content": [{"type": "input_text", "text": "private\udc00🌍"}]}},
+            {"type": "event_msg", "payload": {"type": "token_count", "info": {
+                "total_token_usage": {"total_tokens": 9}, "last_token_usage": {"output_tokens": 2}}}},
+        ]
+        with tempfile.TemporaryDirectory() as d:
+            for name, rows in (("claude", claude), ("codex", codex)):
+                (Path(d) / (name + ".jsonl")).write_text("\n".join(map(json.dumps, rows)))
+            for flags in ([], ["--request-breakdown"]):
+                with self.subTest(flags=flags), redirect_stdout(io.StringIO()) as out:
+                    self.assertEqual(report.main(["--json", *flags, d]), 0)
+                    self.assertNotIn("private", out.getvalue())
+                    s = json.loads(out.getvalue())
+                    owner, sup = s["by_kind"]["owner"], s["by_kind"]["supervision"]
+                    self.assertEqual((owner["typed_bytes"], owner["output_tokens"]), (len(b"private\\udc00") + 4, 2))
+                    self.assertEqual((sup["typed_bytes"], sup["output_tokens"]), (len(prompt.encode()) + 6, 7))
+                    events = s["supervision_events"]
+                    self.assertEqual(events["max_bytes"], sup["typed_bytes"])
+                    self.assertEqual(events["body_bytes"], len(SUPERVISION.encode()) + 6)
+                    manual = SUPERVISION.partition("\n\n")[2]
+                    self.assertEqual(events["manual_bytes"], len(manual.encode()) + 6)
+
     def test_usage_per_round_kind_counted_once_per_response(self):
         s = self.run_lines([
             user(SNAPSHOT + "hello"),

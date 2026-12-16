@@ -79,6 +79,22 @@
     {
       "name": "activity_start_failed",
       "value": "Agent 未能启动"
+    },
+    {
+      "name": "activity_waiting_prerequisites",
+      "value": "等前置任务"
+    },
+    {
+      "name": "activity_waiting_for_prerequisites",
+      "value": "等待 {titles} 完成"
+    },
+    {
+      "name": "activity_waiting_for_prerequisites_more",
+      "value": "等待 {titles} 等 {count} 项完成"
+    },
+    {
+      "name": "activity_list_separator",
+      "value": "、"
     }
   ]
 }

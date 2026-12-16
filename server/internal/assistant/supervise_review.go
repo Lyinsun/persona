@@ -1454,7 +1454,7 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 			ans += s.supervisorBacklogHintOnWait(ctx, self, t.ID, reviewParked)
 		}
 		if park.Evidence.isScheduledRecheck() {
-			return watchRecheckAnswer(t.ID, park.Until, assistantwire.WaitRecheckParked, ans), nil
+			return parkwatch.RecheckAnswer(t.ID, park.Until, assistantwire.WaitRecheckParked, ans), nil
 		}
 		return ans, nil
 	}

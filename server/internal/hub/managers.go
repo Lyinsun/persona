@@ -966,7 +966,7 @@ func (h *Hub) installedManager(w http.ResponseWriter, r *http.Request, id string
 // source's limit, as a bad token does.
 func (h *Hub) managerJoinRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST "+bus.JoinPath, func(w http.ResponseWriter, r *http.Request) {
-		if h.sourceOf(r) == sourcePublic && r.TLS == nil && !h.cfg.Security.AllowPublicPlaintext {
+		if h.sourceOf(r) == sourcePublic && r.TLS == nil && !h.cfg.Security.AllowPublicPlaintext && !h.managerProxyHTTPS(r) {
 			// The token would cross the internet in the clear, and the code it would be traded for just did: refused,
 			// and the code voided.
 			var req struct {
