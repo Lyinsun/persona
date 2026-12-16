@@ -30,6 +30,7 @@ import (
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/hub/httpauth"
+	"github.com/nwverse/persona/server/internal/hub/sessioncache"
 	"github.com/nwverse/persona/server/internal/hub/transcripttext"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
@@ -738,36 +739,56 @@ func (h *Hub) sessionItems(w http.ResponseWriter, r *http.Request, m *Machine) {
 		writeJSON(w, index)
 		return
 	}
-	var res struct {
-		Items          []proto.Item          `json:"items"`
-		TailBranches   []proto.BranchSummary `json:"tail_branches,omitempty"`
-		HasMore        bool                  `json:"has_more"`
-		MoreAfter      bool                  `json:"more_after,omitempty"`
-		More           bool                  `json:"more,omitempty"` // a fold's lines go on after these
-		StrictRead     bool                  `json:"strict_read,omitempty"`
-		Partial        bool                  `json:"partial,omitempty"`
-		Fallback       bool                  `json:"fallback,omitempty"`
-		CommittedToSeq *int                  `json:"committed_to_seq,omitempty"`
-		itemSpan
+	sid := r.PathValue("sid")
+	row, listed := m.session(sid)
+	session := sessioncache.NewSession(listed, listed && row.Assistant && row.PaneID == "",
+		m.conversationDeleted(sid) || listed && row.IsDeleted(), row.Rev)
+	key := sessioncache.NewKey(m.cfg.ID, sid)
+	cacheQuery := sessioncache.QueryFrom(q)
+	var res sessioncache.Page
+	fromCache := false
+	if !strict && !userInputs {
+		if !m.reachable() {
+			if p, ok := h.sessionCache.Stale(key, session, cacheQuery); ok {
+				res, fromCache = p, true
+			}
+		}
+		if !fromCache {
+			if p, ok := h.sessionCache.Lookup(key, session, cacheQuery); ok {
+				res, fromCache = p, true
+			}
+		}
 	}
-	if err := m.call(ctx, "session.items", params, &res); err != nil {
-		callErr(w, r, err)
-		return
+	if !fromCache {
+		err := m.call(ctx, "session.items", params, &res)
+		if err != nil && !strict && !userInputs && sessioncache.NodeUnavailable(err) {
+			if p, ok := h.sessionCache.Stale(key, session, cacheQuery); ok {
+				res = p
+				err = nil
+			}
+		}
+		if err != nil {
+			callErr(w, r, err)
+			return
+		}
+		if strict && !res.StrictRead() {
+			writeErrCode(w, http.StatusConflict, proto.CodeNodeOutdated, i18n.Err("chatexport.node_version"))
+			return
+		}
+		if !strict && !userInputs {
+			h.sessionCache.Store(key, session, cacheQuery, res)
+		}
 	}
-	if strict && !res.StrictRead {
-		writeErrCode(w, http.StatusConflict, proto.CodeNodeOutdated, i18n.Err("chatexport.node_version"))
-		return
+	if !strict && !res.Stale() {
+		hasNewer := res.MoreAfter() || res.More() || atoi(q.Get("before_seq")) > 0 || atoi(q.Get("through_seq")) > 0
+		h.noteInlineViewPage(m.cfg.ID, sid, res.Items(), res.History(), hasNewer)
 	}
-	if !strict {
-		hasNewer := res.MoreAfter || res.More || atoi(q.Get("before_seq")) > 0 || atoi(q.Get("through_seq")) > 0
-		h.noteInlineViewPage(m.cfg.ID, r.PathValue("sid"), res.Items, res.History, hasNewer)
-	}
-	res.Items = h.formatHTTPItems(r, res.Items)
+	res.SetItems(h.formatHTTPItems(r, res.Items()))
 	// Allow binding a pending live Hub TTFT on latest-page / incremental reads while keeping historical pages read-only.
-	allowBind := atoi(q.Get("before_seq")) == 0 && atoi(q.Get("through_seq")) == 0 && principalOf(r.Context()).Role != roleReadOnly
-	h.ttft.annotate(m.cfg.ID, r.PathValue("sid"), res.Items, allowBind)
+	allowBind := atoi(q.Get("before_seq")) == 0 && atoi(q.Get("through_seq")) == 0 && principalOf(r.Context()).Role != roleReadOnly && !res.Stale()
+	h.ttft.Annotate(m.cfg.ID, sid, res.Items(), allowBind)
 	if q.Get("lazy_images") == "1" {
-		res.Items = proto.WithoutImageData(res.Items)
+		res.SetItems(proto.WithoutImageData(res.Items()))
 	}
 	writeItemsJSON(w, res)
 }

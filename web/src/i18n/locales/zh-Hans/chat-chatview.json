@@ -63,6 +63,7 @@
   "session_info": "会话信息",
   "rename": "重命名…",
   "auto_rename": "自动命名",
+  "auto_renaming": "正在命名…",
   "rename_space": "重命名空间…",
   "unmute": "恢复通知",
   "mute": "屏蔽通知",

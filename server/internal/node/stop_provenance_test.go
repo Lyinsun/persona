@@ -168,7 +168,7 @@ func TestUserCloseEntryPointsHoldRecoveryLock(t *testing.T) {
 					return
 				}
 				observed = true
-				if release, free := n.recovery.tryLock(id); free {
+				if release, free := n.execution().Recovery().TryTake(id); free {
 					release()
 					t.Error("user closure did not serialize with guarded recovery")
 				}
@@ -250,7 +250,7 @@ func TestRunningObservationRevokesOldResumeEligibility(t *testing.T) {
 func TestRunningObservationCannotEraseAnInFlightUserClose(t *testing.T) {
 	n, _, _ := herdrNode(t)
 	n.state.put(sidA, sessionState{Launcher: "claude", Cwd: "/work/project", StopCause: proto.StopUser})
-	release := n.recovery.lock(sidA)
+	release := n.execution().Recovery().Take(sidA)
 	n.observedRunning(sidA)
 	cause := n.stopCause(sidA)
 	release()
@@ -526,4 +526,22 @@ func TestGuardedCodexResumeKeepsItsOriginalReadOnlyMode(t *testing.T) {
 	if st, _ := n.state.get(startThread); st.AppMode != "plan" || st.Launcher != "cx" {
 		t.Fatalf("stored permissions changed: %+v", st)
 	}
+}
+
+func TestA2AWakeOnlyResumesTheStoppedSession(t *testing.T) {
+	n, f, _ := keptAgent(t)
+	provenanceHerdr(n)
+	n.claudeStart, n.claudeReady = 20*time.Millisecond, 20*time.Millisecond
+	n.state.stopped(sidA, proto.StopIdle)
+	// An ordinary start with these overrides would fail the automatic resume guard.
+	_, err := request(t, n, "session.a2a.wake", map[string]any{
+		"session_id": sidA, "text": "Continue", "launcher": "other", "permission_mode": "other",
+		"resume_session_id": "different", "idempotency_key": "new", "future": true,
+	})
+	for _, call := range f.calls() {
+		if call.Method == "pane.send_input" && strings.Contains(str(call.Params["text"]), "--resume "+sidA) {
+			return
+		}
+	}
+	t.Fatalf("wake did not reach the original session's resume command: %v", err)
 }

@@ -14,6 +14,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	localws "github.com/nwverse/persona/server/internal/taskworkspace/local"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
@@ -193,7 +194,7 @@ func (n *Node) reserveStartRequest(dir, path string, now time.Time) error {
 	if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
 		return err
 	}
-	if err := workspaceSyncDir(n.dir); err != nil {
+	if err := localws.SyncDir(n.dir); err != nil {
 		return err
 	}
 	entries, err := os.ReadDir(dir)
@@ -217,7 +218,7 @@ func (n *Node) reserveStartRequest(dir, path string, now time.Time) error {
 	if err := errors.Join(f.Sync(), f.Close()); err != nil {
 		return err
 	}
-	return workspaceSyncDir(dir)
+	return localws.SyncDir(dir)
 }
 
 func (n *Node) pruneStartRequests(dir string, entries []os.DirEntry, now time.Time) (int, error) {
@@ -260,7 +261,7 @@ func (n *Node) pruneStartRequests(dir string, entries []os.DirEntry, now time.Ti
 		boundary = newestExpired
 	}
 	if len(expired) != 0 || len(markers) > 1 {
-		if err := workspaceSyncDir(dir); err != nil {
+		if err := localws.SyncDir(dir); err != nil {
 			return 0, err
 		}
 	}
@@ -289,7 +290,7 @@ func (n *Node) finishStartRequest(path string, result any, startErr *error) erro
 				if err := os.Remove(path); err != nil {
 					return err
 				}
-				return workspaceSyncDir(filepath.Dir(path))
+				return localws.SyncDir(filepath.Dir(path))
 			case proto.CodeAgyCompanionOffline:
 				// The explicit host=agy refusal happens before any tab is opened and deletes the receipt so the
 				// manager can adjust and resend. The post-dispatch registration timeout (#24107) uses its own
@@ -297,7 +298,7 @@ func (n *Node) finishStartRequest(path string, result any, startErr *error) erro
 				if err := os.Remove(path); err != nil {
 					return err
 				}
-				return workspaceSyncDir(filepath.Dir(path))
+				return localws.SyncDir(filepath.Dir(path))
 			}
 			copyError := *coded
 			r.Error = &copyError
@@ -346,7 +347,7 @@ func (n *Node) finishStartRequest(path string, result any, startErr *error) erro
 	if err := os.Rename(f.Name(), path); err != nil {
 		return err
 	}
-	if err := workspaceSyncDir(dir); err != nil {
+	if err := localws.SyncDir(dir); err != nil {
 		return err
 	}
 	if r.Error != nil {

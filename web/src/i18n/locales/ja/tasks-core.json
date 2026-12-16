@@ -293,5 +293,10 @@
   "session_pane_subtasks": "サブタスク",
   "session_pane_empty": "このタスクを進めている Agent はまだいません",
   "agent_show_here": "右側で表示",
-  "session_resize_label": "詳細と会話の幅を変更"
+  "session_resize_label": "詳細と会話の幅を変更",
+  "delivery_pr_auth_badge": "GitHub 認証なし",
+  "delivery_pr_auth_title": "PR の状態を読み取れません：Hub に GitHub 認証がありません",
+  "delivery_pr_auth_body": "マージ済みの PR もこのままでは自動完了できません。リポジトリ設定で GitHub 認証を設定するか、自動化設定で完了条件を一時的に調整してください。",
+  "delivery_pr_auth_open_automation": "自動化設定を開く",
+  "delivery_pr_auth_open_repositories": "リポジトリ設定を開く"
 }

@@ -1,7 +1,6 @@
 package turnrecovery
 
 import (
-	"math"
 	"slices"
 	"strings"
 	"time"
@@ -185,9 +184,17 @@ func WakeAfter(checkMinutes, wakes int) time.Duration {
 	if m < 2 || m > 240 {
 		m = 10
 	}
-	d := time.Duration(m) * time.Minute * time.Duration(math.Pow(2, float64(wakes)))
-	if wakes > 0 && d > time.Hour {
-		d = max(time.Hour, time.Duration(m)*time.Minute)
+	base := time.Duration(m) * time.Minute
+	if wakes <= 0 {
+		return base
 	}
-	return d
+	capDur := max(time.Hour, base)
+	d := base
+	for i := 0; i < wakes && d < capDur; i++ {
+		if d > capDur/2 {
+			return capDur
+		}
+		d *= 2
+	}
+	return min(d, capDur)
 }

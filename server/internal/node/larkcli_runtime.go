@@ -71,10 +71,8 @@ func (n *Node) handleLarkCLIReadonlyCheck(ctx context.Context, c net.Conn, req s
 	if guest, _, _, _, _ := n.guestSessionInfo(req.SessionID, in.Cwd); guest {
 		return refuse("node-larkgate.runtime_denied")
 	}
-	n.assistantLarkKnown(ctx)
-	n.mu.Lock()
-	cfg, gen, valid := n.larkCfg, n.larkCfgGen, !n.larkCfgInvalid && !n.larkCfgAt.IsZero()
-	n.mu.Unlock()
+	snap := n.policySnapshot(ctx)
+	cfg, gen, valid := snap.Config(), snap.Generation(), snap.Verified()
 	if !valid || cfg.CLI == nil || larkGateRules() == nil || ctx.Err() != nil {
 		return refuse("node-larkgate.readonly_unavailable")
 	}
@@ -95,9 +93,8 @@ func (n *Node) handleLarkCLIReadonlyCheck(ctx context.Context, c net.Conn, req s
 // Resolution and risk probes can outlive a policy refresh.
 func (n *Node) larkCLIReadonlyReply(ctx context.Context, cfg proto.AssistantLark, gen uint64, bin string) nodeproto.CLIApproval {
 	n.observeAssistantLarkTransport()
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	if n.larkCfgInvalid || n.larkCfgAt.IsZero() || n.larkCfgGen != gen || n.larkCfg.CLI != cfg.CLI ||
+	snap := n.policy.Snapshot()
+	if !snap.Verified() || snap.Generation() != gen ||
 		larkGateRules() == nil || ctx.Err() != nil {
 		return nodeproto.CLIApproval{}
 	}

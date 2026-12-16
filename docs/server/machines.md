@@ -824,7 +824,7 @@ runs (#10671).
 | Part | Code |
 | --- | --- |
 | Local read-only diagnostics shared by the CLI, MCP and node | `server/internal/machineops/probe/` |
-| Node RPC parameter decoding and delegation | `server/internal/node/machine_probe.go` |
+| Node RPC bindings and method-specific decoding | `server/internal/nodecmd/machine_probe.go` |
 | Read-only ops CLI and on-demand stdio MCP server (`personad ops` / `persona-node ops`) | `server/internal/machineops/` (`ops.go`, `cli.go`, `mcp.go`) |
 | Opt-in built-in skill (`persona-machine-ops`) and managed installer | `server/internal/assistantskills/builtin/persona-machine-ops/` (`SKILL.md`, `references/*.md`; its entry script is `server/internal/assistantskills/builtin/persona-machine-ops/scripts/ops.sh`), `server/internal/assistantskills/embed.go` |
 

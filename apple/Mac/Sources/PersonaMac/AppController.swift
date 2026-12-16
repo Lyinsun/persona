@@ -398,8 +398,12 @@ final class AppController {
             guard let data = try? await client.get("/api/v1/assistant"),
                   let metadata = try? await ConversationSidebar.decode(data), case .record = metadata,
                   let self, !Task.isCancelled, self.client === client else { return }
+            let hadOrthogonal = self.supportsOrthogonalConversationPins
             self.sidebarAssistant = ConversationSidebar.AssistantRoster(metadata)
             self.updateConversationSidebar()
+            if self.supportsOrthogonalConversationPins != hadOrthogonal {
+                self.window.secondaryLayoutChanged()
+            }
         }
     }
 
@@ -424,10 +428,12 @@ final class AppController {
         sidebarTreeRefreshPending = false
         sidebarAssistantRead?.cancel()
         sidebarAssistantRead = nil
+        let hadOrthogonal = supportsOrthogonalConversationPins
         sidebarAssistant = nil
         sidebarTrees.removeAll()
         window.resetConversationSidebar()
         updateConversationSidebar()
+        if hadOrthogonal { window.secondaryLayoutChanged() }
     }
 
     private func state(of session: Value) -> String {
@@ -529,6 +535,15 @@ final class AppController {
         return .record(placementEditorValue(uiPlacements.editor(for: terminal.id), fallback: terminal.defaultVisibility(on: .mac)))
     }
 
+    var supportsOrthogonalConversationPins: Bool {
+        sidebarAssistant?.supportsOrthogonalConversationPins == true
+    }
+
+    var directionMarkVisible: Bool {
+        let projection = uiPlacements.currentProjection(in: SidebarConversationPlacement.region.id)
+        return SidebarConversationPlacement.directionBadge.shows(in: projection)
+    }
+
     func secondaryPlacementValue(in region: SecondaryPlacementRegion) -> Value {
         let projection = uiPlacements.currentProjection(in: region.id)
         func value(_ action: some SecondaryPlacementAction) -> Value {
@@ -543,16 +558,29 @@ final class AppController {
     }
 
     func secondaryEditorValue() -> Value {
-        let groups: [(SecondaryPlacementRegion, String)] = [(.inboxList, "Nav.Inbox"), (.agentDirectory, "Nav.Agents")]
+        let groups: [(SecondaryPlacementRegion, String)] = [
+            (.sidebarConversations, "Layout.ConversationRows"), (.inboxList, "Nav.Inbox"), (.agentDirectory, "Nav.Agents"),
+        ]
+        let orthogonalAvailable = supportsOrthogonalConversationPins
         return .list(groups.map { region, title in
             var group = placementEditorValue(uiPlacements.editor(in: region.id), fallback: .pinned)
             group["id"] = .string(region.rawValue)
             group["title"] = .string(title)
+            if region == .sidebarConversations {
+                group["available"] = .bool(orthogonalAvailable)
+            }
             group["actions"] = .list(region.actions(on: .mac).map { action in
                 let editor = uiPlacements.editor(for: action.id, in: region.id)
                 var row = placementEditorValue(editor, fallback: action.defaultVisibility(on: .mac))
                 row["id"] = .string(action.rawValue)
-                if !editor.hasOverride { row["visibility"] = .string("default") }
+                if region == .sidebarConversations {
+                    row["visibility"] = .string(directionMarkVisible ? "pinned" : "hidden")
+                    row["allowsMore"] = .bool(false)
+                    row["available"] = .bool(orthogonalAvailable)
+                    row["unavailableReason"] = .string(orthogonalAvailable ? "" : ConversationSidebar.directionBadgeUnavailableReasonKey)
+                } else if !editor.hasOverride {
+                    row["visibility"] = .string("default")
+                }
                 return .record(row)
             })
             return .record(group)
@@ -563,6 +591,7 @@ final class AppController {
         guard let region = SecondaryPlacementRegion(rawValue: key) else { return }
         let actions = region.actions(on: .mac)
         guard !actions.isEmpty else { return }
+        if region == .sidebarConversations, !supportsOrthogonalConversationPins, choice != "retry" { return }
         switch choice {
         case "retry": uiPlacements.retry()
         case "restore": await uiPlacements.restoreDefaults(in: region.id)

@@ -81,8 +81,6 @@ func Normalize(legacy string, links []Link) []Link {
 
 // Strict validates the structured links array at the task_review entry. Unlike Normalize it
 // rejects an unsupported/unsafe reference with an actionable error instead of dropping it.
-// The legacy single-link field is intentionally NOT merged here (older callers keep Links nil
-// when only `link` is supplied); ValidateLegacy checks it separately.
 func Strict(links []Link) ([]Link, error) {
 	out := make([]Link, 0, len(links))
 	seen := map[string]bool{}
@@ -128,6 +126,22 @@ func Strict(links []Link) ([]Link, error) {
 		out = out[:MaxLinks]
 	}
 	return out, nil
+}
+
+// StrictWithLegacy validates the structured links and keeps a distinct non-empty legacy
+// single `link`, merging it with the same dedup policy the historical root
+// normalizedCardLinks applied ("a distinct legacy URL remains available as well"). The legacy
+// value is validated first so its error keeps the stable `link:` prefix; it is appended after
+// the explicit links so the MaxLinks budget prefers labelled structured links.
+func StrictWithLegacy(legacy string, links []Link) ([]Link, error) {
+	if err := ValidateLegacy(legacy); err != nil {
+		return nil, err
+	}
+	merged := append([]Link(nil), links...)
+	if strings.TrimSpace(legacy) != "" {
+		merged = append(merged, Link{URL: legacy})
+	}
+	return Strict(merged)
 }
 
 // ValidateLegacy checks the legacy single `link` field.

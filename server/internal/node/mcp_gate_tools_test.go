@@ -120,9 +120,7 @@ func TestMCPGateToolsOnTheHookSocketForARuntimesAssistant(t *testing.T) {
 	const gated = "chat_api"
 	g := exampleGate("")
 	g.Tool = &proto.GateTool{Name: gated, Description: "Run ex."}
-	n.mu.Lock()
-	n.larkCfg, n.larkCfgAt = proto.AssistantLark{Gates: []proto.CommandGate{g}}, time.Now().Add(time.Hour)
-	n.mu.Unlock()
+	n.setPolicy(proto.AssistantLark{Gates: []proto.CommandGate{g}}, time.Now().Add(time.Hour))
 	host := dialRuntime(t, n, assistantRuntimeHello())
 	sid := startedAssistant(t, n, host)
 	n.noteModes(sid, proto.ModeDefault, "") // the card is the point: Full access would let the write through (#25228)
@@ -255,7 +253,7 @@ func TestMCPGateToolsOnTheHookSocketForARuntimesAssistant(t *testing.T) {
 
 	// Claude Code's assistant, a process this node runs: it runs the gated command with Bash, not as a tool.
 	n.mu.Lock()
-	n.procs["s1"] = &assistantProc{id: "s1", cmd: &exec.Cmd{Process: &os.Process{Pid: os.Getpid()}}}
+	n.processes.Register("s1", "", &assistantProc{id: "s1", cmd: &exec.Cmd{Process: &os.Process{Pid: os.Getpid()}}})
 	n.mu.Unlock()
 	res = tools(map[string]any{"session_id": "s1"})
 	if res["session"] != "s1" || strings.Contains(strings.Join(toolNames(res), ","), gated) {
@@ -394,9 +392,7 @@ func newMCPGateProxyRig(t *testing.T, pathPrefix string, rules ...proto.LarkRule
 	g := proxiedGate(api.URL, rules...)
 	g.PathPrefix = pathPrefix
 	g.Tool = &proto.GateTool{Name: rig.toolName, Description: "Run ex."}
-	n.mu.Lock()
-	n.larkCfg, n.larkCfgAt = proto.AssistantLark{Gates: []proto.CommandGate{g}}, time.Now().Add(time.Hour)
-	n.mu.Unlock()
+	n.setPolicy(proto.AssistantLark{Gates: []proto.CommandGate{g}}, time.Now().Add(time.Hour))
 
 	host := dialRuntime(t, n, assistantRuntimeHello())
 	sid := startedAssistant(t, n, host)
@@ -477,7 +473,7 @@ func (r *mcpGateProxyRig) grantsCount() int {
 	gp := r.n.gates()
 	gp.mu.Lock()
 	defer gp.mu.Unlock()
-	return len(gp.grants)
+	return len(gp.grants.Pending())
 }
 
 func TestMCPGateToolEditableApprovalRewritesViaGateProxy(t *testing.T) {
@@ -663,7 +659,7 @@ func TestMCPGateToolEditableApprovalRewritesViaGateProxy(t *testing.T) {
 
 		// Configured default account via EXAMPLE_ACCOUNT env var.
 		r.n.mu.Lock()
-		r.n.larkCfg.Gates[0].Env["EXAMPLE_ACCOUNT"] = "4"
+		r.n.editPolicy(func(c *proto.AssistantLark) { c.Gates[0].Env["EXAMPLE_ACCOUNT"] = "4" })
 		r.n.mu.Unlock()
 		r.setResolve(func(ix proto.Interaction) proto.Resolution {
 			return proto.Resolution{Allow: boolp(true), EditedText: "env account 4 edited"}
@@ -684,7 +680,7 @@ func TestMCPGateToolEditableApprovalRewritesViaGateProxy(t *testing.T) {
 	t.Run("non-Auth gate does not set EditableText", func(t *testing.T) {
 		r := newMCPGateProxyRig(t, "/api/v1")
 		r.n.mu.Lock()
-		r.n.larkCfg.Gates[0].Auth = nil
+		r.n.editPolicy(func(c *proto.AssistantLark) { c.Gates[0].Auth = nil })
 		r.n.mu.Unlock()
 		r.setResolve(func(proto.Interaction) proto.Resolution {
 			return proto.Resolution{Allow: boolp(false), Message: "checked"}
@@ -801,18 +797,20 @@ func TestMCPGateToolFailClosedEditDenyNotesAndDetachedStates(t *testing.T) {
 			ranBefore := r.ranCount()
 			reqBefore := len(r.api.requests())
 			r.n.mu.Lock()
-			savedRules := append([]proto.LarkRule(nil), r.n.larkCfg.Gates[0].Rules...)
+			savedRules := append([]proto.LarkRule(nil), r.n.policyConfig().Gates[0].Rules...)
 			r.n.mu.Unlock()
 			t.Cleanup(func() {
 				r.n.mu.Lock()
-				r.n.larkCfg.Gates[0].Rules = savedRules
+				r.n.editPolicy(func(c *proto.AssistantLark) { c.Gates[0].Rules = savedRules })
 				r.n.mu.Unlock()
 			})
 			r.setResolve(func(ix proto.Interaction) proto.Resolution {
 				r.n.mu.Lock()
-				r.n.larkCfg.Gates[0].Rules = append([]proto.LarkRule{
-					{Method: http.MethodPost, Path: "/conversations/*/messages", Body: map[string]any{"text": "hot-blocked"}, Action: "deny"},
-				}, r.n.larkCfg.Gates[0].Rules...)
+				r.n.editPolicy(func(c *proto.AssistantLark) {
+					c.Gates[0].Rules = append([]proto.LarkRule{
+						{Method: http.MethodPost, Path: "/conversations/*/messages", Body: map[string]any{"text": "hot-blocked"}, Action: "deny"},
+					}, c.Gates[0].Rules...)
+				})
 				r.n.mu.Unlock()
 				return proto.Resolution{Allow: boolp(true), EditedText: "hot-blocked"}
 			})
@@ -938,8 +936,8 @@ func TestMCPGateToolFailClosedEditDenyNotesAndDetachedStates(t *testing.T) {
 	t.Run("hot-removed gate yielding empty decision fails closed without running script", func(t *testing.T) {
 		r2 := newMCPGateProxyRig(t, "/api/v1")
 		r2.n.mu.Lock()
-		removedGate := r2.n.larkCfg.Gates[0]
-		r2.n.larkCfg.Gates = nil
+		removedGate := r2.n.policyConfig().Gates[0]
+		r2.n.editPolicy(func(c *proto.AssistantLark) { c.Gates = nil })
 		r2.n.mu.Unlock()
 		ranBefore := r2.ranCount()
 		res := r2.n.assistantGateTool(context.Background(), &removedGate, r2.sid,
@@ -1004,13 +1002,13 @@ func TestMCPGateToolEditedExecutionErrorAndSubstitutedDetachedRetry(t *testing.T
 
 		// Point gate upstream at a server returning HTTP 400 validation error.
 		r.n.mu.Lock()
-		r.n.larkCfg.Gates[0].Env[r.n.larkCfg.Gates[0].BaseEnv] = r.api.URL
+		r.n.editPolicy(func(c *proto.AssistantLark) { c.Gates[0].Env[r.n.policyConfig().Gates[0].BaseEnv] = r.api.URL })
 		r.n.mu.Unlock()
 		// Trigger HTTP 400 via fakeAPI's /status/400 suffix? Instead, send to /conversations/c1/messages
 		// backed by a dedicated 400 upstream server so editableLarkCall recognizes the route.
 		failSrv := newStatusServer(t, http.StatusBadRequest, `{"error":"invalid reply_to"}`)
 		r.n.mu.Lock()
-		r.n.larkCfg.Gates[0].Env[r.n.larkCfg.Gates[0].BaseEnv] = failSrv.URL
+		r.n.editPolicy(func(c *proto.AssistantLark) { c.Gates[0].Env[r.n.policyConfig().Gates[0].BaseEnv] = failSrv.URL })
 		r.n.mu.Unlock()
 
 		// 1) Immediate edit + downstream HTTP 400 -> error preserves edited text.

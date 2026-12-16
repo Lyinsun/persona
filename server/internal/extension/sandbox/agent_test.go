@@ -132,6 +132,7 @@ func TestDarwinAgentProfile(t *testing.T) {
 		`  (subpath "` + D + `/extensions/staging")`,
 		`  (subpath "` + D + `/plugins")`,
 		`  (subpath "` + D + `/node-plugins")`,
+		`  (subpath "` + D + `/agy-usage")`,
 		`  (subpath "` + D + `/managers")`,
 		`  (subpath "` + D + `/extensions/run")`,
 		`  (subpath "` + D + `/run"))`,

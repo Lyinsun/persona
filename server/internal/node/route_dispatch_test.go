@@ -248,7 +248,7 @@ func TestCodexTerminalControlsWithAppServerLease(t *testing.T) {
 		}
 	})
 	t.Run("lease changes while the same dialog is open", func(t *testing.T) {
-		n.advanceRouteFence(remoteRaw, term, "manager:2")
+		n.execution().Routes().Advance(remoteRaw, term, "manager:2")
 		h.reset()
 		assertStaleRouteNone(t, answer(t, app, "manager:1"))
 		if got := h.trace("pane.send_keys"); len(got) != 0 {
@@ -525,7 +525,7 @@ func TestNodeReportsExternalTurnOnCodexAppServer(t *testing.T) {
 
 func TestNodeRouteEpochFencingOnResumeWakeAndAlias(t *testing.T) {
 	n, _, _, _ := setNode(t)
-	n.noteRouteEpochPrefix("mgrA")
+	n.execution().Routes().NotePrefix("mgrA")
 
 	canonical := "canon-fence-1"
 	alias := "alias-fence-1"
@@ -537,7 +537,7 @@ func TestNodeRouteEpochFencingOnResumeWakeAndAlias(t *testing.T) {
 	n.mu.Unlock()
 
 	routeA := proto.SessionRouteRef{Kind: proto.SessionRouteAppServer, ID: "inst-a"}
-	n.advanceRouteFence(canonical, routeA, "mgrA:5")
+	n.execution().Routes().Advance(canonical, routeA, "mgrA:5")
 
 	for _, tc := range []struct {
 		name   string
@@ -553,6 +553,11 @@ func TestNodeRouteEpochFencingOnResumeWakeAndAlias(t *testing.T) {
 			name:   "stale session.a2a.wake",
 			method: "session.a2a.wake",
 			params: map[string]any{"session_id": canonical, "text": "hi", "route": routeA, "route_epoch": "mgrA:4"},
+		},
+		{
+			name:   "stale aliased A2A send before idle or interrupt checks",
+			method: "session.a2a.send",
+			params: map[string]any{"session_id": alias, "a2a_interrupt": true, "route": routeA, "route_epoch": "mgrA:4"},
 		},
 		{
 			name:   "stale aliased session.send",
@@ -613,5 +618,30 @@ func TestRouteDispatchContestedTerminalHosts(t *testing.T) {
 	}
 	if len(h1.sentText()) != 0 || len(h2.sentText()) != 1 {
 		t.Fatalf("unavailable terminal route sent text: (%d, %d)", len(h1.sentText()), len(h2.sentText()))
+	}
+}
+
+func TestRouteEpochCompatibilityAcrossVersions(t *testing.T) {
+	if got := cleanRuntimeRouteParams(json.RawMessage("null"), "old-s"); string(got) != "null" {
+		t.Fatalf("null parameters became %s", got)
+	}
+	n := new(Node)
+	route := proto.SessionRouteRef{Kind: proto.SessionRouteAppServer, ID: "local"}
+	n.execution().Routes().Advance("s", route, "mgr:2")
+	for _, raw := range []string{`{"session_id":"s"}`, `{"session_id":"s","route_epoch":""}`, `{"session_id":"s","route_epoch":"mgr:2"}`} {
+		if _, err := n.admitSession(t.Context(), "s", json.RawMessage(raw)); err != nil {
+			t.Fatalf("%s: %v", raw, err)
+		}
+	}
+	for _, raw := range []string{`{"route_epoch":"mgr:1"}`, `{"route_epoch":7}`} {
+		var e *rpc.Error
+		if _, err := n.admitSession(t.Context(), "s", json.RawMessage(raw)); !errors.As(err, &e) || e.Code != "stale_route" {
+			t.Fatalf("%s: %v", raw, err)
+		}
+	}
+	// Unknown arguments must survive the manager-to-runtime translation byte for byte in value.
+	out := cleanRuntimeRouteParams(json.RawMessage(`{"session_id":"s","route_epoch":"mgr:2","route":{},"counter":9007199254740993}`), "old-s")
+	if string(out) != `{"counter":9007199254740993,"session_id":"old-s"}` {
+		t.Fatalf("legacy runtime received %s", out)
 	}
 }

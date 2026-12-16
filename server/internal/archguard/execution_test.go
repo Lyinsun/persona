@@ -22,7 +22,7 @@ func executionImportProblems(files []goFile) []string {
 	imports := make(map[string][]string)
 	var roots []string
 	for _, f := range files {
-		if executionDomain(f.pkg) {
+		if executionDomain(f.pkg) || slices.ContainsFunc(localExecutors, func(root string) bool { return under(f.pkg, root) }) {
 			roots = append(roots, f.pkg)
 		} else if f.test {
 			continue
@@ -78,7 +78,7 @@ func executionUntypedMaps(file *ast.File) []token.Pos {
 
 func TestExecutionDomainsKeepPayloadsTyped(t *testing.T) {
 	for _, f := range serverGoFiles(t) {
-		if f.test || !executionDomain(f.pkg) {
+		if f.test || !(executionDomain(f.pkg) || under(f.pkg, "internal/taskworkspace/local")) {
 			continue
 		}
 		set := token.NewFileSet()

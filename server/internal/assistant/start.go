@@ -72,6 +72,11 @@ func (s *Service) claudeMD(ctx context.Context, here string, larkCLI bool) strin
 	return prompts.RenderAssistantClaudeMD(s.assistantPrompt(ctx, here, larkCLI, s.settings(ctx)))
 }
 
+func (s *Service) automaticCompactPolicy(ctx context.Context, language string) prompts.AutoCompact {
+	c := assistantsettings.ReadCompact(ctx, s.store())
+	return prompts.AutoCompact{CompactMode: c.Mode, CompactCustom: c.Custom, CompactSizeClause: prompts.CompactSizeClause(language, c.MaxBytes)}
+}
+
 func (s *Service) assistantPrompt(ctx context.Context, here string, larkCLI bool, settings Settings) prompts.AssistantClaudeMD {
 	hello := s.hello(ctx)
 	compact := assistantsettings.ReadCompact(ctx, s.store())
@@ -755,7 +760,7 @@ func (s *Service) startConversationOn(ctx context.Context, p StartParams, main b
 	finishStart := s.beginAssistantStartSpace(machine, p.Space, p.NewSessionID)
 	defer finishStart()
 	if p.Origin == OriginAside { // a runtime side picks its id before originSet can hold it (aside_policy.go)
-		defer s.startingAssistants.BeginAside(s.canonicalMachine(machine), p.OriginRef)()
+		defer s.startingAssistants.BeginAside(s.canonical(machine), p.OriginRef)()
 	}
 	guestID := ""
 	guestAdopted := false

@@ -127,7 +127,7 @@ type assistantQueueEdit = proto.QueueEdit
 // assistantQueueProc is the claude running conversation id, or a refusal saying why its queue can't be changed.
 func (n *Node) assistantQueueProc(id string) (*assistantProc, error) {
 	n.mu.Lock()
-	p := n.procs[id]
+	p := n.processes.Session(id)
 	n.mu.Unlock()
 	if p == nil || !p.alive() {
 		return nil, refusal("nothing_queued", "nothing is queued for the conversation any more", nil)
@@ -144,11 +144,11 @@ func (n *Node) assistantQueueProc(id string) (*assistantProc, error) {
 // ones are written again in the new order. A message taken in meanwhile can't be cancelled: it is not written again,
 // and when it was one to take out the answer is a refusal (it went to Persona).
 func (n *Node) assistantEditQueue(ctx context.Context, id string, keep []int) (assistantQueueEdit, error) {
-	defer n.typing.lock(id)() // not while a message is on its way in
+	defer n.execution().Writes().Take(id)() // not while a message is on its way in
 	// Nor while the process is taken or let go (assistantLife: a round's process retiring, assistant_round.go
 	// roundSettled): between the last cancel and the first write again nothing is queued and it may look settled, and
 	// the messages cancelled would be written into a process let go.
-	defer n.assistantLife.lock(id)()
+	defer n.assistantExec().Life().Take(id)()
 	p, err := n.assistantQueueProc(id)
 	if err != nil {
 		return assistantQueueEdit{}, err
@@ -288,10 +288,10 @@ func (n *Node) assistantCancelSupervisionRPC(ctx context.Context, p cancelSuperv
 // is never taken back. It answers how many were cancelled; a conversation with nothing written, no live process or not
 // on claude has none.
 func (n *Node) assistantCancelSupervision(ctx context.Context, id string) (int, error) {
-	defer n.typing.lock(id)() // not while a message is on its way in
-	defer n.assistantLife.lock(id)()
+	defer n.execution().Writes().Take(id)() // not while a message is on its way in
+	defer n.assistantExec().Life().Take(id)()
 	n.mu.Lock()
-	p := n.procs[id]
+	p := n.processes.Session(id)
 	n.mu.Unlock()
 	if p == nil || !p.alive() || p.agent != "claude" {
 		return 0, nil
@@ -325,7 +325,7 @@ func (n *Node) assistantCancelSupervision(ctx context.Context, id string) (int, 
 // assistantSendNow gives claude what waits in its queue now (#4342), with Claude Code's own send-now: an interrupt with
 // send_now, which ends nothing outside the turn and cancels nothing queued.
 func (n *Node) assistantSendNow(ctx context.Context, id string) error {
-	defer n.typing.lock(id)()
+	defer n.execution().Writes().Take(id)()
 	p, err := n.assistantQueueProc(id)
 	if err != nil {
 		return err
@@ -352,7 +352,7 @@ func (n *Node) assistantSendNow(ctx context.Context, id string) error {
 
 // writeUrgentInput writes an urgent message ahead of any normal queued inputs on a busy headless
 // Claude process while preserving all cancelled normal inputs in their original order behind it.
-// Caller must already hold n.typing.lock(id).
+// Caller must already hold n.execution().Writes().Take(id).
 func (n *Node) writeUrgentInput(ctx context.Context, p *assistantProc, in assistantInput) error {
 	in.urgent = true
 	p.mu.Lock()

@@ -99,6 +99,36 @@ class WebHostTests(unittest.TestCase):
         new, kept = guard.page_entries(after, self.parse, owners, catalog)
         return guard.violations(old, new) or filters - kept
 
+    def test_workbench_selects_one_registered_preview_without_exempting_its_scene(self):
+        path = "web/src/views/settings-v2/layout-workbench/preview/scenes/ChatScene.tsx"
+        registry = (ROOT / guard.parity.WEB).read_text(encoding="utf-8")
+        catalog = slots.local()
+        owners = guard.discovery.Ownership("")
+        source = (ROOT / path).read_text(encoding="utf-8")
+        start = source.index("{shown(chromeLeaderTimeline) &&")
+        end = source.index("</button>", start) + len("</button>")
+        end = source.index(")}", end) + 2
+        choice = source[start:end]
+
+        def compare(old, new, live=registry):
+            prior = {path: old}
+            base, _ = guard.page_entries(prior, self.parse, owners, catalog)
+            head, _ = guard.page_entries({path: new}, self.parse, owners, catalog,
+                                         lambda paths: {guard.parity.WEB: live} if guard.parity.WEB in paths else {}, prior)
+            return guard.violations(base, head)
+
+        before = source.replace(choice, "")
+        self.assertEqual(compare(before, source), [])
+        self.assertTrue(compare(before, source, registry.replace("core/conversation.leader-timeline", "unknown")))
+        self.assertTrue(compare(source, source.replace(choice, choice * 2)))
+        for edit in (choice.replace("pickItem(", "launch("), choice.replace("shown(chromeLeaderTimeline)", "true"),
+                     choice.replace("shown(chromeLeaderTimeline)", "shown(chromeGoalBar)"),
+                     choice.replace('type="button"', 'type="button" onMouseDown={launch}'),
+                     choice.replace('chrome", "core/conversation.leader-timeline', 'chrome", "other'),
+                     choice + "<button onClick={publish} />"):
+            with self.subTest(edit=edit[:90]):
+                self.assertTrue(compare(before, source.replace(choice, edit)))
+
     def test_declared_script_owners_have_live_actions(self):
         catalog = slots.local()
         owners = guard.discovery.Ownership((ROOT / guard.discovery.CLASSIFICATION).read_text(encoding="utf-8"))
@@ -110,6 +140,35 @@ class WebHostTests(unittest.TestCase):
                 surfaces = {entry.surface for entry in entries}
                 for name in set.union(*roles.values()):
                     self.assertIn(catalog.location(path, name), surfaces)
+
+    def test_conversation_marks_keep_their_projection_and_multiplicity(self):
+        for path in ("web/src/views/SidebarRows.tsx", "web/src/views/assistant/AllChatsPopover.tsx"):
+            source = (ROOT / path).read_text(encoding="utf-8")
+            icon = '<Icon name="target" size={11} stroke={1.9} />'
+            self.assertEqual(source.count(icon), 1)
+            for replacement in (icon + icon, icon + "<PrioritySignal />"):
+                with self.subTest(path=path, replacement=replacement):
+                    self.assertTrue(self.page_diff({path: source}, {path: source.replace(icon, replacement)}))
+            for removed in ("rowDisplay.directionBadge && ", "data-ui-placement={NAV_CONVERSATION_ROW_DIRECTION_BADGE}"):
+                with self.subTest(path=path, removed=removed):
+                    self.assertTrue(self.page_diff({path: source}, {path: source.replace(removed, "")}))
+            restyled = source.replace(icon, '<Icon name="flag" size={14} className="new" />')
+            restyled = restyled.replace('t("sidebar.direction_badge")', 't("new.label")')
+            self.assertFalse(self.page_diff({path: source}, {path: restyled}))
+
+    def test_search_and_button_artwork_are_outside_the_conversation_row(self):
+        path = "web/src/views/assistant/AllChatsPopover.tsx"
+        source = (ROOT / path).read_text(encoding="utf-8")
+        edited = source.replace('<Icon name="search"', '<Icon name="hint" /><Icon name="search"')
+        edited = edited.replace('<Icon name="list"', '<Icon name="other" /><Icon name="list"')
+        self.assertNotEqual(source, edited)
+        self.assertFalse(self.page_diff({path: source}, {path: edited}))
+        path = "web/src/views/SidebarRows.tsx"
+        row = '''function SessionRow() { return <a>{title}%s<button onClick={open}>%s</button></a> }
+                 function NavRow() { const link = <a>%s{title}</a>; return link }'''
+        icon = '<Icon name="sparkle" />'
+        self.assertFalse(self.page_diff({path: row % ("", "", "")},
+                                        {path: row % ("<span aria-hidden>" + icon + "</span>", icon, icon)}))
 
     def test_busy_follow_up_beside_stop_32579(self):
         path = CHAT + "Composer.tsx"
@@ -349,9 +408,14 @@ class WebHostTests(unittest.TestCase):
                 export function Unused() { return null; }''',
         }
         independent = before[CHILD].replace('return null;', 'return <button />;').replace(
-            '<form /><Modal /><OtherPage />', '<form><Button /></form><Modal><IconButton /></Modal><OtherPage><button /></OtherPage>')
+            '<form /><Modal /><OtherPage />', '<form><Button /></form><Modal><IconButton /></Modal><OtherPage />')
         self.check(before, {CHILD: independent, CHAT + 'Unrelated.tsx': 'export default () => <Button />;'})
         self.check(before, {CHILD: independent.replace('<span />', '<MenuItem testId="move" />')}, "move")
+
+    def test_page_suffix_does_not_hide_a_header_control(self):
+        before = {HOST: header("<ToolsPage />", imports='import ToolsPage from "./Shell";'),
+                  CHILD: "export default function ToolsPage() { return null; }"}
+        self.check(before, {CHILD: before[CHILD].replace("null", "<button onClick={launch} />")}, "launch")
 
     def test_promotion_in_host_child_and_action_array(self):
         self.check({HOST: header('{visible && <Tools />}')}, {HOST: header('<Tools />')}, "Tools")

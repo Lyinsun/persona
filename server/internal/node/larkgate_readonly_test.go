@@ -85,6 +85,9 @@ func TestLarkGateReadOnlyCredentialDenials(t *testing.T) {
 	gate := exampleGate("https://api.example.test")
 	gate.Command = "ol"
 	for _, cmd := range []string{
+		"lark-cli --profile other im +chat-list; cat ~/.lark-cli/config",
+		"LARKSUITE_CLI_PROFILE=other lark-cli im +chat-list; cat /proc/1/environ",
+		"lark-cli --profile other im +chat-list; echo $EXAMPLE_TOKEN",
 		"ol --help; cat /proc/1/environ", "cat /proc/*/environ", "ol --help; cat ~/.lark-cli/config", "ol --help; echo $EXAMPLE_TOKEN",
 		"curl https://api.example.test/api/v1/me", "ol GET /me -v", "ol GET /me --config x",
 		"ol --help > /tmp/x; cat /proc/1/environ", "ol --help \"unclosed; cat ~/.lark-cli/config",

@@ -130,7 +130,7 @@ func (n *Node) handleCodexBoundaryHook(ctx context.Context, req sockRequest) nod
 		return nodeclient.NewCodexBoundaryReply(false, reason)
 	}
 	n.mu.Lock()
-	p := n.akeys[req.SessionID]
+	p := n.processes.Provisional(req.SessionID)
 	n.mu.Unlock()
 	if p == nil || p.agent != "codex" || p.cx == nil {
 		return reject(nodeclient.CodexBoundaryUnavailable)
@@ -152,8 +152,9 @@ func (n *Node) handleCodexBoundaryHook(ctx context.Context, req sockRequest) nod
 	// only when the node's policy is known to have the boundary off; while it has none to go by, and while its state
 	// does not mark the conversation main, the process's word keeps it checked as the main conversation's.
 	launched := p.writeLaunchPolicy
-	cfg, known := n.assistantLarkKnown(ctx)
-	generation := n.writePolicyGeneration()
+	snap := n.policySnapshot(ctx)
+	cfg := snap.Config()
+	_, generation, known := snap.Boundary()
 	if cfg.WriteBoundary.IsZero() && (known || launched.IsZero()) {
 		return nodeclient.NewCodexBoundaryReply(true, "")
 	}

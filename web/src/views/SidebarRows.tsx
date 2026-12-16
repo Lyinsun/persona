@@ -7,6 +7,7 @@ import { awaitsReply, justFinished, sessionSource, sourceName } from "../lib/age
 import { arrangeSessions, isDefaultView, refreshAgentSessions, removeSection, togglePin, totalUnread, updateAgentPrefs, useAgentList, useAgentPrefs, type AgentSession } from "../lib/agents";
 import { stateCount, stateName } from "../lib/state-labels";
 import { useAgentRowStyle } from "../lib/agents-display";
+import { useAgentNaming } from "../lib/agent-naming";
 import { activityOf, backgroundWaiting, baseName, externalLink, sessionDisplayTab, sessionTitle, sessionTitleDetail, stateOf, tabLabel } from "../lib/format";
 import { useHerdrTabName } from "../lib/agents-display";
 import { useSidebarRowDisplay } from "../lib/sidebar-display";
@@ -604,7 +605,9 @@ export const SessionRow = memo(function SessionRow({ s: row, spawned, k, reg, ho
   const s = !base.view && heldOnly && stateOf(base) === "needs_you" ? { ...base, state: "working" as const, pending_interactions: 0 } : base;
   const preferTab = useHerdrTabName();
   const title = sessionTitle(s, preferTab);
-  const displayTitle = label ?? title;
+  // Auto Rename asked (#32843): the row says so until the server's new name arrives
+  const naming = useAgentNaming(row.machine_id, row.session_id);
+  const displayTitle = naming ? t("chat-chatview.auto_renaming") : label ?? title;
   const st = activityOf(s);
   // The mark draws the activity, which tells Unread, Just finished and Awaiting reply apart within `done`; an `error`
   // phase (a refused start, a usage limit, an interrupted session) has no activity of its own, so it draws the phase.

@@ -444,7 +444,7 @@ func TestCodexDesktopHeldDeliveryFailureReplacesQueuedSuccess(t *testing.T) {
 			thread := codexDesktopQueue.thread(src)
 			thread.held = []codexDesktopMessage{{text: "held", clientID: clientID}, {text: "also held", clientID: secondID}}
 			thread.waiting = true
-			if err := n.sends.once(clientID, func() error { return nil }); err != nil {
+			if err := n.execution().Deliveries().Once(clientID, func() error { return nil }); err != nil {
 				t.Fatal(err)
 			}
 			err := n.deliverHeldCodexDesktop(thread)
@@ -452,7 +452,7 @@ func TestCodexDesktopHeldDeliveryFailureReplacesQueuedSuccess(t *testing.T) {
 				t.Fatalf("held failure=%v", err)
 			}
 			for _, id := range []string{clientID, secondID} {
-				retryErr := n.sends.once(id, func() error { t.Fatal("held failure lost from original send receipt"); return nil })
+				retryErr := n.execution().Deliveries().Once(id, func() error { t.Fatal("held failure lost from original send receipt"); return nil })
 				if retryErr == nil || maybeDelivered(retryErr) == timeout {
 					t.Fatalf("held receipt for %s: %v", id, retryErr)
 				}

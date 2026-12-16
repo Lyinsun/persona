@@ -328,12 +328,10 @@ func TestOngoingHealthRoutesTellAndWorkoutsAcrossDays(t *testing.T) {
 		t.Fatalf("midnight split the conversation: starts=%v sends=%v", h.starts, h.sent)
 	}
 	for _, day := range []string{"", "2001-01-01", "2001-01-02"} {
-		task, route := c.RouteWorkout(ctx, schedule.Task{Space: identity.SpaceHealth, WorkoutID: "report"}, day)
-		if route.Release != nil {
-			route.Release()
-		}
-		if task.SessionID != sid || !route.Ongoing {
-			t.Fatalf("workout with training day %q targets %q", day, task.SessionID)
+		task, route, err := c.RouteWorkout(ctx, schedule.Task{Space: identity.SpaceHealth, WorkoutID: "report"}, day)
+		route.Release()
+		if err != nil || task.SessionID != sid || !route.UsesOngoingChat() {
+			t.Fatalf("workout with training day %q targets %q: err=%v", day, task.SessionID, err)
 		}
 	}
 	start := assistantwire.StartParams{Space: identity.SpaceHealth, Text: "another question"}
@@ -349,9 +347,9 @@ func TestOngoingHealthRoutesTellAndWorkoutsAcrossDays(t *testing.T) {
 	replacement := h.starts[1].NewSessionID
 	h.open["mac/"+replacement] = true
 	setMode(false)
-	task, routing := c.RouteWorkout(ctx, schedule.Task{Space: identity.SpaceHealth, WorkoutID: "report"}, "")
-	if task.SessionID != "" || routing.Ongoing || c.MainChat(ctx).SessionID != "" {
-		t.Fatalf("off mode still uses ongoing routing: %q", task.SessionID)
+	task, routing, err := c.RouteWorkout(ctx, schedule.Task{Space: identity.SpaceHealth, WorkoutID: "report"}, "")
+	if err != nil || task.SessionID != "" || routing.UsesOngoingChat() || c.MainChat(ctx).SessionID != "" {
+		t.Fatalf("off mode still uses ongoing routing: %q err=%v", task.SessionID, err)
 	}
 	setMode(true)
 	if got := c.MainChat(ctx); got.SessionID != replacement {
@@ -366,19 +364,17 @@ func TestOngoingHealthWorkoutAndManualStartShareOnePointer(t *testing.T) {
 		t.Fatal(err)
 	}
 	task := schedule.Task{Space: identity.SpaceHealth, WorkoutID: "report", SessionID: "older", RunSessionID: "earlier-run"}
-	first, route := c.RouteWorkout(ctx, task, "")
-	if !route.Ongoing || first.SessionID != "" || first.RunSessionID != "" {
-		t.Fatalf("first report should start a chat: %+v", first)
+	first, route, err := c.RouteWorkout(ctx, task, "")
+	if err != nil || !route.UsesOngoingChat() || first.SessionID != "" || first.RunSessionID != "" {
+		t.Fatalf("first report should start a chat: %+v err=%v", first, err)
 	}
 	var done sync.WaitGroup
 	done.Go(func() {
 		c.KeepManualMainChat(ctx, assistantwire.StartParams{Space: identity.SpaceHealth, Text: "Another question"}, proto.Session{MachineID: "mac", SessionID: "manual"})
-		second, route := c.RouteWorkout(ctx, task, "")
-		if route.Release != nil {
-			defer route.Release()
-		}
-		if second.SessionID != "first" {
-			t.Errorf("second report selected %q", second.SessionID)
+		second, route, err := c.RouteWorkout(ctx, task, "")
+		defer route.Release()
+		if err != nil || second.SessionID != "first" {
+			t.Errorf("second report selected %q err=%v", second.SessionID, err)
 		}
 	})
 	h.open["mac/first"] = true

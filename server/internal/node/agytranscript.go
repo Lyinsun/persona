@@ -21,6 +21,7 @@ import (
 	"github.com/nwverse/persona/server/internal/node/agyfilelinks"
 	"github.com/nwverse/persona/server/internal/node/agyfulltext"
 	"github.com/nwverse/persona/server/internal/node/agyplan"
+	"github.com/nwverse/persona/server/internal/node/agypromptnotice"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
 	usagemeterlocal "github.com/nwverse/persona/server/internal/usagemeter/local"
@@ -57,31 +58,32 @@ type agyStepTurnError struct {
 }
 
 type agyStep struct {
-	Index                    *int              `json:"step_index"`
-	Type                     string            `json:"type"`
-	Source                   string            `json:"source"`
-	Status                   string            `json:"status"`
-	CreatedAt                string            `json:"created_at"`
-	UpdatedAt                string            `json:"updated_at"`
-	Content                  string            `json:"content"`
-	ClientMsgID              string            `json:"client_msg_id"`
-	Thinking                 string            `json:"thinking"`
-	Error                    string            `json:"error"`
-	TurnError                *agyStepTurnError `json:"turn_error,omitempty"`
-	Model                    string            `json:"model"`
-	InputTokens              int64             `json:"input_tokens"`
-	OutputTokens             int64             `json:"output_tokens"`
-	CacheReadTokens          int64             `json:"cache_read_tokens"`
-	CacheReadInputTokens     int64             `json:"cache_read_input_tokens"`
-	CacheWriteTokens         int64             `json:"cache_write_tokens"`
-	CacheCreationInputTokens int64             `json:"cache_creation_input_tokens"`
-	CacheWrite1hTokens       int64             `json:"cache_write_1h_tokens"`
-	ContextWindow            int               `json:"context_window"`
-	ModelContextWindow       int               `json:"model_context_window"`
-	Usage                    *agyStepUsage     `json:"usage"`
-	TruncatedFields          []string          `json:"truncated_fields"`
-	Media                    json.RawMessage   `json:"media"`
-	ToolCalls                []*agyToolCall    `json:"tool_calls"`
+	Index                    *int                    `json:"step_index"`
+	Type                     string                  `json:"type"`
+	Source                   string                  `json:"source"`
+	Status                   string                  `json:"status"`
+	CreatedAt                string                  `json:"created_at"`
+	UpdatedAt                string                  `json:"updated_at"`
+	Content                  string                  `json:"content"`
+	ClientMsgID              string                  `json:"client_msg_id"`
+	Thinking                 string                  `json:"thinking"`
+	Error                    string                  `json:"error"`
+	TurnError                *agyStepTurnError       `json:"turn_error,omitempty"`
+	PromptNotice             *agypromptnotice.Notice `json:"prompt_notice,omitempty"`
+	Model                    string                  `json:"model"`
+	InputTokens              int64                   `json:"input_tokens"`
+	OutputTokens             int64                   `json:"output_tokens"`
+	CacheReadTokens          int64                   `json:"cache_read_tokens"`
+	CacheReadInputTokens     int64                   `json:"cache_read_input_tokens"`
+	CacheWriteTokens         int64                   `json:"cache_write_tokens"`
+	CacheCreationInputTokens int64                   `json:"cache_creation_input_tokens"`
+	CacheWrite1hTokens       int64                   `json:"cache_write_1h_tokens"`
+	ContextWindow            int                     `json:"context_window"`
+	ModelContextWindow       int                     `json:"model_context_window"`
+	Usage                    *agyStepUsage           `json:"usage"`
+	TruncatedFields          []string                `json:"truncated_fields"`
+	Media                    json.RawMessage         `json:"media"`
+	ToolCalls                []*agyToolCall          `json:"tool_calls"`
 	seq                      int
 	key                      string
 	branch                   string
@@ -426,31 +428,15 @@ func trimAgySpace(s string) string {
 }
 
 func containsFileScheme(s string) bool         { return agyfilelinks.ContainsFileScheme(s) }
+func agyImagePath(ref string) string           { return agytext.ImagePath(ref) }
 func agyLocalFileURLToPath(dest string) string { return agyfilelinks.LocalFileURLToPath(dest) }
 
-var agyInterruptedError = lazyre.New(`(?is)^(?:api error:\s*)?the stream was interrupted\.?(?:\s+please continue\b.*)?$`)
-
 func isAgyInterruptedStep(step agyStep) bool {
-	if step.Type != "ERROR_MESSAGE" {
-		return false
-	}
-	text := step.Error
-	if text == "" {
-		text = step.Content
-	}
-	return agyInterruptedError.MatchString(strings.TrimSpace(text))
+	return agypromptnotice.InterruptedErrorStep(step.Type, step.Status, step.Error, step.Content)
 }
 
 func isAgyCancelledErrorStep(step agyStep) bool {
-	if step.Type != "ERROR_MESSAGE" {
-		return false
-	}
-	switch strings.ToUpper(strings.TrimSpace(step.Status)) {
-	case "CANCELLED", "CANCELED", "CORTEX_STEP_STATUS_CANCELLED", "CORTEX_STEP_STATUS_CANCELED":
-		return true
-	default:
-		return false
-	}
+	return agypromptnotice.CancelledErrorStep(step.Type, step.Status)
 }
 
 func isAgyCompactCommand(text string) bool {
@@ -569,54 +555,7 @@ func agyToolOutput(text string) string {
 	return text
 }
 
-var (
-	agyFenceRe    = lazyre.New(`^((?:[ \t]*>[ \t]?)*)[ \t]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)?[ \t]*(` + "`{3,}" + `|~{3,})(.*)$`)
-	agyListItemRe = lazyre.New(`^(?:[ \t]*>)*[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]`)
-	agyQuotePreRe = lazyre.New(`^(?:[ \t]*>[ \t]?)+`)
-)
-
-func agyAssistantText(raw string) string {
-	if !containsFileScheme(raw) {
-		return raw
-	}
-	lines := strings.Split(raw, "\n")
-	var fenceCh byte
-	fenceLen := 0
-	blank, inList, inIndented := true, false, false
-	for i, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		indented := strings.HasPrefix(line, "    ") || strings.HasPrefix(line, "\t")
-		if fenceLen > 0 {
-			rest := strings.TrimSpace(agyQuotePreRe.ReplaceAllString(line, ""))
-			if len(rest) >= fenceLen && rest[0] == fenceCh && strings.Trim(rest, string(fenceCh)) == "" {
-				fenceLen = 0
-			}
-			blank = false
-			continue
-		}
-		if inIndented {
-			if trimmed == "" || indented {
-				continue
-			}
-			inIndented = false
-		}
-		if trimmed != "" && !strings.HasPrefix(line, " ") && !strings.HasPrefix(line, "\t") {
-			inList = agyListItemRe.MatchString(line) || (inList && !blank)
-		}
-		if open := agyFenceRe.FindStringSubmatch(line); open != nil && !(open[2][0] == '`' && strings.ContainsRune(open[3], '`')) {
-			fenceCh, fenceLen = open[2][0], len(open[2])
-			blank = false
-			continue
-		}
-		if blank && !inList && trimmed != "" && indented {
-			inIndented = true
-			continue
-		}
-		blank = trimmed == ""
-		lines[i] = agyfilelinks.RewriteFileLinksLine(line)
-	}
-	return strings.Join(lines, "\n")
-}
+func agyAssistantText(raw string) string { return agytext.AssistantText(raw) }
 
 // Match the opaque, branch-specific native step identities written by the AGY companion.
 func (s agyStep) wakeKey() string {
@@ -646,6 +585,21 @@ func mapAgySteps(steps []agyStep, fallback time.Time, receipts map[string]bool) 
 	var delivered, priorWakeKey string
 	var matchedWakes []string
 	var notified bool
+	var pendingNoticeKey string
+	var pendingNotice *agypromptnotice.Notice
+	var lastSeq int
+	flushPendingNotice := func(seq int) {
+		if pendingNotice == nil {
+			return
+		}
+		ts := fallback
+		if parsed, err := time.Parse(time.RFC3339Nano, pendingNotice.TS()); err == nil && !parsed.IsZero() {
+			ts = parsed
+		}
+		history.items = append(history.items, proto.Item{ID: pendingNoticeKey + "#1", Seq: seq, TS: ts,
+			Role: "system", Kind: proto.KindNotice, Text: pendingNotice.Text()})
+		pendingNotice = nil
+	}
 	for _, step := range steps {
 		history.seq = step.seq
 		history.stepHashes[step.seq] = step.rendered
@@ -710,6 +664,7 @@ func mapAgySteps(steps []agyStep, fallback time.Time, receipts map[string]bool) 
 			notified = delivered != ""
 		case "USER_INPUT":
 			if step.Source == "" || step.Source == "USER_EXPLICIT" {
+				flushPendingNotice(lastSeq)
 				delivered, notified = "", false
 				text := agyUserText(step.Content)
 				if isAgyCompactCommand(text) {
@@ -724,6 +679,9 @@ func mapAgySteps(steps []agyStep, fallback time.Time, receipts map[string]bool) 
 					add("0", "user", proto.KindText, text).ClientMsgID = step.ClientMsgID
 				}
 				addMedia("user", "", step.ClientMsgID, agyAttachedImagePaths(text))
+				if step.PromptNotice != nil {
+					pendingNoticeKey, pendingNotice = step.key, step.PromptNotice
+				}
 			}
 		case "CHECKPOINT":
 			pre := history.usage.contextTokens
@@ -743,6 +701,16 @@ func mapAgySteps(steps []agyStep, fallback time.Time, receipts map[string]bool) 
 				it.Compact = &proto.Compact{PreTokens: pre}
 			}
 		case "PLANNER_RESPONSE":
+			if failure := agypromptnotice.PlannerFailure(step.Status, step.Error, step.Content); failure.Kind() != "" {
+				if failure.Kind() == agypromptnotice.FailureError {
+					text := failure.Text()
+					if !strings.HasPrefix(text, "API Error:") {
+						text = "API Error: " + text
+					}
+					add("0", "assistant", proto.KindText, text)
+				}
+				break
+			}
 			stepModel := step.normalizedModel()
 			stepUsage, hasUsage := history.usage.observePlanner(step)
 			firstIdx := len(history.items)
@@ -812,7 +780,9 @@ func mapAgySteps(steps []agyStep, fallback time.Time, receipts map[string]bool) 
 			}
 			add("0", "assistant", proto.KindText, text)
 		}
+		lastSeq = step.seq
 	}
+	flushPendingNotice(lastSeq)
 	history.usage.plan = pairing.Plan()
 	if len(matchedWakes) > 0 {
 		history.observedWakeRevision = agyDigest(strings.Join(matchedWakes, "\n"))
@@ -820,25 +790,7 @@ func mapAgySteps(steps []agyStep, fallback time.Time, receipts map[string]bool) 
 	return history
 }
 
-func agyAttachedImagePaths(text string) map[string]bool {
-	var paths map[string]bool
-	for {
-		_, rest, open := strings.Cut(text, "<attached_images>")
-		block, tail, closed := strings.Cut(rest, "</attached_images>")
-		if !open || !closed {
-			return paths
-		}
-		for line := range strings.SplitSeq(block, "\n") {
-			if path := agyImagePath(strings.TrimSpace(line)); path != "" {
-				if paths == nil {
-					paths = make(map[string]bool)
-				}
-				paths[path] = true
-			}
-		}
-		text = tail
-	}
-}
+func agyAttachedImagePaths(text string) map[string]bool { return agytext.AttachedImagePaths(text) }
 
 var agyToolNames = map[string]string{
 	"exit_plan_mode": "ExitPlanMode",

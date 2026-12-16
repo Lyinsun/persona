@@ -31,7 +31,7 @@ func TestInboxNativeChildMCPInheritsParentOrigin(t *testing.T) {
 	ask := mcpRelay(t, n, hub)
 	self := &exec.Cmd{Process: &os.Process{Pid: os.Getpid()}}
 	n.mu.Lock()
-	n.procs["parent-session"] = &assistantProc{id: "parent-session", origin: originInbox, cmd: self}
+	n.processes.Register("parent-session", "", &assistantProc{id: "parent-session", origin: originInbox, cmd: self})
 	n.mu.Unlock()
 	call := mcpCall(true, "child-supplied-session")
 	got := ask(call)
@@ -50,7 +50,7 @@ func TestInboxCodexStartupKeyKeepsOrigin(t *testing.T) {
 	n, _ := testNode(t)
 	p := &assistantProc{id: "thread-session", origin: originInbox, cx: &codexConn{key: "proc-inbox"}}
 	n.mu.Lock()
-	n.akeys = map[string]*assistantProc{"proc-inbox": p}
+	n.processes.Register("", "proc-inbox", p)
 	n.mu.Unlock()
 	for _, id := range []string{"proc-inbox", "thread-session"} {
 		if got := n.assistantOrigin(id); got != originInbox {
@@ -1146,8 +1146,8 @@ func TestInboxLarkOutboundDeniedOrdinaryBypassPreserved(t *testing.T) {
 			cfg.CLI = &proto.LarkCLI{Bin: "/nonexistent/lark-cli"}
 			n.larkRisks = map[string]string{"\x00docs +fetch": "read", "\x00docs +create": "write"}
 			n.mu.Lock()
-			n.larkCfg, n.larkCfgAt = cfg, time.Now().Add(time.Hour)
-			n.procs[sid] = &assistantProc{id: sid, agent: "claude", origin: tc.origin, exited: make(chan struct{})}
+			n.setPolicy(cfg, time.Now().Add(time.Hour))
+			n.processes.Register(sid, "", &assistantProc{id: sid, agent: "claude", origin: tc.origin, exited: make(chan struct{})})
 			n.mu.Unlock()
 			n.persistModes(sid, proto.ModeBypass, "")
 			decision, reason, err := n.larkCheck(context.Background(), sid, t.TempDir(), tc.command,

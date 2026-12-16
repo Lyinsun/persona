@@ -8,6 +8,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona/server/internal/hooks"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/screen"
@@ -189,7 +190,7 @@ func codexSpinnerTitle(title string) bool {
 }
 
 // claudeFresh: how recently a Claude transcript with an open turn must have been written to count as at work.
-const claudeFresh = 45 * time.Second
+const claudeFresh = hooks.ClaudeFresh
 
 // claudeBlockedStaleGrace allows a real blocked request time to appear before transcript activity overrides it.
 const claudeBlockedStaleGrace = 10 * time.Second
@@ -209,7 +210,7 @@ func (n *Node) claudeTranscriptWorkingOverBlocked(ctx context.Context, id string
 	if latest.IsZero() || !latest.After(blockedSince.Add(claudeBlockedStaleGrace)) || now.Sub(latest) >= claudeFreshWorking {
 		return false
 	}
-	if n.activeAsks.active(id) || n.ccPlugins.hasActivePermission(id) || n.allowDialog(id) != "" {
+	if n.activeAsks.Active(id) || n.ccPlugins.hasActivePermission(id) || n.allowDialog(id) != "" {
 		return false
 	}
 	if a.PaneID != "" && n.hosts != nil {
@@ -273,15 +274,14 @@ func (n *Node) claudeStatusIn(id string, a host.Agent, now time.Time, pass *code
 	if hasFile && m.claudeTurn && !m.turnClosed && n.atRestOpen(id, a, m) {
 		return a.AgentStatus
 	}
-	if t, ok := n.hooks.get(id); ok {
-		if t.pid > 0 && !processAlive(t.pid, t.start) {
-			n.hooks.forget(id) // a dead process' turn is over, and a reused pid is not it
+	if t, ok := n.hooks.Get(id); ok {
+		if t.Gone(processAlive) {
+			n.hooks.Forget(id) // a dead process' turn is over, and a reused pid is not it
 		} else {
-			switch judgeHookTurn(hookSignals{turn: t, spinner: spinner, waiting: claudeWaitingTitle(a.RawTitle), hasFile: hasFile,
-				fileMod: mod, turnOpen: m.claudeTurn, turnClosed: m.turnClosed, now: now}) {
-			case hookWorking:
+			switch t.Judge(spinner, claudeWaitingTitle(a.RawTitle), hasFile, mod, m.claudeTurn, m.turnClosed, now) {
+			case hooks.Working:
 				return proto.StatusWorking
-			case hookResting:
+			case hooks.Resting:
 				return a.AgentStatus
 			}
 		}

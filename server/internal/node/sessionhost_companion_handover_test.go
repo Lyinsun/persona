@@ -190,7 +190,7 @@ func TestAgyCompanionHotHandoverVerifiesBesideAnotherSession(t *testing.T) {
 
 	// The hot exit: Freeze, Snapshot (the companion let go at its cursor), then the spawn stage, where the process is
 	// replaced.
-	exitHost := &runnerExitHost{runnerSessionHost: runnerSessionHost{dataDir: co.data}}
+	exitHost := runnerExit(co.data)
 	hooks := &runnerHooks{spawned: make(chan struct{})}
 	exit, err := handover.New(store, []sessionhost.Host{exitHost, pane}, hooks, hooks, handover.WithInstance("v1"))
 	if err != nil {
@@ -271,8 +271,8 @@ func TestAgyCompanionHotHandoverVerifiesBesideAnotherSession(t *testing.T) {
 func TestAgyCompanionSurvivesANodeKilledOutright(t *testing.T) {
 	resetRunnerHandover(t)
 	co := startHostedAgyCompanion(t)
-	savedNode := handoverNode.Load()
-	t.Cleanup(func() { handoverNode.Store(savedNode) })
+	savedNode := handoverHerdr.Load()
+	t.Cleanup(func() { handoverHerdr.Store(savedNode) })
 
 	// Its record is written when it is supervised, and kept current with the conversations' records.
 	path := companionRecordPath(co.data, co.conv)

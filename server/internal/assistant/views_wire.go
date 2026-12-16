@@ -75,7 +75,7 @@ func (h viewsHost) BusyTaskRun(ctx context.Context, id string, err error) (proto
 	return h.s.pageRoutine().BusyRun(ctx, id, err)
 }
 
-func (h viewsHost) CanonicalMachine(machine string) string { return h.s.canonicalMachine(machine) }
+func (h viewsHost) CanonicalMachine(machine string) string { return h.s.canonical(machine) }
 
 func (h viewsHost) ConfirmOutboundOrErr(ctx context.Context, machine string, self string, targetMachine string, targetSession string, tool string, text string, summary string, args json.RawMessage, nothing string) error {
 	return h.s.confirmOutboundOrErr(ctx, machine, self, targetMachine, targetSession, tool, text, summary, args, nothing)
@@ -298,13 +298,6 @@ func (s *Service) timelineImportancePurposeModel() *ai.Client {
 // timelineImportanceFingerprint is the timeline importance purpose's model fingerprint (judgments are cached by it).
 func (s *Service) timelineImportanceFingerprint(ctx context.Context) (string, error) {
 	return s.models().ModelFingerprint(ctx, models.PurposeTimelineImportance)
-}
-
-func (s *Service) canonicalMachine(machine string) string {
-	if s.devs != nil {
-		return s.devs.Canonical(machine)
-	}
-	return machine
 }
 
 // viewActionRetryable reports whether a failed view-action send was refused before anything was typed and should stay

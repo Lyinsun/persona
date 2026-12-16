@@ -29,11 +29,16 @@ type ConversationHistory struct {
 
 // ConversationPage is an unfolded source page. ExpectedHistory is a compare-and-swap
 // fence read before fetching: a late fetch cannot resurrect an abandoned generation.
+// ObservedTailSeq, when non-nil, is the tail_seq the same-generation write was based on:
+// the transaction rejects the page with ErrConversationHistoryChanged if the stored row
+// already advanced its tail_seq past it. A same-generation tail write never lowers the
+// stored tail_seq.
 type ConversationPage struct {
 	MachineID, SessionID, History, ExpectedHistory string
 	Revision                                       int64
 	FromSeq, ThroughSeq                            int
 	Tail                                           bool
+	ObservedTailSeq                                *int
 	Items                                          []proto.Item
 }
 
@@ -67,7 +72,8 @@ type preparedConversationItem struct {
 // prepareConversationPageRows validates, bounds, and JSON-marshals every item before
 // acquiring a pooled connection or row lock inside PutConversationPage.
 func prepareConversationPageRows(p ConversationPage) ([]preparedConversationItem, bool, error) {
-	if p.MachineID == "" || p.SessionID == "" || len(p.History) > 512 || p.FromSeq < 0 || p.ThroughSeq < p.FromSeq {
+	if p.MachineID == "" || p.SessionID == "" || len(p.History) > 512 || p.FromSeq < 0 || p.ThroughSeq < p.FromSeq ||
+		(p.ObservedTailSeq != nil && *p.ObservedTailSeq < 0) {
 		return nil, false, errors.New("invalid conversation page")
 	}
 	prepared := make([]preparedConversationItem, 0, len(p.Items))
@@ -100,6 +106,23 @@ func prepareConversationPageRows(p ConversationPage) ([]preparedConversationItem
 		})
 	}
 	return prepared, hasCompact, nil
+}
+
+// sameGenerationTailFence rejects a same-generation page whose observed tail was already overtaken, and any
+// same-generation tail write that would move the stored tail_seq backwards. It runs inside the row-locked write
+// transaction so concurrent managers cannot race between a read and the tail update. Non-tail backfills are not
+// fenced by their range.
+func sameGenerationTailFence(storedTail *int, p ConversationPage) error {
+	if storedTail == nil {
+		return nil
+	}
+	if p.ObservedTailSeq != nil && *storedTail > *p.ObservedTailSeq {
+		return ErrConversationHistoryChanged
+	}
+	if p.Tail && p.ThroughSeq < *storedTail {
+		return ErrConversationHistoryChanged
+	}
+	return nil
 }
 
 // reconcileSameGenerationRevision merges a page's revision into an existing same-generation history row.
@@ -162,6 +185,9 @@ func (d *DB) PutConversationPage(ctx context.Context, p ConversationPage) error 
 				return err
 			}
 		} else {
+			if err := sameGenerationTailFence(tail, p); err != nil {
+				return err
+			}
 			nextRevision, tail, err = reconcileSameGenerationRevision(revision, p.Revision, p.Tail, tail)
 			if err != nil {
 				return err
@@ -391,6 +417,16 @@ func dropConversationHistoryTx(ctx context.Context, tx pgx.Tx, machine, session 
 // PutConversationSummary checkpoints the source engine's compaction result, without
 // calling a model. Both generation and revision must still match the source read.
 func (d *DB) PutConversationSummary(ctx context.Context, machine, session, history string, revision int64, summary string) error {
+	return d.putConversationSummary(ctx, machine, session, history, revision, nil, summary)
+}
+
+// PutConversationSummaryAtTail also fences the summary against the exact stored tail_seq it was read at, so a
+// concurrent same-generation tail append cannot let an older compaction summary verify for the newer boundary.
+func (d *DB) PutConversationSummaryAtTail(ctx context.Context, machine, session, history string, revision int64, tailSeq int, summary string) error {
+	return d.putConversationSummary(ctx, machine, session, history, revision, &tailSeq, summary)
+}
+
+func (d *DB) putConversationSummary(ctx context.Context, machine, session, history string, revision int64, tailSeq *int, summary string) error {
 	if len(summary) > logwire.MaxItemBytes {
 		return errors.New("conversation summary exceeds item limit")
 	}
@@ -398,8 +434,16 @@ func (d *DB) PutConversationSummary(ctx context.Context, machine, session, histo
 		if err := conversationAvailableTx(ctx, tx, machine, session); err != nil {
 			return err
 		}
-		tag, err := tx.Exec(ctx, `UPDATE conversation_histories SET summary=$5,summary_known=true
-			WHERE machine_id=$1 AND session_id=$2 AND history=$3 AND revision=$4`, machine, session, history, revision, []byte(summary))
+		if tailSeq == nil {
+			tag, err := tx.Exec(ctx, `UPDATE conversation_histories SET summary=$5,summary_known=true
+				WHERE machine_id=$1 AND session_id=$2 AND history=$3 AND revision=$4`, machine, session, history, revision, []byte(summary))
+			if err == nil && tag.RowsAffected() != 1 {
+				return ErrConversationHistoryChanged
+			}
+			return err
+		}
+		tag, err := tx.Exec(ctx, `UPDATE conversation_histories SET summary=$6,summary_known=true
+			WHERE machine_id=$1 AND session_id=$2 AND history=$3 AND revision=$4 AND tail_seq=$5`, machine, session, history, revision, *tailSeq, []byte(summary))
 		if err == nil && tag.RowsAffected() != 1 {
 			return ErrConversationHistoryChanged
 		}

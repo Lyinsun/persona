@@ -99,7 +99,7 @@ func TestCodexInFlightTaskInventorySurvivesAdoption(t *testing.T) {
 	old, next := assistantNode(t), assistantNode(t)
 	old.keeper = newAssistantKeeper()
 	next.keeper = old.keeper
-	next.akeys = map[string]*assistantProc{}
+
 	p, conn, _, oldHub := installCodexTaskFixture(t, old)
 	nextHub := map[string]sessionState{}
 	tasksHub(t, next, nextHub)
@@ -233,7 +233,7 @@ func TestCodexStopLedgerSurvivesKeeperExitBeforeCleanReturns(t *testing.T) {
 			fh := withFakeHub(t, next)
 			if replacement {
 				want = []string{"replacement terminal"}
-				next.procs[p.id] = &assistantProc{id: p.id, tasks: want}
+				next.processes.Register(p.id, "", &assistantProc{id: p.id, tasks: want})
 			}
 			loaded := oldHub[p.id]
 			if replacement {

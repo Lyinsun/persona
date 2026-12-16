@@ -4,6 +4,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -33,6 +34,9 @@ type refusalCoder interface {
 // manager owns from offline, timeout, history-changed and other transient failures. key identifies the refusal class
 // for log throttling.
 func ClassifyReadFailure(err error) (class int, key string) {
+	if errors.Is(err, assistantwire.ErrNoDevice) {
+		return ReadFailurePermanent, assistantwire.CodeNoDevice
+	}
 	var refusal refusalCoder
 	if errors.As(err, &refusal) {
 		switch refusal.RefusalCode() {
@@ -45,7 +49,7 @@ func ClassifyReadFailure(err error) (class int, key string) {
 		switch re.Code {
 		case "not_found":
 			return ReadFailureMissing, "missing"
-		case "private_segment", "retired":
+		case "private_segment", "retired", assistantwire.CodeNoDevice:
 			return ReadFailurePermanent, re.Code
 		}
 	}

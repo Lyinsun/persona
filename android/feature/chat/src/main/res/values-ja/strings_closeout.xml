@@ -27,6 +27,9 @@
     <string name="chat_decision_cost">待つ場合の影響：%1$s</string>
     <string name="chat_decision_other">その他…</string>
     <string name="chat_decision_more">ほかの答え</string>
+    <string name="chat_decision_ask_direction">方向チャットで聞く</string>
+    <string name="chat_decision_ask_direction_detail">このタスクを担当する方向チャットで先に相談します</string>
+    <string name="chat_decision_discussion_context">ユーザーは保留中の判断について質問しています。背景や影響を説明し、別のメッセージやカードで明確な回答があるまで判断を保留してください。</string>
     <string name="chat_decision_decide_yourself">任せます</string>
     <string name="chat_decision_decide_yourself_detail">Persona が決め、前提を記録します。</string>
     <string name="chat_decision_not_what_i_asked">頼んだことと違います</string>

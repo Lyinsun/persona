@@ -118,7 +118,7 @@ func (s *Service) prepareOwnerBuiltin(ctx context.Context, machine, session, too
 		}
 	case "model_profile_deactivate", "model_profile_clear":
 		if err = models.DecodeManagedProfileJSON(input, &struct{}{}); err == nil {
-			approval, err = s.prepareModelProfileRemoval(ctx, tool)
+			approval, err = s.models().PrepareModelProfileRemoval(ctx, tool)
 		}
 	default:
 		return ownerBuiltinPreparation{}, fmt.Errorf("%s is not a supported built-in write", tool)
@@ -126,7 +126,7 @@ func (s *Service) prepareOwnerBuiltin(ctx context.Context, machine, session, too
 	if err != nil {
 		return ownerBuiltinPreparation{}, err
 	}
-	return ownerBuiltinPreparation{display: approval.Display, revision: &approval.Revision, clearsProfiles: tool == "model_profile_clear"}, nil
+	return ownerBuiltinPreparation{display: approval.Display, digest: approval.Digest(), revision: &approval.Revision, clearsProfiles: tool == "model_profile_clear"}, nil
 }
 
 func ownerChangeMatches(change *ownChange, display, digest string, item ownerActionItem) bool {

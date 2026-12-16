@@ -44,3 +44,29 @@ func SelectClaim(queueOnceIDs []string, onceID string, drainingHead bool) (index
 	}
 	return -1, false
 }
+
+// Reservation records only the identities of rows still in the durable
+// queue. A hook acknowledges these after writing its result. A timeout
+// leaves the rows in their original order.
+type Reservation map[string]struct{}
+
+func (r Reservation) Includes(id string) bool { _, ok := r[id]; return ok }
+func (r Reservation) Add(id string)           { r[id] = struct{}{} }
+
+// Select partitions rows under the relay lock. An in-turn batch cannot
+// overtake a drain. An individual removal only protects the owned head.
+// Return a separate slice so reservation or a failed save leaves q intact.
+func Select[T any](q []T, draining, batch bool, take func(T) bool) (taken, kept []T) {
+	if draining && batch {
+		return nil, q
+	}
+	kept = make([]T, 0, len(q))
+	for i, m := range q {
+		if i == 0 && draining || !take(m) {
+			kept = append(kept, m)
+		} else {
+			taken = append(taken, m)
+		}
+	}
+	return taken, kept
+}

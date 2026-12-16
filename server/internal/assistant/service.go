@@ -28,6 +28,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/cardburst"
 	"github.com/nwverse/persona/server/internal/assistant/clubagentread"
 	"github.com/nwverse/persona/server/internal/assistant/commandgate"
+	"github.com/nwverse/persona/server/internal/assistant/convorganize"
 	"github.com/nwverse/persona/server/internal/assistant/convproject"
 	"github.com/nwverse/persona/server/internal/assistant/convswitch"
 	"github.com/nwverse/persona/server/internal/assistant/convtags"
@@ -670,6 +671,7 @@ func New(o Options) *Service {
 	s.models().SetModelsSecret(secretkey.NewWithFallback(o.SecretKey))
 	s.archiveRoutes()
 	convtags.Routes(s.handle, s.tagEditor())
+	convorganize.Routes(s.handle, tagsHost{s, s})
 	convproject.Routes(s.handle, &s.archived.projects, convProjectHost{s})
 	s.topics().Routes()
 	s.conversationDeleteRoutes()

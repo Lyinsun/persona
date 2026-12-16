@@ -52,7 +52,7 @@ func (n *Node) codexGoalAfterStart(id, pane, goal string) {
 	if goal == "" || id == "" || pane == "" {
 		return
 	}
-	unlock := n.typing.lock(id)
+	unlock := n.execution().Writes().Take(id)
 	parent := n.firstPromptParent
 	if parent == nil {
 		parent = context.Background()
@@ -108,7 +108,7 @@ func (n *Node) codexStartGoal(ctx context.Context, id, pane, goal string, unlock
 		n.logf("start %s: the /goal command may still be in the input box: %v", id, err)
 		return codexGoalOutcome{} // the box is uncertain: more text could join the command's draft
 	}
-	n.typing.typed(pane, cmd)
+	n.execution().Input().Typed(pane, cmd)
 	release() // typed: another message may follow now
 	if recorded {
 		n.logGoalSet(id, goal, g)
@@ -206,7 +206,7 @@ func (n *Node) codexTextGoal(ctx context.Context, id, pane, goal string, native 
 		n.logf("start %s: text goal not sent: it starts with / and would run as a command", id)
 		return
 	}
-	unlock := n.typing.lock(id) // the native step released the lock; this message takes it again
+	unlock := n.execution().Writes().Take(id) // the native step released the lock; this message takes it again
 	var once sync.Once
 	release := func() { once.Do(unlock) }
 	defer release()
@@ -241,7 +241,7 @@ func (n *Node) codexTextGoal(ctx context.Context, id, pane, goal string, native 
 		n.logf("start %s: the text goal may still be in the input box: %v", id, err)
 		return
 	}
-	n.typing.typed(pane, goal)
+	n.execution().Input().Typed(pane, goal)
 	release() // typed: another message may follow now, behind this one
 	for deadline := time.Now().Add(codexGoalWait); time.Now().Before(deadline); {
 		select {

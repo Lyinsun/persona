@@ -132,7 +132,7 @@ func (f *cliFixture) file(name string) string {
 func (f *cliFixture) proc(id string) *assistantProc {
 	f.n.mu.Lock()
 	defer f.n.mu.Unlock()
-	return f.n.procs[id]
+	return f.n.processes.Session(id)
 }
 
 // idle waits for the end of the turn as the node publishes it (assistantSessions): an idle process and no model
@@ -146,7 +146,7 @@ func (f *cliFixture) idle(t *testing.T, id string) {
 // turnOver: conversation id has a registered process that is not busy, and no recovery holds its turn.
 func (f *cliFixture) turnOver(id string) bool {
 	f.n.mu.Lock()
-	p, recovering := f.n.procs[id], f.n.recoveries[id] != nil
+	p, recovering := f.n.processes.Session(id), f.n.recoveries[id] != nil
 	f.n.mu.Unlock()
 	if p == nil || recovering {
 		return false

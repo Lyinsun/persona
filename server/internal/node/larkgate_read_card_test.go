@@ -15,8 +15,8 @@ func readCardBypassNode(t *testing.T, cfg proto.AssistantLark) (*Node, *fakeHub)
 	t.Helper()
 	n := codexTestNode(t)
 	fh := withFakeHub(t, n)
-	n.larkCfg, n.larkCfgAt = cfg, time.Now().Add(time.Hour)
-	n.procs[testThread] = &assistantProc{id: testThread, agent: "claude", exited: make(chan struct{})}
+	n.setPolicy(cfg, time.Now().Add(time.Hour))
+	n.processes.Register(testThread, "", &assistantProc{id: testThread, agent: "claude", exited: make(chan struct{})})
 	n.persistModes(testThread, proto.ModeBypass, "")
 	fh.answer = func(proto.Interaction) proto.Resolution { return proto.Resolution{Allow: boolp(false)} }
 	return n, fh

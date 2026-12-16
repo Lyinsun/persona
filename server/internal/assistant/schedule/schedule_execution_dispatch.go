@@ -19,12 +19,41 @@ import (
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
-// WorkoutRouting is the destination policy for one automatic workout report.
+// WorkoutRouting is the destination policy for one automatic workout report. Its fields stay private so the
+// package's application records keep a stable shape; callers read the policy through its methods. The zero value
+// uses ordinary scheduling and has no destination to save or release.
 type WorkoutRouting struct {
-	Err     error
-	Ongoing bool
-	Release func()
-	Keep    func(ref assistantwire.SessionRef, replacedSource bool)
+	ongoing bool
+	release func()
+	keep    func(ref assistantwire.SessionRef, replacedSource bool)
+}
+
+// DailyWorkoutRouting saves a workout chat for the report's training day.
+func DailyWorkoutRouting(keep func(assistantwire.SessionRef, bool)) WorkoutRouting {
+	return WorkoutRouting{keep: keep}
+}
+
+// OngoingWorkoutRouting holds the ongoing chat selection until the scheduled attempt ends.
+func OngoingWorkoutRouting(release func(), keep func(assistantwire.SessionRef, bool)) WorkoutRouting {
+	return WorkoutRouting{ongoing: true, release: release, keep: keep}
+}
+
+// UsesOngoingChat reports whether the report must continue the persisted ongoing main chat.
+func (r WorkoutRouting) UsesOngoingChat() bool { return r.ongoing }
+
+// Release frees the ongoing chat selection. It is safe to call on a zero value and more than once is the caller's
+// concern (the lock token itself is one-shot).
+func (r WorkoutRouting) Release() {
+	if r.release != nil {
+		r.release()
+	}
+}
+
+// Keep records the conversation that actually carried the report.
+func (r WorkoutRouting) Keep(ref assistantwire.SessionRef, replacedSource bool) {
+	if r.keep != nil {
+		r.keep(ref, replacedSource)
+	}
 }
 
 func (t Task) HealthWorkoutReport() bool {
@@ -90,7 +119,7 @@ func (c *Component) startScheduledConversation(ctx context.Context, task, snapsh
 		if clean {
 			c.NoteCleanRound(newID, task.ID)
 		}
-		c.NoteRound(ex.MachineID, newID, task.ID, task.RunGrantBasis, startedAt, snapshot)
+		c.noteRunRound(ex.MachineID, newID, task.ID, task.RunGrantBasis, task.promptRunID, startedAt, snapshot)
 	}
 	sess, err := c.host.StartTaskConversation(ctx, task, text, ex, newID)
 	matched := newID != "" && sess.SessionID == newID && sess.MachineID == ex.MachineID
@@ -98,7 +127,7 @@ func (c *Component) startScheduledConversation(ctx context.Context, task, snapsh
 		c.EndRound(ex.MachineID, newID, task.ID)
 	}
 	if err == nil && !matched {
-		c.NoteRound(sess.MachineID, sess.SessionID, task.ID, task.RunGrantBasis, startedAt, snapshot)
+		c.noteRunRound(sess.MachineID, sess.SessionID, task.ID, task.RunGrantBasis, task.promptRunID, startedAt, snapshot)
 	}
 	return sess, err != nil && c.host.SendUnknown(err), err
 }
@@ -120,7 +149,7 @@ func (c *Component) startBriefingInNativeSession(ctx context.Context, task, snap
 	if err := c.host.Models().FinishModel(ctx, "task."+task.ID, params, launched); err != nil {
 		return sess, false, err
 	}
-	c.NoteRound(sess.MachineID, sess.SessionID, task.ID, task.RunGrantBasis, time.Now(), snapshot)
+	c.noteRunRound(sess.MachineID, sess.SessionID, task.ID, task.RunGrantBasis, task.promptRunID, time.Now(), snapshot)
 	if err := c.resumeOwn(ctx, sess.MachineID, sess.SessionID, params, task.PromptSelections, dispatch); err != nil {
 		c.EndRound(sess.MachineID, sess.SessionID, task.ID)
 		return sess, c.host.SendUnknown(err), err

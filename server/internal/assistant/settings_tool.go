@@ -2613,7 +2613,6 @@ func (s *Service) setLauncher(ctx context.Context, v json.RawMessage) (*ownChang
 	if proto.IsExternalLauncher(name) {
 		return nil, i18n.Err("external-adapter.purpose_unsupported")
 	}
-	before := s.launcherNow(ctx)
 	ls, err := s.launchers(ctx)
 	if err != nil {
 		return nil, err
@@ -2625,45 +2624,25 @@ func (s *Service) setLauncher(ctx context.Context, v json.RawMessage) (*ownChang
 	if !known {
 		return nil, fmt.Errorf("no launcher %q on the assistant's machine (get lists them): %w", name, i18n.Err("assistant-models.err_provider_unsupported"))
 	}
+	provider, _ := json.Marshal(models.LauncherProvider(name))
+	prep, err := s.models().PrepareModelGroupPatch(ctx, "assistant", models.ModelPatch{Provider: provider}, false, false)
+	if err != nil {
+		return nil, err
+	}
+	before := strings.TrimPrefix(prep.Before().Provider, "launcher.")
 	if name == before {
 		return &ownChange{summary: "启动器没有变化"}, nil
 	}
-	if s.store() == nil {
-		return nil, errors.New("no database on this hub")
-	}
-	providers := s.models().ModelProviders(ctx)
-	p, err := s.models().ModelPurpose(ctx, "assistant", providers)
-	if err != nil {
-		return nil, err
-	}
-	provider, _ := json.Marshal("launcher." + name)
-	binding, err := models.PatchModel(p.Override, models.ModelPatch{Provider: provider})
-	if err != nil {
-		return nil, err
-	}
-	base, _, err := s.models().ModelBaseline(ctx, p)
-	if err != nil {
-		return nil, err
-	}
-	if err := s.models().ValidateModel(ctx, p, models.MergeModel(base, binding), providers); err != nil {
-		return nil, err
-	}
-	rec := models.ModelRecord{Revision: p.Revision, Binding: binding}
-	verdict := settings.EvaluateLauncherGuard(
-		s.models().IsAPILauncher(ctx, name),
-		s.models().LauncherAPIWarning(ctx, name, ""),
-		binding.PermissionMode,
-	)
+	verdict := prep.Guard()
+	revision := prep.Revision()
 	applyFn := func(ctx context.Context) (string, error) {
-		if err := s.models().SaveModel(ctx, "assistant", rec); err != nil {
-			if errors.Is(err, models.ErrModelConflict) {
-				return "", fmt.Errorf("%w: %v", approvalops.ErrStale, err)
-			}
+		if err := s.models().CommitModelGroupPatch(ctx, prep); err != nil {
 			return "", err
 		}
 		return "New Persona conversations start with " + name + ".", nil
 	}
 	ch := &ownChange{
+		applyChecksProposal: true, revision: &revision, proposalDigest: prep.Digest(),
 		decisionClass: verdict.DecisionClass(),
 		cardText: func(l i18n.Lang) string {
 			return i18n.T(l, "assistant-settings_tool.change_launcher", i18n.Args{"before": before, "after": name})

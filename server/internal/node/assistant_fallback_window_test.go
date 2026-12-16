@@ -123,7 +123,7 @@ func TestAssistantRecoveryChoosesAFallbackThatHoldsTheConversation(t *testing.T)
 	n := assistantNode(t)
 	const id = "11111111-2222-3333-4444-555555555555"
 	p := &assistantProc{id: id, agent: "codex"}
-	n.procs[id] = p
+	n.processes.Register(id, "", p)
 	r := &assistantTurnRecovery{retried: map[string]bool{"big-1m": true}, used: map[string]bool{"big-1m": true}, running: true,
 		from: modelExecution{Model: "big-1m"}}
 	n.recoveries = map[string]*assistantTurnRecovery{id: r}

@@ -539,6 +539,7 @@ func (s *Service) a2aDeliver(ctx context.Context, st a2aStore, cfg assistantwire
 			if !wakeClaim.empty() {
 				keep, keepCancel := context.WithTimeout(context.WithoutCancel(wakeCtx), 3*time.Second)
 				s.finishWakeInTurn(keep, st, wakeClaim, receipt, reason, noDelivery)
+				s.signalInTurn(keep, to.Machine, to.Session)
 				keepCancel()
 			}
 			s.a2aWakes.finish(to, senderKey, wakeAt, noDelivery, reason)

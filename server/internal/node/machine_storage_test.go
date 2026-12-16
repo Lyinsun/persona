@@ -507,31 +507,8 @@ func TestMachineStorageCleanupOverallDeadlineTruncatesRemainingTargets(t *testin
 	}
 }
 
-func TestNodeHandleMachineStorageDispatch(t *testing.T) {
+func TestNodeHandleMachineStorageCleanupDispatch(t *testing.T) {
 	n := &Node{home: t.TempDir()}
-	out, err := n.handle(context.Background(), proto.MethodMachineStorage, json.RawMessage(`{}`))
-	if err != nil {
-		t.Fatalf("machine.storage failed: %v", err)
-	}
-	if _, ok := out.(proto.MachineStorageReport); !ok {
-		t.Fatalf("unexpected type %T", out)
-	}
-	if _, err := n.handle(t.Context(), proto.MethodMachineStorageHotspots, json.RawMessage(`{"max_depth":"deep"}`)); usageErrCode(err) != "bad_request" {
-		t.Fatalf("malformed hotspot params: %v", err)
-	}
-	t.Setenv("PATH", t.TempDir())
-	t.Setenv("GOCACHE", filepath.Join(n.home, "cache"))
-	writeStorageFile(t, filepath.Join(n.home, "cache", "pkg"), 24)
-	out, err = n.handle(t.Context(), proto.MethodMachineStorageHotspots, json.RawMessage(`{"max_depth":2,"timeout_ms":5000}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	report, ok := out.(proto.MachineStorageHotspotsReport)
-	if !ok || !slices.ContainsFunc(report.Categories, func(c proto.StorageHotspotCategory) bool {
-		return c.ID == proto.StorageCategoryGoBuild && c.Bytes == 24
-	}) {
-		t.Fatalf("hotspot scan missed the node's cache: %#v", out)
-	}
 	if _, err := n.handle(context.Background(), proto.MethodMachineStorageCleanup, json.RawMessage(`{"targets":["/"]}`)); err == nil {
 		t.Fatal("expected bad_request for non-allowlisted target via handle")
 	}

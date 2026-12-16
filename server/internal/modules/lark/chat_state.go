@@ -255,7 +255,7 @@ func (s core) loadBotLocked(ctx context.Context) {
 				b.cards = map[string]botCard{}
 			}
 			b.cards[id] = botCard{MessageID: ref.MessageID, Thread: ref.Thread, ChatID: ref.ChatID, At: ref.At, NudgedAt: ref.NudgedAt, SkippedAt: ref.SkippedAt, Tries: ref.Tries, TriedAt: ref.TriedAt,
-				DeadlineNudge: ref.DeadlineNudge,
+				NudgeMessageID: ref.NudgeMessageID, DeadlineNudge: ref.DeadlineNudge,
 				Ix: proto.Interaction{ID: id, Kind: ref.Kind, MachineID: ref.MachineID, SessionID: ref.SessionID, CreatedAt: ref.CreatedAt, ExpiresAt: ref.ExpiresAt,
 					ApprovalBatchID: ref.ApprovalBatchID, ApprovalItemID: ref.ApprovalItemID, OwnerProposal: ref.OwnerProposal, Resumable: ref.Resumable, NoExpiry: ref.NoExpiry}}
 		}
@@ -319,7 +319,7 @@ func (s core) keepBotCardLocked(id string, card *botCard) {
 		Thread: card.Thread, ChatID: card.ChatID, At: at.UTC(), ExpiresAt: card.Ix.ExpiresAt.UTC(), NudgedAt: card.NudgedAt.UTC(),
 		ApprovalBatchID: card.Ix.ApprovalBatchID, ApprovalItemID: card.Ix.ApprovalItemID, OwnerProposal: card.Ix.OwnerProposal,
 		Resumable: card.Ix.Resumable, NoExpiry: card.Ix.NoExpiry,
-		SkippedAt: card.SkippedAt.UTC(), Tries: card.Tries, TriedAt: card.TriedAt.UTC(), DeadlineNudge: card.DeadlineNudge}
+		SkippedAt: card.SkippedAt.UTC(), Tries: card.Tries, TriedAt: card.TriedAt.UTC(), NudgeMessageID: card.NudgeMessageID, DeadlineNudge: card.DeadlineNudge}
 	s.saveBotStateLocked()
 }
 

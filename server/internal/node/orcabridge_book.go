@@ -1,6 +1,8 @@
 package node
 
 import (
+	"github.com/nwverse/persona/server/internal/localpath"
+
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -34,7 +36,7 @@ const (
 
 // orcaBookPath is the book's file; "" keeps it in memory only (tests).
 var orcaBookPath = func() string {
-	dir, err := privateCacheDir("orca")
+	dir, err := localpath.PrivateCacheDir("orca")
 	if err != nil {
 		return ""
 	}

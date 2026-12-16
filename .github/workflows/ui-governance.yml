@@ -47,5 +47,6 @@ jobs:
           echo "Checking $base + $head with guards from $base"
           git -C "$GITHUB_WORKSPACE" archive --prefix=scripts/ci/ "$base:scripts/ci" | tar -x -C "$RUNNER_TEMP"
           git -C "$GITHUB_WORKSPACE" archive --prefix=scripts/test/ "$base:scripts/test" core_paths.py module_classification.py | tar -x -C "$RUNNER_TEMP"
+          git -C "$GITHUB_WORKSPACE" archive --prefix=spec/ui-governance/ "$base:spec/ui-governance" | tar -x -C "$RUNNER_TEMP"
           python3 -I -B "$RUNNER_TEMP/scripts/ci/changed_ratchets.py" --ui-only \
             --root "$GITHUB_WORKSPACE" --base "$base" --head HEAD

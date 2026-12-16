@@ -71,17 +71,21 @@ import everyday_copy_ratchet  # noqa: E402
 import docs_english_ratchet  # noqa: E402
 import wire_types_ratchet  # noqa: E402
 import ui_placement_ratchet as placement
-from ui_governance import discovery, native_host_guard, policy, registry, slots, web_host_guard
+from ui_governance import discovery, integrity, native_host_guard, pages, policy, registry, slots, web_host_guard
 
 GIT_TIMEOUT = 120  # seconds for one git command; a large change lists and reads its files in a few
 LS_TREE_CHUNK = 500  # paths per git ls-tree call, well under any command-line limit
 CONFLICT = object()  # a file the two sides change in ways a merge cannot combine
-UI_GUARDS = {"scripts/ci/changed_ratchets.py", "scripts/ci/ui_placement_ratchet.py", "scripts/ci/ui_placement_parity.py",
-             "scripts/ci/ratchet_base.py", "scripts/ci/guards.sh", "scripts/hooks/merge-pr.sh",
-             "scripts/operations/pr_watch_verify.py", ".github/workflows/ui-governance.yml"}
-UI_GUARDS.update("scripts/ci/ui_governance/" + name for name in (
-    "discovery.py", "lexical.py", "loom.py", "native_host_guard.py", "parity.py", "policy.py", "ratchet.py", "registry.py", "slots.py",
-    "web_ast.mjs", "web_host_guard.py"))
+# Literal paths, a package subtree and the placement script family. The trusted
+# checker reads this declaration from the proposed version without importing it.
+UI_GUARDS = {
+    "scripts/ci/changed_ratchets.py", "scripts/ci/ui_governance/", "scripts/ci/ui_placement_",
+    "scripts/ci/ratchet_base.py", "scripts/ci/guards.sh", "scripts/hooks/merge-pr.sh",
+    "scripts/test/core_paths.py", "scripts/test/module_classification.py",
+    "scripts/operations/pr_watch_verify.py", "scripts/operations/pr_watch_review.py",
+    ".github/workflows/ui-governance.yml", ".claude/skills/pr-review-merge-loop/SKILL.md",
+    "spec/ui-governance/slots.json", "spec/ui-governance/page-exemptions.json",
+}
 
 
 class CheckError(Exception):
@@ -153,6 +157,7 @@ class Repository:
     def __init__(self, root):
         self.root = str(root)
         self.cache = {}
+        self.symlinks = set()
 
     def run(self, args, data=None):
         try:
@@ -205,7 +210,9 @@ class Repository:
                 if not record:
                     continue
                 meta, path = record.split("\t", 1)
-                _, kind, oid = meta.split(" ")
+                mode, kind, oid = meta.split(" ")
+                if mode == "120000":
+                    self.symlinks.add((rev, path))
                 if kind == "blob":
                     oids[path] = oid
         if oids:
@@ -410,77 +417,130 @@ def ui_registry_failures(change, before, changed):
     return failures
 
 
+def ui_move_failures(change, moves, owners):
+    """Both paths must describe a single physical move under the trusted ownership rules."""
+    failures = []
+    for old, new in moves.items():
+        if (change.base, old) in change.repo.symlinks or (change.head, new) in change.repo.symlinks:
+            failures.append(f"{slots.PATH}: migration {old} -> {new} requires regular files")
+        if owners.internal(old) != owners.internal(new):
+            failures.append(f"{slots.PATH}: migration changes ownership of {old} at {new}")
+        # These guards select special behavior by literal path even after a move record expires.
+        if old in (native_host_guard.STATUS_MENU, native_host_guard.INDEX, native_host_guard.CONVERSATION,
+                   native_host_guard.COMPOSER, native_host_guard.AGENT_MENU, "browser-extension/popup.js",
+                   "browser-extension/lib/storage.js", "desktop/src/main.ts") or (
+                old.startswith("apple/Mac/") != new.startswith("apple/Mac/")):
+            failures.append(f"{old}: update the path-specific host guard before moving this source")
+    return failures
+
+
+def ui_pages(change, inputs, catalogs, failures):
+    """New audits cover only unchanged files and take effect after merging."""
+    hosts = set().union(*(catalog.source_paths for catalog in catalogs))
+    prior = pages.parse(inputs[pages.PATH], catalogs[0].source_paths) if pages.PATH in inputs else set()
+    data = ui_merged(change, [pages.PATH])[pages.PATH]
+    if data is None:
+        if pages.PATH in inputs:
+            failures.append(f"{pages.PATH}: cannot remove the page manifest")
+        return set()
+    current = pages.parse(data, hosts)
+    for path, source in ui_merged(change, current).items():
+        if (change.head, path) in change.repo.symlinks or (change.base, path) in change.repo.symlinks:
+            failures.append(f"{pages.PATH}: expected a regular file at {path}")
+        elif path not in prior and path in change.touched:
+            failures.append(f"{pages.PATH}: audit {path} separately from source changes")
+        else:
+            pages.check_source(path, source)
+    return prior & current
+
+
 def ui_governance_failures(change):
-    failures, notes = ui_placement_failures(change)
     web = {path for path in change.touched if path.startswith("web/src/")}
     clients = {path for path in change.touched if discovery.production(path)}
     paths = web | clients
     changed = ui_merged(change, paths) if paths else {}
     before = change.repo.blobs(change.base, paths) if paths else {}
-    failures.extend(ui_registry_failures(change, before, {p: changed[p] for p in web}))
-    if not clients and slots.PATH not in change.touched:
-        return failures, notes
+    failures = ui_registry_failures(change, before, {p: changed[p] for p in web})
+    if not clients and not {slots.PATH, pages.PATH}.intersection(change.touched):
+        placement_errors, notes = ui_placement_failures(change)
+        return failures + placement_errors, notes
     try:
         # The workflow checks a sparse merge tree. Read policy data from the
         # trusted Git base so changing ownership cannot exempt the same diff.
-        inputs = change.repo.blobs(change.base, [slots.PATH, discovery.CLASSIFICATION])
-        owners = discovery.Ownership(inputs.get(discovery.CLASSIFICATION, b"").decode())
-        original = inputs.get(slots.PATH)
+        inputs = change.repo.blobs(change.base, [slots.PATH, pages.PATH, discovery.CLASSIFICATION])
+        if not inputs.get(slots.PATH):
+            raise CheckError(f"{slots.PATH}: missing base catalog; restore it and retry")
         candidate = ui_merged(change, [slots.PATH])[slots.PATH] if slots.PATH in change.touched else None
-        catalogs = []
-        if original:
-            catalogs.append(slots.Catalog(original))
+        catalogs = [slots.Catalog(inputs[slots.PATH])]
         if slots.PATH in change.touched:
             if candidate is None:
                 failures.append(f"{slots.PATH}: cannot remove the shared slot catalog")
             else:
                 catalogs.append(slots.Catalog(candidate))
-                if original:
-                    failures.extend(catalogs[0].losses(catalogs[1]))
-        if not catalogs:
-            raise CheckError(f"{slots.PATH}: missing base catalog; restore it and retry")
+
+        exempt = ui_pages(change, inputs, catalogs, failures)
+        owners = discovery.Ownership(inputs.get(discovery.CLASSIFICATION, b"").decode(), exempt)
+        moves = catalogs[-1].moves_from(catalogs[0])
+        placement_errors, notes = ui_placement_failures(change, migrating=bool(moves))
+        failures.extend(placement_errors)
 
         # Only new registrations and edited hosts need a lookup in the merged tree.
         touched = set(change.touched)
-        old_paths = catalogs[0].source_paths if original else set()
-        new_paths = catalogs[-1].source_paths
-        sources = (new_paths - old_paths) | (new_paths & touched)
-        invalid = {path for path in sources
-                   if not discovery.production(path) or re.search(r"[\s\x00\\]", path)
-                   or any(part in ("", ".", "..") for part in path.split("/"))}
-        missing = [path for path, data in ui_merged(change, sources - invalid).items() if not data or not data.strip()]
+        paths = catalogs[-1].source_paths
+        sources = (paths - catalogs[0].source_paths) | (paths & touched)
+        invalid = {path for path in sources if not slots.valid_source(path)}
+        live = ui_merged(change, sources - invalid)
+        missing = [path for path, data in live.items() if not data or not data.strip()]
         if invalid or missing:
             failures.extend(f"{slots.PATH}: invalid slot source path {path!r}" for path in sorted(invalid))
             failures.extend(f"{path}: missing or empty slot source in the merge" for path in missing)
             return failures, notes
 
+        if len(catalogs) == 2:
+            # A catalog-only redirect may leave one endpoint untouched. Check both sides in Git.
+            endpoints = (moves.keys() & catalogs[0].source_paths) | set(moves.values())
+            untouched = endpoints - touched
+            if untouched:
+                before.update(change.repo.blobs(change.base, sorted(untouched)))
+                changed.update(ui_merged(change, untouched))
+            failures.extend(catalogs[0].losses(catalogs[1], before=before, after=changed))
+            failures.extend(ui_move_failures(change, moves, owners))
+            if moves and failures:
+                return failures, notes
+
         # Check both graphs against the same pair of snapshots. A PR cannot
         # erase a boundary or defer enforcement of a new one to the next PR.
-        core = {path for path in clients if not owners.internal(path)}
+        core = clients - moves.keys() - exempt
         for i, catalog in enumerate(catalogs):
-            covered = catalog.roles.keys() & touched
+            # Compare the same two blobs under each catalog's own spelling of the host.
+            moved = {new if i else old: (before[old], live[new]) for old, new in moves.items()}
+            covered = (catalog.roles.keys() & touched) | moved.keys()
             targets = covered | (core if i == len(catalogs) - 1 else set())
             native = {p for p in targets if slots.native_source(p) or discovery.loom_screen(p)}
             if native or catalog.native_paths.intersection(change.touched):
-                failures.extend(native_host_guard.check(change, catalog, native))
+                failures.extend(native_host_guard.check(change, catalog, native, moved=moved))
+            # The two category tables are compared structurally by ui_registry_failures.
             scripts = {p for p in targets if p.endswith(discovery.SCRIPTS) and not slots.native_source(p) and
                        p not in (registry.COMPAT, registry.SETTINGS) and
                        (p in covered or web_host_guard.signals(p, before.get(p)) or web_host_guard.signals(p, changed.get(p)))}
             exact = catalog.web and web_host_guard.relevant(before, changed, catalog.web)
             if scripts or exact:
                 failures.extend(web_host_guard.check(change, catalog.web or {}, scripts, owners, catalog,
-                                                     exact=exact, extended=bool(i)))
+                                                     exact=exact, extended=bool(i), moves=moves))
         for path in sorted(core):
             if path.endswith((".html", ".xml", ".json")):
-                old = discovery.system_entries(path, before.get(path, b"").decode())
+                source = moved[path][0] if path in moved else before.get(path, b"")
+                old = discovery.system_entries(path, source.decode())
                 new = discovery.system_entries(path, (changed[path] or b"").decode())
+                if path in moved and old != new:
+                    failures.append(f"{path}: migration changes system entries")
                 failures.extend(f"{path}: new system entry {entry}" for entry in new - old)
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
         raise CheckError(f"Core UI Governance: cannot verify hosts ({error}); correct the inputs and retry") from error
     return list(dict.fromkeys(failures)), notes
 
 
-def ui_parity_failures(change):
+def ui_parity_failures(change, migrating):
     """Read both sides of the placement contract from the candidate merge, not the checkout."""
     parity = placement.parity
     tree = change.repo.run(["ls-tree", "-r", "--name-only", "-z", change.base, "--", parity.WEB_VIEWS, parity.CATALOG])
@@ -502,38 +562,43 @@ def ui_parity_failures(change):
 
     before, after = snapshot(base), snapshot(merged)
     problems = Counter(after.problems) - Counter(before.problems)
-    return list(problems.elements()) + policy.failures(before.defaults, after.defaults)
+    failures = list(problems.elements()) + policy.failures(before.defaults, after.defaults)
+    if migrating:
+        for key in sorted(before.defaults.keys() | after.defaults.keys()):
+            if before.defaults.get(key) != after.defaults.get(key):
+                failures.append(f"{key}: migration changes placement support, default or protection")
+    return failures
 
 
-def ui_placement_failures(change):
+def ui_placement_failures(change, *, migrating=False):
     """Check the merged config and sources with the trusted UI placement counter."""
     parity = placement.parity
-    guards = UI_GUARDS.intersection(change.touched)
-    check_parity = bool(guards) or any(path in parity.SOURCES or parity.web_binding(path) or parity.catalog_source(path)
-                                       for path in change.touched)
+    prefixes = tuple(path for path in UI_GUARDS if path.endswith(("/", "_")))
+    guards = {p for p in change.touched if p in UI_GUARDS or p.startswith(prefixes)}
+    # The two manifests have dedicated structural and liveness checks above.
+    check_parity = bool(guards - {slots.PATH, pages.PATH, placement.BASELINE_REL}) or any(
+        path in parity.SOURCES or parity.web_binding(path) or parity.catalog_source(path) for path in change.touched)
     baseline = placement.BASELINE_REL
     legacy = {path for path in change.touched if placement.legacy_source(path)}
-    if not check_parity and not legacy and baseline not in change.touched:
+    if not check_parity and not legacy and not guards:
         return [], []
     original = change.repo.blobs(change.base, [baseline])
     if baseline not in original:
         raise CheckError(f"{baseline}: missing base UI placement configuration; restore it and retry")
     config = ui_merged(change, {baseline} | guards)
-    missing = [path for path, data in config.items() if data is None or (path in guards and not data.strip())]
+    missing = [path for path, data in config.items() if data is None or not data.strip()
+               or (change.head, path) in change.repo.symlinks]
     if missing:
         return [f"{path}: the merge removes UI placement configuration or a guard" for path in missing], []
     try:
         if guards:
-            print("Core UI Governance: checking guard edits with trusted rules and registry parity: " +
-                  ", ".join(sorted(guards)))
-            for path in guards:
-                if path.endswith(".py"):
-                    compile(config[path], path, "exec")
+            print("Core UI Governance: checking guard edits with trusted rules: " + ", ".join(sorted(guards)))
+        failures = [error for path in sorted(guards) for error in integrity.failures(path, config[path], UI_GUARDS)]
         before = placement.parse_baseline(original[baseline])
         allowed = placement.parse_baseline(config[baseline])
-        failures = placement.baseline_raises(before, allowed)
+        failures.extend(placement.baseline_raises(before, allowed))
         if check_parity:
-            failures.extend(ui_parity_failures(change))
+            failures.extend(ui_parity_failures(change, migrating))
         edited = {p for p in before.keys() | allowed.keys() if before.get(p) != allowed.get(p)}
         paths = sorted(legacy | edited)
         base_files = change.repo.blobs(change.base, paths)

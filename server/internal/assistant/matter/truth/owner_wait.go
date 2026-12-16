@@ -55,6 +55,7 @@ func (p *Projection) Missing(source string) {
 func (p Projection) Complete() bool { return p.scanned && len(p.missing) == 0 }
 func (p Projection) Apply(d *prompts.CompactRecovery) {
 	d.Waits = p.cards
+	d.TimedOut = slices.Contains(p.missing, "timeout")
 	d.Unknown = strings.Join(p.missing, ", ")
 	if !p.scanned {
 		d.Unknown = "snapshot"

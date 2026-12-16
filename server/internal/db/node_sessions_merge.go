@@ -13,6 +13,9 @@ func MergeNodeSession(newer *NodeSession, older NodeSession) {
 	if len(newer.CodexGoalPause) == 0 {
 		newer.CodexGoalPause = older.CodexGoalPause
 	}
+	if newer.CompactProfile == "" {
+		newer.CompactProfile, newer.CompactInstructions = older.CompactProfile, older.CompactInstructions
+	}
 	if len(jsonOrNil(newer.MCPPolicy)) == 0 {
 		newer.MCPPolicy = older.MCPPolicy
 	}

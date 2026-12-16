@@ -181,7 +181,7 @@ type Placement struct {
 	AutoApproveReversibleSettings bool `json:"auto_approve_reversible_settings,omitempty"`
 	// InternalFleetAutonomy enables audited cardless execution for strictly internal, reversible operations across
 	// the owner's confirmed paired fleet (allowlisted settings, guarded model profile/config edits, confirmed-fleet
-	// task plans, idle agent archive-close, and non-unattended internal schedules/watches without run_if).
+	// task plans, and non-unattended internal schedules/watches without run_if).
 	// It is set only by manager.json (read by assistant/ownconfig and toggled via the owner-only settings route), never
 	// by hub hello payloads or persona_settings; absent is off.
 	InternalFleetAutonomy bool `json:"internal_fleet_autonomy,omitempty"`

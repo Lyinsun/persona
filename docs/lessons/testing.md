@@ -1737,3 +1737,32 @@ hours off or the mock hub dying at startup. Three causes, each worth knowing on 
   the run started inherited that `TZ`, which the Windows C runtime reads as UTC, so tests in other classes were off by
   the machine's offset. The tests now set the mock's `MINUTES_ZONE` (the hub's archive zone) instead; in-process code
   that needs a zone should take one, not change the process's.
+
+## Comparing Go test and vet runs across two worktrees (2026-12-16, #33426)
+
+`scripts/ci/merge_verify.py` reruns tests on the merged tree and on base to tell new failures from old ones. What made
+that comparison lie:
+
+- **A rerun with `-skip` is a different run.** Skipping a test that is already red on base also skips whatever state it
+  leaves behind, so a new test that fails only after it (an order-dependent failure) passes the rerun. Recheck the
+  full package exactly as the first run ran it.
+- **In plain `go test` output, "passed" and "never ran" look the same.** Only failures are printed, so a panic in an
+  earlier test (or in a goroutine, or an `os.Exit`) that aborts the binary makes every later test look fine. Use
+  `go test -json` and require the test's own `pass` event; a test with a `run` event and no `pass`/`fail`/`skip` never
+  finished.
+- **Reruns that share `TMPDIR` or `HOME` pass tests that fail in every fresh CI job**: the first run leaves the file
+  the second one needs. Give each run its own empty directories, and point `GOTMPDIR` at the new `TMPDIR` too:
+  `t.TempDir()` creates its directories under `GOTMPDIR` when it is set, so a fresh `TMPDIR` alone still shares them.
+- **`go vet` replays cached results by content**, with paths relative to the tree that produced them: base's vet of a
+  file identical to the merged tree's can report `../../tree/server/x.go`. Compare diagnostics by path relative to
+  each tree's module root.
+- **A test already red on base can hide a new failure in its own body.** Compare its failure lines too, ignoring
+  numbers (line numbers move, counts and timestamps change) but counting repeats, and only trust a line the merged
+  tree prints twice and a base run of the same package never prints.
+
+## Display-only conversation marks (#33332)
+
+Adding a click handler in a test only proves that action discovery works. A mark can expose a feature
+without a handler, and a row can switch its existing icon based on membership without adding a view.
+Exercise both changes on the shipped row builders. Keep a style-only edit in the same test so that a
+broader detector cannot pass by flagging every icon change.

@@ -484,6 +484,7 @@ export interface FeedTail {
 // A live item or Today's card can arrive before the first HTTP snapshot. Null marks a legacy snapshot.
 const feedReads = new Map<string, FeedTail | null>();
 const clearFloors = new Map<string, bigint>();
+const clearFloorListeners = new Set<(conversation: string, floorAt: number) => void>();
 let clearScope = conversationDeletionScope();
 function feedClearFloor(conversation: string) {
   if (clearScope !== conversationDeletionScope()) {
@@ -492,6 +493,18 @@ function feedClearFloor(conversation: string) {
     clearScope = conversationDeletionScope();
   }
   return clearFloors.get(conversation);
+}
+
+/** The authoritative clear boundary of a conversation in epoch milliseconds, or undefined when none is known. */
+export function feedClearFloorAt(conversation: string): number | undefined {
+  const floor = feedClearFloor(conversation);
+  return floor === undefined ? undefined : Number(floor / 1_000_000n);
+}
+
+/** Called when a conversation's authoritative clear floor advances (from a feed page or a local clear). */
+export function onFeedClearFloor(listener: (conversation: string, floorAt: number) => void): () => void {
+  clearFloorListeners.add(listener);
+  return () => { clearFloorListeners.delete(listener); };
 }
 
 /** Reset the default and expanded cursors and snapshots when a newer clear boundary becomes known. */
@@ -509,6 +522,7 @@ export function setFeedClearFloor(conversation: string, at: string) {
   const after = (st.feeds[conversation] ?? []).filter((item) => (timeNs(item.at) ?? 0n) > next);
   feedChars.set(`after:${conversation}`, after.reduce((sum, item) => sum + feedItemChars(item), 0));
   set({ feeds: { ...st.feeds, [conversation]: after }, beforeClearFeeds, taskCards });
+  for (const listener of [...clearFloorListeners]) listener(conversation, Number(next / 1_000_000n));
 }
 let feedRevision = 0;
 let feedEpoch = 0;

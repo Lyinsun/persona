@@ -160,21 +160,26 @@ func ApplyRemove[T any](
 		}
 		disabled = true
 	}
+	wrapAfterDisable := func(err error) error {
+		if disabled {
+			return WrapDrainAfterCommit(err)
+		}
+		return err
+	}
 	if drain != nil {
 		if err := drain(id); err != nil {
-			if disabled {
-				return WrapDrainAfterCommit(err)
-			}
-			return err
+			return wrapAfterDisable(err)
 		}
 	}
 	if cleanup != nil {
 		if err := cleanup(); err != nil {
-			return err
+			return wrapAfterDisable(err)
 		}
 	}
 	if index >= 0 {
-		return write(slices.Delete(profiles, index, index+1))
+		if err := write(slices.Delete(profiles, index, index+1)); err != nil {
+			return wrapAfterDisable(err)
+		}
 	}
 	return nil
 }

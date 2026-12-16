@@ -30,7 +30,7 @@ func interjectSecond(t *testing.T, version string, on bool, images ...proto.Imag
 	}
 	t.Cleanup(func() { n.stopAssistant(id) })
 	n.mu.Lock()
-	p := n.procs[id]
+	p := n.processes.Session(id)
 	n.mu.Unlock()
 	cliWait(t, "its init", func() bool {
 		p.mu.Lock()

@@ -52,7 +52,7 @@ func (ph *pluginHost) start(ctx context.Context, s proto.PluginNodeStart) (proto
 	if err := checkProgram(proto.PluginNodeProgram{ID: s.ID, Version: s.Version}); err != nil {
 		return state, err
 	}
-	if _, ok := builtinPrograms[id]; ok && !builtinHandoffs[id] { // never a package: it is this process (builtin.go); a hand-off id may be replaced by an installed package (#16271)
+	if slices.Contains(builtinProgramIDs, id) && !builtinHandoffs[id] { // never a package: it is this process (builtin.go); a hand-off id may be replaced by an installed package (#16271)
 		return state, fmt.Errorf("plugin %s is built into personad", s.ID)
 	}
 	if s.Keep != extension.KeepLease && s.Keep != extension.KeepAlways {
@@ -304,7 +304,7 @@ func (ph *pluginHost) call(ctx context.Context, p proto.PluginNodeCall) (json.Ra
 			return out, err
 		}
 	}
-	if _, ok := builtinPrograms[id]; ok { // cua, ego, imessage, iphone: in this process, always there (builtin.go)
+	if slices.Contains(builtinProgramIDs, id) { // cua, ego, imessage, iphone: in this process, always there (builtin.go)
 		ph.mu.Lock()
 		lcu := ph.lcu
 		ph.mu.Unlock()

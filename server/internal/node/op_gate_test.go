@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/nwverse/persona/server/internal/hooks/hookwire"
 )
 
 // The gate's own reading of a command line: op as the program after assignments and wrappers, inside sh -c, in a
@@ -221,7 +223,7 @@ func TestOpGateHookReachesAgentBash(t *testing.T) {
 	for _, command := range []string{"op vault list", "o'p' vault list", `\o\p vault list`} {
 		raw, err := json.Marshal(hookInput{
 			HookEventName: "PreToolUse", SessionID: agent, ToolName: "Bash", ToolUseID: "toolu_op",
-			ToolInput: json.RawMessage(`{"command":` + strconv.Quote(command) + `}`),
+			ToolInput: hookwire.Payload(`{"command":` + strconv.Quote(command) + `}`),
 		})
 		if err != nil {
 			t.Fatal(err)

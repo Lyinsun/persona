@@ -129,12 +129,10 @@ func (s core) postInteractionCard(ctx context.Context, ix proto.Interaction) {
 	if !claimed {
 		return
 	}
-	if replaced != nil && replaced.MessageID != "" {
-		go func(old botCard) {
-			closeCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-			defer cancel()
-			s.botCardDone(closeCtx, old.MessageID, old.Ix, i18n.T(s.botLang(closeCtx), "assistant-feishu_cards.handled"))
-		}(*replaced)
+	if replaced != nil {
+		if ids := cardMessageIDs(*replaced, ""); len(ids) > 0 {
+			s.closeCardMessagesAsync(ids, replaced.Ix, i18n.T(s.botLang(ctx), "assistant-feishu_cards.handled"))
+		}
 	}
 	defer func() {
 		dc.mu.Lock()
@@ -332,7 +330,11 @@ func (s core) feishuInteractionEnded(ix proto.Interaction, how string, inChat bo
 			b.NoteEnded(c) // a question a plain message could have answered: an option typed for it late is no new message
 		}
 	})
-	if !ok || c.MessageID == "" {
+	if !ok {
+		return
+	}
+	ids := cardMessageIDs(c, "")
+	if len(ids) == 0 {
 		return
 	}
 	if ix.Kind == "" { // the catch-up knows only what was kept of it
@@ -340,11 +342,7 @@ func (s core) feishuInteractionEnded(ix proto.Interaction, how string, inChat bo
 	} else if ix.TaskTitle == "" {
 		ix.TaskTitle = c.Ix.TaskTitle
 	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-		s.botCardDone(ctx, c.MessageID, ix, how)
-	}()
+	s.closeCardMessagesAsync(ids, ix, how)
 }
 
 // detachedCard is a Feishu card closed because its node's connection ended (the core's cancelMachineInteractions): the
@@ -410,12 +408,16 @@ func (s core) feishuDetach(ids []string, grace time.Duration) {
 				<-d.post.done
 				card = d.post.card
 			}
-			if card.MessageID == "" { // the post returned no message: there is nothing to close
+			ids := cardMessageIDs(card, "")
+			if len(ids) == 0 { // the post returned no message: there is nothing to close
 				return
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer cancel()
-			s.botCardDone(ctx, card.MessageID, card.Ix, i18n.T(s.botLang(ctx), "assistant-channels.ended"))
+			ended := i18n.T(s.botLang(ctx), "assistant-channels.ended")
+			for _, mid := range ids {
+				s.botCardDone(ctx, mid, card.Ix, ended)
+			}
 		}()
 	}
 }
@@ -466,9 +468,11 @@ func (s core) feishuCardBack(ix proto.Interaction, grace time.Duration) {
 		if _, posted := b.Card(ix.ID); !ok || posted || b.Now().Sub(d.at) > grace {
 			return
 		}
+		deadlineNudge := d.card.DeadlineNudge
+		deadlineNudge.MessageID = ""
 		b.KeepCard(ix.ID, &botCard{MessageID: d.card.MessageID, Thread: d.card.Thread, ChatID: d.card.ChatID, Ix: ix, At: b.Now(),
 			NudgedAt: d.card.NudgedAt, SkippedAt: d.card.SkippedAt, Tries: d.card.Tries, TriedAt: d.card.TriedAt,
-			DeadlineNudge: d.card.DeadlineNudge})
+			DeadlineNudge: deadlineNudge})
 		back = true
 	})
 	dc.mu.Unlock()

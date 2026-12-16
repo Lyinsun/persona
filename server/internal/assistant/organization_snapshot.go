@@ -402,28 +402,6 @@ func (h *orgHost) Admission() (assistantwire.AdmissionSettings, map[string]int, 
 	}
 	return cfg, machines, directions, loaded
 }
-func (h *orgHost) FleetOn() bool { return h.s.fleetOn() }
-func (h *orgHost) ShownUntil(machine string) time.Time {
-	if h.s.devs == nil {
-		return time.Time{}
-	}
-	shown, _ := h.s.devs.Shown(machine)
-	return shown.Until
-}
-func (h *orgHost) PreviousConnection(machine string) time.Time { return h.s.fleetPreviousConn(machine) }
-func (h *orgHost) ConnectedAt(machine string) time.Time {
-	if h.s.devs == nil {
-		return time.Time{}
-	}
-	return h.s.devs.ConnectedAt(machine)
-}
-func (h *orgHost) MetricSample(machine string) *proto.MetricSample {
-	if h.s.devs == nil {
-		return nil
-	}
-	_, sample, _ := h.s.devs.MachineResources(machine)
-	return sample
-}
 func (h *orgHost) MachineFreshness(machine string, device assistantwire.Device, now time.Time) (fleet bool, shownUntil, previousConnection, connectedAt time.Time, sample *proto.MetricSample, silent bool) {
 	if h.s.devs == nil {
 		return false, time.Time{}, time.Time{}, time.Time{}, nil, false

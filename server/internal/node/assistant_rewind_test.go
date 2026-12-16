@@ -149,7 +149,7 @@ func TestClaudeAssistantRewindByTargetItemIDUsesResumeSessionAt(t *testing.T) {
 		t.Fatalf("expected pending rewind state cleared after send, got %+v", st)
 	}
 	n.mu.Lock()
-	after := n.procs[roundConversation]
+	after := n.processes.Session(roundConversation)
 	n.mu.Unlock()
 	if after == nil || after.round || after.toolSet != "" {
 		t.Fatalf("post-rewind process must be a normal full-tool conversation, got round=%v toolSet=%q", after != nil && after.round, after.toolSet)
@@ -399,7 +399,7 @@ func TestClaudeAssistantRewindBusyQueuedMismatchSupervisionAndVersion(t *testing
 	// Busy process is rejected with rewind_busy.
 	busyProc := &assistantProc{id: roundConversation, agent: "claude", claudeVersion: "2.1.322", busy: true, exited: make(chan struct{}), born: time.Now()}
 	n.mu.Lock()
-	n.procs[roundConversation] = busyProc
+	n.processes.Register(roundConversation, "", busyProc)
 	n.mu.Unlock()
 	_, err = n.rewind(context.Background(), roundConversation, rewindOpts{
 		TargetItemID: "u2#0",
@@ -422,7 +422,7 @@ func TestClaudeAssistantRewindBusyQueuedMismatchSupervisionAndVersion(t *testing
 		t.Fatalf("expected %s for queued input, got %q (%v)", rewindBusy, code, err)
 	}
 	n.mu.Lock()
-	delete(n.procs, roundConversation)
+	n.processes.Forget(roundConversation, "", n.processes.Session(roundConversation))
 	n.mu.Unlock()
 
 	// code_and_conversation is rejected for assistant conversations.
@@ -530,7 +530,7 @@ func TestClaudeAssistantOfflineListStateRewindAndResend(t *testing.T) {
 	n.claudeV.set("2.1.322")
 	n.setKept([]string{roundConversation}) // as the hub keeps the main/direction assistant conversations listed at rest
 
-	// Idle/at-rest Claude assistant (no live entry in n.procs) is listed from disk with StatusOffline
+	// Idle/at-rest Claude assistant (no live entry in the process directory) is listed from disk with StatusOffline
 	// while still advertising send, rewind, and edit_in_place capabilities (#22457).
 	if roundProc(n) != nil {
 		t.Fatal("expected no live assistant process before rewind")

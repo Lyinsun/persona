@@ -217,8 +217,8 @@ func (n *Node) watchClaudePlugin(ctx context.Context) {
 	if k == nil {
 		return
 	}
-	pluginAskNode.Store(n) // the keeper's InUse asks it which sessions it answers (claudeplugin_ask.go)
-	defer pluginAskNode.CompareAndSwap(n, nil)
+	binding := pluginAskNode.Bind(n.answersPluginAskFor) // the keeper's InUse asks it which sessions it answers (claudeplugin_ask.go)
+	defer binding.Release()
 	stop := k.Subscribe(func(st proto.ClaudePlugin) { _ = n.peer.Notify("claude.plugin", st) })
 	<-ctx.Done()
 	stop()

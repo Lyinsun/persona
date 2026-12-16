@@ -514,3 +514,11 @@ a conditional link to a related task for a permanent toolbar action (#31265). Co
 and visibility in both Git trees, including controls outside declared slots. Before removing an obsolete
 inventory, run the [trusted base checker](../architecture/core-ui-governance.md#incremental-enforcement)
 against the proposed deletion. The PR workflow uses the base revision of that checker.
+
+A host move changes the source path in both the catalog and the action comparison. Pair the old and
+new blobs under each catalog's path. Otherwise an existing button looks new at the destination and
+a removed binding can go unnoticed at the source. Test a real control in both directions (#33394).
+
+A filename check once dropped callers after a Web host rename. Resolve the JSX import in each
+tree before comparing supplied actions. Test the rename, a lost action and a new caller after
+the move. A same-name move between folders misses this failure.

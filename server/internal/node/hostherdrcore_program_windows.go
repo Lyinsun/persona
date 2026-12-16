@@ -13,6 +13,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/herdrcore"
 	"github.com/nwverse/persona/server/internal/host"
+	localws "github.com/nwverse/persona/server/internal/taskworkspace/local"
 )
 
 const herdrCoreNativeEnv = "PERSONA_HERDR_NATIVE"
@@ -95,8 +96,8 @@ func (n *Node) prepareHerdrCoreProgram(ctx context.Context, launch host.Launcher
 		return ctx, err
 	}
 	command = n.agentStartCommand(command, powerShellQuote, windowsPowerShellPane)
-	if backend := backendLaunchFrom(ctx); backend != nil {
-		command = localDirectoryCommand(backend.executor.journal.Plan.RootPath, command)
+	if backend := localws.LaunchFrom(ctx); backend != nil {
+		command = localDirectoryCommand(backend.Root(), command)
 	}
 	path, content, err := writeStartScriptContent(n.dir, command, "", windowsPowerShellPane)
 	if err != nil {

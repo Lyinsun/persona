@@ -14,7 +14,9 @@ type uiLabField struct {
 	field func(*assistantwire.UILabs) *assistantwire.LabChoice
 }
 
-var uiLabFields = []uiLabField{
+var mainContextMenu = &uiLabField{"main_context_menu", func(v *assistantwire.UILabs) *assistantwire.LabChoice { return &v.MainContextMenu }}
+
+var uiLabFields = []*uiLabField{
 	{"health_main_chat", func(v *assistantwire.UILabs) *assistantwire.LabChoice { return &v.HealthMainChat }},
 	{"todo_detail_layout", func(v *assistantwire.UILabs) *assistantwire.LabChoice { return &v.TodoDetailLayout }},
 	{"verify_drawer", func(v *assistantwire.UILabs) *assistantwire.LabChoice { return &v.VerifyDrawer }},
@@ -24,7 +26,7 @@ var uiLabFields = []uiLabField{
 	{"focused_directions", func(v *assistantwire.UILabs) *assistantwire.LabChoice { return &v.FocusedDirections }},
 	{"task_detail_tabs", func(v *assistantwire.UILabs) *assistantwire.LabChoice { return &v.TaskDetailTabs }},
 	{"rpg_role_icons", func(v *assistantwire.UILabs) *assistantwire.LabChoice { return &v.RPGRoleIcons }},
-	{"main_context_menu", func(v *assistantwire.UILabs) *assistantwire.LabChoice { return &v.MainContextMenu }},
+	mainContextMenu,
 	{"hide_leader_view_bar", func(v *assistantwire.UILabs) *assistantwire.LabChoice { return &v.HideLeaderViewBar }},
 }
 
@@ -51,11 +53,45 @@ func UILabResets(raw json.RawMessage, patch assistantwire.UILabs, expected map[s
 	return resets
 }
 
+// OnlyMenu accepts a menu field and its optional preconditions. Check the
+// keys, since a null or zero-valued sibling can itself be an edit.
+func (fields ProfileFields) OnlyMenu(patch assistantwire.UILabs, expected map[string]*bool, resets map[string]bool) *MenuIntent {
+	menu := false
+	for key := range fields {
+		switch {
+		case strings.EqualFold(key, mainContextMenu.id):
+			menu = true
+		case !strings.EqualFold(key, "expected_ui_labs"):
+			return nil
+		}
+	}
+	if !menu {
+		return nil
+	}
+	return new(menuIntent(patch, expected, resets))
+}
+
+func menuIntent(patch assistantwire.UILabs, expected map[string]*bool, resets map[string]bool) MenuIntent {
+	var want *assistantwire.LabChoice
+	if v, ok := expected[mainContextMenu.id]; ok {
+		want = new(assistantwire.LabChoiceOf(v))
+	}
+	return menuPatchIntent(patch.MainContextMenu, resets[mainContextMenu.id], want)
+}
+
 // PatchUILabs checks the device's last read inside the settings transaction.
 func PatchUILabs(current *assistantwire.UILabs, patch assistantwire.UILabs, expected map[string]*bool, resets map[string]bool) error {
 	updated := *current
 	for _, lab := range uiLabFields {
 		next := *lab.field(&patch)
+		if lab == mainContextMenu {
+			plan, err := PlanMenu(updated.MainContextMenu, menuIntent(patch, expected, resets))
+			if err != nil {
+				return err
+			}
+			plan.Apply(&updated)
+			continue
+		}
 		if next == assistantwire.LabUnset && !resets[lab.id] {
 			continue
 		}

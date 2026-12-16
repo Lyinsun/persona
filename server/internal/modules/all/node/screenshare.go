@@ -38,4 +38,6 @@ func (l screenLinks) Open(pair string, rfb io.ReadWriteCloser) io.ReadWriteClose
 	return relay
 }
 
+func (l screenLinks) EndAll() { l.r.EndAll() }
+
 func (l screenLinks) Len() int { return l.r.Len() }

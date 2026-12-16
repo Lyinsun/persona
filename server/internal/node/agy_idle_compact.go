@@ -543,7 +543,7 @@ func (n *Node) agySessionSafeIdleCheck(h *runtimeConn, row proto.Session, checkG
 	if n.runtimes != nil && n.runtimes.compacting(id) {
 		return false
 	}
-	if n.activeAsks.active(id) || n.hasPendingInteraction(id) {
+	if n.activeAsks.Active(id) || n.hasPendingInteraction(id) {
 		return false
 	}
 	if n.state != nil {
@@ -1040,7 +1040,7 @@ func (n *Node) runAgyIdleCompaction(ctx context.Context, h *runtimeConn, id stri
 			n.releaseAgyIdleSlot()
 		}
 	}()
-	unlock, ok := n.typing.tryLock(id)
+	unlock, ok := n.execution().Writes().TryTake(id)
 	if !ok {
 		return
 	}
@@ -1145,7 +1145,7 @@ func (n *Node) agyIdleCompactBeforeInput(ctx context.Context, h *runtimeConn, id
 		}
 	}
 	if !lockHeld {
-		unlock := n.typing.lock(id)
+		unlock := n.execution().Writes().Take(id)
 		defer unlock()
 		if ctx.Err() != nil {
 			return ctx.Err()

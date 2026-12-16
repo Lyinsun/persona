@@ -200,3 +200,6 @@ export function reconcileHistoryTail(input: ReconcileTailInput): ReconcileTailRe
     incomingCommitted,
   };
 }
+
+// Re-exported so the chat view's existing lazy reconcile chunk also carries the IndexedDB feed cache orchestration.
+export { runFeedCacheSync } from "./feed-cache-sync";

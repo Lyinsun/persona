@@ -1,4 +1,5 @@
 import type { TodoGoalReview } from "./criterion-evidence-wire";
+import type { DeliveryVerification } from "./delivery-verification";
 import { formatDate, t } from "../i18n";
 import { currentHeaders, noteItemManager, stampedHeaders } from "./manager-choice";
 import { acceptanceStands, decisionDismissed, linkedParkInteraction, linkedParkOwnerAsk, parkInteractionID, reviewState, type Supervision } from "./supervision";
@@ -440,6 +441,7 @@ export interface TodoCheck {
   reason?: string;
   at: string;
   work_since?: string;
+  delivery_verification?: DeliveryVerification;
 }
 
 /** Why a stopped task is still open, from its completion check (#3180): the reason ("" when the judge gave none) while

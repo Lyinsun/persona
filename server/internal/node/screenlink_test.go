@@ -304,7 +304,27 @@ func TestScreenDialWithoutASessionStartsRawVideo(t *testing.T) {
 				if _, res, err := r.dial("p1", map[string]any{"port": screenPort, "pair": "K", "link": true}); err != nil || res["link"] != 1 {
 					t.Fatalf("setup screen session: %v %v", res, err)
 				}
-				setHubModules([]string{moduleswitch.Marker})
+				ss := r.screenSharing()
+				video, helper := net.Pipe()
+				defer helper.Close()
+				relay, ok := r.n.links.Get("K").Video(video)
+				if !ok {
+					t.Fatal("video did not join the session")
+				}
+				defer relay.Close()
+				r.n.applyHubModules([]string{moduleswitch.Marker})
+				if r.n.links.Len() != 0 {
+					t.Fatal("disabled module kept a live session")
+				}
+				for _, c := range []net.Conn{ss, helper} {
+					_ = c.SetReadDeadline(time.Now().Add(time.Second))
+					if _, err := c.Read(make([]byte, 1)); err != io.EOF {
+						t.Fatalf("channel still open: %v", err)
+					}
+				}
+				if _, err := r.n.reattachScreen("retry", "K", false); err == nil {
+					t.Fatal("disabled session reattached")
+				}
 			}
 			r.n.screens.byID["K"] = &screenPair{result: rfbLoginSignedIn, open: true}
 			var calls int
@@ -326,5 +346,31 @@ func TestScreenDialWithoutASessionStartsRawVideo(t *testing.T) {
 				t.Fatalf("raw video answered as a screen session: %v", res)
 			}
 		})
+	}
+}
+
+func TestPortDialSwitchOffDuringConnect(t *testing.T) {
+	needsScreenLinkModule(t)
+	old := hubModules.Swap(nil)
+	t.Cleanup(func() { hubModules.Store(old) })
+	r := newLinkRig(t)
+	dial := portDialer
+	swap(t, &portDialer, func(ctx context.Context, port int, addr string) (net.Conn, error) {
+		c, err := dial(ctx, port, addr)
+		r.n.applyHubModules([]string{moduleswitch.Marker})
+		return c, err
+	})
+	phone, res, err := r.dial("p1", map[string]any{"port": screenPort, "pair": "K", "link": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer phone.Close()
+	if res["link"] != nil || r.n.links.Len() != 0 {
+		t.Fatal("dial opened a disabled session")
+	}
+	ss := r.screenSharing()
+	go ss.Write([]byte("RFB"))
+	if got := string(readExactly(t, phone, 3)); got != "RFB" {
+		t.Fatal(got)
 	}
 }

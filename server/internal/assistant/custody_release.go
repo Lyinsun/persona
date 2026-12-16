@@ -14,10 +14,10 @@ import (
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
-// Unified stop / close / force_close for dispatched agents.
-// Custody ancestors, the space lead, and main execute all three without asking the user on the phone; callers outside
-// the target's custody chain confirm close and force_close on the phone with a notice that they did not dispatch the
-// Agent. a2a_cancel, agent_interrupt, and agent_archive translate into custodyRelease at their entry points.
+// Unified stop / close / force_close for dispatched agents. Custody ancestors, the space lead, and main execute all
+// three without a phone card; callers outside the target's custody chain confirm force_close, and close unless
+// custodyReleaseClose lets them through, on the phone with a notice that they did not dispatch the Agent.
+// a2a_cancel, agent_interrupt, and agent_archive translate into custodyRelease at their entry points.
 
 type custodyReleaseRequest struct {
 	CallerMachine, CallerSession, Tool string
@@ -122,8 +122,8 @@ func (s *Service) custodyReleaseStop(ctx context.Context, req custodyReleaseRequ
 }
 
 // custodyReleaseClose archives and closes an idle agent on its computer. Callers on the target's custody chain (or
-// system auto-close) proceed without a card; callers outside the chain ask the user on the phone and explicitly state
-// that this is not an Agent they dispatched.
+// system auto-close) proceed without a card; so does a trustedInternalCaller outside it, for an agent in no Space
+// on a confirmed computer, after an undoable history record. Any other caller confirms on the phone ("not yours").
 func (s *Service) custodyReleaseClose(ctx context.Context, req custodyReleaseRequest, authorized bool) (custodyReleaseResult, error) {
 	am, c := req.Target, req.Session
 	who := fmt.Sprintf("%s on %s (session %s)", agentLabel(c), am.Name, c.SessionID)
@@ -132,7 +132,7 @@ func (s *Service) custodyReleaseClose(ctx context.Context, req custodyReleaseReq
 	}
 	fleetAuto := false
 	if !authorized {
-		if s.internalFleetAutonomyCallerOK(ctx, req.CallerMachine, req.CallerSession) &&
+		if s.trustedInternalCaller(ctx, req.CallerMachine, req.CallerSession) &&
 			s.confirmedFleetMachine(ctx, am.ID) && runSpace(c) == "" {
 			fleetAuto = true
 		} else {

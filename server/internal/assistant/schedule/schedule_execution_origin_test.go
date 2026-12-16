@@ -12,6 +12,52 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
+func TestTaskExecutionOriginView(t *testing.T) {
+	f := readyHubST()
+	c := newTestServiceSK(t, f)
+	setModel(t, c, "assistant", assistantwire.ModelBinding{Provider: "launcher.alpha", Model: "m-fast", Effort: "low"})
+	task := Task{ID: "job", MachineID: "server", SessionID: "origin", Repeat: RepeatInterval, EveryMinutes: 30}
+	setTasks(c, task)
+	view := func() TaskExecution {
+		t.Helper()
+		got, ok := c.TaskView(t.Context(), task.ID)
+		if !ok || got.Execution == nil || got.ExecutionError != "" || got.Launcher != "" || got.Model != "" || got.Effort != "" {
+			t.Fatalf("unexpected task view: %+v", got)
+		}
+		return *got.Execution
+	}
+	if ex := view(); ex.SourceTitle != nil || ex.Launcher != "" || ex.Model != "" || ex.Effort != "" {
+		t.Fatalf("missing source inherited a default: %+v", ex)
+	}
+	requested := "requested"
+	row := proto.Session{MachineID: "server", SessionID: "origin", Assistant: true, Title: "Travel plans",
+		Agent: "codex", Launcher: "original", Model: "reported", RequestedModel: &requested, Effort: "medium",
+		ModelPick: &proto.ModelPick{Launcher: "selected", Model: "selected-model", Effort: "high", Pinned: true}}
+	row.SetExecutionMachineID("remote")
+	f.setSessions("server", row)
+	if ex := view(); ex.SourceTitle == nil || *ex.SourceTitle != row.Title || ex.MachineID != "remote" ||
+		ex.Agent != "codex" || ex.Launcher != "selected" || ex.Model != "selected-model" || ex.Effort != "high" {
+		t.Fatalf("source pick: %+v", ex)
+	}
+	row.ModelPick = nil
+	f.setSessions("server", row)
+	if ex := view(); ex.Launcher != "original" || ex.Model != requested || ex.Effort != "medium" {
+		t.Fatalf("source without a pick: %+v", ex)
+	}
+	row.RequestedModel, row.Title = nil, ""
+	f.setSessions("server", row)
+	task.FreshEachRun = true
+	setTasks(c, task)
+	if ex := view(); ex.SourceTitle != nil || ex.Launcher != "alpha" || ex.Model != "m-fast" || ex.Effort != "low" {
+		t.Fatalf("fresh run kept the source: %+v", ex)
+	}
+	task.Repeat = RepeatOnce
+	setTasks(c, task)
+	if ex := view(); ex.SourceTitle == nil || *ex.SourceTitle != "" || ex.Model != "reported" {
+		t.Fatalf("untitled one-off lost its source: %+v", ex)
+	}
+}
+
 func TestTaskExecutionOriginEdits(t *testing.T) {
 	for _, tc := range []struct {
 		name, patch string

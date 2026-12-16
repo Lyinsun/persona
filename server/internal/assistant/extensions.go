@@ -205,7 +205,7 @@ func (s *Service) SetExtensions(e ExtensionTools) {
 	s.trackKindsExt, _ = e.(domainTrackKinds)
 	s.heard, _ = e.(ownerHeard)
 	if r, ok := e.(models.LauncherSecrets); ok {
-		s.refs = r
+		s.refs = r // Hand-off and storage need the original provider. Only modelsHost adapts it.
 	}
 	s.trans, _ = e.(transcribers)
 	s.repoExt, _ = e.(repository.Extensions)

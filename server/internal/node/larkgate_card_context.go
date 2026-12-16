@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona/server/internal/execpolicy"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -96,16 +97,8 @@ var larkContextFromGate = func(ctx context.Context, n *Node, cfg proto.Assistant
 	return resolveGateCardContext(kind, chatID, messageID, read)
 }
 
-func normalizeGatePathPrefix(raw string) string {
-	trimmed := strings.Trim(strings.TrimSpace(raw), "/")
-	if trimmed == "" {
-		return ""
-	}
-	return "/" + trimmed
-}
-
 func gateContextRead(ctx context.Context, n *Node, g proto.CommandGate, resource, id string) ([]byte, bool) {
-	prefix := normalizeGatePathPrefix(g.PathPrefix)
+	prefix := execpolicy.GatePathPrefix(g.PathPrefix)
 	escapedSeg := "/" + resource + "/" + url.PathEscape(id)
 	if g.Relay {
 		if n == nil || n.peer == nil {

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/hooks/hookwire"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -120,8 +121,8 @@ func TestBlockedAgentDirClaudeHook(t *testing.T) {
 	n, hub := runtimeNode(t)
 	n.setBlockedAgentDirs([]string{"/w/bot"})
 	hook := func(sid, cwd string) (any, error) {
-		raw, _ := json.Marshal(hookInput{HookEventName: "PermissionRequest", SessionID: sid, Cwd: cwd, ToolName: "Bash",
-			ToolInput: json.RawMessage(`{"command":"rm -rf build"}`)})
+		raw, _ := json.Marshal(hookInput{HookEventName: "PermissionRequest", SessionID: hookwire.SessionID(sid), Cwd: cwd, ToolName: "Bash",
+			ToolInput: hookwire.Payload(`{"command":"rm -rf build"}`)})
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
 		return n.handleHook(ctx, sockRequest{Input: raw, Attempt: "a-" + sid})

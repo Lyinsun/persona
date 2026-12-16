@@ -46,7 +46,7 @@ func holdsTheConversation(t *testing.T, n *Node, sent <-chan error) bool {
 		if len(sent) > 0 {
 			return true
 		}
-		unlock, free := n.assistantLife.tryLock(roundConversation)
+		unlock, free := n.assistantExec().Life().TryTake(roundConversation)
 		if free {
 			unlock()
 		}

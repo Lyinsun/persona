@@ -244,3 +244,31 @@ func Within(dir, root string) bool {
 	}
 	return dir == root || strings.HasPrefix(dir, root+string(filepath.Separator))
 }
+
+func IsInsideOrEqual(sub, base string) bool {
+	if sub == base {
+		return true
+	}
+	rel, err := filepath.Rel(base, sub)
+	if err != nil {
+		return false
+	}
+	return rel != "." && !strings.HasPrefix(rel, "..") && !filepath.IsAbs(rel)
+}
+
+// ResolveExisting resolves the longest existing ancestor and preserves its missing suffix.
+func ResolveExisting(p string, eval func(string) (string, error)) string {
+	p = StripWinExtendedPath(p)
+	rest := ""
+	for q := p; ; {
+		if real, err := eval(q); err == nil {
+			return StripWinExtendedPath(filepath.Join(real, rest))
+		}
+		parent := filepath.Dir(q)
+		if parent == q {
+			return p
+		}
+		rest = filepath.Join(filepath.Base(q), rest)
+		q = parent
+	}
+}

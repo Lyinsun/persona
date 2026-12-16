@@ -7,10 +7,10 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"slices"
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/execpolicy"
 	"github.com/nwverse/persona/server/internal/proto"
 	"mvdan.cc/sh/v3/syntax"
 )
@@ -31,12 +31,12 @@ func (n *Node) larkGateWithEdit(ctx context.Context, in hookInput, ix proto.Inte
 		return n.larkGate(ctx, in, ix)
 	}
 	ix.EditableText = original
-	out, err := n.larkCheckOutcome(ctx, in.SessionID, in.Cwd, a.Command, ix)
+	out, err := n.larkCheckOutcome(ctx, string(in.SessionID), in.Cwd, a.Command, ix)
 	if err != nil || out.decision == "" {
 		return nil, err
 	}
 	if out.decision == "allow" && out.card.Kind != proto.LarkThroughCard {
-		if guest, _, _, _, _ := n.guestSessionInfo(in.SessionID, in.Cwd); guest {
+		if guest, _, _, _, _ := n.guestSessionInfo(string(in.SessionID), in.Cwd); guest {
 			return nil, nil
 		}
 	}
@@ -47,7 +47,7 @@ func (n *Node) larkGateWithEdit(ctx context.Context, in hookInput, ix proto.Inte
 	if card.InteractionID == "" {
 		card.InteractionID = ix.ID
 	}
-	updated, err := n.applyLarkEdit(ctx, cfg, in.SessionID, card, a.Command, in.Cwd, call, span, out.editedText)
+	updated, err := n.applyLarkEdit(ctx, cfg, string(in.SessionID), card, a.Command, in.Cwd, call, span, out.editedText)
 	if err != nil {
 		return preToolDecision("deny", err.Error()), nil
 	}
@@ -180,9 +180,9 @@ func (n *Node) applyLarkEdit(ctx context.Context, oldCfg proto.AssistantLark, se
 		return "", fmt.Errorf("the edited command could not be rebuilt")
 	}
 	command = updated
-	gateCmd := oldCfg.Gates[old.Gate].Command
-	freshCfg := n.assistantLark(ctx)
-	freshGate := slices.IndexFunc(freshCfg.Gates, func(g proto.CommandGate) bool { return g.Command == gateCmd && g.Auth != nil })
+	fresh := n.policySnapshot(ctx)
+	freshCfg := fresh.Config()
+	freshGate := execpolicy.EditedGateIndex(oldCfg.Gates[old.Gate], freshCfg.Gates)
 	if freshGate < 0 {
 		return "", fmt.Errorf("the edited command has no authenticated gate")
 	}
@@ -203,7 +203,7 @@ func (n *Node) applyLarkEdit(ctx context.Context, oldCfg proto.AssistantLark, se
 	through := card
 	through.Kind = proto.LarkThroughCard
 	through.EditedFrom = originalText
-	if err := n.grantEdited(freshCfg, session, c, through); err != nil {
+	if err := n.grantEdited(fresh, freshCfg, session, c, nil, through); err != nil {
 		return "", err
 	}
 	return command, nil
@@ -224,9 +224,9 @@ func (n *Node) applyLarkProxyEdit(ctx context.Context, oldCfg proto.AssistantLar
 	if err := verifyEditedLarkBody(oldFields, string(rewrittenBody), edited); err != nil {
 		return err
 	}
-	gateCmd := oldCfg.Gates[old.Gate].Command
-	freshCfg := n.assistantLark(ctx)
-	freshGate := slices.IndexFunc(freshCfg.Gates, func(g proto.CommandGate) bool { return g.Command == gateCmd && g.Auth != nil })
+	fresh := n.policySnapshot(ctx)
+	freshCfg := fresh.Config()
+	freshGate := execpolicy.EditedGateIndex(oldCfg.Gates[old.Gate], freshCfg.Gates)
 	if freshGate < 0 {
 		return fmt.Errorf("the edited command has no authenticated gate")
 	}
@@ -241,7 +241,7 @@ func (n *Node) applyLarkProxyEdit(ctx context.Context, oldCfg proto.AssistantLar
 	through := card
 	through.Kind = proto.LarkThroughCard
 	through.EditedFrom = originalText
-	return n.grantEditedWithRewrite(freshCfg, session, pinnedOriginal, rewrittenBody, through)
+	return n.grantEdited(fresh, freshCfg, session, pinnedOriginal, rewrittenBody, through)
 }
 
 func buildEditedLarkBody(oldBody, edited string) (map[string]json.RawMessage, string, []byte, error) {
@@ -319,11 +319,7 @@ func editableSplice(command string, old larkCall, span larkBodySpan, body string
 
 // grantEdited always pins the exact JSON body, including when the edited text contains '$'. The ordinary grant path's
 // dynamic-body wildcard is deliberately not used here.
-func (n *Node) grantEdited(cfg proto.AssistantLark, session string, c larkCall, through proto.LarkLetThrough) error {
-	return n.grantEditedWithRewrite(cfg, session, c, nil, through)
-}
-
-func (n *Node) grantEditedWithRewrite(cfg proto.AssistantLark, session string, c larkCall, rewriteBody []byte, through proto.LarkLetThrough) error {
+func (n *Node) grantEdited(snapshot execpolicy.Snapshot, cfg proto.AssistantLark, session string, c larkCall, rewriteBody []byte, through proto.LarkLetThrough) error {
 	if c.Gate < 0 || c.Gate >= len(cfg.Gates) || cfg.Gates[c.Gate].Auth == nil {
 		return fmt.Errorf("the edited command has no authenticated gate")
 	}
@@ -331,15 +327,9 @@ func (n *Node) grantEditedWithRewrite(cfg proto.AssistantLark, session string, c
 	if !ok {
 		return fmt.Errorf("edited body is not unambiguous JSON")
 	}
-	g := gateGrant{command: cfg.Gates[c.Gate].Command, method: strings.ToUpper(c.Method), path: c.Path, query: gateQueryKey(c.Query), account: c.Account,
-		body: body, bodyBound: true, rewriteBody: bytes.Clone(rewriteBody), until: time.Now().Add(gateGrantFor), session: session, through: through}
-	p := n.gates()
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.pruneLocked()
-	p.grants = append(p.grants, g)
-	if len(p.grants) > gateGrantsMax {
-		p.grants = p.grants[len(p.grants)-gateGrantsMax:]
+	target := approvedTarget(cfg.Gates[c.Gate], session, c)
+	if !n.gates().grants.Issue(snapshot, target, matchGateBody(body), rewriteBody, through, time.Now()) {
+		return fmt.Errorf("unverified policy for edited command")
 	}
 	return nil
 }

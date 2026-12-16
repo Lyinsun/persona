@@ -1844,9 +1844,9 @@ func (n *Node) inboxCheckUniq(args []string, baseCwd string) bool {
 }
 
 // inboxSedScriptReadsOnly verifies a sed script uses only read-only, non-executing,
-// non-file-reading commands (delegating to the allowlist scanner in sedScriptReadsOnly).
+// non-file-reading commands (delegating to the allowlist scanner in larkgateport.SedScriptReadsOnly).
 func inboxSedScriptReadsOnly(code string) bool {
-	return sedScriptReadsOnly(code)
+	return larkgateport.SedScriptReadsOnly(code)
 }
 
 func (n *Node) inboxCheckSed(args []string, baseCwd string) bool {

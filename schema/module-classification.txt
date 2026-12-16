@@ -208,6 +208,7 @@ go server/internal/assistant/conversationtopics core
 go server/internal/assistant/conversationtopics/conversationtopicsadapt core
 go server/internal/assistant/conversationtopics/topicprogress core
 go server/internal/assistant/convinturn core
+go server/internal/assistant/convorganize core
 go server/internal/assistant/convpins core
 go server/internal/assistant/convpins/integration core
 go server/internal/assistant/convproject core
@@ -584,6 +585,7 @@ go server/internal/closeout core
 go server/internal/codexwake core
 go server/internal/collabwire core
 go server/internal/collab core
+go server/internal/compaction core
 go server/internal/compat core
 go server/internal/compatprobe core
 go server/internal/component core
@@ -619,6 +621,7 @@ go server/internal/domainkit/slot core
 go server/internal/entityref core
 go server/internal/errreport core
 go server/internal/exportfile core
+go server/internal/execpolicy core
 go server/internal/execpoolhost core
 go server/internal/extension core
 go server/internal/extension/conformance core
@@ -650,12 +653,16 @@ go server/internal/imessagewire core
 go server/internal/healthhost core
 go server/internal/herdr core
 go server/internal/herdrcore core
+go server/internal/hooks core
+go server/internal/hooks/hookreceipt core
+go server/internal/hooks/hookwire core
 go server/internal/host core
 go server/internal/hub core
 go server/internal/hub/clientop core
 go server/internal/hub/clientop/clientoptest core
 go server/internal/hub/federation core
 go server/internal/hub/httpauth core
+go server/internal/hub/hubttft core
 go server/internal/hub/keptentry core
 go server/internal/hub/machinecards core
 go server/internal/hub/machineid core
@@ -666,6 +673,7 @@ go server/internal/hub/pushburst core
 go server/internal/hub/reviewshares core
 go server/internal/hub/reviewshares/reviewtest core
 go server/internal/hub/rewind core
+go server/internal/hub/sessioncache core
 go server/internal/hub/setuproutestest core
 go server/internal/hub/storeguard core
 go server/internal/hub/todocreate core
@@ -697,6 +705,7 @@ go server/internal/link core
 go server/internal/linktray core
 go server/internal/linkwire core
 go server/internal/localpath core
+go server/internal/localport core
 go server/internal/machineops core
 go server/internal/machineops/probe core
 go server/internal/mailwire core
@@ -724,11 +733,16 @@ go server/internal/node core
 go server/internal/node/agycompactiontest core
 go server/internal/node/agyfilelinks core
 go server/internal/node/agyfulltext core
+go server/internal/node/agygeminidir core
 go server/internal/node/agypanebind core
 go server/internal/node/agyplan core
 go server/internal/node/agyprofile core
 go server/internal/node/agyprofiletest core
+go server/internal/node/agypromptnotice core
+go server/internal/node/agyquota core
 go server/internal/node/agysubagent core
+go server/internal/node/agytranscripttest core
+go server/internal/node/agyusagedir core
 go server/internal/node/bgmatch core
 go server/internal/node/checkpointrewind core
 go server/internal/node/claudediscovery core
@@ -741,14 +755,12 @@ go server/internal/node/diskmap core
 go server/internal/node/displays core
 go server/internal/node/engineport core
 go server/internal/node/githunk core
-go server/internal/node/hookreceipt core
 go server/internal/node/hubwatch core
 go server/internal/node/imessageport core
 go server/internal/node/iphoneport core
 go server/internal/node/larkgateport core
 go server/internal/node/launchhook core
 go server/internal/node/machdiag core
-go server/internal/node/managedworkspace core
 go server/internal/node/mcpcatalog core
 go server/internal/node/memoryselect core
 go server/internal/node/nodekit core
@@ -777,6 +789,7 @@ go server/internal/node/usagezst/zsttest core
 go server/internal/nodeclient core
 go server/internal/nodecmd core
 go server/internal/nodecmd/commandport core
+go server/internal/nodecmd/localrpc core
 go server/internal/nodegraph core
 go server/internal/nodegraphwire core
 go server/internal/nodeproto core
@@ -797,6 +810,7 @@ go server/internal/passwordpake core
 go server/internal/pgdocker core
 go server/internal/pinneddial core
 go server/internal/preview core
+go server/internal/preview/local core
 go server/internal/procinfo core
 go server/internal/procs core
 go server/internal/promptcontent core
@@ -825,6 +839,8 @@ go server/internal/runtimepkg/gen core
 go server/internal/scriptcli core
 go server/internal/secretkey core
 go server/internal/selfprofile core
+go server/internal/sessionexec core
+go server/internal/sessionexec/assistant core
 go server/internal/sessionhistory core
 go server/internal/sessionhistory/historyread core
 go server/internal/sessionhistory/historywire core
@@ -851,6 +867,8 @@ go server/internal/subscriptionsui core
 go server/internal/supervise core
 go server/internal/sysmon core
 go server/internal/taskworkspace core
+go server/internal/taskworkspace/local core
+go server/internal/taskworkspace/local/managedworkspace core
 go server/internal/teamdocs core
 go server/internal/terminalmaintenance core
 go server/internal/testhome core
@@ -1023,6 +1041,7 @@ web web/src/assets core
 web web/src/assets/rpg-roles core
 web web/src/components core
 web web/src/core core
+web web/src/core/ui-contracts core
 web web/src/features core
 web web/src/features/external-sources core
 web web/src/features/tasks core

@@ -170,9 +170,9 @@ export function placeFailed(lines: ChatLine[], list: OutboxEntry[], historyFrom?
   return { before, rest };
 }
 
-/** While the transcript has not anchored its first page (`loadingChat` / `holdUnanchoredFeed`), restored failed
- *  messages belong to history, not to what the page is showing: hold them until the window is anchored. Sends on their
- *  way and failures from this page stay, so sending and a fresh refusal still show at once. */
+/** While the transcript has not anchored its first page (in either chat mode, even when a live send hides the loading
+ *  indicator), restored failed messages belong to history, not to what the page is showing: hold them until the window
+ *  is anchored. Sends on their way and failures from this page stay, so sending and a fresh refusal still show at once. */
 export function outboxWhileLoading(list: OutboxEntry[]): OutboxEntry[] {
   return list.filter((e) => e.state !== "failed" || !e.restored);
 }

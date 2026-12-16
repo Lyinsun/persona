@@ -6,6 +6,7 @@ import {
   cardSent,
   dayLabel,
   displayLines,
+  feedClearFloorAt,
   field,
   loadedFrom,
   getFeedState,
@@ -14,6 +15,7 @@ import {
   loadFeed,
   loadToday,
   mergeInto,
+  onFeedClearFloor,
   quickResult,
   receiptState,
   recordPlanDecision,
@@ -269,6 +271,27 @@ describe("negotiated feed windows", () => {
     await loadEarlierFeed(conversation, Date.parse(at("01")));
     await loadFeed(conversation);
     expect(queries).toEqual(["?paginate=1", "?cursor=legacy-cursor&snapshot=0", `?paginate=1&since=${encodeURIComponent(later.at)}`]);
+  });
+
+  it("exposes the authoritative clear floor and notifies only when it advances", () => {
+    const conversation = "tail-clear-floor-listeners";
+    const first = "2026-11-10T08:35:00.123456789Z";
+    const second = "2026-11-10T08:36:00Z";
+    const heard: [string, number][] = [];
+    const stop = onFeedClearFloor((key, floor) => { if (key === conversation) heard.push([key, floor]); });
+    try {
+      expect(feedClearFloorAt(conversation)).toBeUndefined();
+      setFeedClearFloor(conversation, first);
+      expect(feedClearFloorAt(conversation)).toBe(Date.parse(first));
+      setFeedClearFloor(conversation, first);
+      setFeedClearFloor(conversation, "2026-11-10T08:34:00Z");
+      expect(heard).toEqual([[conversation, Date.parse(first)]]);
+      setFeedClearFloor(conversation, second);
+      expect(heard).toEqual([[conversation, Date.parse(first)], [conversation, Date.parse(second)]]);
+      expect(feedClearFloorAt(conversation)).toBe(Date.parse(second));
+    } finally {
+      stop();
+    }
   });
 
   it("drops a cleared tail's cursors and ignores its in-flight history", async () => {

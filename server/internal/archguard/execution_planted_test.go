@@ -13,7 +13,8 @@ func TestPlantedExecutionImports(t *testing.T) {
 		{pkg: "internal/sessionexec", imports: []string{modulePath + "internal/bridge"}},
 		{pkg: "internal/bridge", name: "bridge_windows.go", imports: []string{modulePath + "internal/nodecmd/localrpc"}},
 		{pkg: "internal/hooks", test: true, imports: []string{modulePath + "internal/node/nodekit"}},
-		{pkg: "internal/execpolicy", imports: []string{modulePath + "internal/assistant/jobs"}},
+		{pkg: "internal/hooks/hookwire", imports: []string{modulePath + "internal/node"}},
+		{pkg: "internal/execpolicy", imports: []string{modulePath + "internal/node", modulePath + "internal/assistant/jobs"}},
 		{pkg: "internal/agentexec", imports: []string{modulePath + "internal/nodeproto", modulePath + "internal/sessionhost"}},
 		{pkg: "internal/sessionhost", test: true, imports: []string{modulePath + "internal/node"}},
 		{pkg: "internal/nodecmd", imports: []string{modulePath + "internal/agentexec", modulePath + "internal/node"}},
@@ -22,6 +23,8 @@ func TestPlantedExecutionImports(t *testing.T) {
 		"internal/agentexec/pi -> internal/node",
 		"internal/sessionexec -> internal/bridge -> internal/nodecmd/localrpc",
 		"internal/hooks -> internal/node/nodekit",
+		"internal/hooks/hookwire -> internal/node",
+		"internal/execpolicy -> internal/node",
 		"internal/execpolicy -> internal/assistant/jobs",
 	}
 	if got := executionImportProblems(files); !slices.Equal(got, want) {

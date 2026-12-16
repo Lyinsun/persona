@@ -594,7 +594,7 @@ func TestRecoveredExpiredDispatchWatchRecordsUnknownOutcome(t *testing.T) {
 	n := readyHub()
 	first := newServiceOn(t, n, st)
 	now := time.Now().UTC()
-	startedAt := now.Add(-schedule.RunWatchTimeout - time.Minute)
+	startedAt := now.Add(-schedule.RoundTTL - time.Minute)
 	task := schedule.Task{ID: "expired_watch", Title: "Nightly check", Prompt: "Check", Repeat: schedule.RepeatInterval,
 		EveryMinutes: 60, At: now.Add(time.Hour), Enabled: true, LastRun: startedAt}
 	saveTasksForDispatchTest(t, first, task)

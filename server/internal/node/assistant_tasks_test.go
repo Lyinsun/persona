@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/hooks"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -182,7 +183,7 @@ func TestRecoverAssistantTasksAfterConfigCanceled(t *testing.T) {
 
 func assistantNode(t *testing.T) *Node {
 	t.Helper()
-	return &Node{home: t.TempDir(), paths: map[string]string{}, files: map[string]*transcript.File{}, procs: map[string]*assistantProc{},
+	return &Node{home: t.TempDir(), paths: map[string]string{}, files: map[string]*transcript.File{},
 		agents: map[string]host.Agent{}, state: &stateFile{Sessions: map[string]sessionState{}}, logger: log.New(io.Discard, "", 0),
 		metas: map[string]quickMeta{}, bgScans: map[string]*bgScan{}} // a model recovery reads the transcript's meta (#10277)
 }
@@ -274,7 +275,7 @@ func TestRememberTasksFillsMissingLaunchMetadataFromProcess(t *testing.T) {
 	n := assistantNode(t)
 	const id = "conv-1"
 	cwd := identity.AssistantDir(n.home)
-	n.procs[id] = &assistantProc{cwd: cwd, launcher: "codex"}
+	n.processes.Register(id, "", &assistantProc{cwd: cwd, launcher: "codex"})
 	tasks := []string{"watch a build"}
 	n.state.put(id, sessionState{Tasks: tasks})
 	hub := map[string]sessionState{}
@@ -294,7 +295,7 @@ func TestRecoverAssistantTasksAfterRestart(t *testing.T) {
 	n.state.put(lost, sessionState{Cwd: cwd, Tasks: []string{"tail the deploy log", "Sleep 23 minutes"}})
 	n.state.put(alive, sessionState{Cwd: cwd, Tasks: []string{"still mine"}})
 	n.state.put(herdrOne, sessionState{Cwd: filepath.Join(n.home, "src"), Tasks: []string{"not an assistant"}})
-	n.procs[alive] = &assistantProc{id: alive}
+	n.processes.Register(alive, "", &assistantProc{id: alive})
 	sent := map[string]string{}
 	n.recoverAssistantTasks(func(id, text string) error { sent[id] = text; return nil })
 	if len(sent) != 1 || !strings.Contains(sent[lost], "tail the deploy log") || !strings.Contains(sent[lost], "Sleep 23 minutes") {
@@ -319,7 +320,7 @@ func installCodexTaskFixture(t *testing.T, n *Node) (*assistantProc, *codexConn,
 	p, conn, server := newFakeCodex(t, n, cwd)
 	p.id, conn.threadID = testThread, testThread
 	p.tasks, p.tasksObserved = []string{"watch CI"}, true
-	n.procs[p.id] = p
+	n.processes.Register(p.id, "", p)
 	hub := map[string]sessionState{}
 	tasksHub(t, n, hub)
 	n.state.put(p.id, sessionState{Cwd: cwd, Launcher: p.launcher, Tasks: p.tasks})
@@ -329,7 +330,7 @@ func installCodexTaskFixture(t *testing.T, n *Node) (*assistantProc, *codexConn,
 func codexTaskProcess(n *Node, id string) *assistantProc {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	return n.procs[id]
+	return n.processes.Session(id)
 }
 
 func captureCodexTaskRequests(conn *codexConn) <-chan codexMessage {
@@ -472,7 +473,7 @@ func TestCodexTaskSyncFollowsKeeperOwner(t *testing.T) {
 			first, next := assistantNode(t), assistantNode(t)
 			first.keeper = newAssistantKeeper()
 			next.keeper = first.keeper
-			next.akeys = map[string]*assistantProc{}
+
 			p, conn, _, firstHub := installCodexTaskFixture(t, first)
 			nextHub := map[string]sessionState{}
 			tasksHub(t, next, nextHub)
@@ -564,7 +565,7 @@ func TestCodexFailedStopFollowsExactKeeperProcess(t *testing.T) {
 				if timing == "replaced after adoption" {
 					replacement = &assistantProc{id: p.id}
 					next.mu.Lock()
-					next.procs[p.id] = replacement
+					next.processes.Register(p.id, "", replacement)
 					next.mu.Unlock()
 					next.state.update(p.id, backgroundTaskState(nil, []string{"replacement task"}))
 				}
@@ -607,9 +608,9 @@ func TestCodexAdoptedTasksPersistAfterStateReload(t *testing.T) {
 
 func testCodexAdoptedTasksReload(t *testing.T, observe bool) {
 	t.Helper()
-	previousWait := replayRetryAfter
-	replayRetryAfter = []time.Duration{time.Millisecond}
-	t.Cleanup(func() { replayRetryAfter = previousWait })
+	previousWait := hooks.ReplayRetryAfter
+	hooks.ReplayRetryAfter = []time.Duration{time.Millisecond}
+	t.Cleanup(func() { hooks.ReplayRetryAfter = previousWait })
 	old, next := codexTestNode(t), codexTestNode(t)
 	old.keeper = newAssistantKeeper()
 	next.keeper = old.keeper
@@ -804,7 +805,7 @@ func TestCodexRecoveryRechecksInventoryAtDetach(t *testing.T) {
 			hub.mu.Unlock()
 			recovery := &assistantTurnRecovery{}
 			n.recoveries = map[string]*assistantTurnRecovery{p.id: recovery}
-			unlock := n.assistantLife.lock(p.id)
+			unlock := n.assistantExec().Life().Take(p.id)
 			var releaseOnce sync.Once
 			release := func() { releaseOnce.Do(unlock) }
 			defer release()
@@ -845,7 +846,7 @@ func TestCodexRecoveryRechecksInventoryAtDetach(t *testing.T) {
 			case "replacement":
 				want = &assistantProc{id: p.id, agent: "codex", launcher: "codex", cwd: p.cwd, tasksObserved: true}
 				n.mu.Lock()
-				n.procs[p.id] = want
+				n.processes.Register(p.id, "", want)
 				n.mu.Unlock()
 			}
 			release()
@@ -909,7 +910,7 @@ func TestCodexOrdinarySendPreservesConcurrentTaskInventory(t *testing.T) {
 	selected := &taskSelectionHookContext{Context: ctx, onSelection: func() {
 		conn.commitTaskSync(0, want, nil)
 	}}
-	unlock := n.assistantLife.lock(p.id)
+	unlock := n.assistantExec().Life().Take(p.id)
 	var releaseOnce sync.Once
 	release := func() { releaseOnce.Do(unlock) }
 	defer release()
@@ -1058,7 +1059,7 @@ func TestRecoverAssistantTasksClearedOnceTold(t *testing.T) {
 		told[id]++
 		if id == rearmed { // the send started its process, which re-armed the watch before the send returned
 			n.mu.Lock()
-			n.procs[id] = &assistantProc{id: id}
+			n.processes.Register(id, "", &assistantProc{id: id})
 			n.mu.Unlock()
 			n.rememberTasks(id, []string{"watch CI again"}) // its background_tasks_changed
 		}

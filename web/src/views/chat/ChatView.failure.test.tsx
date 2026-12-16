@@ -46,7 +46,7 @@ vi.mock("./Composer", async (importOriginal) => ({
   },
 }));
 // one transcript for every render: a new one each time would re-run the sending bubble's echo check forever
-const transcript = vi.hoisted(() => ({ items: [] as unknown[], loading: false, firstRead: true, error: "", hasMore: false, streaming: "", reload: vi.fn() }));
+const transcript = vi.hoisted(() => ({ items: [] as unknown[], loading: false, firstRead: true, error: "", hasMore: false, streaming: "", reload: vi.fn(), history: undefined as string | undefined, clearFloorSeq: undefined as number | undefined }));
 vi.mock("./useTranscript", () => ({ useTranscript: () => transcript }));
 vi.mock("../../lib/store", async (importOriginal) => {
   const store = await importOriginal<typeof import("../../lib/store")>();
@@ -1928,13 +1928,15 @@ describe("Assistant send UX continuity", () => {
 
 
 describe("local outbox while the transcript is loading or windowed", () => {
-  const initial = { items: transcript.items, loading: transcript.loading, firstRead: transcript.firstRead, hasMore: transcript.hasMore };
+  const initial = { items: transcript.items, loading: transcript.loading, firstRead: transcript.firstRead, hasMore: transcript.hasMore, history: transcript.history, clearFloorSeq: transcript.clearFloorSeq };
   beforeEach(() => { credentialOwner(); });
   afterEach(() => {
     transcript.items = initial.items;
     transcript.loading = initial.loading;
     transcript.firstRead = initial.firstRead;
     transcript.hasMore = initial.hasMore;
+    transcript.history = initial.history;
+    transcript.clearFloorSeq = initial.clearFloorSeq;
   });
 
   const session = (assistant: boolean) => {
@@ -1972,8 +1974,8 @@ describe("local outbox while the transcript is loading or windowed", () => {
     expect(host.textContent).toContain("Historical failed message");
   }, 20_000);
 
-  it("keeps an in-flight outbox send visible while an Assistant transcript is unanchored", async () => {
-    session(true);
+  it.each([false, true])("keeps an in-flight outbox send visible while an unanchored transcript hides restored failures (assistant=%s)", async (assistant) => {
+    session(assistant);
     keepOutgoing(outboxKey("hub", "c1"), { id: "historical", text: "Historical failed message", images: [], at: Date.now() - 60_000, state: "failed", error: "refused", newId: true });
     resetRestoredForTests();
     restoreOutbox("hub", "c1");
@@ -1985,12 +1987,15 @@ describe("local outbox while the transcript is loading or windowed", () => {
     transcript.loading = true;
     transcript.firstRead = false;
     transcript.hasMore = false;
+    transcript.history = undefined;
+    transcript.clearFloorSeq = undefined;
 
-    act(() => root.render(<ChatView mid="hub" sid="c1" assistant />));
+    act(() => root.render(<ChatView mid="hub" sid="c1" assistant={assistant} />));
     await flush();
     let sent!: Promise<boolean>;
     act(() => { sent = sendToSession("hub", "c1", { text: "In flight while loading" }); });
     await vi.waitFor(() => expect(host.querySelector('[data-outbox] [data-send-state="sending"]')?.textContent).toContain("In flight while loading"), { timeout: 5000 });
+    expect(host.querySelector('[data-message-feedback]')?.getAttribute("data-message-feedback")).toBe("sending");
     expect(host.textContent).not.toContain("Historical failed message");
 
     accept(json({}));
@@ -2051,5 +2056,85 @@ describe("local outbox while the transcript is loading or windowed", () => {
     act(() => root.render(<ChatView mid="hub" sid="c1" />));
     await flush();
     await vi.waitFor(() => expect(host.textContent).toContain("Ancient failed message"), { timeout: 5000 });
+  }, 20_000);
+
+  it("prunes old failed bubbles when a remote clear advances the transcript floor", async () => {
+    const sid = "remote-clear-outbox";
+    captured.session = { machine_id: "hub", session_id: sid, title: "Direction", cwd: "/code", state: "idle", status: "idle", assistant: true } as Session;
+    const floor = Date.now() - 60_000;
+    const clearFloorAt = new Date(floor).toISOString();
+    const key = outboxKey("hub", sid);
+    keepFailed("hub", sid, { id: "before-remote-clear", text: "Before remote clear", images: [], at: floor - 60_000 }, refusal());
+    keepFailed("hub", sid, { id: "after-remote-clear", text: "After remote clear", images: [], at: floor + 60_000 }, refusal());
+    let feedFloor = false;
+    const feedCalls: string[] = [];
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes(`/assistant/conversations/${sid}/feed`)) {
+        feedCalls.push(url);
+        return Promise.resolve(json({ items: [], ...(feedFloor ? { clear_floor_at: clearFloorAt } : {}) }));
+      }
+      return Promise.resolve(json({}));
+    }));
+    transcript.items = [];
+    transcript.loading = false;
+    transcript.firstRead = true;
+    transcript.hasMore = false;
+    transcript.history = "shared-history";
+    transcript.clearFloorSeq = 1;
+
+    act(() => root.render(<ChatView mid="hub" sid={sid} assistant />));
+    await flush();
+    await vi.waitFor(() => expect(host.textContent).toContain("Before remote clear"), { timeout: 5000 });
+    expect(host.textContent).toContain("After remote clear");
+    const initialFeedCalls = feedCalls.length;
+
+    // Another tab or device clears the direction: only the transcript floor seq moves, and the feed answers with the
+    // authoritative clear_floor_at for this new floor after the refresh it triggers.
+    feedFloor = true;
+    transcript.clearFloorSeq = 9;
+    act(() => root.render(<ChatView mid="hub" sid={sid} assistant />));
+    await flush();
+    await vi.waitFor(() => expect(getState().outbox[key]?.map((e) => e.id)).toEqual(["after-remote-clear"]), { timeout: 5000 });
+    expect(feedCalls.length).toBeGreaterThan(initialFeedCalls);
+    expect(host.textContent).not.toContain("Before remote clear");
+    expect(host.textContent).toContain("After remote clear");
+    expect(localStorage.getItem(`outbox-msg:${key}/before-remote-clear`)).toBeNull();
+  }, 20_000);
+
+  it("prunes old failed entries after a clear when the chat reloads", async () => {
+    const sid = "cleared-reload-outbox";
+    captured.session = { machine_id: "hub", session_id: sid, title: "Direction", cwd: "/code", state: "idle", status: "idle", assistant: true } as Session;
+    const floor = Date.now() - 60_000;
+    const clearFloorAt = new Date(floor).toISOString();
+    const key = outboxKey("hub", sid);
+    // Only localStorage survives a reload; restoreOutbox brings these back once the first transcript page is in.
+    keepOutgoing(key, { id: "before-reload-clear", text: "Before reload clear", images: [], at: floor - 60_000, state: "failed", error: "refused", newId: true });
+    keepOutgoing(key, { id: "after-reload-clear", text: "After reload clear", images: [], at: floor + 60_000, state: "failed", error: "refused", newId: true });
+    resetRestoredForTests();
+    const feedCalls: string[] = [];
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes(`/assistant/conversations/${sid}/feed`)) {
+        feedCalls.push(url);
+        return Promise.resolve(json({ items: [], clear_floor_at: clearFloorAt }));
+      }
+      return Promise.resolve(json({}));
+    }));
+    transcript.items = [];
+    transcript.loading = false;
+    transcript.firstRead = true;
+    transcript.hasMore = false;
+    transcript.history = "after-reload-clear";
+    transcript.clearFloorSeq = 9;
+
+    act(() => root.render(<ChatView mid="hub" sid={sid} assistant />));
+    await flush();
+    await vi.waitFor(() => expect(feedCalls.length).toBeGreaterThan(0), { timeout: 5000 });
+    await vi.waitFor(() => expect(getState().outbox[key]?.map((e) => e.id)).toEqual(["after-reload-clear"]), { timeout: 5000 });
+    expect(host.textContent).not.toContain("Before reload clear");
+    expect(host.textContent).toContain("After reload clear");
+    expect(localStorage.getItem(`outbox-msg:${key}/before-reload-clear`)).toBeNull();
+    expect(localStorage.getItem(`outbox-msg:${key}/after-reload-clear`)).not.toBeNull();
   }, 20_000);
 });

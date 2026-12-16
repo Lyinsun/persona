@@ -724,7 +724,7 @@ func (p rewindPort) Backup(ctx context.Context, cwd, session, ref string) (strin
 
 func (p rewindPort) WorktreeBase(root string) string {
 	h, _ := p.n.hostOfKind("")
-	return filepath.Join(p.n.worktreesDir(h, filepath.Base(filepath.Clean(root))), "forks")
+	return filepath.Join(p.n.localWorkspace().CheckoutsDir(h, filepath.Base(filepath.Clean(root))), "forks")
 }
 
 // listCheckpoints reads the turn refs of a session, oldest first.
@@ -780,7 +780,7 @@ func (n *Node) forkCheckpoint(ctx context.Context, session string, turn int64, c
 func (n *Node) discardCheckpointWorktree(ctx context.Context, path, branch, root string) (assistantwire.CheckpointDiscardNodeResult, error) {
 	p := proto.ExpandHome(strings.TrimSpace(path), n.home)
 	if filepath.IsAbs(p) {
-		if err := n.guardBackendDeletion(p); err != nil {
+		if err := n.localWorkspace().GuardBackendDeletion(p); err != nil {
 			return assistantwire.CheckpointDiscardNodeResult{}, err
 		}
 	}

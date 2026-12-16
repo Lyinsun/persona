@@ -141,7 +141,7 @@ func TestToolViewsStrippedBeforeModelRuntimeAcrossAllCallPaths(t *testing.T) {
 		if err := os.MkdirAll(cwd, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		n.procs[cliSess] = &assistantProc{id: cliSess, cwd: cwd, cmd: &exec.Cmd{Process: &os.Process{Pid: os.Getpid()}}}
+		n.processes.Register(cliSess, "", &assistantProc{id: cliSess, cwd: cwd, cmd: &exec.Cmd{Process: &os.Process{Pid: os.Getpid()}}})
 		n.assistantPrepared = map[string]assistantPrepareState{assistantPrepareDir(cwd): {connectors: []string{"amap"}}}
 		line := sockAsk(map[string]any{"kind": "cli.call", "name": "amap_route", "args": map[string]any{}})
 		if strings.Contains(line, `"tool_views"`) {
@@ -235,7 +235,7 @@ func TestToolViewsAttachCorrelateAcrossTranscriptPagesFoldsAndWatches(t *testing
 
 	const sid = "s-tv"
 	n := &Node{home: dir, paths: map[string]string{}, files: map[string]*transcript.File{sid: transcript.NewFile(path)},
-		procs: map[string]*assistantProc{}, agents: map[string]host.Agent{}, state: &stateFile{Sessions: map[string]sessionState{}}}
+		agents: map[string]host.Agent{}, state: &stateFile{Sessions: map[string]sessionState{}}}
 
 	// Queue two views (route + cli), then verify BeforeSeq > 0 (allowBind=false) never steals them onto old history!
 	routeRes := proto.ToolResult{ToolViews: []wire.View{testMapView("v-drive", "Drive")}}

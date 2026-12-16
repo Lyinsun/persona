@@ -32,11 +32,11 @@ type hubJobDispatchTarget struct {
 // hub-hosted on_call process eligible for V1 storage queue auto-dispatch.
 // Machine/node processes, attached remote processes, mesh members, disabled
 // extensions and queues without storage.queues permission all return false.
-func (t hubJobDispatchTarget) IsHubOnCall(ext contract.ExtensionID, queue string) bool {
+func (t hubJobDispatchTarget) IsHubOnCall(ext contract.ModuleExtensionID, queue string) bool {
 	return t.resolveHubOnCall(ext, queue) != nil
 }
 
-func (t hubJobDispatchTarget) resolveHubOnCall(ext contract.ExtensionID, queue string) *hubExtension {
+func (t hubJobDispatchTarget) resolveHubOnCall(ext contract.ModuleExtensionID, queue string) *hubExtension {
 	h := t.h
 	if h == nil || h.isMember() || h.extensions == nil || h.extensions.reg == nil {
 		return nil
@@ -123,19 +123,19 @@ func (h *Manager) jobRunnerEnableExtension(id string) (contract.Generation, erro
 	if h == nil || h.jobRunner == nil {
 		return 0, jobrunner.ErrRunnerDisabled
 	}
-	return h.jobRunner.EnableExtension(contract.ExtensionID(id))
+	return h.jobRunner.EnableExtension(contract.ModuleExtensionID(id))
 }
 
 func (h *Manager) jobRunnerDisableExtension(id string) {
 	if h == nil || h.jobRunner == nil {
 		return
 	}
-	h.jobRunner.DisableExtension(contract.ExtensionID(id))
+	h.jobRunner.DisableExtension(contract.ModuleExtensionID(id))
 }
 
 func (h *Manager) jobRunnerRemoveExtension(id string) {
 	if h == nil || h.jobRunner == nil {
 		return
 	}
-	h.jobRunner.RemoveExtension(contract.ExtensionID(id))
+	h.jobRunner.RemoveExtension(contract.ModuleExtensionID(id))
 }

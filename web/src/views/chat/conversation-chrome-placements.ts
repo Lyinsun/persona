@@ -2,22 +2,24 @@
 // Entries default per `conversationChromePlacementBinding.entries[*].defaultVisibility`:
 // - Default `pinned` entries stay shown when unadopted so upgrades keep existing chrome unchanged.
 // - Default `hidden` binary entries (e.g. `core/conversation.leader-timeline`) stay off unless explicitly `pinned` with a `web` binding.
+import type { ShellContribution, ShellProjection } from "../../core/ui-contracts";
 import type { PublicPlacements } from "../../lib/ui-placements-client";
 import { effectiveUIPlacements } from "../../lib/ui-placements-effective";
 import { webUIPlacementScope, type UIPlacementFormFactor } from "../../lib/ui-placements-projection";
-import type { WebUIPlacementEntryID, WebUIPlacementRegionID } from "../../lib/ui-placements-registry";
 import type { UIPlacementVisibility } from "../../lib/ui-placements-wire";
 
-export const CONVERSATION_CHROME_REGION = "core/conversation.chrome" satisfies WebUIPlacementRegionID;
+type Banner = Extract<ShellContribution, { role: "banner" }>;
 
-export const CONVERSATION_NAV_RAIL = "core/conversation.nav-rail" satisfies WebUIPlacementEntryID;
-export const CONVERSATION_RELATION_BAR = "core/conversation.relation-bar" satisfies WebUIPlacementEntryID;
-export const CONVERSATION_TOPICS_BAR = "core/conversation.topics-bar" satisfies WebUIPlacementEntryID;
-export const CONVERSATION_PINNED_ANCHOR_BAR = "core/conversation.pinned-anchor-bar" satisfies WebUIPlacementEntryID;
-export const CONVERSATION_GOAL_BAR = "core/conversation.goal-bar" satisfies WebUIPlacementEntryID;
-export const CONVERSATION_RUNNING_STATUS_BAR = "core/conversation.running-status-bar" satisfies WebUIPlacementEntryID;
-export const CONVERSATION_QUEUE_STRIP = "core/conversation.queue-strip" satisfies WebUIPlacementEntryID;
-export const CONVERSATION_LEADER_TIMELINE = "core/conversation.leader-timeline" satisfies WebUIPlacementEntryID;
+export const CONVERSATION_CHROME_REGION = "core/conversation.chrome" satisfies Banner["region"];
+
+export const CONVERSATION_NAV_RAIL = "core/conversation.nav-rail" satisfies Banner["id"];
+export const CONVERSATION_RELATION_BAR = "core/conversation.relation-bar" satisfies Banner["id"];
+export const CONVERSATION_TOPICS_BAR = "core/conversation.topics-bar" satisfies Banner["id"];
+export const CONVERSATION_PINNED_ANCHOR_BAR = "core/conversation.pinned-anchor-bar" satisfies Banner["id"];
+export const CONVERSATION_GOAL_BAR = "core/conversation.goal-bar" satisfies Banner["id"];
+export const CONVERSATION_RUNNING_STATUS_BAR = "core/conversation.running-status-bar" satisfies Banner["id"];
+export const CONVERSATION_QUEUE_STRIP = "core/conversation.queue-strip" satisfies Banner["id"];
+export const CONVERSATION_LEADER_TIMELINE = "core/conversation.leader-timeline" satisfies Banner["id"];
 
 export const conversationChromePlacementBinding = {
   region: CONVERSATION_CHROME_REGION,
@@ -62,7 +64,8 @@ export function projectConversationChrome(
   formFactor: UIPlacementFormFactor,
 ): ProjectedConversationChrome {
   if (!placements) return DEFAULT_CONVERSATION_CHROME;
-  const bucket = effectiveUIPlacements(placements, webUIPlacementScope(formFactor)).find((item) => item.region_id === CONVERSATION_CHROME_REGION);
+  const bucket: ShellProjection | undefined = effectiveUIPlacements(placements, webUIPlacementScope(formFactor))
+    .find((item) => item.region_id === CONVERSATION_CHROME_REGION);
   if (!bucket?.entries?.length) return DEFAULT_CONVERSATION_CHROME;
 
   const hidden = new Set<string>();

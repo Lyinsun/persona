@@ -39,62 +39,6 @@ func TestMachineDiagnoseDispatch(t *testing.T) {
 	}
 }
 
-func TestMachineNetworkRPCRejectsCustomTargets(t *testing.T) {
-	n := &Node{}
-	for _, bad := range []string{
-		`{"target":"https://custom.example.com/meta-data"}`,
-		`{"targets":["https://internal.example"]}`,
-		`not-json`,
-		`{}{}`,
-	} {
-		if _, err := n.handle(context.Background(), proto.MethodMachineNetwork, json.RawMessage(bad)); err == nil {
-			t.Errorf("expected error for params %s, got nil", bad)
-		}
-	}
-
-	// Cancel before dispatch to exercise the real response without connecting to external endpoints.
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	for _, good := range []json.RawMessage{nil, json.RawMessage(`null`), json.RawMessage(`{}`)} {
-		out, err := n.handle(ctx, proto.MethodMachineNetwork, good)
-		if err != nil {
-			t.Fatalf("handle(%s) error = %v", string(good), err)
-		}
-		rep, ok := out.(proto.MachineNetworkReport)
-		if !ok {
-			t.Fatalf("unexpected report type %T", out)
-		}
-		if rep.Interfaces == nil || rep.Probes == nil {
-			t.Fatalf("expected non-nil slices, got %+v", rep)
-		}
-	}
-}
-
-func TestMachineToolchainRejectsMalformedParams(t *testing.T) {
-	n := &Node{home: "/home/dev"}
-	if _, err := n.handle(context.Background(), proto.MethodMachineToolchain, json.RawMessage(`{"refresh":"yes"}`)); err == nil || err.Error() != "bad machine.toolchain params" {
-		t.Fatalf("malformed toolchain params: %v", err)
-	}
-}
-
-func TestMachineServicesRPC(t *testing.T) {
-	t.Setenv("PATH", t.TempDir())
-	n := &Node{home: t.TempDir()}
-	out, err := n.handle(t.Context(), proto.MethodMachineServices, json.RawMessage(`{}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	report, ok := out.(proto.MachineServicesReport)
-	if !ok || report.OS != runtime.GOOS || report.At <= 0 || len(report.Managers) != 2 || report.Services == nil || report.Containers == nil {
-		t.Fatalf("unexpected service report: %#v", out)
-	}
-	for _, m := range report.Managers {
-		if m.Available || m.Unavailable == "" {
-			t.Errorf("unexpected service manager: %+v", m)
-		}
-	}
-}
-
 func TestMachineProcessKillGuardrails(t *testing.T) {
 	var killed []struct {
 		pid int

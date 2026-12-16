@@ -66,9 +66,7 @@ func TestPrepareBackgroundGroupObjectSetsModelAndEffort(t *testing.T) {
 		t.Fatalf("card missing the new binding: %s", card)
 	}
 
-	text, err := s.ApplyModelGroupPatch(ctx, "kb",
-		bgPatchRaw(t, `{"provider":"launcher.magpie","model":"codex/gpt-6.1-terra","effort":"low"}`),
-		false, true, prep.Revision(), "en", card, "binding")
+	text, err := s.ApplyModelGroupPatch(ctx, prep)
 	if err != nil {
 		t.Fatalf("apply failed: %v", err)
 	}
@@ -144,8 +142,7 @@ func TestPrepareBackgroundGroupProviderStringCompatible(t *testing.T) {
 	if got := prep.Binding(); got.Provider != "launcher.old-provider" || got.Model != "" || got.Effort != "" {
 		t.Fatalf("provider switch binding wrong: %+v", got)
 	}
-	card := prep.Card("en")
-	if _, err := s.ApplyModelGroupPatch(ctx, "kb", patch, true, false, prep.Revision(), "en", card, "provider"); err != nil {
+	if _, err := s.ApplyModelGroupPatch(ctx, prep); err != nil {
 		t.Fatalf("apply provider switch failed: %v", err)
 	}
 	rec, _ := s.ModelRecord(ctx, "kb")

@@ -119,6 +119,11 @@ data class ChatChromeBindings(
     val onOpenHomeTerminal: ((machineId: String?, terminalId: String?) -> Unit)? = null,
     /** Opens an Agent session's terminal (for blocked decision rounds and terminal recovery); null when unavailable. */
     val onOpenTerminal: ((SessionKey) -> Unit)? = null,
+    /**
+     * Ask in a direction conversation (#33365): prefill [quote] into [targetSessionId]'s composer without sending and
+     * open that assistant chat. The app resolves the session's machine and navigation; null when unavailable.
+     */
+    val onAskDecisionInChat: ((targetSessionId: String, quote: String) -> Unit)? = null,
 )
 
 /** Where a branch made by "Branch to new chat" opens: an assistant's branch is an assistant conversation, an agent's an agent chat. */

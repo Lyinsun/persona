@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/nwverse/persona/server/internal/node/agygeminidir"
 	"github.com/nwverse/persona/server/internal/osproc"
 )
 
@@ -160,6 +161,19 @@ func agyProfileProcessEnv(base []string, env map[string]string) []string {
 		out = append(out, name+"="+value)
 	}
 	return out
+}
+
+// agyProfileIsolatedEnv is an account's environment for a model.run in iso: its file sign-in in iso's data directory,
+// HOME replaced only when agy does not take the folder flag.
+func agyProfileIsolatedEnv(base []string, iso agygeminidir.Isolation, id string) []string {
+	if !iso.ByFlag() {
+		return agyProfileRunEnv(base, iso.Home(), id)
+	}
+	env := agyProfileEnv("", id)
+	delete(env, "HOME")
+	delete(env, "USERPROFILE")
+	env["ANTIGRAVITY_CLI_CONFIG_DIR"], env["AGY_CLI_DISABLE_AUTO_UPDATE"] = iso.DataDir(), "true"
+	return agyProfileProcessEnv(base, env)
 }
 
 func agyProfileRunEnv(base []string, home, id string) []string {

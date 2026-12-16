@@ -241,7 +241,7 @@ func TestNodeSessionScopeFailsClosed(t *testing.T) {
 func TestNodeSessionScopePinsMCPEnvironment(t *testing.T) {
 	n := scopedTestNode(t)
 	const id = "work-session"
-	n.larkCfgAt = time.Now().Add(time.Hour)
+	n.setPolicy(n.policyConfig(), time.Now().Add(time.Hour))
 	for _, guest := range []bool{false, true} {
 		if guest {
 			n.state.put(id, sessionState{Guest: []string{"ask_user"}})

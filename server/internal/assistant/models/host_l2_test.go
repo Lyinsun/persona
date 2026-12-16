@@ -9,12 +9,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/launch/launchadapt"
 	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 // The host's parts and the root's test helpers that the models' launcher health, launcher list cache and candidate
@@ -28,7 +26,7 @@ import (
 // stand-in.
 
 // rootHostL2 is the nil Host with the root's answers (models_wire.go's modelsHost) to what these tests reach and
-// serviceHost leaves to the nil Host: the settle delay, which start failures are the connection's and how long a
+// serviceHost leaves to the nil Host: the settle delay and how long a
 // start waits for a launcher list. It wraps the stand-in setDevsT5 gives the nil Host (deviceSessionsHostT5, the
 // root's nodeSessionsWhere), so a host has both whichever of withRootHostL2 and setDevsT5 a test calls first.
 // serviceHost's own methods come first, so these answer only where it has none.
@@ -50,14 +48,6 @@ func withRootHostL2(f *serviceHost) {
 	default:
 		f.serviceHostStub.Host = rootHostL2{Host: inner, h: f}
 	}
-}
-
-// TransientStartErr is the root's transientStartErr (tasks_start.go): a start that failed on the connection, not on
-// the launcher (the node's link closed, the machine offline, its terminal not ready yet).
-func (r rootHostL2) TransientStartErr(err error) bool {
-	var re *rpc.Error
-	return errors.Is(err, rpc.ErrClosed) || errors.Is(err, apierr.ErrOffline) ||
-		errors.As(err, &re) && (re.Message == rpc.ErrClosed.Error() || re.Code == proto.CodeTerminalNotReady)
 }
 
 // AgentStartListTimeout is the root's agentStartListTimeout (tools.go): how long a start waits for its machine's

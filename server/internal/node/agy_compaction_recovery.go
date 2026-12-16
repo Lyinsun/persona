@@ -30,7 +30,7 @@ func (n *Node) refreshAgyCompactions(id string, assistant bool, pass *codexListP
 	}
 	// A list can be built while session.send is still acknowledging an input or /compact.
 	// The send checks again under this lock, so a late list cannot undo its context bookkeeping.
-	unlock, ok := n.typing.tryLock(id)
+	unlock, ok := n.execution().Writes().TryTake(id)
 	if !ok {
 		return
 	}

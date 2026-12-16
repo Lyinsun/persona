@@ -505,6 +505,7 @@ var larkCLIKnownValueFlags = map[string]bool{
 	"--presentation-decision":     true,
 	"--print-example":             true,
 	"--priority":                  true,
+	"--profile":                   true,
 	"--progress-id":               true,
 	"--progress-percent":          true,
 	"--progress-status":           true,

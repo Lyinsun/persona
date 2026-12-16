@@ -15,6 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/screen"
+	localws "github.com/nwverse/persona/server/internal/taskworkspace/local"
 )
 
 // Starting a Codex with no first message (docs/integrations/codex.md "Starting without a first message", #4961).
@@ -185,7 +186,7 @@ func (n *Node) openCodexWait(ctx context.Context, pane, cwd, launcher, mode stri
 		w.excluded = p.id
 	}
 	st := sessionState{Pane: pane, Launcher: launcher, Cwd: cwd, StartedAt: began.UTC(), Model: execution.Model, ModelEffort: execution.Effort, CodexStartTier: execution.ServiceTier}
-	st.OrcaBackendWorkspace = backendLaunchFrom(ctx) != nil && host.ParsePane(pane).Kind == host.Orca
+	st.OrcaBackendWorkspace = localws.LaunchFrom(ctx) != nil && host.ParsePane(pane).Kind == host.Orca
 	if mode == proto.ModeBypass { // as a start with a message keeps it (codex_start.go), for the thread to take
 		st.AppMode = mode
 	}
@@ -811,7 +812,7 @@ func (n *Node) sendFirstCodex(ctx context.Context, w *codexWait, text string, im
 	if err := n.typeCodexFirst(ctx, w.pane, text); err != nil {
 		return nil, err
 	}
-	n.typing.typed(w.pane, text)
+	n.execution().Input().Typed(w.pane, text)
 	thread, how, err := n.waitFirstThread(ctx, w, text, sent)
 	if err != nil {
 		return nil, err
@@ -953,7 +954,7 @@ func (n *Node) sendFirstCodexCall(ctx context.Context, w *codexWait, params json
 	_ = json.Unmarshal(params, &meta)
 	var s *proto.Session
 	sent := time.Now()
-	err := n.sends.once(opts.ClientMsgID, func() error {
+	err := n.execution().Deliveries().Once(opts.ClientMsgID, func() error {
 		// One first message at a time (two phones, a quick second tap): the second finds the thread the first began
 		// and goes to it as any message does.
 		unlock, err := n.inputTurn(ctx, w.id)

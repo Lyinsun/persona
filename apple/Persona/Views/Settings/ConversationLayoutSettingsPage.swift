@@ -34,6 +34,12 @@ struct ConversationLayoutSettingsPage: View {
             }
             Section {
                 if scope == .iPhone { group(.phoneTabs) }
+                NavigationLink {
+                    SecondaryLayoutRegionView(region: .sidebarConversations)
+                } label: {
+                    Text("Conversation Rows")
+                }
+                .accessibilityIdentifier("interface-layout-sidebar-conversations")
                 #if canImport(PersonaNavigationSchedules)
                 NavigationLink {
                     SidebarPagesSettingsView()
@@ -174,6 +180,7 @@ struct LayoutRegionActions: View {
     let reader: UIPlacementReader?
     let region: UIPlacementRegionID
     let title: LocalizedStringResource
+    var disabled = false
 
     var body: some View {
         if let reader {
@@ -188,7 +195,7 @@ struct LayoutRegionActions: View {
                         await reader.restoreDefaults(in: region)
                     }
                 }
-                .disabled(editor.status != .ready || !editor.hasOverride)
+                .disabled(disabled || editor.status != .ready || !editor.hasOverride)
                 .accessibilityLabel("Restore defaults for \(String(localized: title))")
                 .accessibilityHint("Clears your choices in this section for this type of device.")
                 .accessibilityIdentifier("restore-layout-region")
@@ -334,6 +341,7 @@ struct LayoutPlacementRow: View {
     var showsDeviceChoice = false
     var fixedPosition = false
     var showsNativeDefault = false
+    var unavailableReason: String? = nil
     var isCurrent: () -> Bool = { true }
 
     var body: some View {
@@ -341,9 +349,12 @@ struct LayoutPlacementRow: View {
         let value = showsDeviceChoice && editor?.hasOverride != true ? defaultVisibility : editor?.visibility ?? defaultVisibility
         let native = showsNativeDefault && editor?.hasOverride != true
         let current = native ? Text("Default") : state(value)
-        Menu {
+        let rowDisabled = unavailableReason != nil
+            || editor?.status != .ready
+            || (editor?.visibilities.isEmpty == true && editor?.hasOverride != true)
+        let menu = Menu {
             ForEach(editor?.visibilities ?? [], id: \.self) { visibility in
-                if !fixedPosition || visibility == defaultVisibility || visibility == .hidden {
+                if !fixedPosition || visibility == .hidden || visibility == (defaultVisibility == .more ? .more : .pinned) {
                     Button {
                         edit(.setVisibility(visibility))
                     } label: {
@@ -369,11 +380,25 @@ struct LayoutPlacementRow: View {
             .contentShape(.rect)
         }
         .buttonStyle(.borderless)
-        .disabled(editor?.status != .ready || (editor?.visibilities.isEmpty == true && editor?.hasOverride != true))
+        .disabled(rowDisabled)
+        .opacity(unavailableReason == nil ? 1 : Theme.Fade.unavailable)
         .accessibilityLabel(title)
         .accessibilityValue(current)
-        .accessibilityHint("Choose where this item appears.")
+        .accessibilityHint(unavailableReason ?? String(localized: "Choose where this item appears."))
         .accessibilityIdentifier("layout-placement-\(id.rawValue)")
+
+        if let unavailableReason {
+            VStack(alignment: .leading, spacing: Theme.Space.xs) {
+                menu
+                Text(unavailableReason)
+                    .font(Theme.Font.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("layout-placement-unavailable-\(id.rawValue)")
+            }
+        } else {
+            menu
+        }
     }
 
     private func state(_ visibility: UIPlacementVisibility) -> Text {

@@ -559,6 +559,7 @@ class ManualWorkflowTests(unittest.TestCase):
         self.assertEqual(check['env']['PERSONA_UI_FETCH_TYPESCRIPT'], '1')
         self.assertIn('"$base:scripts/ci"', check['run'])
         self.assertIn('"$base:scripts/test"', check['run'])
+        self.assertIn('"$base:spec/ui-governance"', check['run'])
         self.assertIn('python3 -I -B "$RUNNER_TEMP/scripts/ci/changed_ratchets.py" --ui-only', check['run'])
         self.assertIn('--base "$base" --head HEAD', check['run'])
         self.assertNotRegex(check['run'], r'\b(?:PR_BASE|fetch|npm|npx|node)\b')

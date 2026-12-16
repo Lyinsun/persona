@@ -75,38 +75,27 @@ func sameIgnoringChecked(t *testing.T, a, b []byte) bool {
 	return string(ja) == string(jb)
 }
 
-// Every old name the node answers is one of the built-in programs' methods (the hub may send either).
 func TestEveryOldNameIsABuiltinMethod(t *testing.T) {
-	src, err := os.ReadFile("node.go")
+	src, err := os.ReadFile("builtin.go")
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := string(src)
-	i := strings.Index(s, `case "computer.status", "computer.call"`)
-	j := strings.Index(s[i:], "return legacyBuiltinCall")
-	if i < 0 || j < 0 {
-		t.Fatal("the old names' case in node.go")
-	}
-	var names []string
-	for _, f := range strings.Split(s[i+len("case "):i+j], ",") {
-		if name := strings.Trim(strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(f), ":")), `"`); name != "" {
-			names = append(names, name)
-		}
-	}
-	if len(names) != 19 {
-		t.Fatalf("%d old names: %v", len(names), names)
-	}
-	builtinSrc, _ := os.ReadFile("builtin.go")
-	for _, name := range names {
-		prefix, short, _ := strings.Cut(name, ".")
-		id := ""
-		for i, pre := range builtinPrograms {
-			if pre == prefix+"." {
-				id = i
+	for _, row := range []struct{ prefix, id, methods string }{
+		{"computer.", "cua", "status call install grant cancel clipboard cursor nolock lock"},
+		{"browser.", "ego", "status install open cancel call download_info download_chunk cookies.list cookies.import cookies.clear"},
+		{"", "imessage", "connector.list connector.chats connector.older connector.changes connector.search"},
+	} {
+		for _, method := range strings.Fields(row.methods) {
+			name := row.prefix + method
+			id, short := legacyBuiltinMethod(name)
+			if id != row.id || short != method || !strings.Contains(string(src), `"`+method+`"`) {
+				t.Errorf("%s mapped to %q %q", name, id, short)
 			}
 		}
-		if id == "" || !strings.Contains(string(builtinSrc), `"`+short+`"`) {
-			t.Errorf("%s: no method %q of a built-in program", name, short)
+	}
+	for _, name := range []string{"iphone.status", "connector.call", "computer.nope", "browser.cookies"} {
+		if id, _ := legacyBuiltinMethod(name); id != "" {
+			t.Errorf("unexpected direct method %s", name)
 		}
 	}
 }

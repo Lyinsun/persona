@@ -13,9 +13,10 @@ import { href, navigate, onLinkClick, type Route } from "../lib/router";
 import { refreshTodos, useStore } from "../lib/store";
 import { latestReview } from "../lib/supervision";
 import { askOptions, openAsk, type Todo } from "../lib/todos";
+import { findPRAuthReadFailure } from "../lib/delivery-verification";
 import type { Interaction } from "../lib/types";
 import { ContextView } from "../ui/ContextView";
-import { Button, cx, toast } from "../ui/atoms";
+import { Button, cx, Pill, toast } from "../ui/atoms";
 import { Icon } from "../ui/icons";
 import { RecommendedTag } from "../ui/RecommendedTag";
 import { StatusMark } from "../ui/StatusMark";
@@ -59,6 +60,7 @@ function OverviewDecisionRow({ todo, interactions, recheck = false }: { todo: To
 
   const ask = openAsk(todo);
   const review = latestReview(todo.supervision);
+  const prAuthFailure = findPRAuthReadFailure(todo);
   const direction = decisionDirectionName(todo, directionNames, conversations);
   const evidence = linkedDecisionEvidence(todo, interactions);
   const runQuestion = todo.view?.reason === "agent_asks";
@@ -114,6 +116,13 @@ function OverviewDecisionRow({ todo, interactions, recheck = false }: { todo: To
             )}
           </span>
           {detail && <span className="mt-0.5 block truncate text-label text-ink-2">{detail}</span>}
+          {!answered && prAuthFailure && (
+            <span className="mt-1 flex flex-wrap items-center gap-1.5">
+              <Pill tone="orange" data-overview-pr-auth-missing="true" title={t("todos.pr_auth_missing_hint")}>
+                {t("todos.pr_auth_missing_badge")}
+              </Pill>
+            </span>
+          )}
         </span>
         {!answered && (
           <span className="inline-flex h-5 shrink-0 items-center rounded-full bg-field px-1.5 text-submeta font-medium whitespace-nowrap text-status-needs-ink">

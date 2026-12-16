@@ -23,6 +23,12 @@ export interface FeedCache {
   hasMore: boolean;
   history?: string;
   clearFloorSeq?: number;
+  /** The last transcript line this cached page covers continuously (the sync cursor). */
+  coveredSeq?: number;
+  /** The session rev this page was read at. */
+  rev?: number;
+  /** When this cached page was last written, in milliseconds. */
+  updatedAt?: number;
 }
 
 // This 64-bit FNV-1a fingerprint avoids copying the token into another storage key; it is not a security
@@ -87,6 +93,7 @@ export function clearFeedCache(): void {
       if (stored?.startsWith(PREFIX)) localStorage.removeItem(stored);
     }
   } catch { /* Storage can be disabled or full; caching must never prevent signing out. */ }
+  syncRun(0);
 }
 
 const storageKey = (scope: string) => scope.slice(0, scope.lastIndexOf("."));
@@ -98,7 +105,9 @@ export const scopedKey = (scope: string | null, name: string) => (scope && scope
 export function discardFeedCache(scope: string | null): void {
   if (!scope || scope !== feedCacheScope()) return;
   oversized = null;
-  try { localStorage.removeItem(storageKey(scope)); } catch { /* Best effort. */ }
+  let raw: string | null = null;
+  try { raw = localStorage.getItem(storageKey(scope)); localStorage.removeItem(storageKey(scope)); } catch { /* Best effort. */ }
+  syncRun(1, scope, raw);
 }
 
 function discardStaleCache(scope: string): void {
@@ -138,7 +147,7 @@ function matchesOversized(scope: string, value: FeedCache, hasMore: boolean, raw
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
 const strings = (value: Record<string, unknown>, fields: string[]) => fields.every((field) => value[field] === undefined || typeof value[field] === "string");
 const numbers = (value: Record<string, unknown>, fields: string[]) => fields.every((field) => value[field] === undefined || (typeof value[field] === "number" && Number.isFinite(value[field])));
-function validItem(value: unknown): value is Item {
+export function validItem(value: unknown): value is Item {
   if (!object(value) || typeof value.id !== "string" || !value.id || !Number.isSafeInteger(value.seq)) return false;
   if (!["user", "assistant", "system"].includes(String(value.role))) return false;
   if (!["text", "thinking", "tool_use", "tool_result", "notice", "image", "fold", "recap"].includes(String(value.kind))) return false;
@@ -172,14 +181,14 @@ function validItem(value: unknown): value is Item {
   return true;
 }
 
-function validFeed(value: unknown): value is FeedCache {
+export function validFeed(value: unknown): value is FeedCache {
   return object(value) && typeof value.machineID === "string" && !!value.machineID && typeof value.sessionID === "string" && !!value.sessionID
     && (value.manager === undefined || typeof value.manager === "string") && (value.history === undefined || typeof value.history === "string")
     && typeof value.hasMore === "boolean" && Array.isArray(value.items) && value.items.length <= FEED_CACHE_MAX_ITEMS && value.items.every(validItem);
 }
 
 // Keep lazy image metadata, including dimensions, so the normal image component can load bytes from the hub.
-function withoutImageBodies(this: Record<string, unknown>, name: string, value: unknown): unknown {
+export function withoutImageBodies(this: Record<string, unknown>, name: string, value: unknown): unknown {
   if (name === "image" && object(value)) {
     const { data: _data, ...metadata } = value;
     return { ...metadata, lazy: true };
@@ -325,30 +334,42 @@ export function writeFeedCache(scope: string | null, value: FeedCache): boolean 
   }
 }
 
+// Multi-session local-first pages live in IndexedDB (lib/feed-cache-idb.ts, orchestrated lazily by
+// lib/feed-cache-sync.ts). The chat view installs the lazy runner; these tiny hooks keep the first screen lean.
+/** Installed by the app when it loads the chat view: runs one lazy IndexedDB cache operation. */
+export const feedCacheRunner: { run?: (op: number, ...args: unknown[]) => unknown } = {};
+
+function syncRun(op: 0 | 1 | 2 | 3, ...args: unknown[]): void {
+  feedCacheRunner.run?.(op, ...args);
+}
+
 // Every other chat's newest page, for reopening it at once while the hub refreshes it. Memory only, unlike the main
 // conversation's above. The key starts with the scope, so another hub or login never matches an entry.
 export const MEMORY_PAGES = 20;
-const memory = new Map<string, FeedCache>();
+export const memoryPages = new Map<string, FeedCache>();
 const memoryKey = (scope: string, mid: string, sid: string) => JSON.stringify([scope, mid, sid]);
 
 export function clearMemoryPages(): void {
-  memory.clear();
+  memoryPages.clear();
 }
 
 export function readMemoryPage(scope: string | null, mid: string, sid: string): FeedCache | null {
   if (conversationDeleted(mid, sid)) return null;
   if (!scope || scope !== feedCacheScope()) return null;
   const key = memoryKey(scope, mid, sid);
-  const page = memory.get(key);
+  const page = memoryPages.get(key);
   if (!page) return null;
   // A Map iterates in insertion order: the first key is always the least recently used.
-  memory.delete(key);
-  memory.set(key, page);
+  memoryPages.delete(key);
+  memoryPages.set(key, page);
   return page;
 }
 
 export function discardMemoryPage(scope: string | null, mid: string, sid: string): void {
-  if (scope) memory.delete(memoryKey(scope, mid, sid));
+  if (scope) {
+    memoryPages.delete(memoryKey(scope, mid, sid));
+    syncRun(2, scope, mid, sid);
+  }
 }
 
 function fitsMemoryBudget(page: FeedCache): boolean {
@@ -372,17 +393,17 @@ export function writeMemoryPage(scope: string | null, value: FeedCache): void {
   if (conversationDeleted(value.machineID, value.sessionID)) return;
   if (!scope || scope !== feedCacheScope()) return;
   const key = memoryKey(scope, value.machineID, value.sessionID);
-  memory.delete(key);
+  memoryPages.delete(key);
   if (!value.items.length) return;
   const window = newestTurnsSlice(value.items);
   if (!window) return;
-  const page = {
+  const page: FeedCache = {
     machineID: value.machineID, sessionID: value.sessionID, manager: value.manager, history: value.history,
     items: window.items.map(publicRefusalItem), hasMore: value.hasMore || window.start > 0,
   };
   if (!fitsMemoryBudget(page)) return;
-  memory.set(key, page);
-  if (memory.size > MEMORY_PAGES) memory.delete(memory.keys().next().value!);
+  memoryPages.set(key, page);
+  if (memoryPages.size > MEMORY_PAGES) memoryPages.delete(memoryPages.keys().next().value!);
 }
 
 /** A confirmed main stays on its routing node when the new-chat default changes. */
@@ -395,7 +416,8 @@ export function mainConversationMachine(assistant: AssistantInfo | null | undefi
 
 // Do not retain a deleted transcript, including writes from an unmounting chat.
 onConversationDeleted((mid, sid) => {
-  for (const [key, page] of memory) if (page.machineID === mid && page.sessionID === sid) memory.delete(key);
+  for (const [key, page] of memoryPages) if (page.machineID === mid && page.sessionID === sid) memoryPages.delete(key);
+  syncRun(3, mid, sid);
   const scope = feedCacheScope();
   if (!scope) return;
   try {

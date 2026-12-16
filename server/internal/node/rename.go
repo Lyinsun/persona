@@ -260,7 +260,7 @@ func (n *Node) retitle(id, title string) error {
 	if waiting {
 		n.titles[id] = title
 	}
-	proc := n.procs[id]
+	proc := n.processes.Session(id)
 	n.mu.Unlock()
 	if waiting {
 		return nil

@@ -1,5 +1,19 @@
 # Lessons: hub / node and networking
 
+## An empty first handshake still decides source delivery (2026-12-16, #33387)
+
+Waiting for a non-empty feature list lets the manager announce session list patches after a probe. Applying that
+rule to source delivery also let a later query enable the reserved send alias on a connection that had never
+negotiated it at handshake. Keep that decision on the first query. Test both features on the same connection in
+`TestSourcePermissionDeliveryRequiresInitialManagerNegotiation`.
+
+## Recheck the screen module after dialing (#33387)
+
+A connection can finish after the hub has switched screen sharing off. Serialize the final session admission with
+shutdown and use the plain relay when disabled. Snapshot live sessions before closing them because each close
+calls back into the registry. Exercise both channels with real connections and verify that workspace claims,
+user files and browser profiles survive teardown.
+
 ## A git command that reports a failure may already have done its work (2026-12-15, #32447)
 
 The node's turn checkpoint published its snapshot pack, ran `git update-ref` under the capture's 2-second deadline and
@@ -227,6 +241,10 @@ Detached process hosting needs a separate lifetime boundary, not only a process 
 reaches the entire cgroup, while Windows supervisor jobs need both explicit child breakaway and permission on
 the enclosing job. A bounded replay journal must reject an expired cursor explicitly and subscribe to live output
 under the same lock used to read the replay tail (`docs/operations/node-update.md`, "Internal runner foundation").
+
+A resident assistant can report its first failure between disconnect and adoption. Publish the recovery table
+before handing off the processes, even when the table is empty. Allocating it on the first failure can leave
+the next connection holding an empty copy and lose the only recovery record (#33387).
 
 ## `IN (SELECT … LIMIT n)` over a range is quadratic once the statistics miss the rows (2026-12-01, #19453)
 
@@ -1410,7 +1428,7 @@ On macOS the first lookup through libSystem opens `com.apple.netsrc`, an `AF_SYS
 
 ## A fixed name in the temp folder is shared on Linux (2026-11-07, #66)
 
-`os.TempDir()` is the per-user `$TMPDIR` on macOS but the shared `/tmp` on Linux, so a fixed name there (`persona-herdr-server.log`, `persona-orca-images`) looks private on a Mac and is not on a Linux node. Another local user can create the name first: a symlink makes the next `O_CREATE|O_TRUNC` open empty and write into a file of the node's user, and a world-writable folder receives every file written into it, since `MkdirAll` succeeds on an existing folder whatever its owner or mode. Use `privateCacheDir` (`internal/node/cachedir.go`) or `os.MkdirTemp`; `TestNoFixedNamesUnderTempDir` (`internal/archguard`) rejects new fixed names and lists the remaining ones.
+`os.TempDir()` is the per-user `$TMPDIR` on macOS but the shared `/tmp` on Linux, so a fixed name there (`persona-herdr-server.log`, `persona-orca-images`) looks private on a Mac and is not on a Linux node. Another local user can create the name first: a symlink makes the next `O_CREATE|O_TRUNC` open empty and write into a file of the node's user, and a world-writable folder receives every file written into it, since `MkdirAll` succeeds on an existing folder whatever its owner or mode. Use `localpath.PrivateCacheDir` (`internal/localpath/cache.go`) or `os.MkdirTemp`; `TestNoFixedNamesUnderTempDir` (`internal/archguard`) rejects new fixed names and lists the remaining ones.
 
 ## An expiry written by one clock and checked by another (2026-11-07, #6543, #6553)
 
@@ -2885,6 +2903,7 @@ A connector that folds several notifications into one thread (GitHub CI failures
 
 ## Hot paths: re-reading every row of a list that barely changed, a catalog tried end to end (2026-11-09, #1986)
 
+- Replaying stopped rows made shared 429 pacing resolve the launcher and read the hub's device list for every row (#32746 regression). Observe only new turn outcomes and share a cached device read across the list, even when no shell launchers have been saved. Repeated clean rows also counted as extra ramp-up successes.
 - A list decorated again on every publish re-read every row's question (`transcript.AskOf` on the last words of each of 8,200 sessions). Keep the answer per machine and session with the text it was read from, and read again only when the text differs (`asksMemo`); a complete list drops the rows it no longer carries, a subset keeps them. Prove it with a table of lists that change between calls, each decorated warm and fresh.
 - To find out whether a list changed since it was last sent, do not keep a copy of each list sent: keep its length and digest and encode into one reused buffer (`sentList`; #3197, "A digest instead of the last bytes, a mirror without the lists" below).
 - An allocation bound read from `runtime.ReadMemStats` counts every goroutine in the process: in a full package run, work other tests left behind pushed the smallest bounds over. Run such a test in a process of its own (`isolated` in `assistant/profile_bench_test.go`, `isolatedSessionAllocation` in `hub/sessions_push_test.go`, #2050). Repeated garbage collection clears pools but does not stop unrelated goroutines; a synchronized allocation in another goroutine is still included in the measured callback's `TotalAlloc` delta. Rerun the whole test in the child, preserving its fixtures, functional assertions, collection cadence and allocation ceilings. Bound and reap the child, propagate its failures, and verify a child receipt rather than treating an early return as isolation. Check the source revision before attributing two failures to the same missing guard: a newer revision may already isolate one of them.

@@ -128,7 +128,7 @@ type TaskStateDraft struct {
 	Machine  string `json:"-"`
 	Session  string `json:"-"`
 	Text     string `json:"-"`
-	openedAt time.Time
+	deadline time.Time
 }
 
 func (c *Component) OpenTaskStateDraft() string {
@@ -138,13 +138,12 @@ func (c *Component) OpenTaskStateDraft() string {
 	if c.sched.StateDrafts == nil {
 		c.sched.StateDrafts = make(map[string]TaskStateDraft)
 	}
-	c.sched.StateDrafts[key] = TaskStateDraft{openedAt: c.scheduleNow()}
+	c.sched.StateDrafts[key] = TaskStateDraft{deadline: c.runWatchCapAt(time.Time{}, c.scheduleNow())}
 	return key
 }
 
-// restoreTaskStateDraft reopens an active scheduled run's state draft after a manager restart,
-// preserving the original run start time so the runWatchTimeout deadline is not extended.
-func (c *Component) restoreTaskStateDraft(key string, openedAt time.Time) {
+// restoreTaskStateDraft reopens a run's state draft up to the recovered watch's cap.
+func (c *Component) restoreTaskStateDraft(key string, capAt time.Time) {
 	if key == "" {
 		return
 	}
@@ -154,7 +153,7 @@ func (c *Component) restoreTaskStateDraft(key string, openedAt time.Time) {
 		c.sched.StateDrafts = make(map[string]TaskStateDraft)
 	}
 	if _, exists := c.sched.StateDrafts[key]; !exists {
-		c.sched.StateDrafts[key] = TaskStateDraft{openedAt: openedAt}
+		c.sched.StateDrafts[key] = TaskStateDraft{deadline: capAt}
 	}
 }
 
@@ -190,7 +189,7 @@ func (c *Component) ToolScheduleStateSet(ctx context.Context, machine, session s
 	c.sched.Mu.Lock()
 	defer c.sched.Mu.Unlock()
 	draft, ok := c.sched.StateDrafts[input.RunKey]
-	if !ok || (!draft.openedAt.IsZero() && c.scheduleNow().Sub(draft.openedAt) > RunWatchTimeout) {
+	if !ok || (!draft.deadline.IsZero() && !c.scheduleNow().Before(draft.deadline)) {
 		delete(c.sched.StateDrafts, input.RunKey)
 		return "", fmt.Errorf("this scheduled run is no longer accepting state")
 	}
@@ -364,9 +363,9 @@ func (c *Component) logWatchSettlement(run ScheduleRun, key string, d watchSettl
 // stop (an assistant conversation does not read as working for its background work, backgroundState, and its row does
 // not list its subagents), and the draft was gone by the time it was staged. So when nothing is staged yet and the run
 // has background work that has not reported back, the draft stays open until it has and the conversation is idle, or
-// the run's watch (ctx) ends. A run that staged its state already, or sent nothing to the background, is saved at its
+// the run's watch window ends. A run that staged its state already, or sent nothing to the background, is saved at its
 // first stop as before. sess is the conversation as its turn ended.
-func (c *Component) finishTaskStateRun(ctx context.Context, t Task, run ScheduleRun, machine string, sess proto.Session) (proto.Session, watchSettlement) {
+func (c *Component) finishTaskStateRun(baseCtx context.Context, window *scheduledWatchWindow, t Task, run ScheduleRun, machine string, sess proto.Session) (proto.Session, watchSettlement) {
 	d := watchSettlement{promptStatus: promptStatusNotRead}
 	if schedulewatch.SessionHardStopped(sess) {
 		d.exitReason = "hard_stop"
@@ -380,6 +379,8 @@ func (c *Component) finishTaskStateRun(ctx context.Context, t Task, run Schedule
 		d.exitReason = "needs_you"
 		return sess, d
 	}
+	ctx, cancelVerify := context.WithTimeout(baseCtx, runWatchVerifyTimeout)
+	defer func() { cancelVerify() }()
 	items, read := c.taskStateItems(ctx, machine, run.SessionID)
 	if read {
 		d.observe(items, t.StateRunKey)
@@ -401,10 +402,11 @@ func (c *Component) finishTaskStateRun(ctx context.Context, t Task, run Schedule
 		needWait = true
 	}
 	for {
-		if needWait {
+		if needWait || ctx.Err() != nil {
 			var why string
 			var ok bool
-			items, sess, ok, why = c.waitRunBackground(ctx, machine, run.SessionID, t.StateRunKey)
+			cancelVerify()
+			items, sess, ok, why = c.waitRunBackground(window, machine, run.SessionID, t.StateRunKey)
 			d.exitReason = why
 			if !ok {
 				if items != nil {
@@ -412,12 +414,14 @@ func (c *Component) finishTaskStateRun(ctx context.Context, t Task, run Schedule
 				}
 				return sess, d
 			}
+			ctx, cancelVerify = context.WithTimeout(baseCtx, runWatchVerifyTimeout)
 			d.observe(items, t.StateRunKey)
 		}
 		status := runPromptEvidence(items, t.StateRunKey)
 		d.promptStatus, d.promptFound = status, status == promptStatusCurrent || status == promptStatusSuperseded
 		if status == promptStatusSuperseded {
 			if c.newestItemInPage(ctx, machine, run.SessionID, items) {
+				cancelVerify()
 				d.exitReason = "prompt_superseded"
 				return sess, d
 			}
@@ -433,11 +437,8 @@ func (c *Component) finishTaskStateRun(ctx context.Context, t Task, run Schedule
 			if sess.TurnError == "" && c.LastTurnAPIError(ctx, machine, run.SessionID) == "" {
 				c.FinishTaskState(ctx, t, run)
 			}
+			cancelVerify()
 			d.exitReason = "turn_ended"
-			return sess, d
-		}
-		if ctx.Err() != nil {
-			d.exitReason = "watch_context"
 			return sess, d
 		}
 		needWait = true
@@ -478,7 +479,7 @@ func runPromptAnswered(items []proto.Item, key string) bool {
 // waitRunBackground waits for a settled, answered page of this run. A page that does not contain the run prompt is
 // unknown unless it is fresh and carries a different latest scheduled prompt; unknown reads get a short bounded
 // grace. Active session or transcript work keeps the wait open past that budget until the watch context ends.
-func (s *Component) waitRunBackground(ctx context.Context, machine, sid, key string) (items []proto.Item, sess proto.Session, ok bool, exitReason string) {
+func (s *Component) waitRunBackground(window *scheduledWatchWindow, machine, sid, key string) (items []proto.Item, sess proto.Session, ok bool, exitReason string) {
 	poll := TurnPollInterval
 	if s.turnPoll > 0 {
 		poll = s.turnPoll
@@ -488,10 +489,18 @@ func (s *Component) waitRunBackground(ctx context.Context, machine, sid, key str
 	looked := ""
 	hasLooked, lookedStaged, lookedCurrent := false, false, false
 	for {
+		ctx := window.ctx
 		select {
 		case <-ctx.Done():
-			return nil, proto.Session{}, false, "watch_context"
 		case <-time.After(poll):
+		}
+		if ctx.Err() != nil {
+			if window.extend == nil || window.extend(true) == nil {
+				return nil, proto.Session{}, false, "watch_context"
+			}
+			quiet, unknown, hasLooked = 0, 0, false
+			needsYou.Reset()
+			continue
 		}
 		c, read := s.ownSession(ctx, machine, sid)
 		if !read {
@@ -499,6 +508,9 @@ func (s *Component) waitRunBackground(ctx context.Context, machine, sid, key str
 			quiet, unknown = 0, 0
 			needsYou.Reset()
 			continue
+		}
+		if window.observe != nil {
+			window.observe(c)
 		}
 		if schedulewatch.SessionHardStopped(c) {
 			return nil, proto.Session{}, false, "hard_stop"
