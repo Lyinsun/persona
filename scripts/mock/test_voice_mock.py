@@ -409,7 +409,11 @@ class VoiceMockTests(unittest.TestCase):
             # the tail lasts until the avatar answered the clear (200 ms here) and 300 ms after: a dozen pictures
             self.assertGreaterEqual(gens.count(spoken), 8, "the cut reply's tail: %s" % gens)
             ws.send({"type": "avatar_view", "on": False})
+            deadline = time.monotonic() + 5
             log = self.get("/mock/voice2")
+            while log["avatar_views"][-2:] != [True, False] and time.monotonic() < deadline:
+                time.sleep(0.02)
+                log = self.get("/mock/voice2")
             self.assertEqual(log["avatar_views"][-2:], [True, False])
             self.assertGreaterEqual(log["avatar_sockets"], 1)
             self.assertEqual(log["avatar_clears"][-1], spoken)

@@ -1,25 +1,25 @@
 // Settings › Labs reversible entry for direction leader timeline controls (#33369).
 // Directly reads and patches the canonical `core/conversation.leader-timeline` UI placement
 // under `core/conversation.chrome` so Labs and Interface Layout share one source of truth.
-import { t } from "../i18n";
+import { t } from "../../i18n";
 import {
   CONVERSATION_CHROME_REGION,
   CONVERSATION_LEADER_TIMELINE,
   projectConversationChrome,
-} from "../views/chat/conversation-chrome-placements";
-import { checkUpdate, CONFIGURATION_VERSION, ConfigurationError, type ConfigurationDocument, type ConfigurationSource } from "./configuration/contract";
+} from "../chat/conversation-chrome-placements";
+import { checkUpdate, CONFIGURATION_VERSION, ConfigurationError, type ConfigurationDocument, type ConfigurationSource } from "../../lib/configuration/contract";
 import {
   patchPublicUIPlacements,
   publicPlacementsReadOnly,
   publicPlacementsSnapshot,
   subscribePublicUIPlacements,
   type PublicPlacements,
-} from "./ui-placements-client";
-import type { UIPlacementEdit } from "./ui-placements-edits";
-import { effectiveUIPlacements } from "./ui-placements-effective";
-import { scopeLayers, webUIPlacementScope, type UIPlacementFormFactor } from "./ui-placements-projection";
-import { uIPlacementID, uIPlacementRegionID, type UIPlacementScope } from "./ui-placements-wire";
-import { PHONE } from "./viewport";
+} from "../../lib/ui-placements-client";
+import type { UIPlacementEdit } from "../../lib/ui-placements-edits";
+import { effectiveUIPlacements } from "../../lib/ui-placements-effective";
+import { scopeLayers, webUIPlacementScope, type UIPlacementFormFactor } from "../../lib/ui-placements-projection";
+import { uIPlacementID, uIPlacementRegionID, type UIPlacementScope } from "../../lib/ui-placements-wire";
+import { PHONE } from "../../lib/viewport";
 
 export const LEADER_TIMELINE_LABS_ID = "leader-timeline";
 const FIELD = "enabled";

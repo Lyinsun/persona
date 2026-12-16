@@ -17,19 +17,19 @@ import (
 // fencing metadata. All fields are unexported so callers treat it as an
 // immutable dispatch token.
 type ClaimedJob struct {
-	extension contract.ExtensionID
+	extension contract.ModuleExtensionID
 	queue     string
 	run       string
 	job       storage.JobView
 }
 
 // NewClaimedJob builds a ClaimedJob value for custom Store implementations.
-func NewClaimedJob(ext contract.ExtensionID, queue, run string, job storage.JobView) ClaimedJob {
+func NewClaimedJob(ext contract.ModuleExtensionID, queue, run string, job storage.JobView) ClaimedJob {
 	return ClaimedJob{extension: ext, queue: queue, run: run, job: job}
 }
 
 // Extension returns the owning extension identifier.
-func (c ClaimedJob) Extension() contract.ExtensionID { return c.extension }
+func (c ClaimedJob) Extension() contract.ModuleExtensionID { return c.extension }
 
 // Queue returns the logical storage queue key.
 func (c ClaimedJob) Queue() string { return c.queue }
@@ -74,11 +74,11 @@ func (o Outcome) NotBefore() int64 { return o.notBefore }
 // and across concurrent managers. ClaimDue must atomically transition a due
 // pending job to leased so two managers never claim the same job twice.
 type Store interface {
-	NextPendingDue(ctx context.Context, ext contract.ExtensionID, key string) (time.Time, bool, error)
-	ClaimDue(ctx context.Context, ext contract.ExtensionID, key, ownerRun string, leaseSeconds int, now time.Time) (ClaimedJob, bool, error)
+	NextPendingDue(ctx context.Context, ext contract.ModuleExtensionID, key string) (time.Time, bool, error)
+	ClaimDue(ctx context.Context, ext contract.ModuleExtensionID, key, ownerRun string, leaseSeconds int, now time.Time) (ClaimedJob, bool, error)
 	Settle(ctx context.Context, claimed ClaimedJob, outcome Outcome, now time.Time) error
 	ReleaseUnstarted(ctx context.Context, claimed ClaimedJob, now time.Time) error
-	FenceRun(ctx context.Context, ext contract.ExtensionID, activeRun string) error
+	FenceRun(ctx context.Context, ext contract.ModuleExtensionID, activeRun string) error
 }
 
 // StateStore is a concurrency-safe Store backed by per-extension storage.State
@@ -86,20 +86,20 @@ type Store interface {
 // lock, matching the single-row transaction semantics of Postgres storage.
 type StateStore struct {
 	mu     sync.Mutex
-	states map[contract.ExtensionID]*storage.State
+	states map[contract.ModuleExtensionID]*storage.State
 }
 
 // NewStateStore returns an empty StateStore.
 func NewStateStore() *StateStore {
-	return &StateStore{states: make(map[contract.ExtensionID]*storage.State)}
+	return &StateStore{states: make(map[contract.ModuleExtensionID]*storage.State)}
 }
 
-func (s *StateStore) stateLocked(ext contract.ExtensionID) (*storage.State, error) {
+func (s *StateStore) stateLocked(ext contract.ModuleExtensionID) (*storage.State, error) {
 	if !ext.Valid() {
 		return nil, storage.ErrInvalid
 	}
 	if s.states == nil {
-		s.states = make(map[contract.ExtensionID]*storage.State)
+		s.states = make(map[contract.ModuleExtensionID]*storage.State)
 	}
 	st, ok := s.states[ext]
 	if !ok {
@@ -112,7 +112,7 @@ func (s *StateStore) stateLocked(ext contract.ExtensionID) (*storage.State, erro
 
 // Snapshot encodes ext's current storage.State as canonical JSON for durable
 // persistence or restart handoff.
-func (s *StateStore) Snapshot(ext contract.ExtensionID) ([]byte, error) {
+func (s *StateStore) Snapshot(ext contract.ModuleExtensionID) ([]byte, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	st, err := s.stateLocked(ext)
@@ -126,7 +126,7 @@ func (s *StateStore) Snapshot(ext contract.ExtensionID) ([]byte, error) {
 }
 
 // Restore loads and validates a previously snapshotted storage.State for ext.
-func (s *StateStore) Restore(ext contract.ExtensionID, raw []byte) error {
+func (s *StateStore) Restore(ext contract.ModuleExtensionID, raw []byte) error {
 	if !ext.Valid() {
 		return storage.ErrInvalid
 	}
@@ -140,7 +140,7 @@ func (s *StateStore) Restore(ext contract.ExtensionID, raw []byte) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.states == nil {
-		s.states = make(map[contract.ExtensionID]*storage.State)
+		s.states = make(map[contract.ModuleExtensionID]*storage.State)
 	}
 	s.states[ext] = &st
 	return nil
@@ -148,7 +148,7 @@ func (s *StateStore) Restore(ext contract.ExtensionID, raw []byte) error {
 
 // Enqueue writes one pending job through storage.Execute ("storage.queue.enqueue"),
 // preserving exact deduplication and validation semantics.
-func (s *StateStore) Enqueue(ctx context.Context, ext contract.ExtensionID, key, dedup string, data []byte, notBefore int64, now time.Time) (string, error) {
+func (s *StateStore) Enqueue(ctx context.Context, ext contract.ModuleExtensionID, key, dedup string, data []byte, notBefore int64, now time.Time) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
@@ -183,7 +183,7 @@ func (s *StateStore) Enqueue(ctx context.Context, ext contract.ExtensionID, key,
 }
 
 // PullClaim performs a standard pull-only storage.queue.claim on key.
-func (s *StateStore) PullClaim(ctx context.Context, ext contract.ExtensionID, key, run string, leaseSeconds int, now time.Time) (storage.JobView, bool, error) {
+func (s *StateStore) PullClaim(ctx context.Context, ext contract.ModuleExtensionID, key, run string, leaseSeconds int, now time.Time) (storage.JobView, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return storage.JobView{}, false, err
 	}
@@ -224,7 +224,7 @@ func (s *StateStore) PullClaim(ctx context.Context, ext contract.ExtensionID, ke
 }
 
 // InspectJob returns the current JobView for one job in key at now.
-func (s *StateStore) InspectJob(ext contract.ExtensionID, key, jobKey string, now time.Time) (storage.JobView, bool) {
+func (s *StateStore) InspectJob(ext contract.ModuleExtensionID, key, jobKey string, now time.Time) (storage.JobView, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	st := s.states[ext]
@@ -253,7 +253,7 @@ func (s *StateStore) InspectJob(ext contract.ExtensionID, key, jobKey string, no
 
 // StoredJobState returns the raw persisted state string of one job without
 // virtual expiry projection.
-func (s *StateStore) StoredJobState(ext contract.ExtensionID, key, jobKey string) (string, bool) {
+func (s *StateStore) StoredJobState(ext contract.ModuleExtensionID, key, jobKey string) (string, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	st := s.states[ext]
@@ -268,7 +268,7 @@ func (s *StateStore) StoredJobState(ext contract.ExtensionID, key, jobKey string
 }
 
 // NextPendingDue implements Store.
-func (s *StateStore) NextPendingDue(ctx context.Context, ext contract.ExtensionID, key string) (time.Time, bool, error) {
+func (s *StateStore) NextPendingDue(ctx context.Context, ext contract.ModuleExtensionID, key string) (time.Time, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return time.Time{}, false, err
 	}
@@ -285,7 +285,7 @@ func (s *StateStore) NextPendingDue(ctx context.Context, ext contract.ExtensionI
 }
 
 // ClaimDue implements Store.
-func (s *StateStore) ClaimDue(ctx context.Context, ext contract.ExtensionID, key, ownerRun string, leaseSeconds int, now time.Time) (ClaimedJob, bool, error) {
+func (s *StateStore) ClaimDue(ctx context.Context, ext contract.ModuleExtensionID, key, ownerRun string, leaseSeconds int, now time.Time) (ClaimedJob, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return ClaimedJob{}, false, err
 	}
@@ -350,7 +350,7 @@ func (s *StateStore) ReleaseUnstarted(ctx context.Context, claimed ClaimedJob, n
 }
 
 // FenceRun implements Store.
-func (s *StateStore) FenceRun(ctx context.Context, ext contract.ExtensionID, activeRun string) error {
+func (s *StateStore) FenceRun(ctx context.Context, ext contract.ModuleExtensionID, activeRun string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -367,7 +367,7 @@ func (s *StateStore) FenceRun(ctx context.Context, ext contract.ExtensionID, act
 	return st.Validate()
 }
 
-func queueScope(ext contract.ExtensionID, key, run string) storage.Scope {
+func queueScope(ext contract.ModuleExtensionID, key, run string) storage.Scope {
 	return storage.Scope{
 		Plugin:      string(ext),
 		PublicID:    string(ext),

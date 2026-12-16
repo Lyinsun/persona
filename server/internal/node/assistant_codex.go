@@ -170,7 +170,7 @@ func (n *Node) resolveAssistantKey(id string) string {
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	if p := n.akeys[id]; p != nil && p.id != "" {
+	if p := n.processes.Provisional(id); p != nil && p.id != "" {
 		return p.id
 	}
 	return id

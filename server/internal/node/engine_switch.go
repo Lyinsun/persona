@@ -816,7 +816,7 @@ func (n *Node) resumeParked(ctx context.Context, c *engineCarry, cwd, prompt str
 // let go of it, and lets go of it at once.
 func (n *Node) waitTyping(ctx context.Context, id string) error {
 	got := make(chan func(), 1)
-	go func() { got <- n.typing.lock(id) }()
+	go func() { got <- n.execution().Writes().Take(id) }()
 	select {
 	case unlock := <-got:
 		unlock()

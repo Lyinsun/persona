@@ -49,6 +49,8 @@
         "jarvis-update-",
         "jarvis.hub-data.master",
         "jarvis.phone.confirm",
+        "jarvis.token",
+        "jarvis.tokenId",
         "jarvis_settings",
         "split.jarvis",
         "started_by_jarvis"
@@ -1764,6 +1766,23 @@
       "reason": "The recently-notified context delta test uses the previous product runtime context tag as a hostile title fixture and asserts the block keeps one opening and closing tag.",
       "tokens": [
         "jarvis-context"
+      ],
+      "path_tokens": [],
+      "external_refs": []
+    },
+    "android/core/domain/src/test/kotlin/persona/core/domain/ShareRedactTest.kt": {
+      "reason": "Regression fixture proving legacy pairing URLs survive default plain-text redaction.",
+      "tokens": [
+        "jarvis"
+      ],
+      "path_tokens": [],
+      "external_refs": []
+    },
+    "android/core/hub/src/test/kotlin/persona/core/hub/HubWebViewAuthTest.kt": {
+      "reason": "Regression fixture verifying WebView bootstrap writes both canonical and legacy localStorage auth keys.",
+      "tokens": [
+        "jarvis.token",
+        "jarvis.tokenId"
       ],
       "path_tokens": [],
       "external_refs": []

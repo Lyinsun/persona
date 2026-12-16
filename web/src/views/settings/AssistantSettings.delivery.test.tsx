@@ -93,3 +93,50 @@ it("hides the delivery gate row on hubs that do not report delivery_gate", async
   await render();
   expect(select()).toBeNull();
 });
+
+it("shows warning for missing/error github_auth_status when delivery_gate is active, hides when off, shows green when ready, and degrades when absent", async () => {
+  // Absent on older hubs: clean, no status or warning.
+  await render();
+  expect(host.querySelector('[data-testid="delivery-gate-github-auth-warning"]')).toBeNull();
+  expect(host.querySelector('[data-testid="delivery-gate-github-auth-status"]')).toBeNull();
+
+  // Missing state with active delivery_gate ("merged") shows warning + Repositories button.
+  stored.github_auth_status = { state: "missing", reason: "no token" };
+  act(() => root.unmount());
+  root = createRoot(host);
+  await render();
+  const missingWarn = host.querySelector('[data-testid="delivery-gate-github-auth-warning"]');
+  expect(missingWarn).not.toBeNull();
+  expect(missingWarn?.getAttribute("data-github-auth-state")).toBe("missing");
+  expect(missingWarn?.textContent).toContain(t("settings-assistantsettings.delivery_gate_github_auth_missing"));
+  const repoBtn = host.querySelector<HTMLButtonElement>('[data-testid="delivery-gate-open-repositories"]');
+  expect(repoBtn).not.toBeNull();
+  await act(async () => repoBtn!.click());
+  expect(location.pathname + location.search).toBe("/settings?tab=repositories");
+
+  // Switching delivery_gate to "off" hides the blocking warning.
+  await pick("off");
+  expect(host.querySelector('[data-testid="delivery-gate-github-auth-warning"]')).toBeNull();
+
+  // Error state with active delivery_gate ("live") shows error warning.
+  stored.github_auth_status = { state: "error", reason: "token expired" };
+  stored.delivery_gate = "live";
+  act(() => root.unmount());
+  root = createRoot(host);
+  await render();
+  const errorWarn = host.querySelector('[data-testid="delivery-gate-github-auth-warning"]');
+  expect(errorWarn).not.toBeNull();
+  expect(errorWarn?.getAttribute("data-github-auth-state")).toBe("error");
+  expect(errorWarn?.textContent).toContain(t("settings-assistantsettings.delivery_gate_github_auth_error"));
+
+  // Ready state shows subtle green ready indicator.
+  stored.github_auth_status = { state: "ready" };
+  act(() => root.unmount());
+  root = createRoot(host);
+  await render();
+  expect(host.querySelector('[data-testid="delivery-gate-github-auth-warning"]')).toBeNull();
+  const readyStatus = host.querySelector('[data-testid="delivery-gate-github-auth-status"]');
+  expect(readyStatus).not.toBeNull();
+  expect(readyStatus?.getAttribute("data-github-auth-state")).toBe("ready");
+  expect(readyStatus?.textContent).toContain(t("settings-assistantsettings.delivery_gate_github_auth_ready"));
+});

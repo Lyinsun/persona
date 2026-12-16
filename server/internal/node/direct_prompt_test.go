@@ -144,7 +144,7 @@ func directGateCheck(t *testing.T, procDirect, dirDirect bool, origin, cmd strin
 		}
 	}
 	n.mu.Lock()
-	p := n.procs[testThread]
+	p := n.processes.Session(testThread)
 	p.direct, p.cwd, p.origin = procDirect, cwd, origin
 	n.assistantPrepared = map[string]assistantPrepareState{assistantPrepareDir(cwd): {direct: dirDirect}}
 	n.mu.Unlock()
@@ -260,8 +260,8 @@ func TestDirectSessionChecksProcAndDirectory(t *testing.T) {
 		t.Fatal("empty or missing session counted as direct")
 	}
 	n.mu.Lock()
-	n.procs["std"] = &assistantProc{id: "std", cwd: cwd, direct: false}
-	n.procs["dir"] = &assistantProc{id: "dir", cwd: cwd, direct: true}
+	n.processes.Register("std", "", &assistantProc{id: "std", cwd: cwd, direct: false})
+	n.processes.Register("dir", "", &assistantProc{id: "dir", cwd: cwd, direct: true})
 	n.assistantPrepared = map[string]assistantPrepareState{assistantPrepareDir(cwd): {direct: true}}
 	n.mu.Unlock()
 	if n.directSession("std") {

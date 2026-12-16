@@ -21,7 +21,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -32,6 +31,8 @@ import (
 	"github.com/nwverse/persona/server/internal/noderunner"
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/sessionexec"
 )
 
 // The command gates' credentials stay in the node (#1317). An assistant process gets, for a gate with Auth, its
@@ -72,10 +73,22 @@ const (
 	gateReportFor = 15 * time.Second
 )
 
+type gateEndpoint interface {
+	serveLarkCLIApproval(http.ResponseWriter, *http.Request, gateKey, string)
+	gatePolicy(context.Context, string) execpolicy.Snapshot
+	gateStore() *execpolicy.PolicyStore
+	observeAssistantLarkTransport()
+	isRemoteRuntimeSession(string) bool
+	runtimePeer() *rpc.Peer
+	logf(string, ...any)
+}
+
+func (n *Node) gateStore() *execpolicy.PolicyStore { return &n.policy }
+
 type gateProxy struct {
 	// cur is the Node whose config (credentials, rules) requests go by: the last to use the proxy, the one serving
 	// the hub now.
-	cur atomic.Pointer[Node]
+	cur sessionexec.ConnectionRef[gateEndpoint]
 
 	mu            sync.Mutex
 	ln            net.Listener
@@ -156,7 +169,10 @@ func (n *Node) gates() *gateProxy {
 		p = n.gp
 		n.mu.Unlock()
 	}
-	p.cur.Store(n)
+	// Direct callers without Serve have no logical connection to bind the proxy.
+	if n.logical == nil && p.cur.Load() != n {
+		p.cur.Bind(n)
+	}
 	return p
 }
 
@@ -901,7 +917,8 @@ func (p *gateProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	gk, ok := p.keys[key]
 	p.mu.Unlock()
 	command := gk.command
-	n := p.cur.Load()
+	binding := p.cur.Snapshot()
+	n := binding.Value()
 	if !ok || n == nil {
 		http.NotFound(w, r)
 		return
@@ -1014,7 +1031,7 @@ func (p *gateProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	p.mu.Lock()
 	live, leased := p.keys[key]
 	p.mu.Unlock()
-	if !leased || live != gk || p.cur.Load() != n || n.policy.Snapshot().Generation() != snapshot.Generation() {
+	if !leased || live != gk || !binding.Current() || n.gateStore().Snapshot().Generation() != snapshot.Generation() {
 		gateRefuse(w, http.StatusServiceUnavailable, i18n.T(i18n.From(r.Context()), "node-larkgate.refresh_unavailable"))
 		return
 	}
@@ -1028,7 +1045,7 @@ func (p *gateProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// A call larkCheck confirmed and a rule allows too (a space or remote runtime conversation confirms what a rule allows)
 		// was let through by the card: it uses up its grant, as a confirmed call does. In a space or remote runtime conversation
 		// a write goes only so: a rule's allow is not the phone's yes.
-		if owner, proof, rewrite, ok := p.take(&n.policy, snapshot, gk, actual, body, isJSON); ok {
+		if owner, proof, rewrite, ok := p.take(n.gateStore(), snapshot, gk, actual, body, isJSON); ok {
 			session, through, rewriteBody = firstNonEmpty(owner, session), proof, rewrite
 		} else if (gk.space || gk.remote || n.isRemoteRuntimeSession(session)) && !larkGateRead(g, c) {
 			gateNeedsPhone(w, command, c)
@@ -1040,7 +1057,7 @@ func (p *gateProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		gateRefuse(w, http.StatusForbidden, "这个操作按配置不允许（"+c.Method+" "+c.Path+"）。")
 		return
 	default:
-		owner, proof, rewrite, ok := p.take(&n.policy, snapshot, gk, actual, body, isJSON)
+		owner, proof, rewrite, ok := p.take(n.gateStore(), snapshot, gk, actual, body, isJSON)
 		if !ok {
 			gateNeedsPhone(w, command, c)
 			return
@@ -1297,8 +1314,8 @@ func readCapped(r io.Reader, most int) ([]byte, bool) {
 // message from the copy of the answer's start (replyCopy), and a report that fails is only logged, the write is done all
 // the same. At most gateReportsMax are in flight, the one over waiting up to gateReportWait for a place; a node without
 // a hub has nobody to tell.
-func (p *gateProxy) reportSent(n *Node, s proto.LarkSent, body []byte, isJSON bool, reply *replyCopy) {
-	peer := n.peer
+func (p *gateProxy) reportSent(n gateEndpoint, s proto.LarkSent, body []byte, isJSON bool, reply *replyCopy) {
+	peer := n.runtimePeer()
 	if peer == nil {
 		return
 	}
@@ -1307,7 +1324,7 @@ func (p *gateProxy) reportSent(n *Node, s proto.LarkSent, body []byte, isJSON bo
 	select {
 	case p.reporting <- struct{}{}:
 	case <-wait.C:
-		n.logger.Printf("assistant: gate proxy: %s %s: too many reports in flight, not told of it", s.Method, s.Path)
+		n.logf("assistant: gate proxy: %s %s: too many reports in flight, not told of it", s.Method, s.Path)
 		return
 	}
 	go func() {
@@ -1320,7 +1337,7 @@ func (p *gateProxy) reportSent(n *Node, s proto.LarkSent, body []byte, isJSON bo
 		ctx, cancel := context.WithTimeout(context.Background(), gateReportFor)
 		defer cancel()
 		if err := peer.Call(ctx, proto.MethodLarkSent, s, nil); err != nil { // never the words it said
-			n.logger.Printf("assistant: gate proxy: telling the manager of %s %s: %v", s.Method, s.Path, err)
+			n.logf("assistant: gate proxy: telling the manager of %s %s: %v", s.Method, s.Path, err)
 		}
 	}()
 }

@@ -960,29 +960,45 @@ func TestHistoryDeltaTruncatedItemUpgradesBehindAnswer(t *testing.T) {
 // clears the stored summary, and PutConversationSummary stores a known one.
 type summaryStore struct {
 	*pageStore
-	smu     sync.Mutex
-	summary map[searchKey]string
-	known   map[searchKey]bool
+	smu       sync.Mutex
+	summary   map[searchKey]string
+	known     map[searchKey]bool
+	positions map[searchKey]map[string]int
 }
 
 func newSummaryStore(base *pageStore) *summaryStore {
-	return &summaryStore{pageStore: base, summary: map[searchKey]string{}, known: map[searchKey]bool{}}
+	return &summaryStore{
+		pageStore: base, summary: map[searchKey]string{}, known: map[searchKey]bool{},
+		positions: map[searchKey]map[string]int{},
+	}
 }
 
 func (s *summaryStore) PutConversationPage(ctx context.Context, p db.ConversationPage) error {
 	if err := s.pageStore.PutConversationPage(ctx, p); err != nil {
 		return err
 	}
+	counts := map[int]int{}
+	s.smu.Lock()
+	k := searchKey{p.MachineID, p.SessionID}
+	if s.positions[k] == nil {
+		s.positions[k] = map[string]int{}
+	}
 	for _, it := range p.Items {
+		s.positions[k][it.ID] = counts[it.Seq]
+		counts[it.Seq]++
 		if it.Compact != nil {
-			s.smu.Lock()
-			k := searchKey{p.MachineID, p.SessionID}
 			s.summary[k], s.known[k] = "", false
-			s.smu.Unlock()
-			break
 		}
 	}
+	s.smu.Unlock()
 	return nil
+}
+
+func (s *summaryStore) position(machine, sid, itemID string) (int, bool) {
+	s.smu.Lock()
+	defer s.smu.Unlock()
+	pos, ok := s.positions[searchKey{machine, sid}][itemID]
+	return pos, ok
 }
 
 func (s *summaryStore) PutConversationSummary(ctx context.Context, machine, sid, history string, revision int64, summary string) error {
@@ -1515,5 +1531,94 @@ func TestHistorySyncHandoffFailureBacksOff(t *testing.T) {
 	}
 	if Retrying(c, "pc", "s1") {
 		t.Fatal("retry backoff remained after summary recovered")
+	}
+}
+
+func TestHistoryDeltaUpgradePreservesSameSeqPositions(t *testing.T) {
+	c, host, node, base := newDeltaFixture(t)
+	st := newSummaryStore(base)
+	host.SetStore(st)
+	seedDeltaHistory(t, base, deltaItems(6), 100)
+	if err := st.PutConversationSummary(t.Context(), "pc", "s1", "h1", 100, "old summary"); err != nil {
+		t.Fatal(err)
+	}
+	host.setSession(proto.Session{SessionID: "s1", Assistant: true, Rev: 101})
+	const fullText = "the full second block text"
+	gate := make(chan struct{})
+	var upgrades atomic.Int32
+	node.setItemAnswer(func(ctx context.Context, p Params) (any, error) {
+		if p.ItemID != "block-2" {
+			return nil, fmt.Errorf("unexpected item %q", p.ItemID)
+		}
+		upgrades.Add(1)
+		select {
+		case <-gate:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		return proto.Item{ID: "block-2", Seq: 8, Role: "assistant", Kind: proto.KindText, Text: fullText}, nil
+	})
+	compact := proto.Item{ID: "compact-1", Seq: 7, Role: "system", Kind: "compact_boundary", Compact: &proto.Compact{Trigger: "auto"}}
+	first := proto.Item{ID: "block-1", Seq: 8, Role: "assistant", Kind: proto.KindText, Text: "complete first block"}
+	second := proto.Item{ID: "block-2", Seq: 8, Role: "assistant", Kind: proto.KindText, Text: "cut", FullSize: len(fullText)}
+	node.setAnswer(func(_ context.Context, p Params) (any, error) {
+		if p.After == nil {
+			return nil, errors.New("full session.items unavailable")
+		}
+		if *p.After == 6 && p.Limit > 1 {
+			return map[string]any{
+				"items":      []proto.Item{compact, first, second},
+				"history":    "h1",
+				"from_seq":   6,
+				"to_seq":     8,
+				"has_more":   false,
+				"more_after": false,
+			}, nil
+		}
+		return map[string]any{
+			"items":      []proto.Item{},
+			"history":    "h1",
+			"from_seq":   *p.After,
+			"to_seq":     *p.After,
+			"has_more":   false,
+			"more_after": false,
+		}, nil
+	})
+	node.setHandoffAnswer(func(context.Context, Params) (any, error) {
+		return map[string]any{"summary": "refreshed summary"}, nil
+	})
+	stored := make(chan error, 1)
+	OnStored(c, func(err error) { stored <- err })
+	page := deltaAnswerT(t, c, map[string]any{"session_id": "s1", "turns": 2, "lazy_images": true})
+	if len(page.Items) == 0 || page.Items[len(page.Items)-1].ID != "block-2" {
+		t.Fatalf("delta page = %+v", page)
+	}
+	h := deltaStored(t, st)
+	if !h.SummaryKnown || h.Summary != "refreshed summary" {
+		t.Fatalf("summary not refreshed before upgrade: %+v", h)
+	}
+	checkPositions := func(when string) {
+		t.Helper()
+		firstPos, firstOK := st.position("pc", "s1", "block-1")
+		secondPos, secondOK := st.position("pc", "s1", "block-2")
+		if !firstOK || !secondOK || firstPos != 0 || secondPos != 1 {
+			t.Fatalf("%s positions: block-1=%d(%v) block-2=%d(%v), want 0 and 1", when, firstPos, firstOK, secondPos, secondOK)
+		}
+	}
+	checkPositions("before upgrade")
+	waitDelta(t, "the background payload upgrade", func() bool { return upgrades.Load() == 1 })
+	close(gate)
+	select {
+	case err := <-stored:
+		if err != nil {
+			t.Fatalf("payload upgrade store: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("payload upgrade never stored")
+	}
+	checkPositions("after upgrade")
+	h = deltaStored(t, st)
+	if !h.SummaryKnown || h.Summary != "refreshed summary" {
+		t.Fatalf("payload upgrade cleared refreshed summary: %+v", h)
 	}
 }

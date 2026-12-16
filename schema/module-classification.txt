@@ -585,6 +585,7 @@ go server/internal/closeout core
 go server/internal/codexwake core
 go server/internal/collabwire core
 go server/internal/collab core
+go server/internal/compaction core
 go server/internal/compat core
 go server/internal/compatprobe core
 go server/internal/compaction core
@@ -839,6 +840,8 @@ go server/internal/runtimepkg/gen core
 go server/internal/scriptcli core
 go server/internal/secretkey core
 go server/internal/selfprofile core
+go server/internal/sessionexec core
+go server/internal/sessionexec/assistant core
 go server/internal/sessionhistory core
 go server/internal/sessionhistory/historyread core
 go server/internal/sessionhistory/historywire core
@@ -1039,6 +1042,7 @@ web web/src/assets core
 web web/src/assets/rpg-roles core
 web web/src/components core
 web web/src/core core
+web web/src/core/ui-contracts core
 web web/src/features core
 web web/src/features/external-sources core
 web web/src/features/tasks core

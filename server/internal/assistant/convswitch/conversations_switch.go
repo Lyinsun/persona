@@ -1017,7 +1017,7 @@ func (c *Component) previewConversationSwitches(ctx context.Context, a Conversat
 
 func (c *Component) executeConversationSwitches(ctx context.Context, a ConversationsSwitchArgs, space string, resolve Resolver, confirm conversationSwitchConfirm) (ConversationSwitchReport, string, error) {
 	a.cancelUnfinished = true
-	var allowed map[string]bool
+	var allowed map[string]ConversationSwitchItem
 	if confirm != nil {
 		c.conversationSwitches.mu.Lock()
 		state, _, err := c.Load(ctx)
@@ -1044,11 +1044,11 @@ func (c *Component) executeConversationSwitches(ctx context.Context, a Conversat
 			}
 			return ConversationSwitchReport{}, outcome, err
 		}
-		// allowed: what was confirmed for each actionable conversation, a cancel (true) or a switch (false).
-		allowed = map[string]bool{}
+		// Replanning can change the destination or inherited permission under the same conversation ID.
+		allowed = make(map[string]ConversationSwitchItem, len(items))
 		for _, item := range items {
 			if item.Outcome != Refused {
-				allowed[item.Machine+"\x00"+item.ConversationID] = item.Cancel
+				allowed[item.Machine+"\x00"+item.ConversationID] = item
 			}
 		}
 	}
@@ -1073,11 +1073,12 @@ func (c *Component) executeConversationSwitches(ctx context.Context, a Conversat
 			if items[i].Outcome == Refused {
 				continue
 			}
-			cancel, ok := allowed[items[i].Machine+"\x00"+items[i].ConversationID]
+			approved, ok := allowed[items[i].Machine+"\x00"+items[i].ConversationID]
 			if !ok {
 				items[i].Outcome, items[i].OperationID, items[i].Cancel = Refused, "", false
 				items[i].Reason = "the item became eligible while confirmation was open; preview and confirm it again"
-			} else if cancel != items[i].Cancel {
+			} else if approved.Cancel != items[i].Cancel || approved.OperationID != items[i].OperationID ||
+				approved.ExpectedEpoch != items[i].ExpectedEpoch || approved.Target != items[i].Target {
 				// A switch that activated (or settled) while confirmation was open is not cancelled, nor switched back unasked.
 				items[i].Outcome, items[i].OperationID, items[i].Cancel = Refused, "", false
 				items[i].Reason = "the switch moved on while confirmation was open; preview and confirm it again"

@@ -102,7 +102,7 @@ func TestRenameRightAfterAnAssistantStart(t *testing.T) {
 	shortTitleWait(t)
 	n, home := testNode(t)
 	const id = "0e000000-0000-4000-8000-0000000000c1"
-	n.procs[id] = &assistantProc{id: id, agent: "claude", exited: make(chan struct{})}
+	n.processes.Register(id, "", &assistantProc{id: id, agent: "claude", exited: make(chan struct{})})
 	first, second := "first title", "second title"
 	for _, title := range []*string{&first, &second} {
 		if err := n.renameSession(context.Background(), id, nil, title); err != nil {
@@ -130,7 +130,7 @@ func TestRenameBeforeATranscriptThatNeverComes(t *testing.T) {
 	n, home := testNode(t)
 	const id = "0e000000-0000-4000-8000-0000000000c2"
 	proc := &assistantProc{id: id, agent: "claude", exited: make(chan struct{})}
-	n.procs[id] = proc
+	n.processes.Register(id, "", proc)
 	title := "never written"
 	if err := n.renameSession(context.Background(), id, nil, &title); err != nil {
 		t.Fatalf("rename before the transcript: %v", err)

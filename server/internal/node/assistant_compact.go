@@ -43,7 +43,7 @@ func (n *Node) takeWarmOverflowHeal(id string, p *assistantProc) (*assistantProc
 	defer n.mu.Unlock()
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if n.procs[id] != p || !p.alive() || p.workingLocked() {
+	if n.processes.Session(id) != p || !p.alive() || p.workingLocked() {
 		return nil, false
 	}
 	return n.takeAssistantLocked(id), true
@@ -64,7 +64,7 @@ func (n *Node) assistantCompact(ctx context.Context, id string, onlyRunning bool
 		ctx, finish = n.beginExternalStartup(ctx, id)
 		defer finish()
 	}
-	defer n.assistantLife.lock(id)() // not while a send or a restore has this conversation's process (model_restore.go)
+	defer n.assistantExec().Life().Take(id)() // not while a send or a restore has this conversation's process (model_restore.go)
 	// As in assistantSend, a start after pruning the only, refused turn counts as starting only while it can still come up.
 	drop := func() {}
 	defer func() {
@@ -73,7 +73,7 @@ func (n *Node) assistantCompact(ctx context.Context, id string, onlyRunning bool
 		}
 	}()
 	n.mu.Lock()
-	p := n.procs[id]
+	p := n.processes.Session(id)
 	n.mu.Unlock()
 	if err := n.checkLiveAssistantDir(p); err != nil {
 		return err
@@ -568,7 +568,7 @@ func (n *Node) sweepCompactions() {
 		}
 		recordStart := st.Compaction.StartedAt
 		n.mu.Lock()
-		p := n.procs[id]
+		p := n.processes.Session(id)
 		n.mu.Unlock()
 		switch {
 		case p == nil || !p.alive():

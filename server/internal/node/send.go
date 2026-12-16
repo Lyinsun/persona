@@ -118,7 +118,7 @@ func (n *Node) a2aSessionReadyFor(ctx context.Context, id string, wake, refresh 
 
 func (n *Node) isLiveHeadlessClaudeAssistant(id string) bool {
 	n.mu.Lock()
-	p := n.procs[id]
+	p := n.processes.Session(id)
 	n.mu.Unlock()
 	return p != nil && p.alive() && p.agent == "claude"
 }
@@ -194,7 +194,7 @@ func (n *Node) send(ctx context.Context, id, text string, images []proto.Image, 
 		return err
 	}
 	if exitCommand(text) {
-		release := n.recovery.lock(id)
+		release := n.execution().Recovery().Take(id)
 		defer release()
 	}
 	// Two sends at once (quick taps, two phones) would both find the box empty and type into each other, or the second
@@ -498,7 +498,7 @@ func (n *Node) sendLocked(ctx context.Context, id, text string, images []proto.I
 				return err
 			}
 		}
-		n.typing.typed(pane, text)
+		n.execution().Input().Typed(pane, text)
 		n.lostFirst.clear(id) // the message the start could not deliver went in now, or another one
 		if kind == "claude" {
 			confirmed, err := n.afterPrompt(ctx, id, pane, text, typedAt, watch) // sendsafe_submit.go

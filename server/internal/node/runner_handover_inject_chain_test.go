@@ -43,7 +43,7 @@ func TestVerifyInjectionRollsBackAndRecovers(t *testing.T) {
 		t.Fatal("the synthetic conversation is not runner-hosted")
 	}
 	a.n.mu.Lock()
-	a.n.procs[id] = p
+	a.n.processes.Register(id, "", p)
 	a.n.mu.Unlock()
 	if err := p.control(ctx, map[string]any{"subtype": "set_permission_mode", "mode": "default"}); err != nil {
 		t.Fatal(err)

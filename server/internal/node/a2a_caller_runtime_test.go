@@ -684,7 +684,7 @@ func TestA2AAgentCallerEmptyEnvPanePIDFallbackAndBoundaries(t *testing.T) {
 	n.codexPanePIDs = map[string]codexPanePID{
 		"w2:p2": {pid: 3200, start: "mark-3200", checked: time.Now()},
 	}
-	n.procs[asstID] = &assistantProc{}
+	n.processes.Register(asstID, "", &assistantProc{})
 	n.mu.Unlock()
 
 	origLineage := nodeLineage

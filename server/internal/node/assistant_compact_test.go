@@ -119,7 +119,7 @@ func TestAssistantManualCompactionRejectsCanceledExternalRequest(t *testing.T) {
 	launcher := proto.ExternalLauncherName("example-adapter", "example-target")
 	in := &stdinBuf{}
 	p := &assistantProc{id: id, agent: "claude", launcher: launcher, stdin: in}
-	n.procs[id] = p
+	n.processes.Register(id, "", p)
 	n.state.put(id, sessionState{Launcher: launcher})
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
@@ -142,7 +142,7 @@ func TestAssistantManualCompaction(t *testing.T) {
 	const id = "11111111-2222-3333-4444-555555555555"
 	in := &stdinBuf{}
 	p := &assistantProc{id: id, agent: "claude", stdin: in, busy: true}
-	n.procs[id] = p
+	n.processes.Register(id, "", p)
 	stream := func(lines ...string) { n.readAssistant(p, strings.NewReader(strings.Join(lines, "\n")+"\n")) }
 	state := func() proto.Compaction {
 		t.Helper()
@@ -201,7 +201,7 @@ func TestAssistantManualCompaction(t *testing.T) {
 	if c := state(); c.State != proto.CompactionRunning {
 		t.Fatalf("its process is still there: %+v", c)
 	}
-	delete(n.procs, id) // it exited, or the node restarted under it
+	n.processes.Forget(id, "", n.processes.Session(id)) // it exited, or the node restarted under it
 	n.sweepCompactions()
 	if c := state(); c.State != proto.CompactionFailed || !strings.Contains(c.Error, "进程退出") {
 		t.Fatalf("its process is gone: %+v", c)
@@ -226,7 +226,7 @@ func TestAssistantManualCompactionDoesNotRequireMain(t *testing.T) {
 			n.state.put(id, sessionState{IsMain: main})
 			in := &stdinBuf{}
 			p := &assistantProc{id: id, agent: "claude", stdin: in, busy: true}
-			n.procs[id] = p
+			n.processes.Register(id, "", p)
 			if code := refusalCode(n.assistantCompact(t.Context(), id, false)); code != "busy" {
 				t.Fatalf("answering: %q", code)
 			}
@@ -256,15 +256,15 @@ func TestCompactIdleRequiresDiscussionCheckpoint(t *testing.T) {
 	const id = "11111111-2222-3333-4444-555555555555"
 	n.state.put(id, sessionState{Launcher: "claude", CompactProfile: compaction.Discussion(), CompactInstructions: "discussion"})
 	proc, in := reapTestProc(id, 2*assistantIdleTimeout)
-	n.procs[id] = proc
+	n.processes.Register(id, "", proc)
 	n.compactIdle(proc)
-	if closes, writes := in.counts(); closes != 1 || writes != 0 || n.procs[id] != nil || !proc.compacted {
+	if closes, writes := in.counts(); closes != 1 || writes != 0 || n.processes.Session(id) != nil || !proc.compacted {
 		t.Fatal("did not release the idle process without compacting")
 	}
 	proc, _ = reapTestProc(id, 2*assistantIdleTimeout)
 	buf := &stdinBuf{}
 	proc.stdin = buf
-	n.procs[id] = proc
+	n.processes.Register(id, "", proc)
 	n.dir = t.TempDir()
 	n.setPath(id, writeRefusalTranscript(t, n, id, `{"type":"user","sessionId":"`+id+`","message":{"content":"Check guide.md:42?"}}`))
 	_, _ = n.handleHook(t.Context(), sockRequest{Input: json.RawMessage(`{"hook_event_name":"PreCompact","session_id":"` + id + `"}`)})
@@ -401,7 +401,7 @@ func TestCompactingAStoppedRoomKeepsItsRestrictions(t *testing.T) {
 		t.Fatalf("only_running on a room that is not running: %q", code)
 	}
 	n.mu.Lock()
-	p := n.procs[room]
+	p := n.processes.Session(room)
 	n.mu.Unlock()
 	if st, _ := n.state.get(room); p != nil || st.Compaction != nil {
 		t.Fatalf("only_running started it: process %v, compaction %+v", p != nil, st.Compaction)
@@ -509,7 +509,7 @@ func TestCompactingAGuestOnAnotherAgentIsRefused(t *testing.T) {
 			t.Fatalf("%s started on a Codex launcher: %v", id, err)
 		}
 		n.mu.Lock()
-		p := n.procs[id]
+		p := n.processes.Session(id)
 		n.mu.Unlock()
 		if st, _ := n.state.get(id); p != nil || st.Compaction != nil {
 			t.Fatalf("%s: process %v, compaction %+v", id, p != nil, st.Compaction)
@@ -541,7 +541,7 @@ func TestCompactingOnlyRunningLeavesAStoppedOneAlone(t *testing.T) {
 		t.Fatalf("only_running on a room that is not running: %v", err)
 	}
 	n.mu.Lock()
-	p := n.procs[room]
+	p := n.processes.Session(room)
 	n.mu.Unlock()
 	if st, _ := n.state.get(room); p != nil || st.Compaction != nil {
 		t.Fatalf("only_running: process %v, compaction %+v", p != nil, st.Compaction)

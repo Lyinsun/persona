@@ -115,7 +115,7 @@ func (n *Node) watchFor(parent context.Context, id string, since int) error {
 				f, err := n.file(id)
 				if err != nil {
 					if pw.dbHistory && (i%2 == 0 || delay >= 2*time.Second) {
-						n.pollCodexHistoryReply(pw)
+						n.pollCodexHistoryReply(pw, true)
 					}
 					continue
 				}
@@ -459,8 +459,8 @@ func (n *Node) pumpWatch(w *watch, live int) {
 			n.followCopy(w.id, w.f)
 		}
 		// Publish the final transcript before the live history preview is cleared.
-		if err := n.refresh(w.id, w.f); err == nil && refreshHistory && historyErr == nil {
-			n.pollCodexHistoryReply(w)
+		if err := n.refresh(w.id, w.f); refreshHistory {
+			n.pollCodexHistoryReply(w, err == nil && historyErr == nil)
 		}
 	}()
 }

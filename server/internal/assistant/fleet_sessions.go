@@ -51,6 +51,8 @@ func (s *Service) setSessions(machine string, list []proto.Session) {
 	fm, hasMachine := s.fleetMachine(machine)
 	_, hasInlineStore := s.store().(views.InlineViewStore)
 	now := time.Now()
+	turnCtx := models.WithFleetTurnInventory(withRequestDeviceMemo(context.Background()))
+	triage := s.triageCfg(context.Background())
 	for i := range list {
 		list[i].MachineID = machine
 		// A node from before titles were stripped first sends a clipped injected tag as the title.
@@ -62,8 +64,8 @@ func (s *Service) setSessions(machine string, list []proto.Session) {
 		}
 		// Any agent (herdr or headless, started by Persona or not) finishing a turn may notify the phone.
 		was, key := before[sess.SessionID], machine+"/"+sess.SessionID
-		s.noteUpstreamRow(machine, sess, now)                                     // consecutive upstream 5xx / pool-exhaustion turns (fleet_upstream.go)
-		s.noteCapacityRow(machine, sess, now)                                     // short-lived per-model capacity cooldowns (fleet_upstream.go, #26409)
+		s.noteUpstreamRow(machine, sess, now) // consecutive upstream 5xx / pool-exhaustion turns (fleet_upstream.go)
+		s.models().ObserveFleetSessionTurn(turnCtx, machine, sess, was.CapacityTurn, triage, now)
 		s.availability().AvailSeen(machine, &sess, was.Status, was.LastText, now) // the owner's wait for a reply (availability/availability.go)
 		prev := was.Status
 		s.projectReviewSession(s.runCtx(), sess, prev)
@@ -241,14 +243,15 @@ func (s *Service) reconnectedTurnEnd(machine string, sess proto.Session, observe
 
 // turnPrev is what setSessions reads of a session's previous row: the turn's starts and ends are against it. Only these fields, not the whole row: a session is about 1.5 KB, and the manager would keep a copy of every list.
 type turnPrev struct {
-	NativeLoop bool
-	GoalTurn   bool
-	A2AIdle    bool
-	Status     string
-	WokeByTask bool
-	Rev        int64
-	LastText   string
-	UpdatedAt  time.Time
+	NativeLoop   bool
+	GoalTurn     bool
+	A2AIdle      bool
+	Status       string
+	WokeByTask   bool
+	Rev          int64
+	LastText     string
+	UpdatedAt    time.Time
+	CapacityTurn models.SessionTurnOutcome
 	// WorkingBeforeUnknown remembers that the session was working immediately before one or more transient StatusUnknown polls, so working -> unknown -> done|idle still triggers turnEndSeen without losing the turn-end edge. ReconnectedBeforeUnknown carries whether a reconnect occurred before or during that gap.
 	WorkingBeforeUnknown     bool
 	ReconnectedBeforeUnknown bool
@@ -285,7 +288,7 @@ func (s *Service) fleetKeep(machine string, list []proto.Session, conn time.Time
 			next[sess.SessionID] = before[sess.SessionID]
 			continue
 		}
-		p := turnPrev{Status: sess.Status, NativeLoop: sess.Loop != nil, GoalTurn: sess.GoalTurn(), WokeByTask: sess.WokeByTask, Rev: sess.Rev,
+		p := turnPrev{Status: sess.Status, NativeLoop: sess.Loop != nil, GoalTurn: sess.GoalTurn(), WokeByTask: sess.WokeByTask, Rev: sess.Rev, CapacityTurn: models.SessionTurnOutcomeOf(sess),
 			LastText: sess.LastText, UpdatedAt: sess.UpdatedAt, Launcher: sess.Launcher, A2AIdle: a2aIdle(*sess),
 			LateRecovery: models.TurnErrorTransient(*sess) || models.UpstreamInvalidArgument(*sess) || sess.TurnErrorKind == proto.TurnErrorUsageLimit}
 		if sess.Status == proto.StatusUnknown {

@@ -272,10 +272,12 @@ class ServerShardCommandTests(unittest.TestCase):
             self.assertEqual(server.main(), 0)
         self.assertEqual(listed_labels, ["0", "1", "2", "3", "4", "5"])
         self.assertEqual(len(run_calls), 6)
-        for command, (label, tags) in zip(run_calls, specs):
+        by_tags = {tuple(cmd[cmd.index("-tags") + 1].split(",")): cmd for cmd in run_calls}
+        self.assertEqual(len(by_tags), len(specs))
+        for label, tags in specs:
+            command = by_tags[tuple(tags)]
             self.assertIn("-race", command)
             self.assertEqual(command[-1], "./internal/assistant")
-            self.assertEqual(command[command.index("-tags") + 1].split(","), list(tags))
             self.assertIn(f"TestGroup{label}" if label != "0" else "TestBase",
                           command[command.index("-run") + 1])
         self.assertIn("phase=run-tests event=start", output.getvalue())

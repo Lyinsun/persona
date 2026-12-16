@@ -278,12 +278,12 @@ func TestAnswersPluginAskFor(t *testing.T) {
 		t.Fatalf("4242 %v, 4343 %v", n.answersPluginAskFor(4242), n.answersPluginAskFor(4343))
 	}
 	saved := pluginAskNode.Load()
-	t.Cleanup(func() { pluginAskNode.Store(saved) })
-	pluginAskNode.Store(nil)
+	t.Cleanup(func() { pluginAskNode.Bind(saved) })
+	pluginAskNode.Bind(nil)
 	if answersPluginAsk(4242) {
 		t.Fatal("answered with no node serving")
 	}
-	pluginAskNode.Store(n)
+	pluginAskNode.Bind(n.answersPluginAskFor)
 	if !answersPluginAsk(4242) {
 		t.Fatal("the serving node's session")
 	}

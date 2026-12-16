@@ -110,7 +110,7 @@ func queueTestProc(t *testing.T, texts ...string) (*Node, *assistantProc, *fakeC
 	f := &fakeClaudeIn{taken: map[string]bool{}}
 	p := &assistantProc{id: queueTestID, agent: "claude", stdin: f, exited: make(chan struct{}), busy: true}
 	f.p = p
-	n.procs[queueTestID] = p
+	n.processes.Register(queueTestID, "", p)
 	for _, text := range texts {
 		writeQueued(t, n, p, f, text)
 	}

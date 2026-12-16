@@ -148,7 +148,7 @@ func TestLarkFileLoopAndVariableNoteOtherModes(t *testing.T) {
 			n.mu.Lock()
 			n.setPolicy(cfg, time.Now().Add(time.Hour))
 			if tc.assistant {
-				n.procs[sid] = &assistantProc{id: sid, agent: "claude", exited: make(chan struct{})}
+				n.processes.Register(sid, "", &assistantProc{id: sid, agent: "claude", exited: make(chan struct{})})
 			}
 			n.mu.Unlock()
 			n.persistModes(sid, tc.mode, "")

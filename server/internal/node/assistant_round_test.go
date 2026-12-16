@@ -230,7 +230,7 @@ func sendRound(t *testing.T, n *Node, onceID string) map[string]any {
 // idleRound makes the conversation's process idle, as a while after its turn's result: settled (stopSettled).
 func idleRound(n *Node) *assistantProc {
 	n.mu.Lock()
-	p := n.procs[roundConversation]
+	p := n.processes.Session(roundConversation)
 	n.mu.Unlock()
 	if p != nil {
 		p.mu.Lock()

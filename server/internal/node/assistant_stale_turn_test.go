@@ -32,7 +32,7 @@ func staleTurnNode(t *testing.T, status string, lines ...string) (*Node, *assist
 	p := &assistantProc{id: staleTurnID, agent: "claude", cmd: &exec.Cmd{}, exited: make(chan struct{}), busy: true,
 		born: time.Now().Add(-time.Hour)}
 	p.lastOut.Store(int64(10 * time.Minute)) // its last line 50 minutes ago
-	n.procs[staleTurnID] = p
+	n.processes.Register(staleTurnID, "", p)
 	since := p.born.Add(time.Duration(p.lastOut.Load()))
 	runtime := claudeRuntimeTurn
 	claudeRuntimeTurn = func(_ *Node, q *assistantProc) (string, time.Time, bool) {

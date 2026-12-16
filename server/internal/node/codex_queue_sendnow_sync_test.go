@@ -140,9 +140,7 @@ func TestCodexSendNowSerializesConcurrentCallsWithInputTurn(t *testing.T) {
 
 	// Wait until the second caller is serialized behind the first caller's inputTurn.
 	waitNodeCond(t, "second sendCodexQueuedNow queued on inputTurn", func() bool {
-		n.typing.mu.Lock()
-		pending := n.typing.inputs[id].pending
-		n.typing.mu.Unlock()
+		pending := n.execution().Input().Pending(id)
 		return pending >= 2
 	})
 

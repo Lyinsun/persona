@@ -48,7 +48,7 @@ func (n *Node) directSession(session string) bool {
 		return false
 	}
 	n.mu.Lock()
-	p := n.procs[session]
+	p := n.processes.Session(session)
 	n.mu.Unlock()
 	if p == nil || !p.direct {
 		return false

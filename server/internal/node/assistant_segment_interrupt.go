@@ -87,7 +87,7 @@ func runtimeRowSubagentRunning(row proto.Session) bool {
 func (n *Node) segmentTurn(id string) (*codexConn, segmentTurnState) {
 	state := segmentTurnState{Status: proto.StatusUnknown, Reason: segmentTurnUnverified()}
 	n.mu.Lock()
-	p := n.procs[id]
+	p := n.processes.Session(id)
 	recovering := n.recoveries[id] != nil
 	n.mu.Unlock()
 	var conn *codexConn
@@ -126,7 +126,7 @@ func (n *Node) segmentTurn(id string) (*codexConn, segmentTurnState) {
 			}
 		}
 		p.mu.Unlock()
-		if state.Status != proto.StatusBlocked && !state.Reason.refused() && !n.typing.inputIdle(id, 0) {
+		if state.Status != proto.StatusBlocked && !state.Reason.refused() && !n.execution().Input().Idle(id, 0) {
 			state.Reason = segmentBusy()
 		}
 	default:
@@ -137,7 +137,7 @@ func (n *Node) segmentTurn(id string) (*codexConn, segmentTurnState) {
 				state.Status, state.Reason = proto.StatusBlocked, segmentInteraction()
 			case row.Status == proto.StatusWorking || recovering || n.runtimes.agyTurnActive(runtime, id):
 				state.Status, state.Reason = proto.StatusWorking, segmentTurnUnverified()
-			case row.Starting || len(row.Queued) > 0 || n.runtimes.activeCompaction(id) != nil || !n.typing.inputIdle(id, 0):
+			case row.Starting || len(row.Queued) > 0 || n.runtimes.activeCompaction(id) != nil || !n.execution().Input().Idle(id, 0):
 				state.Status, state.Reason = cmp.Or(row.Status, proto.StatusUnknown), segmentBusy()
 			case len(row.Background) > 0 || runtimeRowSubagentRunning(row):
 				state.Status, state.Reason = cmp.Or(row.Status, proto.StatusIdle), segmentBackground()
@@ -159,10 +159,10 @@ func (n *Node) segmentTurn(id string) (*codexConn, segmentTurnState) {
 		} else {
 			switch {
 			case p != nil:
-				// A local process still registered in n.procs but not attributable (e.g. exiting) fails closed.
+				// A local process still registered in the process directory but not attributable (e.g. exiting) fails closed.
 			case recovering:
 				state.Status, state.Reason = proto.StatusWorking, segmentTurnUnverified()
-			case !n.typing.inputIdle(id, 0):
+			case !n.execution().Input().Idle(id, 0):
 				state.Status, state.Reason = proto.StatusWorking, segmentBusy()
 			default:
 				if !runtimeSessionID(id) {
@@ -224,12 +224,12 @@ func (n *Node) assistantSegmentTurn(ctx context.Context, method string, raw json
 		_, state := n.segmentTurn(id)
 		return nil, state.refusal(ctx, segmentBusy())
 	}
-	unlock, ok := n.typing.tryLock(id)
+	unlock, ok := n.execution().Writes().TryTake(id)
 	if !ok {
 		return busy()
 	}
 	defer unlock()
-	life, ok := n.assistantLife.tryLock(id)
+	life, ok := n.assistantExec().Life().TryTake(id)
 	if !ok {
 		return busy()
 	}
@@ -247,7 +247,7 @@ func (n *Node) assistantSegmentTurn(ctx context.Context, method string, raw json
 			return state.refusal(ctx, segmentConfirmExpired())
 		case state.Reason.refused():
 			return state.refusal(ctx, state.Reason)
-		case !n.typing.inputIdle(id, 0):
+		case !n.execution().Input().Idle(id, 0):
 			return state.refusal(ctx, segmentBusy())
 		case conn == nil:
 			return state.refusal(ctx, segmentTurnUnverified())

@@ -354,4 +354,93 @@ describe("OverviewNeedsYouDecisions", () => {
     act(() => root.render(<DecisionRevalidationGroup todos={[]} />));
     expect(host.querySelector("[data-overview-recheck-group]")).toBeNull();
   });
+
+  it("shows a lightweight GitHub auth missing tag for pr_read_failed rows without affecting unmerged or non-auth unverified rows", () => {
+    const authFailed: Todo = {
+      id: "t1",
+      title: "Merge fix PR",
+      created_at: at,
+      updated_at: at,
+      supervision: {
+        supervisor: "s1",
+        state: "needs_user",
+        check: {
+          delivery_verification: {
+            schema_version: 1,
+            checked_at: at,
+            checks: [
+              {
+                kind: "pr",
+                status: "unverified",
+                reason: "pr_read_failed",
+                summary: "PR status was not checked: GitHub authentication unavailable",
+                url: "https://github.com/org/app/pull/42",
+              },
+            ],
+          },
+        },
+      },
+      ask: { outcome: "decide", asked_at: at, verdict: "Could not verify merged PR" },
+      view: { phase: "needs_you", section: "needs_you", reason: "owner_decides", rank: 0 },
+    };
+    const notMerged: Todo = {
+      id: "t2",
+      title: "PR still open",
+      created_at: at,
+      updated_at: at,
+      check: {
+        verdict: "undelivered",
+        at,
+        delivery_verification: {
+          schema_version: 1,
+          checked_at: at,
+          checks: [
+            {
+              kind: "pr",
+              status: "mismatch",
+              reason: "pr_not_merged",
+              summary: "The closeout says merged=yes, but the PR is open.",
+              url: "https://github.com/org/app/pull/43",
+            },
+          ],
+        },
+      },
+      ask: { outcome: "decide", asked_at: at, verdict: "Waiting for PR merge" },
+      view: { phase: "needs_you", section: "needs_you", reason: "owner_decides", rank: 0 },
+    };
+    const nonAuthUnverified: Todo = {
+      id: "t3",
+      title: "No PR linked",
+      created_at: at,
+      updated_at: at,
+      check: {
+        verdict: "undelivered",
+        at,
+        delivery_verification: {
+          schema_version: 1,
+          checked_at: at,
+          checks: [
+            {
+              kind: "pr",
+              status: "unverified",
+              reason: "no_linked_pr",
+              summary: "No pull request was linked to this result.",
+            },
+          ],
+        },
+      },
+      ask: { outcome: "decide", asked_at: at, verdict: "Confirm delivery" },
+      view: { phase: "needs_you", section: "needs_you", reason: "owner_decides", rank: 0 },
+    };
+
+    act(() => root.render(<OverviewNeedsYouDecisions todos={[authFailed, notMerged, nonAuthUnverified]} />));
+
+    const authCard = host.querySelector('[data-overview-decision="t1"]')!;
+    const authTag = authCard.querySelector("[data-overview-pr-auth-missing]");
+    expect(authTag).not.toBeNull();
+    expect(authTag?.textContent).toBe(t("todos.pr_auth_missing_badge"));
+
+    expect(host.querySelector('[data-overview-decision="t2"] [data-overview-pr-auth-missing]')).toBeNull();
+    expect(host.querySelector('[data-overview-decision="t3"] [data-overview-pr-auth-missing]')).toBeNull();
+  });
 });

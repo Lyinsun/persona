@@ -365,7 +365,7 @@ func (n *Node) sessionAutoCompactThreshold(id, explicitLauncher string, window i
 	}
 	if id != "" {
 		n.mu.Lock()
-		p := n.procs[id]
+		p := n.processes.Session(id)
 		n.mu.Unlock()
 		if p != nil {
 			p.mu.Lock()

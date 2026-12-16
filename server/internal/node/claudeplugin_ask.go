@@ -7,13 +7,13 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/claudeplugin"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/screen"
+	"github.com/nwverse/persona/server/internal/sessionexec"
 )
 
 // Claude Code asks every session of a config directory that was already open when a plugin was first installed there
@@ -353,12 +353,12 @@ func (n *Node) lookForPluginAsk(id string, a host.Agent) {
 
 // pluginAskNode is the resident Node serving now (watchClaudePlugin): the one whose panes the keeper's InUse asks
 // about. nil while none serves.
-var pluginAskNode atomic.Pointer[Node]
+var pluginAskNode sessionexec.ConnectionRef[func(int) bool]
 
 // answersPluginAsk: claude pid runs a session the serving resident node would answer the question for.
 func answersPluginAsk(pid int) bool {
 	n := pluginAskNode.Load()
-	return n != nil && n.answersPluginAskFor(pid)
+	return n != nil && n(pid)
 }
 
 func (n *Node) answersPluginAskFor(pid int) bool {

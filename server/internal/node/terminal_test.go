@@ -56,7 +56,7 @@ type termEvent struct {
 }
 
 func TestTerminalWatchStreamsFramesAndStartsOver(t *testing.T) {
-	n := &Node{agents: map[string]host.Agent{"s1": {PaneID: "w1:p1"}}, procs: map[string]*assistantProc{}, state: newState(),
+	n := &Node{agents: map[string]host.Agent{"s1": {PaneID: "w1:p1"}}, state: newState(),
 		hosts: herdrHosts(&herdr.Client{Bin: fakeObserveHerdr(t)})}
 	// A host pane may have been resumed from the assistant's working directory.
 	n.state.put("s1", sessionState{Cwd: filepath.Join(t.TempDir(), ".persona", "assistant")})
@@ -115,7 +115,7 @@ func TestTerminalWatchStreamsFramesAndStartsOver(t *testing.T) {
 }
 
 func TestTerminalWatchNeedsARunningSession(t *testing.T) {
-	n := &Node{agents: map[string]host.Agent{}, procs: map[string]*assistantProc{}, state: newState(),
+	n := &Node{agents: map[string]host.Agent{}, state: newState(),
 		hosts: herdrHosts(&herdr.Client{Bin: fakeObserveHerdr(t)})}
 	if _, err := n.terminalWatch(context.Background(), "gone", nil); err == nil {
 		t.Fatal("watched a session that is not running")
@@ -220,7 +220,7 @@ esac
 func controlNode(t *testing.T, bin string) (*Node, *rpc.Peer, func() []termEvent) {
 	t.Helper()
 	controlSupport.set(bin, true)
-	n := &Node{agents: map[string]host.Agent{"s1": {PaneID: "w1:p1"}}, procs: map[string]*assistantProc{}, state: newState(),
+	n := &Node{agents: map[string]host.Agent{"s1": {PaneID: "w1:p1"}}, state: newState(),
 		hosts: herdrHosts(&herdr.Client{Bin: bin})}
 	ctx, cancel := context.WithCancel(context.Background())
 	n2hR, n2hW := io.Pipe()

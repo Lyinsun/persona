@@ -104,7 +104,7 @@ func TestAgyListCompactionRefreshesPassMetadata(t *testing.T) {
 	}
 	agyTestAppend(t, file, pollAgySecond)
 	id := agyAgent + "-" + agyTestID
-	unlock, ok := n.typing.tryLock(id)
+	unlock, ok := n.execution().Writes().TryTake(id)
 	if !ok {
 		t.Fatal("could not acquire the typing lock")
 	}

@@ -1381,6 +1381,24 @@ in `server/internal/nodecmd/machine_probe.go`. The probe methods share one provi
   allowed fields only. Both continue after the same route fence. The outer reload slot stays occupied until
   `rpc.AfterReply` runs after the write, or until the handler returns for a direct call.
 
+### Resident session execution
+
+People sending or stopping a message should be able to reconnect without sending it twice. For maintainers
+adding a runtime adapter, the unit of ordering is the resolved session. Four lifetimes matter here.
+
+- The resident process owns the execution directory, delivery receipts and detached runner inventory.
+- A logical connection holds a generation of `sessionexec.ConnectionRef`. Transport recovery keeps that
+  generation. Full replacement invalidates outstanding admissions. A late release can only retire its own binding.
+- A session owns its input order, route lease and segment state. `sessionexec/assistant` also tracks the
+  provisional process key used before the runtime assigns a public thread ID.
+- Each operation takes a place in that order with its own context. Release state locks before waiting for startup,
+  probing a runtime or writing to it. Recheck the admission after waiting and before committing a side effect.
+  A definite refusal allows a retry. An uncertain write retains its receipt until the echo check permits a retry.
+
+During an update, `sessionhost/handover` writes the next generation with the applied output cursor and the last
+written input sequence. If publication fails, reclaim detached runners. The old owner still stops readers that
+never detached. The adapter supplies the runtime-specific snapshot and restore operations.
+
 ### Prompts
 
 A new prompt's types and `Render` function go in a file of their own, `prompts/assistant_<topic>.go`, as

@@ -91,9 +91,10 @@ func (c *Component) openChannelKey(ctx context.Context, channel, sealed string) 
 	return c.openLauncherKey(ctx, sealed, channel, "")
 }
 
-func noSecretProvider(ref string) error {
+func noSecretProvider(ref string) *SecretResolutionError {
 	scheme, _ := extension.ReferenceScheme(ref)
-	return i18n.Err("hub-extension_secrets.no_provider", i18n.Args{"scheme": scheme + "://"})
+	message := i18n.Err("hub-extension_secrets.no_provider", i18n.Args{"scheme": scheme + "://"})
+	return NewSecretResolutionError("no_provider", 0, message, message)
 }
 
 // sealKeyReference checks a reference for launcher's key (machine's own when set) and seals it: one of a scheme an
@@ -262,6 +263,21 @@ func (c *Component) LauncherReferences(ctx context.Context) []LauncherReference 
 	return out
 }
 
+// A revoked reference drops the provider's retained launcher value. A channel owns
+// its sealed copy and keeps it on every failure. Only the localized error is public.
+func writeKeyRefreshError(w http.ResponseWriter, failure *SecretResolutionError, machine string, keepSealed bool) {
+	status, kept := http.StatusServiceUnavailable, true
+	if failure.Reason() == SecretRevoked {
+		status, kept = http.StatusConflict, keepSealed
+	}
+	body := apierr.CodeBody(w, status, proto.CodeLauncherKeyUnresolved, failure)
+	body["secret_code"], body["kept"] = failure.Code(), kept
+	if machine != "" {
+		body["machine"] = machine
+	}
+	apierr.WriteBody(w, status, body)
+}
+
 // refreshLauncherKey is POST /api/v1/launchers/{name}/refresh-key: each of the launcher's keys that is a reference is
 // asked for again, its own first, then each computer's own. All answered: {launcher, refreshed: [{machine?}]}. The
 // first that is not: launcher_key_unresolved with the provider's words and secret_code; kept says whether what was
@@ -289,26 +305,18 @@ func (c *Component) refreshLauncherKey(w http.ResponseWriter, r *http.Request) {
 		apierr.Write(w, http.StatusBadRequest, i18n.Err("hub-extension_secrets.not_reference"))
 		return
 	}
-	if c.host.SecretRefs() == nil {
-		apierr.Write(w, http.StatusBadRequest, noSecretProvider(uses[0].reference))
+	refs := c.host.SecretRefs()
+	if refs == nil {
+		writeKeyRefreshError(w, noSecretProvider(uses[0].reference), uses[0].Machine, false)
 		return
 	}
 	for _, u := range uses {
-		if err := c.host.SecretRefs().RefreshLauncherSecret(ctx, u.reference, name, u.Machine); err != nil {
-			status, code, kept := http.StatusServiceUnavailable, "failed", true
+		if err := refs.RefreshLauncherSecret(ctx, u.reference, name, u.Machine); err != nil {
 			var se *SecretResolutionError
-			if errors.As(err, &se) {
-				code = se.Code()
-				if se.Reason() == SecretRevoked {
-					status, kept = http.StatusConflict, false
-				}
+			if !errors.As(err, &se) {
+				se = NewSecretResolutionError("failed", 0, i18n.Err("extension-status.failed"), err)
 			}
-			body := apierr.CodeBody(w, status, proto.CodeLauncherKeyUnresolved, err)
-			body["secret_code"], body["kept"] = code, kept
-			if u.Machine != "" {
-				body["machine"] = u.Machine
-			}
-			apierr.WriteBody(w, status, body)
+			writeKeyRefreshError(w, se, u.Machine, false)
 			return
 		}
 	}

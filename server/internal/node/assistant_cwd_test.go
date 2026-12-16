@@ -310,7 +310,7 @@ func TestStoppedAssistantConversationStaysPut(t *testing.T) {
 	path := writeDrift(t, home, sidA, assistant, skill)
 	n.mu.Lock()
 	n.paths[sidA] = path
-	n.procs[sidA] = &assistantProc{id: sidA, cwd: assistant, agent: "claude", exited: make(chan struct{})}
+	n.processes.Register(sidA, "", &assistantProc{id: sidA, cwd: assistant, agent: "claude", exited: make(chan struct{})})
 	n.mu.Unlock()
 	row := func() proto.Session {
 		t.Helper()
@@ -340,7 +340,7 @@ func TestStoppedAssistantConversationStaysPut(t *testing.T) {
 		t.Errorf("session.info running: %q", c)
 	}
 	n.mu.Lock()
-	delete(n.procs, sidA) // as interrupt leaves it
+	n.processes.Forget(sidA, "", n.processes.Session(sidA)) // as interrupt leaves it
 	n.mu.Unlock()
 	if s := row(); s.Cwd != assistant || s.Status != proto.StatusOffline {
 		t.Fatalf("stopped: %q %s", s.Cwd, s.Status)
@@ -365,8 +365,8 @@ func TestHookCardsArePlacedInTheConversationsDirectory(t *testing.T) {
 	fh := withFakeHub(t, n)
 	assistant, health := identity.AssistantDir(n.home), identity.HealthDir(n.home)
 	const healthSession, mainSession, agentSession = "11111111-0000-4000-8000-000000000001", "11111111-0000-4000-8000-000000000002", "11111111-0000-4000-8000-000000000003"
-	n.procs[healthSession] = &assistantProc{id: healthSession, agent: "claude", cwd: health, exited: make(chan struct{})}
-	n.procs[mainSession] = &assistantProc{id: mainSession, agent: "claude", cwd: assistant, exited: make(chan struct{})}
+	n.processes.Register(healthSession, "", &assistantProc{id: healthSession, agent: "claude", cwd: health, exited: make(chan struct{})})
+	n.processes.Register(mainSession, "", &assistantProc{id: mainSession, agent: "claude", cwd: assistant, exited: make(chan struct{})})
 	question, _ := json.Marshal(map[string]any{"questions": []map[string]any{{"question": "Which one?", "options": []map[string]any{{"label": "A"}, {"label": "B"}}}}})
 	for i, c := range []struct{ name, session, hookCwd, want, title string }{
 		{"health, from its reports", healthSession, filepath.Join(health, "reports"), health, "health"},

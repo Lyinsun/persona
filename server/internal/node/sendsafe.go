@@ -6,7 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"sync"
+	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/herdr"
@@ -15,6 +15,8 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/screen"
+	"github.com/nwverse/persona/server/internal/sessionexec"
+	"github.com/nwverse/persona/server/internal/sessionexec/assistant"
 )
 
 // Typing into someone's terminal is the riskiest thing Persona does. Before a message goes into a running agent's
@@ -187,8 +189,8 @@ func (n *Node) resumeLauncher(st sessionState, id string, opts sendOpts) (string
 // Delivery states a failed send reports: "none" when nothing reached the pane (safe to resend), "unknown" when the
 // failure came after typing started.
 const (
-	deliveredNone    = "none"
-	deliveredUnknown = "unknown"
+	deliveredNone    = sessionexec.DeliveredNone
+	deliveredUnknown = sessionexec.DeliveredUnknown
 )
 
 func refusal(code, message string, data map[string]any) error {
@@ -319,7 +321,7 @@ func (n *Node) checkPaneReady(ctx context.Context, pane, kind string, opts sendO
 	code, in := screen.CheckClaude(shown)
 	// What we typed a moment ago may still show while Claude takes it: wait for the box to empty rather than call our
 	// own message a draft.
-	for wait := time.Now().Add(2 * time.Second); code == screen.InputDraft && n.typing.ours(pane, in.Text) && time.Now().Before(wait); {
+	for wait := time.Now().Add(2 * time.Second); code == screen.InputDraft && n.ourInput(pane, in.Text) && time.Now().Before(wait); {
 		time.Sleep(100 * time.Millisecond)
 		if shown, err = read(); err != nil {
 			return err
@@ -386,7 +388,7 @@ func (n *Node) plainBoxRefusal(ctx context.Context, pane, shown, clearDraft stri
 	}
 	// What we typed a moment ago may still show while Claude takes it: wait for the box to empty rather than probe our
 	// own message and call it a draft (as herdr's check does).
-	for wait := time.Now().Add(2 * time.Second); n.typing.ours(pane, text) && time.Now().Before(wait); {
+	for wait := time.Now().Add(2 * time.Second); n.ourInput(pane, text) && time.Now().Before(wait); {
 		if !sleepCtx(ctx, 100*time.Millisecond) {
 			return unreadBoxRefusal()
 		}
@@ -612,112 +614,9 @@ func draftMessage(draft string) string {
 	return "电脑上的输入框里有没发出去的内容：「" + draft + "」。这条消息没有发出去，免得拼在一起。"
 }
 
-// sentLog remembers the client_msg_id of recent sends (10 minutes) so a retry is not typed twice.
-type sentLog struct {
-	mu   sync.Mutex
-	sent map[string]*sendRecord
-}
-
-type sendRecord struct {
-	at   time.Time
-	done chan struct{}
-	err  error
-}
-
-const sentTTL = 10 * time.Minute
-
-// once runs send for a client_msg_id at most once: a retry waits for a send in flight and returns its outcome, or
-// succeeds at once after a delivered one. Refused sends (nothing typed) are forgotten, so their retry runs again.
-func (l *sentLog) once(id string, send func() error) error {
-	return l.onceReplacing(id, nil, send)
-}
-
-// completed returns the cached attempt and whether it can be replaced after an echo check. An in-flight or
-// acknowledged send may still be written to the transcript later.
-func (l *sentLog) completed(id string) (*sendRecord, bool) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	r := l.sent[id]
-	if r == nil {
-		return nil, true
-	}
-	select {
-	case <-r.done:
-		return r, maybeDelivered(r.err)
-	default:
-		return r, false
-	}
-}
-
-// onceReplacing allows an echo-checked retry to supersede only the specific ambiguous attempt it checked.
-func (l *sentLog) onceReplacing(id string, previous *sendRecord, send func() error) error {
-	if id == "" {
-		return send()
-	}
-	l.mu.Lock()
-	if l.sent == nil {
-		l.sent = map[string]*sendRecord{}
-	}
-	for k, r := range l.sent {
-		if time.Since(r.at) > sentTTL && (k != id || previous == nil) {
-			select {
-			case <-r.done:
-				delete(l.sent, k)
-			default:
-			}
-		}
-	}
-	if r := l.sent[id]; r != nil && r != previous {
-		l.mu.Unlock()
-		<-r.done
-		return r.err
-	}
-	r := &sendRecord{at: time.Now(), done: make(chan struct{})}
-	l.sent[id] = r
-	l.mu.Unlock()
-	r.err = send()
-	if r.err != nil && !maybeDelivered(r.err) {
-		l.mu.Lock()
-		if l.sent[id] == r {
-			if previous != nil && rpcCode(r.err) == proto.CodeEchoUnconfirmed {
-				l.sent[id] = previous // the recheck declined before replacing the ambiguous attempt
-			} else {
-				delete(l.sent, id)
-			}
-		}
-		l.mu.Unlock()
-	}
-	close(r.done)
-	return r.err
-}
-
-// uncertain marks a failure while typing into the pane: the message may have arrived. A refusal (nothing delivered)
-// stays one.
-func uncertain(err error) error {
-	if err == nil {
-		return nil
-	}
-	var re *rpc.Error
-	if errors.As(err, &re) && re.Code != "" && deliveredOf(re) == deliveredNone {
-		return err
-	}
-	b, _ := json.Marshal(map[string]any{"delivered": deliveredUnknown})
-	return &rpc.Error{Message: err.Error(), Data: b}
-}
-
-func maybeDelivered(err error) bool {
-	e, ok := err.(*rpc.Error)
-	return ok && deliveredOf(e) == deliveredUnknown
-}
-
-// deliveredOf is the delivered an RPC error's data says, "" for none.
-func deliveredOf(e *rpc.Error) string {
-	var d struct {
-		Delivered string `json:"delivered"`
-	}
-	_ = json.Unmarshal(e.Data, &d)
-	return d.Delivered
-}
+func uncertain(err error) error       { return sessionexec.Uncertain(err) }
+func maybeDelivered(err error) bool   { return sessionexec.MaybeDelivered(err) }
+func deliveredOf(e *rpc.Error) string { return sessionexec.DeliveredOf(e) }
 
 // Herdr resumes offline sessions in a new pane, and so does Orca (all but Claude Code since #17044) once nothing has
 // the session open: a Claude session once its last pane runs no agent (suspended, in the background) and start's openElsewhereRefusal finds
@@ -793,4 +692,24 @@ func (n *Node) resumeEngineRefusal(ctx context.Context, id string) error {
 		return nil
 	}
 	return n.notRunningRefusal(ctx, id)
+}
+
+func (n *Node) execution() *sessionexec.Directory { return n.assistantExec().Execution() }
+
+func (n *Node) assistantExec() *assistant.Sessions { return &n.switches().sessions }
+
+// Wait outside the input reservation. A start supplies its own first prompt.
+func (n *Node) inputTurn(ctx context.Context, id string) (func(), error) {
+	return n.execution().Begin(ctx, id, admissionFrom(ctx), func() error {
+		if err := n.starts.wait(ctx, id); err != nil {
+			return err
+		}
+		return n.switches().wait(ctx, id)
+	})
+}
+
+func (n *Node) ourInput(pane, box string) bool {
+	text, ok := n.execution().Input().Recent(pane)
+	b := strings.Join(strings.Fields(box), "")
+	return ok && b != "" && (strings.HasPrefix(strings.Join(strings.Fields(text), ""), b) || pastePlaceholder.MatchString(box))
 }

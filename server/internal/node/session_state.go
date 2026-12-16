@@ -12,6 +12,7 @@ import (
 	"github.com/nwverse/persona/server/internal/compaction"
 	"github.com/nwverse/persona/server/internal/modelhttp"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/sessionexec/assistant"
 )
 
 // stateFile remembers which sessions Persona started and with which launcher. It lives in the hub's Postgres:
@@ -274,7 +275,7 @@ func (s *stateFile) merge(m map[string]sessionState) {
 		}
 		if cur, ok := s.Sessions[id]; !ok {
 			if len(v.SegmentInputs) > 0 {
-				v.SegmentInputs = mergeSegmentInputs(nil, v.SegmentInputs)
+				v.SegmentInputs = assistant.Merge(nil, v.SegmentInputs)
 			}
 			if v.Guest != nil && len(v.Guest) == 0 {
 				revRoomID := cmp.Or(strings.TrimSpace(v.RevokedGuestRoomID), strings.TrimSpace(v.GuestRoomID))
@@ -309,7 +310,7 @@ func (s *stateFile) merge(m map[string]sessionState) {
 			}
 			cur.SegmentOperation = cmp.Or(cur.SegmentOperation, v.SegmentOperation)
 			if len(v.SegmentInputs) > 0 {
-				cur.SegmentInputs = mergeSegmentInputs(v.SegmentInputs, cur.SegmentInputs)
+				cur.SegmentInputs = assistant.Merge(v.SegmentInputs, cur.SegmentInputs)
 			}
 			if cur.LaunchTranscript == "" {
 				cur.LaunchTranscript = v.LaunchTranscript
@@ -533,7 +534,7 @@ func (s *stateFile) adoptSwitch(id string, v sessionState) {
 		cur.EngineRuntime = v.EngineRuntime
 		cur.RemoteAgent = cur.RemoteAgent || v.RemoteAgent
 		if len(v.SegmentInputs) > 0 {
-			cur.SegmentInputs = mergeSegmentInputs(cur.SegmentInputs, v.SegmentInputs)
+			cur.SegmentInputs = assistant.Merge(cur.SegmentInputs, v.SegmentInputs)
 		}
 		v = cur
 	}
@@ -884,7 +885,7 @@ func (s *stateFile) put(id string, v sessionState) bool {
 		if len(old.SegmentInputs) > 0 {
 			v.SegmentInputs = old.SegmentInputs
 		} else if len(v.SegmentInputs) > 0 {
-			v.SegmentInputs = mergeSegmentInputs(nil, v.SegmentInputs)
+			v.SegmentInputs = assistant.Merge(nil, v.SegmentInputs)
 		}
 		// Owned by state.update: older process snapshots cannot replace the
 		// idle clock, the latest compaction result, or the compaction latches.
@@ -946,7 +947,7 @@ func (s *stateFile) put(id string, v sessionState) bool {
 			v.RevokedGuestRoomID = old.RevokedGuestRoomID
 		}
 	} else if len(v.SegmentInputs) > 0 {
-		v.SegmentInputs = mergeSegmentInputs(nil, v.SegmentInputs)
+		v.SegmentInputs = assistant.Merge(nil, v.SegmentInputs)
 	}
 	s.indexStartAlias(id, v.LaunchTranscript)
 	s.storeLocked(id, v)

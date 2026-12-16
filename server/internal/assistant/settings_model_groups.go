@@ -2,14 +2,12 @@ package assistant
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"slices"
 
 	"github.com/nwverse/persona/server/internal/assistant/models"
-	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
 
@@ -156,24 +154,19 @@ func (s *Service) setModelGroupPatch(ctx context.Context, id string, patch model
 		}
 		return &ownChange{summary: fmt.Sprintf("%s is unchanged; nothing to do.", models.ModelKey(id))}, nil
 	}
-	l := s.lang(ctx)
-	approved := prep.Card(l)
 	revision := prep.Revision()
-	what := "binding"
-	if providerRequired {
-		what = "provider"
-	}
 	applyFn := func(ctx context.Context) (string, error) {
-		return s.models().ApplyModelGroupPatch(ctx, id, patch, providerRequired, strictList, revision, l, approved, what)
+		return s.models().ApplyModelGroupPatch(ctx, prep)
 	}
 	ch := &ownChange{
+		proposalDigest:      prep.Digest(),
 		applyChecksProposal: true,
 		revision:            &revision,
 		cardText:            func(lang i18n.Lang) string { return prep.Card(lang) },
 		apply:               applyFn,
 	}
 	if providerRequired || strictList {
-		s.decorateModelGroupGuard(ctx, id, patch, prep, ch, providerRequired)
+		decorateModelGroupGuard(id, prep, ch, providerRequired)
 	}
 	return ch, nil
 }
@@ -184,45 +177,11 @@ func mustProvider(patch models.ModelPatch) string {
 	return p
 }
 
-// modelGroupProviderPreparation is the root-facing view of a provider-only preparation for the existing root tests
-// and the card helper. The engine itself lives in the models component.
-type modelGroupProviderPreparation struct {
-	purpose models.ModelPurpose
-	prep    models.ModelGroupPreparation
-}
-
-func (p modelGroupProviderPreparation) card(l i18n.Lang) string { return p.prep.Card(l) }
-
-// prepareModelGroupProviderLocked keeps the historical root entry point for the provider-string path. The models
-// component takes its own lock; the Locked suffix is retained for callers and tests that used to hold it.
-func (s *Service) prepareModelGroupProviderLocked(ctx context.Context, id, providerID string) (modelGroupProviderPreparation, error) {
-	raw, _ := json.Marshal(providerID)
-	prep, err := s.models().PrepareModelGroupPatch(ctx, id, models.ModelPatch{Provider: raw}, true, false)
-	if err != nil {
-		return modelGroupProviderPreparation{}, err
-	}
-	return modelGroupProviderPreparation{purpose: prep.Purpose(), prep: prep}, nil
-}
-
-func (s *Service) applyModelGroupProvider(ctx context.Context, id, providerID string, revision int64, l i18n.Lang, approved string) (string, error) {
-	raw, _ := json.Marshal(providerID)
-	return s.models().ApplyModelGroupPatch(ctx, id, models.ModelPatch{Provider: raw}, true, false, revision, l, approved, "provider")
-}
-
 // decorateModelGroupGuard adds the spend/API-warning decision class and, when reversible, the exact restore
 // arguments. Provider-string edits restore the prior provider ID; object edits restore the full prior override so a
 // model/effort-only change is undone precisely.
-func (s *Service) decorateModelGroupGuard(ctx context.Context, id string, patch models.ModelPatch, prep models.ModelGroupPreparation, ch *ownChange, providerRequired bool) {
-	providerID := cmp.Or(prep.Binding().Provider, prep.After().Provider)
-	warn := prep.APIWarning()
-	if warn == "" {
-		warn = s.models().BindingAPIWarning(ctx, "api", prep.After())
-	}
-	kind := prep.SelectedKind()
-	if kind != "api" && s.models().IsAPIProvider(ctx, providerID) {
-		kind = "api"
-	}
-	verdict := settings.EvaluateModelGroupGuard(kind, warn, prep.After())
+func decorateModelGroupGuard(id string, prep models.ModelGroupPreparation, ch *ownChange, providerRequired bool) {
+	verdict := prep.Guard()
 	ch.decisionClass = verdict.DecisionClass()
 	if !verdict.ReversibleOK() {
 		return

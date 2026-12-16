@@ -153,7 +153,7 @@ func TestCCPluginServesSessionGuards(t *testing.T) {
 			t.Fatalf("eligible kind %q was refused", kind)
 		}
 	}
-	n.procs[sidA] = &assistantProc{id: sidA}
+	n.processes.Register(sidA, "", &assistantProc{id: sidA})
 	if c := (claudeProc{SessionID: sidA, Kind: "interactive"}); ccPluginServes(n, c) || n.ccPluginServesPermissions(c) {
 		t.Fatal("Assistant admitted by the manual-session fallback")
 	}

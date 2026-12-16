@@ -74,7 +74,7 @@ func (n *Node) sourcePermissionWith(pids []int, parent func(int) (int, error), s
 
 func (n *Node) processAttestor(pid int, id string) nodekit.Attestor {
 	n.mu.Lock()
-	p := n.procs[id]
+	p := n.processes.Session(id)
 	n.mu.Unlock()
 	if p == nil || p.cmd == nil || p.cmd.Process == nil || p.cmd.Process.Pid != pid || p.born.IsZero() {
 		return nil
@@ -82,7 +82,7 @@ func (n *Node) processAttestor(pid int, id string) nodekit.Attestor {
 	current := func() bool {
 		n.mu.Lock()
 		defer n.mu.Unlock()
-		return n.procs[id] == p && p.attributable() && !p.stopped.Load() && !p.guest
+		return n.processes.Session(id) == p && p.attributable() && !p.stopped.Load() && !p.guest
 	}
 	switch p.agent {
 	case "claude":

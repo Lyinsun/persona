@@ -302,14 +302,24 @@ func (c *Component) startDeltaUpgrade(ctx context.Context, st PageStore, machine
 	if updated == nil {
 		return
 	}
-	// Replay only the payloads that actually need upgrading. Replaying a compact boundary would clear the handoff
-	// summary that the delta path just refreshed.
+	// Replay complete seq groups that need a payload upgrade. Dropping a same-seq sibling would renumber its
+	// position from zero in prepareConversationPageRows and collide with the omitted block; a seq group containing a
+	// compact boundary is skipped entirely because replaying that boundary would clear the summary just refreshed.
+	needsUpgrade := map[int]bool{}
+	hasCompact := map[int]bool{}
+	for _, it := range res.page.Items {
+		if it.Compact != nil {
+			hasCompact[it.Seq] = true
+		}
+		if deltaItemNeedsUpgrade(it) {
+			needsUpgrade[it.Seq] = true
+		}
+	}
 	upgradeItems := make([]proto.Item, 0, len(res.page.Items))
 	for _, it := range res.page.Items {
-		if it.Compact != nil || !deltaItemNeedsUpgrade(it) {
-			continue
+		if needsUpgrade[it.Seq] && !hasCompact[it.Seq] {
+			upgradeItems = append(upgradeItems, it)
 		}
-		upgradeItems = append(upgradeItems, it)
 	}
 	if len(upgradeItems) == 0 {
 		return

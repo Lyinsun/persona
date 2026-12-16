@@ -9,6 +9,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/durablehistory"
 	"github.com/nwverse/persona/server/internal/assistant/histguard"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
+	"github.com/nwverse/persona/server/internal/assistant/searchindex"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -72,6 +73,10 @@ var (
 )
 
 func (s *Service) historyCall(ctx context.Context, machine, method string, raw json.RawMessage) (json.RawMessage, bool, error) {
+	if !searchindex.IsBackgroundCall(ctx) {
+		done := s.searchIndex().ForegroundRead()
+		defer done()
+	}
 	return s.durableHistory().Answer(ctx, machine, method, raw)
 }
 func (s *Service) historyKnown(ctx context.Context, machine, sid string) bool {

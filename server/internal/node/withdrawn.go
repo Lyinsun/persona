@@ -159,7 +159,7 @@ func (n *Node) lookOnce(id, pane string) bool {
 		n.withdrawn(id, f, line, at, "", pane, false)
 		return true
 	}
-	unlock, free := n.typing.tryLock(id)
+	unlock, free := n.execution().Writes().TryTake(id)
 	if !free {
 		return false // a send is typing into the session: its own words may be in the box
 	}

@@ -879,7 +879,7 @@ func TestRuntimeAssistantEnvironmentDisconnectBetweenHubConnectionsReleasesKeepe
 	}
 
 	// Detach simulates the gap between two hub connections on a resident node.
-	shared.detach(n)
+	detachTestHub(shared, n)
 	_ = host.conn.Close()
 	waitFor(t, "keeper leases released while hub detached", func() bool {
 		gp := keeper.gp
