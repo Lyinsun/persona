@@ -481,6 +481,9 @@ func (s *Service) supervisedWorking(ctx context.Context, t Todo) {
 		if clearWait {
 			ownerWaitEnded, endedOwnerWaitKey, v.Waits = true, ownerWaitCardlessKey(v.Waits), nil
 		}
+		// This is a resumed working round after review or a wait: a prior quiet declaration belongs to
+		// the earlier stretch and is dropped; the Agent can declare a fresh window if still needed.
+		clearQuietForNewRound(v)
 		endedPendingReview = endedPending
 		return true
 	}); err != nil {

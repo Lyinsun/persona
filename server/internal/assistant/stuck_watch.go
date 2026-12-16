@@ -298,6 +298,9 @@ func stuckOf(t Todo, agents []proto.Session, starting bool, progressAt, now time
 	if v.Waits != nil || starting {
 		return stuckCase{}, false
 	}
+	if quietWindowActive(v.QuietUntil, now) {
+		return stuckCase{}, false // the agent declared a bounded quiet window (a long build or test run)
+	}
 	if v.Progress != nil {
 		clock = stuckLater(clock, v.Progress.At)
 	}
@@ -455,7 +458,7 @@ func (s *Service) stuckWatch(ctx context.Context, now time.Time, reads *stuckWat
 		if t.failedStart() || len(t.Agents) > 0 || !dispatchedAt.IsZero() {
 			c, ok = stuckOf(t, agents, starting, stuckLater(dispatchedAt, moved[0]), now)
 		}
-		if due, has := t.dueBy(loc); !ok && has && !now.Before(due) && !starting && !s.stuckParentWaiting(t, dispatchedAt) {
+		if due, has := overdueDueForTask(ctx, reads.history, t, loc, now); !ok && has && !now.Before(due) && !starting && !s.stuckParentWaiting(t, dispatchedAt) {
 			c, ok = overdueStuckOf(t, due, starting, now) // past its deadline and still open (plan_due.go)
 			for _, a := range activeTodoAgents(t) {
 				moved = append(moved, a.LinkedAt)

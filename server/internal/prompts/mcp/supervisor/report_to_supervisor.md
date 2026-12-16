@@ -6,6 +6,8 @@ For a to-do handoff, copy `handoff_receipt` and report the checked `head`/`artif
 
 Use `phase: waiting` with `wait_state` only for unmet criteria awaiting an actor, PR, issue, CI, deployment or a time window. Unobserved external waits default to a 2h recheck; prefer an approved blocked watch. If only manual checks or an unobserved page remain, use `kind: done`, `phase: done`, omit `wait_state`, and put follow-ups in `text`/`evidence`; any non-waiting phase clears the wait. Set `delivery_pr` to the real delivery PR; verify merge and deployment independently.
 
+If the next stretch is genuinely output-free for a bounded time — a long build, test run or migration — set `quiet_until` to the RFC 3339 time you expect to report again. Supervision then holds its stalled/stuck alerts until then; the server caps one declaration at 2 hours, so renew it with another progress report if the work runs longer. Do not use it to hide real stalls or to wait indefinitely; a decision or answer you need still goes via `question`.
+
 ```json
 {
   "type": "object",
@@ -129,6 +131,10 @@ Use `phase: waiting` with `wait_state` only for unmet criteria awaiting an actor
     "steps": {
       "type": "integer",
       "description": "Total number of steps."
+    },
+    "quiet_until": {
+      "type": "string",
+      "description": "Optional RFC 3339 time: the end of a bounded output-free stretch (long build/test); stalled alerts pause until then and the server caps the window at 2 hours."
     },
     "urgent": {
       "type": "boolean",

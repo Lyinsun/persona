@@ -146,6 +146,9 @@ func overdueStuckOf(t Todo, due time.Time, starting bool, now time.Time) (stuckC
 	if v.Waits != nil || starting {
 		return stuckCase{}, false
 	}
+	if quietWindowActive(v.QuietUntil, now) {
+		return stuckCase{}, false // the agent declared a bounded quiet window (a long build or test run)
+	}
 	since, after := due, time.Duration(0)
 	if handled := stuckHandledAt(v); handled.After(due) {
 		since, after = handled, stuckAfter

@@ -1233,6 +1233,9 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 		Wait       *assistantwire.TaskWaitState `json:"wait_state"`
 		PR         string                       `json:"delivery_pr"`
 		Watch      *agentParkWatchRequest       `json:"watch"`
+		// QuietUntil is an optional bounded declaration that the Agent expects no progress
+		// output until this RFC 3339 time (a long build/test run). The server caps it.
+		QuietUntil *string `json:"quiet_until"`
 		// The collaboration pipeline's stage contract (role_pipeline.go): the commit this stage produced or
 		// checked, the artifact it hands on, and a review's verdict.
 		Head        string `json:"head"`
@@ -1247,6 +1250,20 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 	default:
 		return "", fmt.Errorf("kind must be progress, question, blocked or done")
 	}
+	// The quiet window is validated against the receipt time before the ReportID replay may
+	// move `now` to the original report's timestamp.
+	var quietUntil *time.Time
+	if a.QuietUntil != nil {
+		raw := strings.TrimSpace(*a.QuietUntil)
+		if raw == "" {
+			quietUntil = nil // an explicit empty declaration clears the standing window
+		} else if at, ok := ParseQuietUntil(raw, now); ok {
+			quietUntil = &at
+		} else {
+			return "", fmt.Errorf("quiet_until must be an RFC 3339 time in the future; the server caps a single quiet window at %s", superviseQuietMax)
+		}
+	}
+
 	if a.Kind == upReportBlocked {
 		taskapp.FillReportedWaitTime(a.Wait)
 	}
@@ -1411,6 +1428,22 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 		return "", supervisequeue.NewReportRateLimitError(reportLimit, reportWindow, supervisequeue.RetryAfterSeconds(retryAfter))
 	}
 	reserved = true
+	// Persist the declared quiet window only once the report passed validation and the rate
+	// limit, so a rejected report cannot silence the watch. Watch/handoff paths return earlier.
+	if a.QuietUntil != nil && t.Supervision != nil {
+		if _, _, err := s.updateSupervision(ctx, t.ID, func(v *Supervision) bool {
+			if quietUntil == nil {
+				return clearQuietForNewRound(v)
+			}
+			if v.QuietUntil != nil && v.QuietUntil.Equal(*quietUntil) {
+				return false
+			}
+			v.QuietUntil = quietUntil
+			return true
+		}); err != nil {
+			return "", err
+		}
+	}
 	// A blocked update may add findings, but cannot declare a clean completion.
 	if a.Findings != nil && (a.Kind == upReportDone || len(findings) != 0) {
 		version, err := s.recordInvestigationFindings(ctx, t, SessionRef{MachineID: machine, SessionID: session}, findings, now)

@@ -163,6 +163,10 @@ func (s *Service) noProgressSignal(t Todo, c proto.Session, now time.Time) (supe
 	if taskprojection.AliveBackgroundWork(c, now) {
 		return superviseSignal{}, false
 	}
+	if quietWindowActive(t.Supervision.QuietUntil, now) {
+		// Inside an Agent-declared quiet window the wait/repeat stretch is expected, not a no-progress fault.
+		return superviseSignal{}, false
+	}
 	expect := t.Supervision.ExpectMinutes
 	since, calls, waits, ok := w.Check(now, superviseSpinCalls, supervisepure.SpinAfter(expect), supervisePostPRSpin, stallAfter(expect))
 	if !ok {

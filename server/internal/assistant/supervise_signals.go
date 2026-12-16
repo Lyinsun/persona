@@ -1614,6 +1614,9 @@ func watchSignals(t Todo, agents []proto.Session, now time.Time, groups ...super
 		return nil
 	}
 	var out []superviseSignal
+	// An Agent-declared quiet window (a long build or test run) pauses the stall signals until it
+	// ends; needs_you and the other wait signals above still fire.
+	quiet := quietWindowActive(v.QuietUntil, now)
 	// An agent the task was handed over from is not watched: it would raise stalled from its last update forever (#6483).
 	for _, c := range currentTaskAgents(agents, supersededAgents(t, agents)) {
 		base := superviseSignal{Todo: t.ID, Machine: c.MachineID, Session: c.SessionID}
@@ -1637,17 +1640,19 @@ func watchSignals(t Todo, agents []proto.Session, now time.Time, groups ...super
 			if c.State == proto.StateWorking {
 				after = stallAfter(v.ExpectMinutes)
 			}
-			if still := v.activeTimeSince(moved, now); !moved.IsZero() && still >= after {
+			if still := v.activeTimeSince(moved, now); !quiet && !moved.IsZero() && still >= after {
 				g := base
 				g.Kind, g.Key, g.Minutes = sigStalled, stalledSignalKey(c.SessionID, moved), int(still.Minutes())
 				g.Detail = strings.TrimSpace(c.Activity)
 				out = append(out, g)
-			} else if since := taskprojection.ForegroundStallSince(&c, now); !since.IsZero() &&
-				(v.state(t) == "" || v.state(t) == reviewRework) {
-				g := base
-				g.Kind, g.Key, g.Minutes = sigForegroundStalled, stalledSignalKey(c.SessionID, since), int(now.Sub(since).Minutes())
-				g.Detail = "The Agent may be stuck. Its terminal and work history have stopped changing. Let the owner know and leave the Agent running."
-				out = append(out, g)
+			} else if !quiet {
+				if since := taskprojection.ForegroundStallSince(&c, now); !since.IsZero() &&
+					(v.state(t) == "" || v.state(t) == reviewRework) {
+					g := base
+					g.Kind, g.Key, g.Minutes = sigForegroundStalled, stalledSignalKey(c.SessionID, since), int(now.Sub(since).Minutes())
+					g.Detail = "The Agent may be stuck. Its terminal and work history have stopped changing. Let the owner know and leave the Agent running."
+					out = append(out, g)
+				}
 			}
 		}
 	}

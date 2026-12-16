@@ -413,6 +413,10 @@ func taskStuck(t Todo, tr todoTriage, reached bool, now time.Time) bool {
 		// a leader report or sigLeaderStuck should nag about.
 		return false
 	}
+	if t.Supervision != nil && quietWindowActive(t.Supervision.QuietUntil, now) {
+		// The working Agent declared a bounded quiet window (a long build or test run): not stuck yet.
+		return false
+	}
 	if t.Supervision != nil && t.Supervision.state(t) == reviewParked {
 		// Parked until a time still ahead: that explicit external wait owns its own wake-up (parkedDueSignal raises
 		// parked_due at Until), so before its deadline it is the recorded plan, not stalled work. Exempt only inside
