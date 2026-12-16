@@ -41,23 +41,15 @@ func approvalMirrorKnownReadTool(name string) bool {
 
 func approvalMirrorToolName(name string) string { return settings.ApprovalMirrorToolName(name) }
 
-func cleanApprovalMirrorTools(names []string) []string { return settings.CleanApprovalMirrorTools(names) }
+func cleanApprovalMirrorTools(names []string) []string {
+	return settings.CleanApprovalMirrorTools(names)
+}
 
 func (s *Service) approvalMirrorExcludeInternalOn(ctx context.Context, v Settings) bool {
 	if v.ApprovalMirrorExcludeInternal != nil {
 		return *v.ApprovalMirrorExcludeInternal
 	}
 	return s.hello(ctx).Assistant.ApprovalMirrorExcludeInternal
-}
-
-func approvalMirrorToolNames(v Settings) []string {
-	if v.ApprovalMirrorTools != nil {
-		return cleanApprovalMirrorTools(*v.ApprovalMirrorTools)
-	}
-	if v.ApprovalMirrorExcludeInternal != nil && *v.ApprovalMirrorExcludeInternal {
-		return settings.ExternalOnlyApprovalMirrorTools()
-	}
-	return slices.Clone(defaultApprovalMirrorTools)
 }
 
 func (s *Service) approvalMirrorToolNamesEffective(ctx context.Context, v Settings) []string {

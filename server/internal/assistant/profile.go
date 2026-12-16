@@ -1238,22 +1238,22 @@ type assistantView struct {
 	ApprovalMirrorExcludeInternal bool     `json:"approval_mirror_exclude_internal"`
 	BranchDefaultPermissionMode   string   `json:"branch_default_permission_mode,omitempty"`
 	ApprovalMirrorTools           []string `json:"approval_mirror_tools"`
-	IdleAutoCompact           bool     `json:"idle_auto_compact"`
-	IdleAutoCompactMinutes    int      `json:"idle_auto_compact_minutes"`
-	IdleAutoCompactTokens     int      `json:"idle_auto_compact_tokens"`
-	MainAutoCompactTokens     int      `json:"main_auto_compact_tokens"`
-	MainAutoCompactTurnEnd    bool     `json:"main_auto_compact_turn_end"`
-	IdleAutoRotate            bool     `json:"idle_auto_rotate"`
-	IdleAutoRotateMinutes     int      `json:"idle_auto_rotate_minutes"`
-	IdleAutoRotateTurns       int      `json:"idle_auto_rotate_turns"`
-	IdleAutoRotateDays        int      `json:"idle_auto_rotate_days"`
-	AgyIdleAutoCompact        bool     `json:"agy_idle_auto_compact"`
-	AgyIdleAutoCompactMinutes int      `json:"agy_idle_auto_compact_minutes"`
-	AgyIdleAutoCompactTokens  int      `json:"agy_idle_auto_compact_tokens"`
-	CacheKeepalive            bool     `json:"cache_keepalive"`
-	CacheKeepaliveMinutes     int      `json:"cache_keepalive_minutes"`
-	CacheKeepaliveMax         int      `json:"cache_keepalive_max"`
-	IdleReleaseMinutes        int      `json:"idle_release_minutes"`
+	IdleAutoCompact               bool     `json:"idle_auto_compact"`
+	IdleAutoCompactMinutes        int      `json:"idle_auto_compact_minutes"`
+	IdleAutoCompactTokens         int      `json:"idle_auto_compact_tokens"`
+	MainAutoCompactTokens         int      `json:"main_auto_compact_tokens"`
+	MainAutoCompactTurnEnd        bool     `json:"main_auto_compact_turn_end"`
+	IdleAutoRotate                bool     `json:"idle_auto_rotate"`
+	IdleAutoRotateMinutes         int      `json:"idle_auto_rotate_minutes"`
+	IdleAutoRotateTurns           int      `json:"idle_auto_rotate_turns"`
+	IdleAutoRotateDays            int      `json:"idle_auto_rotate_days"`
+	AgyIdleAutoCompact            bool     `json:"agy_idle_auto_compact"`
+	AgyIdleAutoCompactMinutes     int      `json:"agy_idle_auto_compact_minutes"`
+	AgyIdleAutoCompactTokens      int      `json:"agy_idle_auto_compact_tokens"`
+	CacheKeepalive                bool     `json:"cache_keepalive"`
+	CacheKeepaliveMinutes         int      `json:"cache_keepalive_minutes"`
+	CacheKeepaliveMax             int      `json:"cache_keepalive_max"`
+	IdleReleaseMinutes            int      `json:"idle_release_minutes"`
 
 	AutoFreshSegment *autoFreshSegmentView `json:"auto_fresh_segment,omitempty"`
 	// StartRequestedTasks is in effect, like MainTasksQuiet.
@@ -1443,7 +1443,7 @@ func (s *Service) viewWithSettingsAndTopics(ctx context.Context, v Settings, wit
 		ApprovalMirrorExcludeInternal: s.approvalMirrorExcludeInternalOn(ctx, v),
 		BranchDefaultPermissionMode:   cmp.Or(strings.TrimSpace(v.BranchDefaultPermissionMode), s.hello(ctx).Assistant.BranchDefaultPermissionMode),
 		ApprovalMirrorTools:           s.approvalMirrorToolNamesEffective(ctx, v),
-		StartRequestedTasks:   quietOn(v.StartRequestedTasks), RecordingDays: recordingAudioDaysOf(v), RecordingAudioDays: recordingAudioDaysOf(v),
+		StartRequestedTasks:           quietOn(v.StartRequestedTasks), RecordingDays: recordingAudioDaysOf(v), RecordingAudioDays: recordingAudioDaysOf(v),
 		HerdrTerminalReclaim:      quietOn(v.HerdrTerminalReclaim),
 		HerdrTerminalGraceMinutes: herdrTerminalGraceMinutes(v),
 		RecordingTextDays:         recordingTextDaysOf(v), MinutesDays: kb.MinutesDaysFor(minutesDaysSetting(v), recordingTextDaysOf(v)),

@@ -17,6 +17,17 @@ describe("permissionContext", () => {
     expect(stripPermissionProtocol("<persona-approval-res")).toBe("");
   });
 
+  it("strips nested same-name and self-closing persona protocol tags cleanly", () => {
+    expect(
+      stripPermissionProtocol(
+        "前文<persona-context>第一层<persona-context>第二层</persona-context>第三层</persona-context>后文",
+      ),
+    ).toBe("前文后文");
+    expect(
+      stripPermissionProtocol('A<persona-meta k="1"/><persona-context><persona-inner>x</persona-inner></persona-context>B'),
+    ).toBe("AB");
+  });
+
   it("skips approval callbacks and cleans mixed user and assistant text", () => {
     const items: Item[] = [
       item({ id: "u1", role: "user", kind: "text", text: '<persona-context kind="context">private</persona-context>\nFind the report' }),

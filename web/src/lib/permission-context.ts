@@ -40,11 +40,27 @@ export function stripPermissionProtocol(text: string): string {
     if (text[end - 1] === "/") {
       from = end + 1;
     } else {
-      const close = new RegExp(`</${match[0].slice(1)}\\s*>`, "gi");
-      close.lastIndex = end + 1;
-      const found = close.exec(text);
-      if (!found) return result.trim();
-      from = close.lastIndex;
+      const tagName = match[0].slice(1);
+      const token = new RegExp(`<(\\/)?${tagName}(?=[\\s/>]|$)`, "gi");
+      token.lastIndex = end + 1;
+      let depth = 1;
+      let nextFrom = -1;
+      for (let t = token.exec(text); t; t = token.exec(text)) {
+        const tEnd = text.indexOf(">", token.lastIndex);
+        if (tEnd < 0) return result.trim();
+        if (t[1]) {
+          depth -= 1;
+          if (depth === 0) {
+            nextFrom = tEnd + 1;
+            break;
+          }
+        } else if (text[tEnd - 1] !== "/") {
+          depth += 1;
+        }
+        token.lastIndex = tEnd + 1;
+      }
+      if (nextFrom < 0) return result.trim();
+      from = nextFrom;
     }
     open.lastIndex = from;
   }

@@ -182,6 +182,12 @@ func TestOwnConfigAndSettingsBranchPermissionAndMirrorExcludeInternal(t *testing
 	if badRec.Code != http.StatusBadRequest {
 		t.Fatalf("invalid branch_default_permission_mode status=%d, want 400", badRec.Code)
 	}
+	// JSON null clears the personal override so manager.json default inheritance resumes.
+	clearRec := httptest.NewRecorder()
+	s.putSettings(clearRec, httptest.NewRequest(http.MethodPut, "/api/v1/assistant", bytes.NewBufferString(`{"approval_mirror_exclude_internal":null}`)))
+	if clearRec.Code != http.StatusOK || s.settings(ctx).ApprovalMirrorExcludeInternal != nil {
+		t.Fatalf("null should clear override: status=%d val=%v", clearRec.Code, s.settings(ctx).ApprovalMirrorExcludeInternal)
+	}
 }
 
 func TestBranchDefaultPermissionModeAppliesToNonMainStartOnly(t *testing.T) {

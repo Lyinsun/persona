@@ -604,7 +604,7 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		if in.LarkSelfDMAutoApprove != nil {
 			v.LarkSelfDMAutoApprove = in.LarkSelfDMAutoApprove
 		}
-		if in.ApprovalMirrorExcludeInternal != nil {
+		if jsonHasKey(raw, "approval_mirror_exclude_internal") {
 			v.ApprovalMirrorExcludeInternal = in.ApprovalMirrorExcludeInternal
 		}
 		if jsonHasKey(raw, "branch_default_permission_mode") {

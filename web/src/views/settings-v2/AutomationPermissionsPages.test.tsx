@@ -1090,4 +1090,53 @@ describe("Settings v2 PermissionsPage", () => {
     await flush();
     expect(puts).toContainEqual({ lark_self_dm_auto_approve: true });
   });
+
+  it("rolls back inline preview, max chars draft, and self-DM toggles when server PUT response omits confirmation", async () => {
+    installApiMock((_url, _body) => {
+      // Simulate a response missing the new fields (e.g. older manager or unconfirmed save)
+      const { approval_inline_preview: _p, approval_inline_preview_max_chars: _m, lark_self_dm_auto_approve: _s, ...legacy } = fullAssistantProfile;
+      return legacy;
+    });
+
+    history.replaceState(null, "", "/settings?tab=safety");
+    await act(async () => {
+      root.render(
+        <Suspense fallback={null}>
+          <SettingsV2Shell onToggleSidebar={() => {}} />
+        </Suspense>,
+      );
+    });
+    await act(async () => vi.dynamicImportSettled());
+    await flush();
+
+    // Max chars draft reverts to 8000 on unconfirmed PUT
+    const maxCharsInput = host.querySelector<HTMLInputElement>('[data-settings-row="approval-inline-preview-max-chars"] input')!;
+    expect(maxCharsInput.step).toBe("1");
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+      setter.call(maxCharsInput, "201");
+      maxCharsInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      maxCharsInput.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+    });
+    await flush();
+    expect(maxCharsInput.value).toBe("8000");
+
+    // Inline preview switch reverts to true on unconfirmed PUT
+    const previewSwitch = host.querySelector<HTMLButtonElement>('[data-settings-row="approval-inline-preview"] [role="switch"]')!;
+    await act(async () => {
+      previewSwitch.click();
+    });
+    await flush();
+    expect(previewSwitch.getAttribute("aria-checked")).toBe("true");
+
+    // Self-DM switch reverts to false on unconfirmed PUT
+    const selfDMSwitch = host.querySelector<HTMLButtonElement>('[data-settings-row="lark-self-dm-auto-approve"] [role="switch"]')!;
+    await act(async () => {
+      selfDMSwitch.click();
+    });
+    await flush();
+    expect(selfDMSwitch.getAttribute("aria-checked")).toBe("false");
+  });
 });

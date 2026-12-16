@@ -116,13 +116,17 @@ function PermissionsPageInner({ manager }: { manager: string }) {
 
   const setApprovalInlinePreview = async (on: boolean) => {
     if (inlinePreviewBusy) return;
+    const before = info?.approval_inline_preview ?? !on;
     setInlinePreviewBusy(true);
     setInfo((cur) => (cur ? { ...cur, approval_inline_preview: on } : cur));
     try {
       const r = await scopedApi<PermissionsProfile>("/assistant", { method: "PUT", json: { approval_inline_preview: on } });
-      setInfo((cur) => (cur ? { ...cur, approval_inline_preview: r.approval_inline_preview ?? on } : cur));
+      if (r.manager !== manager || r.approval_inline_preview !== on) {
+        throw new Error(t("settings-assistantsettings.owner_approval_unconfirmed"));
+      }
+      setInfo((cur) => (cur ? { ...cur, approval_inline_preview: r.approval_inline_preview } : cur));
     } catch (e) {
-      setInfo((cur) => (cur ? { ...cur, approval_inline_preview: !on } : cur));
+      setInfo((cur) => (cur ? { ...cur, approval_inline_preview: before } : cur));
       toast(t("settings-assistantsettings.save_failed", { error: errorText(e) }), "error");
     } finally {
       setInlinePreviewBusy(false);
@@ -138,17 +142,22 @@ function PermissionsPageInner({ manager }: { manager: string }) {
       return;
     }
     setInlinePreviewMaxCharsError("");
-    if (parsed === info.approval_inline_preview_max_chars) return;
+    const before = info.approval_inline_preview_max_chars;
+    if (parsed === before) return;
     setInlinePreviewBusy(true);
     try {
       const r = await scopedApi<PermissionsProfile>("/assistant", {
         method: "PUT",
         json: { approval_inline_preview_max_chars: parsed },
       });
-      const next = r.approval_inline_preview_max_chars ?? parsed;
+      if (r.manager !== manager || r.approval_inline_preview_max_chars !== parsed) {
+        throw new Error(t("settings-assistantsettings.owner_approval_unconfirmed"));
+      }
+      const next = r.approval_inline_preview_max_chars;
       setInfo((cur) => (cur ? { ...cur, approval_inline_preview_max_chars: next } : cur));
       setInlinePreviewMaxCharsDraft(String(next));
     } catch (e) {
+      setInlinePreviewMaxCharsDraft(String(before));
       toast(t("settings-assistantsettings.save_failed", { error: errorText(e) }), "error");
     } finally {
       setInlinePreviewBusy(false);
@@ -157,13 +166,17 @@ function PermissionsPageInner({ manager }: { manager: string }) {
 
   const setLarkSelfDM = async (on: boolean) => {
     if (selfDMBusy) return;
+    const before = info?.lark_self_dm_auto_approve ?? !on;
     setSelfDMBusy(true);
     setInfo((cur) => (cur ? { ...cur, lark_self_dm_auto_approve: on } : cur));
     try {
       const r = await scopedApi<PermissionsProfile>("/assistant", { method: "PUT", json: { lark_self_dm_auto_approve: on } });
-      setInfo((cur) => (cur ? { ...cur, lark_self_dm_auto_approve: r.lark_self_dm_auto_approve ?? on } : cur));
+      if (r.manager !== manager || r.lark_self_dm_auto_approve !== on) {
+        throw new Error(t("settings-assistantsettings.owner_approval_unconfirmed"));
+      }
+      setInfo((cur) => (cur ? { ...cur, lark_self_dm_auto_approve: r.lark_self_dm_auto_approve } : cur));
     } catch (e) {
-      setInfo((cur) => (cur ? { ...cur, lark_self_dm_auto_approve: !on } : cur));
+      setInfo((cur) => (cur ? { ...cur, lark_self_dm_auto_approve: before } : cur));
       toast(t("settings-assistantsettings.save_failed", { error: errorText(e) }), "error");
     } finally {
       setSelfDMBusy(false);
@@ -293,7 +306,7 @@ function PermissionsPageInner({ manager }: { manager: string }) {
                         type="number"
                         min={200}
                         max={16000}
-                        step={100}
+                        step={1}
                         aria-label={t("settings-assistantsettings.approval_inline_preview_max_chars")}
                         value={inlinePreviewMaxCharsDraft}
                         disabled={inlinePreviewBusy || readOnly}

@@ -386,7 +386,7 @@ function MessagePreviewBlock({ ix }: { ix: Interaction }) {
         <p data-message-preview-mentions="" className="flex min-w-0 flex-wrap items-center gap-1 text-label text-ink-2">
           <span className="shrink-0 text-submeta font-medium text-ink-3">{t("approval-action.message_preview_mentions")}</span>
           {mentions.map((m) => (
-            <span key={m} className="rounded-control bg-surface px-1.5 py-0.5 text-submeta text-ink shadow-hairline">@{m}</span>
+            <span key={m} className="min-w-0 max-w-full break-all rounded-control bg-surface px-1.5 py-0.5 text-submeta text-ink shadow-hairline">@{m}</span>
           ))}
         </p>
       )}
