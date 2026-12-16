@@ -1,4 +1,4 @@
-package node
+package nodekit
 
 import "testing"
 
@@ -12,11 +12,11 @@ func TestTabLabel(t *testing.T) {
 		{"一个非常非常非常非常非常非常非常非常非常非常长的标签名字超过了三十二个字", "一个非常非常非常非常非常非常非常非常非常非常长的标签名字超过了三"}, // 32 characters
 	}
 	for _, c := range cases {
-		if got := tabLabel(c.name, taken); got != c.want {
-			t.Errorf("tabLabel(%q) = %q, want %q", c.name, got, c.want)
+		if got := TabLabel(c.name, taken); got != c.want {
+			t.Errorf("TabLabel(%q) = %q, want %q", c.name, got, c.want)
 		}
 	}
-	if got := tabLabel("", nil); got != "agent-1" {
-		t.Errorf("tabLabel in an empty workspace = %q", got)
+	if got := TabLabel("", nil); got != "agent-1" {
+		t.Errorf("TabLabel in an empty workspace = %q", got)
 	}
 }

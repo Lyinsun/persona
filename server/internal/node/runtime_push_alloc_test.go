@@ -114,10 +114,27 @@ func TestRuntimeRowExtrasReadsAsEachAlone(t *testing.T) {
 	const e1, e2 = `"0e000000-0000-4000-8000-0000000000e1"`, `"0e000000-0000-4000-8000-0000000000e2"`
 	const agyUpper = `"2586FBD7-0A15-45B4-88D9-C9900C30A2F1"`
 	for _, params := range []string{
-		`{"sessions":[{"session_id":` + id + `,"transcript":` + tr + `,"earlier_transcripts":[` + e1 + `,` + tr + `,"not an id",` + e1 + `,` + e2 + `]}]}`, `{"sessions":[{"session_id":` + id + `,"earlier_transcripts":[` + e1 + `]}]}`, `{"sessions":[{"session_id":` + id + `,"transcript":` + tr + `,"earlier_transcripts":` + e1 + `}]}`, `{"sessions":[{"session_id":` + id + `,"transcript":` + tr + `,"earlier_transcripts":[7]},{"session_id":"paseo-c1","transcript":` + e2 + `,"earlier_transcripts":[` + e1 + `]}]}`, `{"sessions":[{"session_id":` + id + `,"transcript":` + tr + `,"earlier_transcripts":null}]}`, `{"sessions":[{"session_id":` + id + `,"resume_argv":["pi","--resume"],"transcript":` + tr + `},{"session_id":"bad id","transcript":` + tr + `}]}`,
-		`{"sessions":[{"session_id":` + id + `,"resume_argv":"pi","transcript":` + tr + `}]}`, `{"sessions":[{"session_id":` + id + `,"resume_argv":["pi"],"transcript":7}]}`, `{"sessions":[{"session_id":` + id + `,"resume_argv":["pi",""]},{"session_id":` + id + `,"resume_argv":["pi","x"]}]}`, `{"sessions":[{"session_id":"paseo-c1","codex_thread":` + tr + `},{"session_id":"bad id","codex_thread":` + tr + `},{"session_id":"paseo-c2","codex_thread":"not a thread"}]}`, `{"sessions":[{"session_id":"paseo-c1","codex_thread":7,"transcript":` + tr + `}]}`, `{"sessions":[{"session_id":"paseo-c1","codex_thread":` + tr + `,"resume_argv":"pi"}]}`,
-		`{"sessions":[{"session_id":"paseo-a1","agy_conversation":` + agyUpper + `},{"session_id":"bad id","agy_conversation":` + agyUpper + `},{"session_id":"paseo-a2","agy_conversation":"not a uuid"},{"session_id":"agy-2586fbd7-0a15-45b4-88d9-c9900c30a2f1","agy_conversation":` + agyUpper + `}]}`, `{"sessions":[{"session_id":"paseo-a1","agy_conversation":7,"codex_thread":` + tr + `}]}`, `{"sessions":[{"session_id":"paseo-a1","agy_conversation":` + agyUpper + `,"resume_argv":"pi"}]}`, `{"sessions":[{"session_id":` + id + `,"transcript":` + tr + `}],"unlisted_transcripts":[` + tr + `,"not an id",` + id + `]}`, `{"sessions":[{"session_id":` + id + `,"transcript":` + tr + `}],"unlisted_transcripts":` + tr + `}`,
-		`{"sessions":[{"session_id":` + id + `,"resume_argv":"pi"}],"unlisted_transcripts":[` + tr + `]}`, `{"sessions":[{"session_id":` + id + `}],"unlisted_transcripts":[]}`, `{"sessions":[{"session_id":` + id + `}],"unlisted_transcripts":null}`, `{"sessions":null}`, `{"sessions":{}}`, `{}`, `[`,
+		`{"sessions":[{"session_id":` + id + `,"transcript":` + tr + `,"earlier_transcripts":[` + e1 + `,` + tr + `,"not an id",` + e1 + `,` + e2 + `]}]}`,
+		`{"sessions":[{"session_id":` + id + `,"earlier_transcripts":[` + e1 + `]}]}`,
+		`{"sessions":[{"session_id":` + id + `,"transcript":` + tr + `,"earlier_transcripts":` + e1 + `}]}`,
+		`{"sessions":[{"session_id":` + id + `,"transcript":` + tr + `,"earlier_transcripts":[7]},{"session_id":"paseo-c1","transcript":` + e2 + `,"earlier_transcripts":[` + e1 + `]}]}`,
+		`{"sessions":[{"session_id":` + id + `,"transcript":` + tr + `,"earlier_transcripts":null}]}`,
+		`{"sessions":[{"session_id":` + id + `,"resume_argv":["pi","--resume"],"transcript":` + tr + `},{"session_id":"bad id","transcript":` + tr + `}]}`,
+		`{"sessions":[{"session_id":` + id + `,"resume_argv":"pi","transcript":` + tr + `}]}`,
+		`{"sessions":[{"session_id":` + id + `,"resume_argv":["pi"],"transcript":7}]}`,
+		`{"sessions":[{"session_id":` + id + `,"resume_argv":["pi",""]},{"session_id":` + id + `,"resume_argv":["pi","x"]}]}`,
+		`{"sessions":[{"session_id":"paseo-c1","codex_thread":` + tr + `},{"session_id":"bad id","codex_thread":` + tr + `},{"session_id":"paseo-c2","codex_thread":"not a thread"}]}`,
+		`{"sessions":[{"session_id":"paseo-c1","codex_thread":7,"transcript":` + tr + `}]}`,
+		`{"sessions":[{"session_id":"paseo-c1","codex_thread":` + tr + `,"resume_argv":"pi"}]}`,
+		`{"sessions":[{"session_id":"paseo-a1","agy_conversation":` + agyUpper + `},{"session_id":"bad id","agy_conversation":` + agyUpper + `},{"session_id":"paseo-a2","agy_conversation":"not a uuid"},{"session_id":"agy-2586fbd7-0a15-45b4-88d9-c9900c30a2f1","agy_conversation":` + agyUpper + `}]}`,
+		`{"sessions":[{"session_id":"paseo-a1","agy_conversation":7,"codex_thread":` + tr + `}]}`,
+		`{"sessions":[{"session_id":"paseo-a1","agy_conversation":` + agyUpper + `,"resume_argv":"pi"}]}`,
+		`{"sessions":[{"session_id":` + id + `,"transcript":` + tr + `}],"unlisted_transcripts":[` + tr + `,"not an id",` + id + `]}`,
+		`{"sessions":[{"session_id":` + id + `,"transcript":` + tr + `}],"unlisted_transcripts":` + tr + `}`,
+		`{"sessions":[{"session_id":` + id + `,"resume_argv":"pi"}],"unlisted_transcripts":[` + tr + `]}`,
+		`{"sessions":[{"session_id":` + id + `}],"unlisted_transcripts":[]}`,
+		`{"sessions":[{"session_id":` + id + `}],"unlisted_transcripts":null}`,
+		`{"sessions":null}`, `{"sessions":{}}`, `{}`, `[`,
 	} {
 		got := runtimeRowExtras(json.RawMessage(params), 4)
 		unlisted, said := unlistedTranscripts(json.RawMessage(params))
