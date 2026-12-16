@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant"
+	"github.com/nwverse/persona/server/internal/assistant/startops"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/connectorwire"
@@ -30,11 +31,11 @@ import (
 // cardanswer attribution, interactive turns, and startops caller scoping.
 type busHeaderTestStore struct {
 	*settingsStore
-	mu               sync.Mutex
-	inboxItems       [][]byte
-	answerers        []db.CardAnswerer
-	turns            map[string]db.AssistantTurn
-	startOps         map[proto.StartOpID]db.AssistantStartOp
+	mu         sync.Mutex
+	inboxItems [][]byte
+	answerers  []db.CardAnswerer
+	turns      map[string]db.AssistantTurn
+	*startops.MemStore
 	seenStartCallers map[proto.StartOpID]string
 }
 
@@ -43,7 +44,7 @@ func newBusHeaderTestStore(inboxItems ...[]byte) *busHeaderTestStore {
 		settingsStore:    &settingsStore{vals: map[string][]byte{}},
 		inboxItems:       inboxItems,
 		turns:            map[string]db.AssistantTurn{},
-		startOps:         map[proto.StartOpID]db.AssistantStartOp{},
+		MemStore:         startops.NewMemStore(nil, 0),
 		seenStartCallers: map[proto.StartOpID]string{},
 	}
 }
@@ -135,68 +136,20 @@ func (s *busHeaderTestStore) RecoverAssistantTurns(context.Context, time.Time, t
 	return nil
 }
 
-func (s *busHeaderTestStore) BeginAssistantStartOp(_ context.Context, op db.AssistantStartOp) (*db.AssistantStartOp, bool, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if existing, ok := s.startOps[op.OpID]; ok {
-		cp := existing
-		return &cp, false, nil
+func (s *busHeaderTestStore) BeginAssistantStartOp(ctx context.Context, op db.AssistantStartOp) (*db.AssistantStartOp, bool, error) {
+	stored, claimed, err := s.MemStore.BeginAssistantStartOp(ctx, op)
+	if claimed {
+		s.mu.Lock()
+		s.seenStartCallers[op.OpID] = op.Caller
+		s.mu.Unlock()
 	}
-	s.startOps[op.OpID] = op
-	s.seenStartCallers[op.OpID] = op.Caller
-	cp := op
-	return &cp, true, nil
+	return stored, claimed, err
 }
 
 func (s *busHeaderTestStore) startOpCaller(opID proto.StartOpID) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.seenStartCallers[opID]
-}
-
-func (s *busHeaderTestStore) AssistantStartOp(_ context.Context, opID proto.StartOpID) (*db.AssistantStartOp, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	op, ok := s.startOps[opID]
-	if !ok {
-		return nil, nil
-	}
-	cp := op
-	return &cp, nil
-}
-
-func (s *busHeaderTestStore) FinishAssistantStartOp(_ context.Context, opID proto.StartOpID, state db.AssistantStartOpState, result []byte) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	op := s.startOps[opID]
-	op.State, op.Result = state, bytes.Clone(result)
-	s.startOps[opID] = op
-	return nil
-}
-
-func (s *busHeaderTestStore) ReconcileAssistantStartOp(_ context.Context, opID proto.StartOpID, result []byte) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	op := s.startOps[opID]
-	op.State, op.Result = db.AssistantStartOpDone, bytes.Clone(result)
-	s.startOps[opID] = op
-	return nil
-}
-
-func (s *busHeaderTestStore) ForgetAssistantStartOp(_ context.Context, opID proto.StartOpID) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	delete(s.startOps, opID)
-	return nil
-}
-
-func (s *busHeaderTestStore) DeleteExpiredAssistantStartOp(context.Context, proto.StartOpID, time.Time) (bool, error) {
-	return false, nil
-}
-
-func (s *busHeaderTestStore) RecoverAssistantStartOps(context.Context) error { return nil }
-func (s *busHeaderTestStore) CleanupAssistantStartOps(context.Context, time.Time) error {
-	return nil
 }
 
 func seededLarkInboxItemJSON(t *testing.T, id string) []byte {

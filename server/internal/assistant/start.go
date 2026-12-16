@@ -627,6 +627,9 @@ func (s *Service) startOnResult(ctx context.Context, machine string, p StartPara
 	if ctx.Value(appStartTimingKey{}) != nil {
 		s.interactiveTurnTiming("prepare_start", used, preparing, nil)
 	}
+	if err := startops.BindTarget(ctx, p.StartOpID, wireids.MachineID(machine)); err != nil {
+		return proto.Session{}, false, err
+	}
 	runtimeStart := time.Now()
 	ctx, toneStart := s.tonecards().Starting(ctx, p.NewSessionID) // its first message's tone card, for the id it gets
 	send := func() error { return s.call(ctx, machine, DeviceAssistantSend, params, &res) }
@@ -1420,13 +1423,12 @@ func (s *Service) launchAppConversation(ctx context.Context, app appConversation
 	return appConversationStarted{Session: sess, LauncherNote: *note}, nil
 }
 
-func (s *Service) reconcileAppConversationStart(ctx context.Context, lang i18n.Lang, app appConversationStart, opID proto.StartOpID) (startops.Outcome, bool) {
-	var reconciled *proto.Session
-	return startops.ReconcileNodeStart(ctx, lang, cmp.Or(app.Start.MachineID, s.settings(ctx).MachineID), opID,
+func (s *Service) reconcileAppConversationStart(ctx context.Context, lang i18n.Lang, app appConversationStart, opID proto.StartOpID, target wireids.MachineID) (startops.Outcome, bool) {
+	return startops.ReconcileNodeStart(ctx, lang, target.String(), opID,
 		app.Start.Space, firstNonEmpty(app.Start.Origin, OriginUser), app.Start.OriginRef, app.OpenedBy,
 		func(cctx context.Context, m string, params proto.StartStatusParams, out *proto.StartStatus) error {
 			return startops.UntilConnected(cctx, func() error { return s.call(cctx, m, proto.MethodStartStatus, params, out) })
-		}, s.session, func(cctx context.Context, sess proto.Session) {
+		}, validSessionID, s.session, func(cctx context.Context, sess proto.Session) proto.Session {
 			s.originSet(cctx, sess.MachineID, sess.SessionID, sess.Origin, sess.OriginRef, sess.OpenedBy)
 			s.noteConversationSpaces(cctx, []db.ConversationSpace{{MachineID: sess.MachineID, SessionID: sess.SessionID, Space: app.Start.Space}})
 			s.setConversationOriginDevice(sess.SessionID, string(app.Device))
@@ -1452,11 +1454,8 @@ func (s *Service) reconcileAppConversationStart(ctx context.Context, lang i18n.L
 			} else if app.ReportTasks {
 				s.markReporter(cctx, sess.MachineID, sess.SessionID)
 			}
-			reconciled = &sess
+			return sess
 		}, func(sess proto.Session) any {
-			if reconciled != nil {
-				sess = *reconciled
-			}
 			return appConversationStarted{Session: sess}
 		})
 }
@@ -1545,17 +1544,18 @@ func (s *Service) startRoutes() {
 				return
 			}
 		}
-		s.main.startOps.ServeStart(ctx, startops.StoreOf(s.store()), w, r, p, 110*time.Second, func(execCtx context.Context, lang i18n.Lang, opID proto.StartOpID) startops.Outcome {
+		store := startops.StoreOf(s.store())
+		s.main.startOps.ServeStart(ctx, store, w, r, p, 110*time.Second, func(execCtx context.Context, lang i18n.Lang, opID proto.StartOpID) startops.Outcome {
 			launch := p
 			launch.Start.StartOpID = opID
-			execCtx, attempt := startops.Track(execCtx)
+			execCtx, attempt := startops.Track(execCtx, store)
 			result, err := s.launchAppConversation(execCtx, launch)
 			if refused, ok := errors.AsType[*models.PickError](err); ok {
 				return attempt.EncodeResult(lang, nil, refused.Status, refused.Err)
 			}
 			return attempt.EncodeResult(lang, result, 0, err)
-		}, func(rctx context.Context, lang i18n.Lang, opID proto.StartOpID) (startops.Outcome, bool) {
-			return s.reconcileAppConversationStart(rctx, lang, p, opID)
+		}, func(rctx context.Context, lang i18n.Lang, opID proto.StartOpID, target wireids.MachineID) (startops.Outcome, bool) {
+			return s.reconcileAppConversationStart(rctx, lang, p, opID, target)
 		})
 	})
 	s.handle("POST /api/v1/assistant/conversations/{id}/compact", func(w http.ResponseWriter, r *http.Request) {

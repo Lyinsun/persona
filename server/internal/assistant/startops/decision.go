@@ -2,9 +2,12 @@ package startops
 
 import (
 	"context"
+	"errors"
 
 	"github.com/nwverse/persona/server/internal/assistant/callerror"
 	"github.com/nwverse/persona/server/internal/assistant/startfailure"
+	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // Delivery describes one dispatch, independently of why it failed. Missing
@@ -87,12 +90,39 @@ type attemptKey struct{}
 // Attempt carries the synchronous dispatch decision to the HTTP receipt.
 // Its zero value has not reached assistant.send. A later bookkeeping error
 // must never turn a successful send into a retryable preparation failure.
-type Attempt struct{ result decision }
+type Attempt struct {
+	result  decision
+	store   Store
+	bindErr error
+}
 
 // Track scopes a receipt to one invocation of the app's start handler.
-func Track(ctx context.Context) (context.Context, *Attempt) {
-	a := &Attempt{}
+func Track(ctx context.Context, st Store) (context.Context, *Attempt) {
+	a := &Attempt{store: st}
 	return context.WithValue(ctx, attemptKey{}, a), a
+}
+
+// BindTarget pins the computer for the send and its possible profile correction.
+// The operation ID is the one about to go on the wire.
+func BindTarget(ctx context.Context, opID proto.StartOpID, machine wireids.MachineID) error {
+	if opID == "" {
+		return nil
+	}
+	a, _ := ctx.Value(attemptKey{}).(*Attempt)
+	if a == nil || a.store == nil {
+		return errors.New("assistant start has no receipt store")
+	}
+	bound, err := a.store.BindAssistantStartTarget(ctx, opID, machine)
+	if err != nil {
+		a.bindErr = err
+		return err
+	}
+	if !bound {
+		// Another slot may have recovered the claim. Never release it for a new start.
+		a.result = query
+		return errors.New("assistant start claim no longer available")
+	}
+	return nil
 }
 
 func (a *Attempt) failureDecision(err error) decision {

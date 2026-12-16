@@ -19,6 +19,7 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 func TestExecutionDecisionMatrix(t *testing.T) {
@@ -55,7 +56,7 @@ func TestExecutionDecisionMatrix(t *testing.T) {
 }
 
 func dispatchError(ctx context.Context, err error) Outcome {
-	ctx, attempt := Track(ctx)
+	ctx, attempt := Track(ctx, nil)
 	got := Dispatch(ctx, nil, false, func() error { return err })
 	return attempt.EncodeResult(i18n.En, nil, 0, got)
 }
@@ -94,14 +95,17 @@ func TestStartReceiptAfterDispatch(t *testing.T) {
 			st, d := NewMemStore(nil, 64), New()
 			var sends, lookups atomic.Int32
 			run := func(ctx context.Context) Outcome {
-				ctx, attempt := Track(ctx)
+				ctx, attempt := Track(ctx, st)
+				if err := BindTarget(ctx, op, "m1"); err != nil {
+					t.Error(err)
+				}
 				err := Dispatch(ctx, map[string]any{"config_dir": "legacy"}, true, func() error {
 					sends.Add(1)
 					return tc.err
 				})
 				return attempt.EncodeResult(i18n.En, nil, 0, err)
 			}
-			reconcile := func(context.Context) (Outcome, bool) {
+			reconcile := func(context.Context, wireids.MachineID) (Outcome, bool) {
 				lookups.Add(1)
 				return Outcome{}, false
 			}
@@ -183,7 +187,7 @@ func TestImplicitProfileCorrectionOnlyOnce(t *testing.T) {
 }
 
 func TestStartReceiptUsesTheDispatchBoundary(t *testing.T) {
-	ctx, a := Track(t.Context())
+	ctx, a := Track(t.Context(), nil)
 	if out := a.EncodeResult(i18n.En, nil, 0, apierr.ErrOffline); out.disposition != dispositionRetryable {
 		t.Fatal("an offline preparation did not release the receipt")
 	}
@@ -200,7 +204,7 @@ func TestStartReceiptUsesTheDispatchBoundary(t *testing.T) {
 }
 
 func TestProfileCorrectionKeepsTheLastDelivery(t *testing.T) {
-	ctx, a := Track(t.Context())
+	ctx, a := Track(t.Context(), nil)
 	calls := 0
 	err := Dispatch(ctx, map[string]any{"config_dir": "legacy"}, true, func() error {
 		calls++

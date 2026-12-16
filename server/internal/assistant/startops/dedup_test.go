@@ -22,6 +22,7 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 type fakeClock struct {
@@ -328,6 +329,9 @@ func TestSlotSwitchLateFinishGraceAndExpiry(t *testing.T) {
 	}); err != nil || !claimed {
 		t.Fatalf("seed claim: claimed=%v err=%v", claimed, err)
 	}
+	if ok, err := sharedDB.BindAssistantStartTarget(t.Context(), opLate, "m1"); err != nil || !ok {
+		t.Fatalf("bind target = %v, %v", ok, err)
+	}
 	if err := sharedDB.RecoverAssistantStartOps(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -348,8 +352,11 @@ func TestSlotSwitchLateFinishGraceAndExpiry(t *testing.T) {
 
 	w := httptest.NewRecorder()
 	d.ServeStart(t.Context(), hookedDB, w, startReq(opLate.String(), "extension", "lark", ""), payload, 5*time.Second, func(context.Context, i18n.Lang, proto.StartOpID) Outcome {
-		t.Fatal("slot 2 must wait for slot 1 instead of executing twice")
+		t.Error("slot 2 must wait for slot 1 instead of executing twice")
 		return Outcome{}
+	}, func(context.Context, i18n.Lang, proto.StartOpID, wireids.MachineID) (Outcome, bool) {
+		t.Error("queried the node before the late finish grace elapsed")
+		return Outcome{}, false
 	})
 	if w.Code != http.StatusOK || w.Body.String() != `{"session":{"session_id":"s-slot1"}}` {
 		t.Fatalf("slot 2 reply = %d %s", w.Code, w.Body.String())
@@ -438,6 +445,9 @@ func TestUnknownReceiptReconcilesViaNodeStartStatus(t *testing.T) {
 	w1 := httptest.NewRecorder()
 	d.ServeStart(t.Context(), st, w1, startReq(opID.String(), "extension", "lark", ""), payload, 5*time.Second, func(context.Context, i18n.Lang, proto.StartOpID) Outcome {
 		runs.Add(1)
+		if ok, err := st.BindAssistantStartTarget(t.Context(), opID, "m1"); err != nil || !ok {
+			t.Errorf("bind target = %v, %v", ok, err)
+		}
 		return dispatchError(t.Context(), &rpc.Error{Code: "node_unreachable", Data: json.RawMessage(`{"delivered":"unknown"}`)})
 	})
 	if w1.Code != http.StatusBadGateway {
@@ -447,8 +457,8 @@ func TestUnknownReceiptReconcilesViaNodeStartStatus(t *testing.T) {
 	// Retry 1: node reports start.status == pending -> returns 502 assistant_in_doubt so hub permits another retry.
 	nodeState := proto.StartStatusPending
 	var finalizeCount atomic.Int32
-	reconcile := func(ctx context.Context, lang i18n.Lang, id proto.StartOpID) (Outcome, bool) {
-		return ReconcileNodeStart(ctx, lang, "m1", id, "", "lark_agent", "lark", "lark",
+	reconcile := func(ctx context.Context, lang i18n.Lang, id proto.StartOpID, target wireids.MachineID) (Outcome, bool) {
+		return ReconcileNodeStart(ctx, lang, target.String(), id, "", "lark_agent", "lark", "lark",
 			func(_ context.Context, _ string, p proto.StartStatusParams, out *proto.StartStatus) error {
 				if p.OpID != opID {
 					t.Errorf("start.status op_id = %q, want %q", p.OpID, opID)
@@ -459,12 +469,14 @@ func TestUnknownReceiptReconcilesViaNodeStartStatus(t *testing.T) {
 				}
 				return nil
 			},
+			func(id string) bool { return id == "sess-reconciled-99" },
 			func(context.Context, string, string) (proto.Session, bool) { return proto.Session{}, false },
-			func(_ context.Context, sess proto.Session) {
+			func(_ context.Context, sess proto.Session) proto.Session {
 				finalizeCount.Add(1)
 				if sess.SessionID != "sess-reconciled-99" || sess.MachineID != "m1" || sess.OpenedBy != "lark" {
 					t.Errorf("reconciled session = %+v", sess)
 				}
+				return sess
 			},
 			func(sess proto.Session) any { return map[string]any{"session": sess} },
 		)
@@ -503,7 +515,7 @@ func TestUnknownReceiptReconcilesViaNodeStartStatus(t *testing.T) {
 	d.ServeStart(t.Context(), st, w4, startReq(opID.String(), "extension", "lark", ""), payload, 5*time.Second, func(context.Context, i18n.Lang, proto.StartOpID) Outcome {
 		runs.Add(1)
 		return Outcome{}
-	}, func(context.Context, i18n.Lang, proto.StartOpID) (Outcome, bool) {
+	}, func(context.Context, i18n.Lang, proto.StartOpID, wireids.MachineID) (Outcome, bool) {
 		t.Fatal("reconcile must not run after receipt is done")
 		return Outcome{}, false
 	})
@@ -571,5 +583,44 @@ func TestStartPanicEndsTheProcessAfterCleanup(t *testing.T) {
 	}
 	if !strings.Contains(stdout.String(), "receipt "+opID.String()+" unknown") {
 		t.Fatalf("the child ended before marking its receipt unknown; stdout: %s", stdout.String())
+	}
+}
+
+func TestKeyedStartRequiresStore(t *testing.T) {
+	const id = "11111111-1111-4111-8111-111111111111"
+	w := httptest.NewRecorder()
+	New().ServeStart(t.Context(), nil, w, startReq(id, "full", "", "phone"), samplePayload("hello"), time.Second,
+		func(context.Context, i18n.Lang, proto.StartOpID) Outcome {
+			t.Error("executed a keyed start without a receipt store")
+			return Outcome{}
+		})
+	if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), codeReceiptTempFail) {
+		t.Fatalf("missing store = %d %s", w.Code, w.Body)
+	}
+}
+
+func TestStartRecoveredBeforeBinding(t *testing.T) {
+	st := NewMemStore(nil, 1)
+	const id = "11111111-1111-4111-8111-111111111111"
+	var runs atomic.Int32
+	for range 2 {
+		w := httptest.NewRecorder()
+		New().ServeStart(t.Context(), st, w, startReq(id, "full", "", "phone"), samplePayload("hello"), time.Second,
+			func(ctx context.Context, lang i18n.Lang, opID proto.StartOpID) Outcome {
+				runs.Add(1)
+				ctx, attempt := Track(ctx, st)
+				if err := st.RecoverAssistantStartOps(ctx); err != nil {
+					t.Error(err)
+				}
+				err := BindTarget(ctx, opID, "first")
+				if err == nil {
+					t.Error("recovered claim authorized a send")
+				}
+				return attempt.EncodeResult(lang, nil, 0, err)
+			})
+	}
+	row, err := st.AssistantStartOp(t.Context(), id)
+	if err != nil || row == nil || row.State != db.AssistantStartOpUnknown || row.TargetMachineID != "" || runs.Load() != 1 {
+		t.Fatalf("receipt %+v, err %v, runs %d", row, err, runs.Load())
 	}
 }

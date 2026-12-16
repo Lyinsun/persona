@@ -1784,6 +1784,11 @@ The reconcile's own `start.status` call can also come too early: the hub hands a
 new connection a moment before the manager's own calls can use it, and the call fails with `bus.ErrOffline`.
 `startops.UntilConnected` calls again on that error alone, for at most a few seconds.
 
+The default computer can change between a start and its retry (#33378). Save the computer selected for
+`assistant.send` on the claimed receipt before sending. After the late finish window, ask only that computer
+for `start.status`. An older receipt without a computer cannot establish where to ask, so the outcome stays
+unknown. Test this by changing the default across a manager restart and counting both sends and status calls.
+
 ## A to-do activity clock is not a content revision (#26234)
 
 `todos.updated_at` is also advanced by Agent link/release and execution-state writes, and `last_reviewed_at` is

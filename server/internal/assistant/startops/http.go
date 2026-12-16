@@ -150,8 +150,9 @@ func ReconcileNodeStart(
 	opID proto.StartOpID,
 	space, origin, originRef, openedBy string,
 	callStatus func(ctx context.Context, machine string, params proto.StartStatusParams, out *proto.StartStatus) error,
+	validSessionID func(string) bool,
 	lookup func(ctx context.Context, machine, sid string) (proto.Session, bool),
-	finalize func(ctx context.Context, sess proto.Session),
+	finalize func(ctx context.Context, sess proto.Session) proto.Session,
 	buildResponse func(sess proto.Session) any,
 ) (Outcome, bool) {
 	if machine == "" {
@@ -164,13 +165,16 @@ func ReconcileNodeStart(
 	if st.State == proto.StartStatusPending {
 		return Unknown(0, nil), true
 	}
-	if st.State != proto.StartStatusStarted || st.SessionID == "" {
+	if st.State != proto.StartStatusStarted || st.RetrySafe || !validSessionID(st.SessionID.String()) {
 		return Outcome{}, false
 	}
 	existing, hasExisting := lookup(ctx, machine, st.SessionID.String())
+	if hasExisting && (existing.SessionID != st.SessionID.String() || existing.MachineID != "" && existing.MachineID != machine) {
+		return Outcome{}, false
+	}
 	sess := ReconciledSession(machine, st.SessionID.String(), space, origin, originRef, openedBy, existing, hasExisting)
 	if finalize != nil {
-		finalize(ctx, sess)
+		sess = finalize(ctx, sess)
 	}
 	return success(lang, buildResponse(sess)), true
 }
@@ -223,6 +227,9 @@ func success(lang i18n.Lang, value any) Outcome {
 func (a *Attempt) EncodeResult(lang i18n.Lang, value any, explicitStatus int, err error) Outcome {
 	if err == nil {
 		return success(lang, value)
+	}
+	if a.bindErr != nil {
+		return receiptUnavailableOutcome(lang, a.bindErr)
 	}
 	result := a.failureDecision(err)
 	status, body := CaptureResponse(lang, func(cw http.ResponseWriter) {

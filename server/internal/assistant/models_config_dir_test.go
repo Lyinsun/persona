@@ -88,7 +88,10 @@ func profileCalls(t *testing.T, f *fakeHub, method string) []map[string]any {
 func TestNewConversationLostProfileReply(t *testing.T) {
 	f := newFakeHub().withMachine()
 	f.failAssistant = &rpc.Error{Code: proto.CodeNodeOutdated, Data: json.RawMessage(`{"delivered":"unknown","retryable":true}`)}
-	s := newTestService(t, f)
+	s := newServiceOn(t, f, struct {
+		*memStore
+		*startops.MemStore
+	}{&memStore{}, startops.NewMemStore(nil, 1)})
 	setModel(t, s, "assistant", ModelBinding{ConfigDir: models.AssistantConfigDirLegacy})
 	req := assistantwire.HTTPRequest{Method: "POST", Path: "/api/v1/assistant/conversations", Body: []byte(`{"prompt":"hello"}`),
 		Header: map[string][]string{startops.OpIDHeader: {"33333333-3333-4333-8333-333333333333"}}}
@@ -139,10 +142,7 @@ func TestWarmSpareOnALauncherTheHubCannotTell(t *testing.T) {
 	}
 }
 
-// After /clear the next main conversation starts on the carried pick, in the main chat's profile (startMain, startOn).
-// The spare is warmed for that start as it runs: the same launcher, fingerprint and profile, or the start never adopts
-// it (node/assistant_spare.go). A carried Codex pick has no profile to warm in; a node too old for config_dir gets
-// both without it.
+// After /clear the spare must match the carried launcher's profile and fingerprint for the start to adopt it.
 func TestWarmSpareForACarriedPickStartsInTheMainChatsProfile(t *testing.T) {
 	for _, tc := range []struct {
 		pick  string

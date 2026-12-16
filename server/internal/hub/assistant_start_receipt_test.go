@@ -465,7 +465,7 @@ func TestAssistantStartCutOffReconcilesEndToEndWithRealManager(t *testing.T) {
 	m.peer = hubSide
 	registerMachine(h, m)
 
-	connectAssistant(t, h)
+	connectAssistant(t, h, newBusHeaderTestStore())
 	if status := h.archiveManagerHas(assistantwire.AssistantID, assistantwire.CapabilityAssistantStartOpID); status != http.StatusOK {
 		t.Fatalf("real manager did not advertise %s: status=%d", assistantwire.CapabilityAssistantStartOpID, status)
 	}
