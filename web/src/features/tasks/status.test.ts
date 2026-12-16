@@ -39,6 +39,7 @@ describe("task status words (#24266)", () => {
       view: {
         phase: "working" as const,
         section: "working" as const,
+        rank: 0,
         reason: "agent_running" as const,
         line: { key: "outside_decided_executing", args: { option: "Hold" } },
       },

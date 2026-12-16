@@ -27,6 +27,7 @@ function makeOutsideExecutingTodo(overrides: Partial<Todo> = {}): Todo {
     view: {
       phase: "working",
       section: "working",
+      rank: 0,
       reason: "agent_running",
       line: { key: "outside_decided_executing", args: { option: "Hold" } },
     },
@@ -87,7 +88,6 @@ describe("outside_executing decided-executing state", () => {
         updated_at: "2026-12-12T10:05:00Z",
         outside_executing: true,
         outside_option: "Hold",
-        waiting_on: "已拍板·执行中（Hold）",
       },
     ], "needs_you", "");
     expect(filteredNeedsYou).toHaveLength(0);
