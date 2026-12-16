@@ -379,3 +379,48 @@ func TestIsLateNativeAbortAfterTurnEnd(t *testing.T) {
 		}
 	}
 }
+
+func TestWritesNativeTurnEndAndNativeTurnEndClosed(t *testing.T) {
+	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	if !WritesNativeTurnEnd(proto.Session{Agent: "agy"}) {
+		t.Fatal("expected agy agent to write native turn end")
+	}
+	if !WritesNativeTurnEnd(proto.Session{Launcher: "agy"}) {
+		t.Fatal("expected agy launcher to write native turn end")
+	}
+	if !WritesNativeTurnEnd(proto.Session{Agent: "claude"}) || !WritesNativeTurnEnd(proto.Session{Agent: "codex"}) {
+		t.Fatal("expected claude and codex to write native turn end")
+	}
+	if WritesNativeTurnEnd(proto.Session{Agent: "pi"}) {
+		t.Fatal("pi should not be in WritesNativeTurnEnd")
+	}
+	if RequiresNativeTurnEnd(proto.Session{Agent: "agy"}) {
+		t.Fatal("RequiresNativeTurnEnd must keep existing claude/codex scope")
+	}
+
+	agyRow := proto.Session{Agent: "agy", Status: proto.StatusDone}
+	openWithReply := []proto.Item{
+		{ID: "u1", Role: "user", Kind: proto.KindText, Text: "Run suite", TS: now.Add(-4 * time.Second)},
+		{ID: "t1", Role: "assistant", Kind: proto.KindToolUse, Text: "run_command", TS: now.Add(-3 * time.Second)},
+		{ID: "a1", Role: "assistant", Kind: proto.KindText, Text: "Still running...", TS: now.Add(-2 * time.Second)},
+	}
+	if NativeTurnEndClosed(agyRow, openWithReply) {
+		t.Fatal("agy open turn with assistant text but no agy_turn_end must not be treated as closed")
+	}
+	if HasTurnDurationItem(openWithReply) {
+		t.Fatal("openWithReply should not report HasTurnDurationItem")
+	}
+	closedAgy := append(append([]proto.Item(nil), openWithReply...), proto.Item{
+		ID: "e1#turn_duration", Role: "system", Kind: "turn_duration", TS: now,
+		TurnDuration: &proto.TurnDuration{Source: "agy_turn_end", ParentUUID: "a1", UserItemID: "u1"},
+	})
+	if !NativeTurnEndClosed(agyRow, closedAgy) || !HasTurnDurationItem(closedAgy) {
+		t.Fatal("closed agy turn with agy_turn_end must report closed and HasTurnDurationItem")
+	}
+	openRound2 := append(append([]proto.Item(nil), closedAgy...), proto.Item{
+		ID: "u2", Role: "user", Kind: proto.KindText, Text: "Next step", TS: now.Add(time.Second),
+	})
+	if !HasTurnDurationItem(openRound2) || NativeTurnEndClosed(proto.Session{Agent: "future", Status: proto.StatusDone}, openRound2) {
+		t.Fatal("runtime with prior turn_duration and open follow-up turn must report HasTurnDurationItem=true, NativeTurnEndClosed=false")
+	}
+}

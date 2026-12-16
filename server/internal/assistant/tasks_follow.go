@@ -1353,8 +1353,7 @@ func (s *Service) taskHasNoOpenRound(id string) bool {
 	return st != "" && st != reviewRework
 }
 
-// unheardPeersSettled verifies that every current non-proven-stopped peer agent that requires a native turn end
-// also has a readable closed turn end (and is not awaiting an answer), matching the told path and reconnectedTaskEnd.
+// unheardPeersSettled verifies every current non-proven-stopped native-end peer has a closed native turn end.
 func (s *Service) unheardPeersSettled(ctx context.Context, t Todo, agents []proto.Session, provenStopped map[[2]string]bool, last proto.Session, hasCut bool) turnSettle {
 	for _, c := range agents {
 		if c.MachineID == last.MachineID && c.SessionID == last.SessionID || provenStopped[[2]string{c.MachineID, c.SessionID}] {
@@ -1363,17 +1362,18 @@ func (s *Service) unheardPeersSettled(ctx context.Context, t Todo, agents []prot
 		if !s.machineFresh(c.MachineID) {
 			return settleLater
 		}
-		if !taskapp.RequiresNativeTurnEnd(c) {
-			continue // non-native runtimes (e.g. pi) settle by row status, already verified by taskAgentsSettledCurrent
-		}
-		peerItems, peerRead := s.lastTurnItems(ctx, c.MachineID, c.SessionID)
+		native := taskapp.WritesNativeTurnEnd(c)
+		earlier, peerItems, peerRead := s.lastTwoTurns(ctx, c.MachineID, c.SessionID)
 		if !peerRead {
-			return settleLater
+			if native {
+				return settleLater
+			}
+			continue
 		}
-		if len(peerItems) == 0 {
-			continue // never ran a turn yet: no open round
+		if len(peerItems) == 0 || !native && !taskapp.HasTurnDurationItem(earlier) && !taskapp.HasTurnDurationItem(peerItems) {
+			continue
 		}
-		if _, peerClosed := turnEndForSession(c, peerItems); !peerClosed {
+		if !taskapp.NativeTurnEndClosed(c, peerItems) {
 			s.noteOpenRowAt(c)
 			return settleLater
 		}

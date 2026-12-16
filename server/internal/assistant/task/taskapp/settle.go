@@ -71,6 +71,40 @@ func RequiresNativeTurnEnd(c proto.Session) bool {
 		c.SourceKind == "codex_app_server" || c.SourceKind == "codex_history"
 }
 
+// WritesNativeTurnEnd reports whether c's runtime emits native turn_duration turn-end records
+// (Claude Code, Codex, and Antigravity / agy).
+func WritesNativeTurnEnd(c proto.Session) bool {
+	return RequiresNativeTurnEnd(c) || c.Agent == "agy" || c.Launcher == "agy"
+}
+
+// HasTurnDurationItem reports whether items contains at least one native turn_duration record,
+// indicating that the session's runtime emits native turn boundaries even if not listed in WritesNativeTurnEnd.
+func HasTurnDurationItem(items []proto.Item) bool {
+	for _, it := range items {
+		if it.Kind == "turn_duration" {
+			return true
+		}
+	}
+	return false
+}
+
+// NativeTurnEndClosed reports whether items ends with a native turn-end marker (turn_duration or
+// InterruptedNotice) outside any running or covering compaction, without falling back to replyTurnEnd.
+func NativeTurnEndClosed(row proto.Session, items []proto.Item) bool {
+	if row.Compaction.Running() {
+		return false
+	}
+	key, at := transcript.LastTurnEnd(items)
+	if key == "" {
+		return false
+	}
+	if c := row.Compaction; c != nil && c.FinishedAt != nil && !c.StartedAt.IsZero() &&
+		!at.Before(c.StartedAt) && !at.After(*c.FinishedAt) {
+		return false
+	}
+	return true
+}
+
 // TurnEndInterrupted reports whether the latest turn boundary in items is a native interruption
 // notice (such as Codex turn_aborted) rather than a clean turn_duration completion.
 func TurnEndInterrupted(items []proto.Item) bool {
