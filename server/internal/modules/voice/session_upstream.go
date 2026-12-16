@@ -92,6 +92,8 @@ func (c *conversation) connect(woken bool) error {
 	}
 	c.up, c.ready, c.connectedAt = up, true, time.Now()
 	c.avatarTellLocked() // the avatar went live or off while the session started
+	// Hybrid listening opens only beside a session that is up (avatar_listen.go); a woken one is live after its flush.
+	c.listenMaybeOpenLocked("the call's own session is up")
 	c.meetingContextTellLocked()
 	c.dictationPartial = partial
 	c.textOnly = textOnly

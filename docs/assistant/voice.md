@@ -1682,11 +1682,17 @@ session is ever opened.
 - **When**: the setting is on and the call's model is in `avatar_listen_models`; the provider speaks the live dialect
   and takes function tools (it declares them and its service has not refused them); the call negotiated the avatar,
   the app's last `avatar_view` said `on`, and the avatar's current session is up and takes controls (`listen.v1` or at
-  least one expression). It is opened when the last of these becomes true (the avatar session joins, `avatar_view{on:
-  true}`, the breaker closes again) and closed at once when the call pauses or goes on hold, when the app says
-  `avatar_view{on: false}`, when the avatar's session ends or answers that it takes no controls, and at hang-up; it opens
-  again with nothing to carry when they come back (a wake's new avatar session). Same provider, credential and
-  dialer (`dialTLS`, which tries the address the call's own session last reached first).
+  least one expression); and the call is live: its own session is up, it is not paused, waking or on hold. It is opened
+  when the last of these becomes true (the call's session comes up, a wake's session is live once what was kept went to
+  it, the avatar session joins, `avatar_view{on: true}`, the breaker closes again) and closed at once when the call
+  pauses, when it goes on hold (whether it is live, waking or reconnecting then), when a wake is paused by a hold, when
+  the app says `avatar_view{on: false}`, when the avatar's session ends or answers that it takes no controls, and at
+  hang-up; it opens again with nothing to carry when they come back. A drop of the call's own session leaves an open
+  listener open while it reconnects. Same provider, credential and dialer (`dialTLS`, which tries the address the call's
+  own session last reached first).
+- **Closing**: a stop goes before any audio still queued for it (none of that is sent) and cuts a write its socket
+  holds; then `session.close` (1 s at most) and the close handshake, or the socket is dropped at once when the frame
+  does not go. Its context ends with its writer whatever ends it.
 - **Its session**: `session.start{model, audio{format{audio/pcm, the call's input rate}}, delegation{client},
   output_modalities: ["text"], instructions: voice/listen, tools: [avatar_motion]}`: no voice and never a
   `tool_choice` (the measured service refuses the whole frame for it). It gets the app's audio as the call's own
@@ -1694,30 +1700,36 @@ session is ever opened.
   never anything else: no text, no commentary, and **no answer to its calls**, whose delegations stay open (an answered
   call makes the measured model call again and again).
 - **Nothing it says goes anywhere**: its audio and text are counted, never sent to the app or the avatar; only its
-  `avatar_motion` calls are read.
+  `avatar_motion` calls are read. An empty text delta has no words and is no leak.
 - **Falling back** to the reply expressions alone (the call goes on as without it): for the rest of the call on any
   audio from it, on its third piece of text, on an error frame from its service, on a refused start or one that does not
   grant text-only output, and on its second drop (the first is reconnected at once); for now (the next opening tries
   again) on a connect and `session.started` slower than 3 s; for 60 s on three utterances in a row (each with at least
-  600 ms of the user's own voice) without a call within 1.5 s of their end. Nothing waits for its calls.
+  600 ms of the user's own voice) without a motion within 1.5 s of their end (a call whose arguments are no motion is
+  none). Nothing waits for its calls. Its timers carry numbers: one that fires as it is replaced or stopped does nothing,
+  and the call's end stops them all.
 - **Priority**: a motion goes to the avatar only in the listening window: not within 3 s of an expression the user asked
   for (`avatar_expression`), not once the model's reply has begun (a reply open, the avatar speaking, its speech
-  playing, or any of it sent since the user's last voice: the reply's own expression is the tag's or the rule's), and
-  not while the user is still speaking (their voice in the last 200 ms). Nods while the user speaks are not its: it
-  reacts after an utterance, never inside one.
+  playing, or any of it sent since the user's last voice that this listener heard: the reply's own expression is the
+  tag's or the rule's), not while the user is still speaking (their voice in the last 200 ms), and at most two after
+  one utterance. Nods while the user speaks are not its: it reacts after an utterance, never inside one.
 - **Controls**: a service that declares `"extensions": ["listen.v1"]` in its controls (version 1) gets each motion as
   `persona.avatar.motion` `{"channel", "action", "intensity", "duration_ms", "source": "listener"}`: channel `face`,
   `head`, `gaze`, `blink` or `gesture`; an action of its vocabulary (mcp/voice/avatar_motion; the service corrects one on
   the wrong channel); intensity 0.1–1; duration 300–5000 ms. It may answer `{"ok": true, "shown": false, "reason"}` for a
   motion it chose not to show (a cooldown, a quiet character's gate). A service of version 1 alone gets the closest
   expression it declared, as `persona.avatar.expression` `{"name", "intensity", "duration_ms"}` (and `direction` for a
-  tilt), within the same 10-a-second limit; a motion with none there (`center`, `neutral`) shows nothing.
+  tilt); a motion with none there (`center`, `neutral`) shows nothing. Either way the listener's messages have a quota
+  of their own, 3 a second, apart from the replies' 10, so a listener that calls without end never takes the replies'.
 - **Cost**: the listener is billed by its wall-clock time while it is open (on the measured material +69% for a call),
   which is why it is off by default, open only while the avatar is on screen, and closed with the call's pause.
 - **Log** (numbers and names only): `listen: session N started in T (why)`, `listen: motion <channel>.<action>
   <intensity> <ms>ms T after the user's voice: sent|dropped (why)`, `listen: session N closed after T (C calls): why`,
   `listen: off for the rest of the call (why)`, and at the call's end `listen: S sessions, T of listening (billed by
   wall-clock time), motions sent N, dropped N (by why), audio leaked B bytes, text leaked N times, slow starts N, drops N`.
+  Of what its service says the log keeps identifiers only (a tool's name, an error's code or field, an output modality:
+  `^[a-z][a-z0-9_.]{0,47}$`, else `-`), and a loss by its kind (`closed by its service (code)`, `timed out`,
+  `connection failed`), never a close reason's words.
 - **End to end**: `TestListenRealServiceE2E` (opt-in, `PERSONA_VOICE_LISTEN_E2E_URL` and the rest of its variables)
   runs whole calls against a real service with an in-memory avatar and writes one event log per call.
 

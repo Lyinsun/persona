@@ -270,9 +270,10 @@ func runListenE2E(t *testing.T, url, keyFile, model string, listen bool, call e2
 			rec.mu.Unlock()
 		}
 	}()
+	conv := e2eConv(t, pl)
 	if listen {
 		waitForWithin(t, 15*time.Second, "the listener started", func() bool {
-			c := e2eConv(pl)
+			c := conv
 			c.mu.Lock()
 			defer c.mu.Unlock()
 			return c.ls.cur != nil && c.ls.cur.ready || c.ls.off != ""
@@ -310,7 +311,7 @@ func runListenE2E(t *testing.T, url, keyFile, model string, listen bool, call e2
 		<-tick.C
 	}
 	tick.Stop()
-	c := e2eConv(pl)
+	c := conv
 	c.mu.Lock()
 	leak, texts := c.ls.audioLeak, c.ls.textLeaks
 	c.mu.Unlock()
@@ -371,11 +372,14 @@ func msList(ms []*int) string {
 	return "[" + strings.Join(parts, " ") + "]"
 }
 
-func e2eConv(pl *Plugin) *conversation {
+// e2eConv is pl's call, waited for at most 10 s.
+func e2eConv(t *testing.T, pl *Plugin) *conversation {
+	t.Helper()
 	var c *conversation
-	for c == nil {
+	waitForWithin(t, 10*time.Second, "the call", func() bool {
 		pl.open.Range(func(k, _ any) bool { c = k.(*conversation); return false })
-	}
+		return c != nil
+	})
 	return c
 }
 

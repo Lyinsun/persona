@@ -309,6 +309,9 @@ func (c *conversation) holdFrame(on bool) {
 	if on {
 		s.holds++
 		s.holdAt = now
+		// Whatever the upstream does (live, waking, reconnecting), the hybrid listener closes at once: it is billed by
+		// wall-clock time, and it opens again once the call is live (avatar_listen.go).
+		c.listenCloseLocked("the call is on hold")
 		if s.wakeHold != nil {
 			select {
 			case s.wakeHold <- struct{}{}:
@@ -345,6 +348,7 @@ func (c *conversation) holdFrame(on bool) {
 // Lines typed on hold stay queued for hold-off; audio kept while waking is discarded, matching pause.
 func (c *conversation) pauseHeldWakeLocked() {
 	s := &c.sus
+	c.listenCloseLocked("the call paused") // as pause does (avatar_listen.go)
 	s.state, s.at, s.voice, s.ring, s.spoke, s.failed = linkPaused, time.Now(), barge{}, ring{}, false, 0
 	c.sendApp(map[string]any{"type": "link", "state": linkPaused})
 }
@@ -464,6 +468,7 @@ func (c *conversation) flushRing() {
 		default:
 			c.sus.state, c.sus.flush, c.sus.failed, c.sus.spoke = "", false, 0, false
 			c.logf("woke the upstream in %v", time.Since(c.sus.at).Round(10*time.Millisecond))
+			c.listenMaybeOpenLocked("the call woke") // live again: hybrid listening, when the call may have it
 			c.mu.Unlock()
 			select { // what waits to be said goes now
 			case c.wake <- struct{}{}:

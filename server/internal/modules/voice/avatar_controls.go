@@ -192,7 +192,7 @@ func avatarCtlAnswerOf(out *string, err error, took time.Duration) avatarCtlAnsw
 // replies with the expressions), and for the next start of the extension (avatar_controls_kept.go).
 func (c *conversation) avatarCtlJoined(s int, link avatarLink) {
 	a := c.av
-	a.ctl, a.ctlOff, a.ctlSent, a.asked = avatarControls{}, false, nil, time.Time{}
+	a.ctl, a.ctlOff, a.ctlSent, a.listenSent, a.asked = avatarControls{}, false, nil, nil, time.Time{}
 	if cl, ok := link.(avatarControlLink); ok {
 		a.ctl = cl.controls()
 	}
@@ -211,6 +211,15 @@ func (c *conversation) avatarCtlJoined(s int, link avatarLink) {
 // than avatarCtlPerSecond went in the last second. then (may be nil) gets its answer, without mu. false: nothing was
 // queued, and then is not called.
 func (c *conversation) avatarControl(method, name string, body map[string]any, then func(avatarCtlAnswer)) bool {
+	if c.av == nil {
+		return false
+	}
+	return c.avatarControlIn(&c.av.ctlSent, avatarCtlPerSecond, method, name, body, then)
+}
+
+// avatarControlIn is avatarControl within the quota sent: at most most messages a second (the listener's motions have
+// a quota of their own, avatar_listen.go).
+func (c *conversation) avatarControlIn(sent *[]time.Time, most int, method, name string, body map[string]any, then func(avatarCtlAnswer)) bool {
 	a := c.av
 	if a == nil || a.send == nil || a.ctlOff {
 		return false
@@ -232,12 +241,12 @@ func (c *conversation) avatarControl(method, name string, body map[string]any, t
 		return false
 	}
 	now := time.Now()
-	a.ctlSent = slices.DeleteFunc(a.ctlSent, func(at time.Time) bool { return now.Sub(at) >= time.Second })
-	if len(a.ctlSent) >= avatarCtlPerSecond {
-		c.logf("avatar ctl: %s %s -> dropped (%d in the last second)", method, name, len(a.ctlSent))
+	*sent = slices.DeleteFunc(*sent, func(at time.Time) bool { return now.Sub(at) >= time.Second })
+	if len(*sent) >= most {
+		c.logf("avatar ctl: %s %s -> dropped (%d in the last second)", method, name, len(*sent))
 		return false
 	}
-	a.ctlSent = append(a.ctlSent, now)
+	*sent = append(*sent, now)
 	payload, _ := json.Marshal(body)
 	s := a.session
 	a.send.add(avatarOp{kind: opControl, ctl: &avatarCtlMsg{method: method, payload: payload,

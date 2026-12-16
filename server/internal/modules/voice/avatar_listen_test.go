@@ -105,7 +105,7 @@ func listenConv(t *testing.T, cfg Config, dial listenDialer) *conversation {
 	t.Cleanup(cancel)
 	pl := &Plugin{cfg: cfg, listenDial: dial}
 	useFakeListenTimers(pl)
-	return &conversation{pl: pl, ctx: ctx, cancel: cancel, out: make(chan outFrame, 64), version: 2,
+	return &conversation{pl: pl, ctx: ctx, cancel: cancel, out: make(chan outFrame, 64), version: 2, ready: true, up: newFakeLink(),
 		p: &Provider{ID: "rt", Dialect: DialectLive, Tools: new(true)}, w: liveWire{}, model: "m1",
 		av: &avatarStage{view: true, viewSaid: true, send: &avatarSender{},
 			ctl: avatarControls{expressions: []string{"smile", "nod", "thinking", "tilt"}, extensions: []string{avatarListenExtension}}}}
@@ -179,6 +179,9 @@ func TestListenGates(t *testing.T) {
 		{"tools refused", func(c *conversation) { c.toolless.Store(true) }, "the upstream takes no function tools"},
 		{"paused", func(c *conversation) { c.sus.state = linkPaused }, "the call is paused"},
 		{"on hold", func(c *conversation) { c.sus.onHold = true }, "the call is paused"},
+		{"waking", func(c *conversation) { c.sus.state = linkWaking }, "the call is waking"},
+		{"reconnecting", func(c *conversation) { c.ready, c.up = false, nil }, "the call's own session is not up"},
+		{"before its first session", func(c *conversation) { c.ready = false }, "the call's own session is not up"},
 		{"breaker", func(c *conversation) { c.ls.breakUntil = now.Add(time.Second) }, "the breaker is open"},
 		{"off for the call", func(c *conversation) { c.ls.off = "it sent audio" }, "off for this call: it sent audio"},
 		{"ended", func(c *conversation) { c.closed = true }, "the call ended"},
@@ -624,8 +627,8 @@ func TestListenMotionPriority(t *testing.T) {
 		if sent != 0 || dropped[p.want] != 1 {
 			t.Errorf("%s: sent %d dropped %v, want dropped (%s)", p.name, sent, dropped, p.want)
 		}
-		if !beat.Equal(now) {
-			t.Errorf("%s: the call is still a beat", p.name)
+		if wantBeat := p.want != "bad_args"; beat.Equal(now) != wantBeat {
+			t.Errorf("%s: a beat %v, want %v (a motion dropped is still a beat; a call that is no motion is none)", p.name, beat.Equal(now), wantBeat)
 		}
 	}
 }

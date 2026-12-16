@@ -122,6 +122,9 @@ type avatarStage struct {
 	ctlOff  bool
 	ctlSent []time.Time
 	asked   time.Time
+	// listenSent: when the hybrid listener's motions of the last second went, on a quota of their own
+	// (listenMotionsPerSecond, avatar_listen.go), so they never take the replies'.
+	listenSent []time.Time
 	// upLead is the opening of the upstream's reply under way, as its caption says it (a call without TTS whose
 	// service marks its replies), and upTag the expression tag its caption opened with ("" none), read for its
 	// expression (avatar_expression.go); upLeadDone: enough of it came.
@@ -467,7 +470,7 @@ func (c *conversation) avatarStopLocked(reason string, flush bool) {
 	a.clearing, a.clearTimer, a.tail, a.tailUntil, a.clearAt = 0, nil, 0, time.Time{}, time.Time{}
 	a.keyOwed, a.lastKey = false, time.Time{}
 	// The next session declares its own controls.
-	a.ctl, a.ctlOff, a.ctlSent, a.asked = avatarControls{}, false, nil, time.Time{}
+	a.ctl, a.ctlOff, a.ctlSent, a.listenSent, a.asked = avatarControls{}, false, nil, nil, time.Time{}
 	outcome := "dropped" // the call pauses or ends
 	if flush {
 		outcome = "the avatar went away"

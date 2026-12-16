@@ -64,6 +64,10 @@ const (
 	listenQueueMost = 50
 	// listenModelsMost bounds the allowlist.
 	listenModelsMost = 16
+	// listenMotionsPerUtterance: the motions sent after one utterance at most (its prompt asks for 0 to 2).
+	listenMotionsPerUtterance = 2
+	// listenMotionsPerSecond: the listener's own control quota, apart from the replies' avatarCtlPerSecond.
+	listenMotionsPerSecond = 3
 )
 
 // listenStartMost is the most the listener's connect and session.started take together (Plugin.listenStart in tests).
@@ -257,6 +261,11 @@ type avatarListen struct {
 	breakStop  func() bool
 	beats      listenBeats
 	beatStop   func() bool // the timer that checks the open utterance (nil: none armed)
+	// beatGen and breakGen name the timer armed last of each: one that fired as another was armed (or as it was
+	// stopped) finds another number, and leaves the newer one alone.
+	beatGen, breakGen uint64
+	// sinceVoice: the motions sent since the user's own voice last came, at most listenMotionsPerUtterance.
+	sinceVoice int
 	// asst is when the model's speech last went to the app (speakOut): a motion after it, the user quiet since, is
 	// late: the reply has begun.
 	asst time.Time
@@ -315,6 +324,10 @@ func (c *conversation) listenBlocked(now time.Time) string {
 		return "the avatar takes no expressions"
 	case c.sus.state == linkPaused || c.sus.onHold:
 		return "the call is paused"
+	case c.sus.state != "":
+		return "the call is waking" // it opens once the woken session is live (flushRing)
+	case !c.ready || c.up == nil:
+		return "the call's own session is not up" // it opens once it is (connect)
 	case now.Before(c.ls.breakUntil):
 		return "the breaker is open"
 	}
@@ -380,7 +393,7 @@ func (c *conversation) listenRun(ctx context.Context, s *listenSession, dial lis
 	switch {
 	case err == nil && nonTextModalities(started.modalities):
 		_ = up.CloseNow()
-		c.listenOffLocked(fmt.Sprintf("its service did not grant text-only output (%v)", started.modalities))
+		c.listenOffLocked("its service did not grant text-only output (" + listenSafeList(started.modalities) + ")")
 		c.mu.Unlock()
 		return
 	case err == nil:
@@ -390,7 +403,7 @@ func (c *conversation) listenRun(ctx context.Context, s *listenSession, dial lis
 		c.mu.Unlock()
 		return
 	case errors.As(err, &refused):
-		c.listenOffLocked("its service refused the session (" + firstNonEmpty(refused.code, refused.param, "no code") + ")")
+		c.listenOffLocked("its service refused the session (" + listenSafe(firstNonEmpty(refused.code, refused.param)) + ")")
 		c.mu.Unlock()
 		return
 	default:
@@ -427,32 +440,106 @@ func (c *conversation) listenRun(ctx context.Context, s *listenSession, dial lis
 	}
 }
 
-// listenWrite writes the app's audio to the listener until it is stopped, then closes it.
+// listenWrite writes the app's audio to the listener until it is stopped, then closes it. Its stop (s.done) comes
+// before any frame still queued, and cuts a write under way short, so a stalled socket never holds it; the session's
+// context ends with the writer, however it ends.
 func (c *conversation) listenWrite(ctx context.Context, s *listenSession, up upLink) {
+	defer s.cancel()
 	w := liveWire{}
+	audio, stop := context.WithCancel(ctx) // the audio writes': ends at the stop
+	defer stop()
+	go func() {
+		select {
+		case <-s.done:
+			stop()
+		case <-audio.Done():
+		}
+	}()
 	for {
+		select { // a stop goes first, whatever is queued
+		case <-s.done:
+			listenSayClose(up)
+			return
+		case <-ctx.Done():
+			_ = up.CloseNow()
+			return
+		default:
+		}
 		select {
 		case pcm := <-s.frames:
-			wctx, cancel := context.WithTimeout(ctx, upWriteTimeout)
+			wctx, cancel := context.WithTimeout(audio, upWriteTimeout)
 			err := writeJSON(wctx, up, w.audio(pcm))
 			cancel()
-			if err != nil {
+			switch {
+			case err == nil:
+			case audio.Err() != nil: // stopped, or the call ended, under the write: its frame may be half sent
+				_ = up.CloseNow()
+				return
+			default:
 				c.listenLost(s, err)
 				_ = up.CloseNow()
 				return
 			}
 		case <-s.done:
-			cctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			_ = writeJSON(cctx, up, w.close())
-			cancel()
-			_ = up.Close(websocket.StatusNormalClosure, "listener closed")
-			s.cancel()
+			listenSayClose(up)
 			return
 		case <-ctx.Done():
 			_ = up.CloseNow()
 			return
 		}
 	}
+}
+
+// listenCloseMost is how long the listener's session.close may take to write; a socket that does not take it in time
+// is dropped at once.
+const listenCloseMost = time.Second
+
+// listenSayClose ends a listener's socket: session.close, then the close handshake; dropped at once when the frame
+// does not go.
+func listenSayClose(up upLink) {
+	ctx, cancel := context.WithTimeout(context.Background(), listenCloseMost)
+	err := writeJSON(ctx, up, liveWire{}.close())
+	cancel()
+	if err != nil {
+		_ = up.CloseNow()
+		return
+	}
+	if up.Close(websocket.StatusNormalClosure, "listener closed") != nil {
+		_ = up.CloseNow()
+	}
+}
+
+// listenToken is what of a listener service's own words the log keeps (a tool's name, an error's code or field, an
+// output modality): an identifier, else "-". Never the model's text, a name or a link.
+var listenToken = lazyre.New(`^[a-z][a-z0-9_.]{0,47}$`)
+
+func listenSafe(s string) string {
+	if listenToken.MatchString(s) {
+		return s
+	}
+	return "-"
+}
+
+func listenSafeList(list []string) string {
+	out := make([]string, 0, len(list))
+	for _, s := range list {
+		out = append(out, listenSafe(s))
+	}
+	return strings.Join(out, " ")
+}
+
+// listenLossWhy is how a listener's loss is logged: by its kind, never the error's words (a close reason is the
+// service's own text).
+func listenLossWhy(err error) string {
+	switch status := websocket.CloseStatus(err); {
+	case status != -1:
+		return fmt.Sprintf("closed by its service (%d)", status)
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timed out"
+	case errors.Is(err, context.Canceled):
+		return "cancelled"
+	}
+	return "connection failed"
 }
 
 // listenEventLocked takes one event of listener s (mu held). Nothing of it is ever sent to the app or the avatar but
@@ -463,17 +550,20 @@ func (c *conversation) listenEventLocked(s *listenSession, e event) {
 		c.ls.audioLeak += len(e.audio)
 		c.listenOffLocked(fmt.Sprintf("it sent audio (%d bytes, dropped)", len(e.audio)))
 	case evAssistant:
+		if e.text == "" {
+			return // an empty delta carries no words: nothing leaked
+		}
 		c.ls.textLeaks++
 		c.logf("listen: session %d wrote text (%d runes, dropped): %d of %d", s.n, len([]rune(e.text)), c.ls.textLeaks, listenTextLeaksMost)
 		if c.ls.textLeaks >= listenTextLeaksMost {
 			c.listenOffLocked(fmt.Sprintf("it wrote text %d times", c.ls.textLeaks))
 		}
 	case evError:
-		c.listenOffLocked("its service said error " + firstNonEmpty(e.code, "(no code)"))
+		c.listenOffLocked("its service said error " + listenSafe(e.code))
 	case evToolCall:
 		s.calls++
 		if e.name != listenTool {
-			c.logf("listen: session %d called %q: ignored", s.n, clipRunes(e.name, 40))
+			c.logf("listen: session %d called %s: ignored", s.n, listenSafe(e.name))
 			return
 		}
 		c.listenMotionLocked(time.Now(), e.args)
@@ -484,12 +574,14 @@ func (c *conversation) listenEventLocked(s *listenSession, e event) {
 // the listening window is open.
 func (c *conversation) listenMotionLocked(now time.Time, args string) {
 	ls := &c.ls
-	ls.beats.beat = now
 	after := ""
 	if !ls.beats.last.IsZero() {
 		after = fmt.Sprintf(" %v after the user's voice", logDur(now.Sub(ls.beats.last)))
 	}
 	m, ok := parseListenMotion(args)
+	if ok {
+		ls.beats.beat = now // a call that is not a motion is no beat: a listener that only sends those trips the breaker
+	}
 	why := ""
 	a := c.av
 	switch {
@@ -499,22 +591,29 @@ func (c *conversation) listenMotionLocked(now time.Time, args string) {
 		why = "no avatar session"
 	case !a.asked.IsZero() && now.Sub(a.asked) < avatarAskedHold:
 		why = "an asked expression shows" // P0: the user's own request
-	case c.replyOpen || c.avatarSpeaking() || now.Before(c.pace.playEnd.Add(echoTail)) || ls.asst.After(ls.beats.last):
+	case c.replyOpen || c.avatarSpeaking() || now.Before(c.pace.playEnd.Add(echoTail)) ||
+		!ls.beats.last.IsZero() && ls.asst.After(ls.beats.last):
 		why = "the reply has begun" // P1: the reply's own expression; a late call is dropped
 	case !c.pace.voice.IsZero() && now.Sub(c.pace.voice) < listenMidUtterance:
 		why = "the user is still speaking" // the listener reacts after an utterance, never inside one
+	case ls.sinceVoice >= listenMotionsPerUtterance:
+		why = "enough for this utterance"
 	}
 	if why == "" {
+		// Its own quota (listenMotionsPerSecond): a listener calling without end never takes the replies' controls.
 		if a.ctl.takes(avatarListenExtension) {
-			if !c.avatarControl(avatarCtlMotion, m.name(), map[string]any{"channel": m.channel, "action": m.action,
-				"intensity": m.intensity, "duration_ms": m.durationMS, "source": "listener"}, nil) {
+			if !c.avatarControlIn(&a.listenSent, listenMotionsPerSecond, avatarCtlMotion, m.name(), map[string]any{
+				"channel": m.channel, "action": m.action, "intensity": m.intensity, "duration_ms": m.durationMS, "source": "listener"}, nil) {
 				why = "not sent"
 			}
 		} else if name, body := m.v1(a.ctl.expressions); name == "" {
 			why = "no such expression"
-		} else if !c.avatarControl(avatarCtlExpression, name, body, nil) {
+		} else if !c.avatarControlIn(&a.listenSent, listenMotionsPerSecond, avatarCtlExpression, name, body, nil) {
 			why = "not sent"
 		}
+	}
+	if why == "" {
+		ls.sinceVoice++
 	}
 	label := "-"
 	if ok {
@@ -552,15 +651,35 @@ func (c *conversation) listenHeardLocked(now time.Time, b []byte, voiced bool) {
 		return
 	}
 	c.ls.beats.voice(now, c.frameLen(len(b)))
+	c.ls.sinceVoice = 0
 	if c.ls.beatStop == nil {
-		c.ls.beatStop = c.listenAfter(listenBeatMost, c.listenBeatDue)
+		c.listenBeatArmLocked(listenBeatMost)
 	}
 }
 
-// listenBeatDue: the beats' timer fired.
-func (c *conversation) listenBeatDue() {
+// listenBeatArmLocked arms the beats' timer for d (mu held), under a number of its own.
+func (c *conversation) listenBeatArmLocked(d time.Duration) {
+	c.ls.beatGen++
+	gen := c.ls.beatGen
+	c.ls.beatStop = c.listenAfter(d, func() { c.listenBeatDue(gen) })
+}
+
+// listenBeatStopLocked stops the beats' timer, if armed (mu held): one that fired meanwhile finds another number.
+func (c *conversation) listenBeatStopLocked() {
+	c.ls.beatGen++
+	if c.ls.beatStop != nil {
+		c.ls.beatStop()
+		c.ls.beatStop = nil
+	}
+}
+
+// listenBeatDue: the beats' timer gen fired. One stopped or replaced meanwhile does nothing.
+func (c *conversation) listenBeatDue(gen uint64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if gen != c.ls.beatGen {
+		return
+	}
 	c.ls.beatStop = nil
 	c.listenBeatCheckLocked(time.Now())
 }
@@ -576,7 +695,7 @@ func (c *conversation) listenBeatCheckLocked(now time.Time) {
 	switch {
 	case !over:
 		if wait > 0 && c.ls.beatStop == nil {
-			c.ls.beatStop = c.listenAfter(wait, c.listenBeatDue)
+			c.listenBeatArmLocked(wait)
 		}
 	case missed:
 		c.logf("listen: no motion within %v of the user's voice: %d in a row", logDur(listenBeatMost), c.ls.beats.misses)
@@ -592,15 +711,26 @@ func (c *conversation) listenBreakLocked(now time.Time) {
 	c.ls.breakUntil = now.Add(listenBreaker)
 	c.ls.beats.misses = 0
 	c.listenCloseLocked(fmt.Sprintf("%d utterances in a row without a motion: the reply expressions for %v", listenMissesMost, logDur(listenBreaker)))
-	if c.ls.breakStop != nil {
-		c.ls.breakStop()
-	}
+	c.listenBreakStopLocked()
+	gen := c.ls.breakGen
 	c.ls.breakStop = c.listenAfter(listenBreaker, func() {
 		c.mu.Lock()
 		defer c.mu.Unlock()
-		c.ls.breakStop = nil
+		if gen != c.ls.breakGen {
+			return // stopped or tripped again meanwhile
+		}
+		c.ls.breakStop, c.ls.breakUntil = nil, time.Time{}
 		c.listenMaybeOpenLocked("the breaker closed again")
 	})
+}
+
+// listenBreakStopLocked stops the breaker's timer, if armed (mu held): one that fired meanwhile finds another number.
+func (c *conversation) listenBreakStopLocked() {
+	c.ls.breakGen++
+	if c.ls.breakStop != nil {
+		c.ls.breakStop()
+		c.ls.breakStop = nil
+	}
 }
 
 // listenSpokeLocked: the model's speech went to the app at now (speakOut; mu held).
@@ -614,10 +744,7 @@ func (c *conversation) listenCloseLocked(why string) {
 	}
 	c.ls.cur = nil
 	s.closed = true
-	if c.ls.beatStop != nil {
-		c.ls.beatStop()
-		c.ls.beatStop = nil
-	}
+	c.listenBeatStopLocked()
 	held := time.Since(s.opened)
 	c.ls.billed += held
 	if s.ready {
@@ -634,10 +761,7 @@ func (c *conversation) listenOffLocked(why string) {
 		return
 	}
 	c.ls.off = why
-	if c.ls.breakStop != nil {
-		c.ls.breakStop()
-		c.ls.breakStop = nil
-	}
+	c.listenBreakStopLocked()
 	if c.ls.cur != nil {
 		c.listenCloseLocked("off for the rest of the call (" + why + "): the reply expressions only")
 		return
@@ -654,7 +778,7 @@ func (c *conversation) listenLost(s *listenSession, why error) {
 		return
 	}
 	c.ls.drops++
-	c.listenCloseLocked(fmt.Sprintf("lost (%v)", failure(why)))
+	c.listenCloseLocked("lost (" + listenLossWhy(why) + ")")
 	if c.ls.drops > 1 {
 		c.listenOffLocked(fmt.Sprintf("lost %d times", c.ls.drops))
 		return
@@ -666,10 +790,8 @@ func (c *conversation) listenLost(s *listenSession, why error) {
 // log line (listenSummaryLocked).
 func (c *conversation) listenEndLocked() string {
 	c.listenCloseLocked("the call ended")
-	if c.ls.breakStop != nil {
-		c.ls.breakStop()
-		c.ls.breakStop = nil
-	}
+	c.listenBeatStopLocked()
+	c.listenBreakStopLocked()
 	return c.listenSummaryLocked()
 }
 

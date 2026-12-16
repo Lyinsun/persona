@@ -163,7 +163,7 @@ func voiceAvatarPropertiesSchema() string {
 		// listed as verified silent open it.
 		{"avatar_listen", field{"type": "boolean", "title": t("listen_title"), "description": t("listen_description"), "default": false}},
 		{"avatar_listen_models", field{"type": "array", "title": t("listen_models_title"), "description": t("listen_models_description"),
-			"items": field{"type": "string", "pattern": `^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,159}$`}, "uniqueItems": true}},
+			"items": field{"type": "string", "pattern": `^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,159}$`}, "uniqueItems": true, "maxItems": 16}},
 	} {
 		b, _ := json.Marshal(f.spec)
 		out += `,"` + f.name + `":` + string(b)
