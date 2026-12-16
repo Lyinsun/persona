@@ -440,6 +440,23 @@ case "\$cmd" in
     ;;
   pg_restore)
     if [[ "\$*" == *"-l"* ]]; then
+      if [ "\${MOCK_SWAP_TARGET_TO_SINGLE_DB_IN_VALIDATE:-0}" = "1" ] && [ -n "\${MOCK_TARGET_BK_TO_SWAP:-}" ] && [ ! -f "$envdir/target.swapped" ]; then
+        touch "$envdir/target.swapped"
+        python3 - "\$MOCK_TARGET_BK_TO_SWAP" <<'PY'
+import hashlib, json, pathlib, sys
+bk = pathlib.Path(sys.argv[1])
+(bk / "dbs_backed").write_text("persona\n", encoding="utf-8")
+m = json.loads((bk / "MANIFEST.json").read_text(encoding="utf-8"))
+m["backed_dbs"] = ["persona"]
+m["components"] = [c for c in m["components"] if not c.startswith("persona_manager.")]
+(bk / "MANIFEST.json").write_text(json.dumps(m, indent=2) + "\n", encoding="utf-8")
+lines = []
+for name in m["components"] + ["MANIFEST.json"]:
+    h = hashlib.sha256((bk / name).read_bytes()).hexdigest()
+    lines.append(f"{h}  {name}")
+(bk / "SHA256SUMS").write_text("\n".join(lines) + "\n", encoding="utf-8")
+PY
+      fi
       grep -q "MOCK_PG_DUMP_PAYLOAD"
       exit \$?
     fi
@@ -907,6 +924,25 @@ if [ "$rc" -ne 0 ] && [ "$r7_nomut_drops" -eq 0 ] && [ "$r7_nomut_restores" -eq 
   pass "mock manual --rollback target corruption before mutation restarts original service with 0 DB rebuild (R7-02/R7-03)"
 else
   fail "mock manual rollback pre-mutation reject" "rc=$rc drops=$r7_nomut_drops restores=$r7_nomut_restores svc=$(cat "$e_r7_nomut/service.state") cur=$cur_after_rb want=$cur_before_rb out=$(cat "$e_r7_nomut/rb-nomut.out")"
+fi
+
+# 5za. 手工 --rollback 首次校验中途磁盘快照被替换为内部自洽单库快照 -> TARGET_BACKED 保持原始双库内存基准，复检拦截且 0 DB 重建（R8-01）
+e_r8=$(setup_mock_env "manual-rb-mid-validate-swap")
+rc=0; run_mock_deploy "$e_r8" "$e_r8/dep.out" --deploy --confirm-manual || rc=$?
+cur_r8_before=$("$e_r8/ph/bin/personad" --version)
+bk_r8_target=$(ls -1d "$e_r8/ph/backup-fork/"[0-9]* | head -n 1)
+: > "$e_r8/logs/pg.log"
+rc=0; MOCK_SWAP_TARGET_TO_SINGLE_DB_IN_VALIDATE=1 MOCK_TARGET_BK_TO_SWAP="$bk_r8_target" \
+  run_mock_deploy "$e_r8" "$e_r8/rb-swap.out" --rollback "$bk_r8_target" --confirm-manual || rc=$?
+cur_r8_after=$("$e_r8/ph/bin/personad" --version)
+r8_drops=$(grep -c '^dropdb ' "$e_r8/logs/pg.log" || true)
+r8_restores=$(grep -c '^rollback_pg_restore:' "$e_r8/logs/pg.log" || true)
+if [ "$rc" -ne 0 ] && [ "$r8_drops" -eq 0 ] && [ "$r8_restores" -eq 0 ] && \
+   [ "$(cat "$e_r8/service.state")" = "active" ] && [ "$cur_r8_after" = "$cur_r8_before" ] && \
+   grep -q '独立可信基准' "$e_r8/rb-swap.out"; then
+  pass "mock manual --rollback catches mid-validate swap to single-DB snapshot via Python-exported baseline with 0 DB rebuild (R8-01)"
+else
+  fail "mock mid-validate swap" "rc=$rc drops=$r8_drops restores=$r8_restores svc=$(cat "$e_r8/service.state") cur=$cur_r8_after want=$cur_r8_before out=$(cat "$e_r8/rb-swap.out")"
 fi
 
 # 5p. 完整快照手工 --rollback 成功 -> 断言新增带 COMPLETE 的 pre-rollback 恢复点、保留未知库、成功恢复旧版本（R6-02）

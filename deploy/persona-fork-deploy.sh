@@ -609,8 +609,9 @@ validate_backup_dir() {
     fi
   done
 
-  if ! python3 - "$bk" <<'PY'
-import json, pathlib, re, sys
+  local validated_dbs_out=""
+  if ! validated_dbs_out=$(python3 - "$bk" <<'PY'
+import hashlib, json, pathlib, re, sys
 bk = pathlib.Path(sys.argv[1])
 m = json.loads((bk / "MANIFEST.json").read_text(encoding="utf-8"))
 if m.get("format_version") != 1:
@@ -618,7 +619,8 @@ if m.get("format_version") != 1:
 if m.get("has_web") is not True:
     sys.exit("MANIFEST.json requires has_web=true")
 
-dbs_file = [x.strip() for x in (bk / "dbs_backed").read_text(encoding="utf-8").splitlines() if x.strip()]
+dbs_raw = (bk / "dbs_backed").read_bytes()
+dbs_file = [x.strip() for x in dbs_raw.decode("utf-8").splitlines() if x.strip()]
 all_dbs = [x.strip() for x in (bk / "databases").read_text(encoding="utf-8").splitlines() if x.strip()]
 manifest_dbs = m.get("backed_dbs") or []
 
@@ -642,28 +644,34 @@ for c in comps:
     if "/" in c or ".." in c or not (bk / c).is_file():
         sys.exit(f"missing or unsafe backup component: {c}")
 
-# R3-04：逐行强核验 64 位十六进制 SHA256 摘要 + 合法文件名，覆盖全部组件 + MANIFEST.json
-sum_files = []
+# R3-04 & R8-01：逐行强核验 64 位 SHA256 摘要，并针对同一次读取的 dbs_raw 直接校验其摘要，消除二次磁盘重读窗口
+sum_map = {}
 for raw_line in (bk / "SHA256SUMS").read_text(encoding="utf-8").splitlines():
     if not raw_line:
         sys.exit("empty line in SHA256SUMS")
     m_line = re.fullmatch(r"([0-9a-fA-F]{64}) [ *]([^\s/]+)", raw_line)
     if not m_line:
         sys.exit(f"malformed SHA256SUMS entry: {raw_line}")
-    fname = m_line.group(2)
-    if ".." in fname:
-        sys.exit(f"unsafe filename in SHA256SUMS: {fname}")
-    sum_files.append(fname)
+    digest, fname = m_line.group(1).lower(), m_line.group(2)
+    if ".." in fname or fname in sum_map:
+        sys.exit(f"unsafe or duplicate filename in SHA256SUMS: {fname}")
+    sum_map[fname] = digest
+
 expected_sum_files = expected_comps | {"MANIFEST.json"}
-if set(sum_files) != expected_sum_files or len(sum_files) != len(expected_sum_files):
-    sys.exit(f"SHA256SUMS entries mismatch: got={sorted(sum_files)} expected={sorted(expected_sum_files)}")
+if set(sum_map.keys()) != expected_sum_files:
+    sys.exit(f"SHA256SUMS entries mismatch: got={sorted(sum_map.keys())} expected={sorted(expected_sum_files)}")
+
+if hashlib.sha256(dbs_raw).hexdigest() != sum_map["dbs_backed"]:
+    sys.exit("dbs_backed digest mismatch against SHA256SUMS")
+
+print("\n".join(dbs_file))
 PY
-  then
+  ); then
     echo "ERROR: 备份 MANIFEST.json / 清单 / SHA256SUMS 格式或覆盖校验失败: $bk" >&2
     return 1
   fi
 
-  # R3-04：使用 --strict 拒绝任何格式异常行
+  # R3-04：使用 --strict 校验所有文件完整摘要
   if ! ( cd "$bk" && sha256sum --strict -c SHA256SUMS >/dev/null 2>&1 ); then
     echo "ERROR: 备份目录 SHA256SUMS --strict 内容校验失败（文件损坏、格式异常或被篡改）: $bk" >&2
     return 1
@@ -672,10 +680,11 @@ PY
   tar -tzf "$bk/home.tgz" >/dev/null || { echo "ERROR: 无法读取 $bk/home.tgz" >&2; return 1; }
   tar -tzf "$bk/web.tgz" >/dev/null || { echo "ERROR: 无法读取 $bk/web.tgz" >&2; return 1; }
 
+  # R8-01：直接使用 Python 原子校验并核对过 SHA256 的内存库集合，绝不再次重读磁盘 dbs_backed
   local val_dbs=() db
-  if ! mapfile -t val_dbs < "$bk/dbs_backed" || [ "${#val_dbs[@]}" -eq 0 ] || \
-     ! printf '%s\n' "${val_dbs[@]}" | grep -qx "persona"; then
-    echo "ERROR: 无法读取有效的 $bk/dbs_backed（为空或缺少核心库 persona）" >&2
+  mapfile -t val_dbs <<<"$validated_dbs_out"
+  if [ "${#val_dbs[@]}" -eq 0 ] || ! printf '%s\n' "${val_dbs[@]}" | grep -qx "persona"; then
+    echo "ERROR: 校验导出的数据库集合无效（为空或缺少核心库 persona）" >&2
     return 1
   fi
   for db in "${val_dbs[@]}"; do
