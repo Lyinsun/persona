@@ -80,10 +80,7 @@ func externalStartupOf(ctx context.Context) *externalStartup {
 }
 
 func externalStartContext(execution modelExecution) context.Context {
-	if execution.StartupContext != nil {
-		return execution.StartupContext
-	}
-	return context.Background()
+	return nodekit.StartContext(execution.StartupContext)
 }
 
 // startExternalHosted launches an external adapter's command for conversation id in the stdio session host: the

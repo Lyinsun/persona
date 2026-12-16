@@ -406,13 +406,11 @@ func (n *Node) spawnClaudeWith(id, cwd, launcher string, resume, spare bool, rou
 	}
 	execution := executionOption(options)
 	startCtx := nodekit.StartContext(execution.StartupContext)
-	if proto.IsExternalLauncher(launcher) {
-		startCtx = externalStartContext(execution)
-		if err := startCtx.Err(); err != nil {
+	if err := startCtx.Err(); err != nil {
+		if proto.IsExternalLauncher(launcher) {
 			return nil, externalAdapterError(startCtx, err)
 		}
-	} else if startCtx.Err() != nil {
-		return nil, startCtx.Err()
+		return nil, err
 	}
 	if err := execution.check("claude"); err != nil {
 		return nil, err
