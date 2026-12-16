@@ -18,10 +18,28 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
-	"github.com/nwverse/persona/server/internal/assistant/ports"
-	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
+
+// ConversationSwitch owns one conversation, including its execution, input queue and operation receipts.
+// The book journals an operation before Apply and observes that same operation after a restart.
+type ConversationSwitch interface {
+	Inspect(context.Context, OperationKey, proto.Session) (Snapshot, error)
+	Apply(context.Context, ConditionalSwitch) (Receipt, error)
+	Observe(context.Context, OperationKey) (Receipt, error)
+	CancelBeforeActivation(context.Context, OperationKey, string) (Receipt, error)
+	AcceptIdle(context.Context, OperationKey) (Receipt, error)
+}
+
+// SwitchModels supplies declarations and policy for planning. Only the conversation can change a pick.
+type SwitchModels interface {
+	ExecDecl(context.Context) models.ExecDecl
+	SameExecutionNow(context.Context, models.ConversationExecution, models.ConversationExecution) bool
+	ChatTargetExecution(context.Context, assistantwire.ChatModelSwitchReq, models.ConversationExecution) (models.ConversationExecution, []proto.ExecutionSpec, error)
+	LimitFallbackStillAllowed(context.Context, string) bool
+	AgyFallbackStillAllowed(context.Context, string, string, proto.Session) (bool, bool)
+}
 
 // Host is what the switch book takes from the rest of the assistant: the platform's base and routes, and what it asks
 // of the other parts, each the root Service's member it names (docs/server/architecture.md "The assistant root
@@ -36,13 +54,8 @@ type Host interface {
 	// AccessibleConversationOnMachine is Service.accessibleConversationOnMachine: the same, on a machine the caller
 	// named (1 uses).
 	AccessibleConversationOnMachine(ctx context.Context, machine string, self string, id string) (proto.Session, error)
-	// AfterLogicalSwitchCancel is Service.afterLogicalSwitchCancel: it rebinds a conversation whose switch was
-	// cancelled before activation (1 uses).
-	AfterLogicalSwitchCancel(ctx context.Context, st ports.LogicalSwitchStore, machine string, id string)
-	// BeginLogicalSwitch is Service.beginLogicalSwitch: an item's handoff, as the logical switch begins it (1 uses).
-	BeginLogicalSwitch(ctx context.Context, machine string, id string, p LogicalSwitchRequest) (any, error)
-	// BlockedInput is Service.logicalBlockedInput: the input an active switch holds up, if any (1 uses).
-	BlockedInput(ctx context.Context, st ports.LogicalSwitchStore, c *db.LogicalConversation) *db.ConversationInput
+	// ConversationSwitch is unavailable when the store does not support logical conversations.
+	ConversationSwitch() ConversationSwitch
 	// ConfirmOutbound is Service.confirmOutbound: the owner's confirmation of the tool's batch on the phone (1 uses).
 	ConfirmOutbound(ctx context.Context, machine string, self string, tool string, text string, summary string, input json.RawMessage) (bool, string, error)
 	// ConversationSwitchBlocked is Service.conversationSwitchBlocked: work other than the active turn
@@ -51,8 +64,6 @@ type Host interface {
 	// DirectionMachine is Service.directionMachineNow: the computer hosting conversation id, by the settings as they
 	// are (1 uses).
 	DirectionMachine(ctx context.Context, id string) string
-	// ExecutionNow is conversationExecutionNow: what a conversation runs on now (3 uses).
-	ExecutionNow(machine string, row proto.Session, c *db.LogicalConversation) models.ConversationExecution
 	// FailoverEligibleOffline is Service.isFailoverEligibleOffline: an offline machine's conversation a failover may
 	// still move (1 uses).
 	FailoverEligibleOffline(ctx context.Context, machine string, sid string) bool
@@ -80,8 +91,7 @@ type Host interface {
 	MachineID(ctx context.Context) string
 	// MachinePhysicallyOffline is Service.machinePhysicallyOffline (1 uses).
 	MachinePhysicallyOffline(ctx context.Context, machine string) bool
-	// Models is the models component (internal/assistant/models): executions, picks and the settings store (7 uses).
-	Models() *models.Component
+	Models() SwitchModels
 	// Refusal is logicalRefusal: the logical switch's refusal with code, which the apps and tools read as the
 	// switch's own (2 uses).
 	Refusal(ctx context.Context, code string) error

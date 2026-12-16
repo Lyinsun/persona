@@ -154,8 +154,8 @@ func TestConversationSwitchReportPhaseSettledAndJSONValidity(t *testing.T) {
 		if !*report.Settled || report.BatchID == "" || report.Note == "" {
 			t.Fatalf("in-place report must be settled with note: %+v", report)
 		}
-		if len(report.Items) != 1 || report.Items[0].Outcome != convswitch.Switched || report.Items[0].Phase != "accepted" {
-			t.Fatalf("in-place item expected outcome=switched phase=accepted: %+v", report.Items)
+		if len(report.Items) != 1 || report.Items[0].Outcome != convswitch.Switched || report.Items[0].Phase != "accepted" || report.Items[0].Level != string(proto.SwitchLive) {
+			t.Fatalf("expected an accepted live switch: %+v", report.Items)
 		}
 	})
 

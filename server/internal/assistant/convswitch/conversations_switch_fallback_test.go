@@ -21,7 +21,7 @@ type fallbackSwitchHost struct {
 	models *models.Component
 }
 
-func (host fallbackSwitchHost) Models() *models.Component { return host.models }
+func (host fallbackSwitchHost) Models() SwitchModels { return host.models }
 
 func TestLimitFallbackRechecksQueuedAgyToClaude(t *testing.T) {
 	host := &fallbackModelsHost{}

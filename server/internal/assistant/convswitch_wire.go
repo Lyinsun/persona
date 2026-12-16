@@ -8,18 +8,10 @@ import (
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/convswitch"
-	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
-	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
-
-// The conversation switch book's side of the root package (internal/assistant/convswitch): the component on first
-// use and its Host. The automatic batches reach the book through its exported steps: the usage-limit fallback
-// (limit_fallback.go), the cross-machine failover (machine_fallback.go), the idle fresh_segment rotation
-// (internal/assistant/autofresh) and an existing Lark /agent conversation's runtime change
-// (internal/assistant/larkagentmodel). The logical switch every item runs stays in logical_switch.go.
 
 // convswitch is the Service's conversation switch book (internal/assistant/convswitch). A Service gets it at its
 // first use, a Service a test builds as a literal too.
@@ -49,16 +41,12 @@ func (h convswitchHost) AccessibleConversationOnMachine(ctx context.Context, mac
 	return h.s.accessibleConversationOnMachine(ctx, machine, self, id)
 }
 
-func (h convswitchHost) AfterLogicalSwitchCancel(ctx context.Context, st logicalSwitchStore, machine string, id string) {
-	h.s.afterLogicalSwitchCancel(ctx, st, machine, id)
-}
-
-func (h convswitchHost) BeginLogicalSwitch(ctx context.Context, machine string, id string, p logicalSwitchRequest) (any, error) {
-	return h.s.beginLogicalSwitch(ctx, machine, id, p)
-}
-
-func (h convswitchHost) BlockedInput(ctx context.Context, st logicalSwitchStore, c *db.LogicalConversation) *db.ConversationInput {
-	return h.s.logicalBlockedInput(ctx, st, c)
+func (h convswitchHost) ConversationSwitch() convswitch.ConversationSwitch {
+	st, ok := h.s.store().(logicalSwitchStore)
+	if !ok {
+		return nil
+	}
+	return logicalSwitches{h.s, st}
 }
 
 func (h convswitchHost) ConfirmOutbound(ctx context.Context, machine string, self string, tool string, text string, summary string, input json.RawMessage) (bool, string, error) {
@@ -71,10 +59,6 @@ func (h convswitchHost) ConversationSwitchBlocked(machine string, id string, row
 
 func (h convswitchHost) DirectionMachine(ctx context.Context, id string) string {
 	return h.s.directionMachineNow(ctx, id)
-}
-
-func (h convswitchHost) ExecutionNow(machine string, row proto.Session, c *db.LogicalConversation) models.ConversationExecution {
-	return conversationExecutionNow(machine, row, c)
 }
 
 func (h convswitchHost) FailoverEligibleOffline(ctx context.Context, machine string, sid string) bool {
@@ -122,7 +106,7 @@ func (h convswitchHost) MachinePhysicallyOffline(ctx context.Context, machine st
 	return h.s.machinePhysicallyOffline(ctx, machine)
 }
 
-func (h convswitchHost) Models() *models.Component { return h.s.models() }
+func (h convswitchHost) Models() convswitch.SwitchModels { return h.s.models() }
 
 func (h convswitchHost) Refusal(ctx context.Context, code string) error {
 	return logicalRefusal(ctx, code)

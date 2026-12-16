@@ -4,13 +4,11 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/models"
-	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
-	"github.com/nwverse/persona/server/internal/assistant/ports"
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -30,47 +28,42 @@ func TestChatSwitchReceipts(t *testing.T) {
 	}
 }
 
-type chatStore struct {
-	*platformtest.MemStore
-	ports.LogicalSwitchStore
-}
-
-func (*chatStore) LogicalConversation(context.Context, string, string) (*db.LogicalConversation, error) {
-	return nil, nil
-}
-func (*chatStore) ConversationSwitch(context.Context, string, string, string) (*db.ConversationSwitch, error) {
-	return nil, nil
-}
-
-type chatModels struct {
-	models.Host
-	base   *platformtest.FakeBase
-	resets int
-}
-
-func (h *chatModels) Store() platform.Store { return h.base.Store() }
-func (h *chatModels) LogicalUpdatePick(_ context.Context, _ string, change func(models.ModelPick, bool) (*models.ModelPick, bool)) (bool, error) {
-	p, changed := change(models.ModelPick{Launcher: "gw", Model: "m1"}, true)
-	if changed && p == nil {
-		h.resets++
-	}
-	return true, nil
-}
-
 type chatHost struct {
 	fakeHost
-	models *models.Component
+	switches ConversationSwitch
 }
 
-func (h chatHost) Models() *models.Component { return h.models }
+func (h chatHost) ConversationSwitch() ConversationSwitch { return h.switches }
+func (h chatHost) Models() SwitchModels                   { return chatModels{} }
+
+type chatModels struct{ SwitchModels }
+
+func (chatModels) ExecDecl(context.Context) models.ExecDecl { return models.ExecDecl{} }
+
+type chatSwitches struct {
+	ConversationSwitch
+	mode   string
+	resets []OperationKey
+}
+
+func (s *chatSwitches) Inspect(_ context.Context, k OperationKey, row proto.Session) (Snapshot, error) {
+	return NewSnapshot(k.ref, row, nil, models.ConversationExecution{Machine: k.ref.MachineID, PermissionMode: s.mode}, time.Time{})
+}
+func (s *chatSwitches) Observe(context.Context, OperationKey) (Receipt, error) { return Receipt{}, nil }
+func (s *chatSwitches) Apply(_ context.Context, q ConditionalSwitch) (Receipt, error) {
+	if !q.Reset() {
+		return Receipt{}, errNoFake
+	}
+	s.resets = append(s.resets, q.Operation())
+	return q.Operation().Accepted(""), nil
+}
 
 func TestChatSwitchResetReplaysOnce(t *testing.T) {
 	ctx := t.Context()
 	b := platformtest.NewBase(t)
-	b.SetStore(&chatStore{MemStore: b.MemStore()})
 	b.SetSessions("server", proto.Session{SessionID: "side", Assistant: true})
-	mh := &chatModels{base: b}
-	c := New(chatHost{fakeHost: fakeHost{FakeBase: b}, models: models.New(mh)})
+	mh := &chatSwitches{}
+	c := New(chatHost{fakeHost: fakeHost{FakeBase: b}, switches: mh})
 	q := assistantwire.ChatModelSwitchReq{Target: assistantwire.ChatTarget{Kind: assistantwire.ChatPersona, MachineID: "server", SessionID: "side"}, MessageID: "one", Reset: true}
 	for range 2 {
 		got, err := c.ChatSwitch(ctx, q)
@@ -78,32 +71,22 @@ func TestChatSwitchResetReplaysOnce(t *testing.T) {
 			t.Fatal(got, err)
 		}
 	}
-	if mh.resets != 1 {
-		t.Fatalf("logical resets = %d", mh.resets)
+	if len(mh.resets) != 1 {
+		t.Fatalf("logical resets = %v", mh.resets)
 	}
 	q.MessageID = "two"
 	b.SetSessions("server", proto.Session{SessionID: "side", Assistant: true, Archived: true})
-	if got, err := c.ChatSwitch(ctx, q); err != nil || got.Outcome != assistantwire.ChatRefused || mh.resets != 1 {
+	if got, err := c.ChatSwitch(ctx, q); err != nil || got.Outcome != assistantwire.ChatRefused || len(mh.resets) != 1 {
 		t.Fatal(got, err)
 	}
 }
 
 // A batch re-resolves the target after the confirmation returns. An inherited
 // permission change cannot ride along on approval of the same conversation ID.
-type permissionHost struct {
-	chatHost
-	mode string
-}
-
-func (h *permissionHost) ExecutionNow(string, proto.Session, *db.LogicalConversation) models.ConversationExecution {
-	return models.ConversationExecution{Machine: "server", PermissionMode: h.mode}
-}
-
 func TestSwitchRequiresConfirmationForExpandedPermission(t *testing.T) {
 	b := platformtest.NewBase(t)
-	b.SetStore(&chatStore{MemStore: b.MemStore()})
-	h := &permissionHost{chatHost: chatHost{fakeHost: fakeHost{FakeBase: b}, models: models.New(&chatModels{base: b})}, mode: "plan"}
-	c := New(h)
+	h := &chatSwitches{mode: "plan"}
+	c := New(chatHost{fakeHost: fakeHost{b}, switches: h})
 	a := ConversationsSwitchArgs{Machine: "server", ConversationIDs: []string{"side"}, Launcher: proto.ExternalLauncherPrefix + strings.Repeat("a", 32)}
 	resolve := func(context.Context, string, string) (proto.Session, error) {
 		return proto.Session{Assistant: true, SessionID: "side", MachineID: "server", Status: proto.StatusIdle}, nil
