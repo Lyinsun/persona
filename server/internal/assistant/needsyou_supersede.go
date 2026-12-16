@@ -42,6 +42,24 @@ func (s *Service) supersededNeedsYouKeys() map[[2]string]struct{} {
 		b.mu.RUnlock()
 		return raw
 	}
+	// A session may be reused across to-dos (a closed history row and a current
+	// active link). It keeps its wait while it actively owns a non-terminal task,
+	// so only keys with no such current link can be superseded.
+	current := map[[2]string]bool{}
+	for _, t := range b.todos {
+		if t == nil {
+			continue
+		}
+		terminal := t.DoneAt != nil && !t.failedStart()
+		if terminal {
+			continue
+		}
+		for _, a := range t.Agents {
+			if a.SessionID != "" && a.ReleasedAt == nil && a.DismissedAt == nil {
+				current[[2]string{a.MachineID, a.SessionID}] = true
+			}
+		}
+	}
 	for _, t := range b.todos {
 		if t == nil {
 			continue
@@ -57,11 +75,15 @@ func (s *Service) supersededNeedsYouKeys() map[[2]string]struct{} {
 			if a.SessionID == "" {
 				continue
 			}
+			key := [2]string{a.MachineID, a.SessionID}
+			if current[key] {
+				continue
+			}
 			detached := a.ReleasedAt != nil || a.DismissedAt != nil
 			if !needsYouSuperseded(closed, detached, hasActiveSuccessor(a, active)) {
 				continue
 			}
-			raw[[2]string{a.MachineID, a.SessionID}] = struct{}{}
+			raw[key] = struct{}{}
 		}
 	}
 	b.mu.RUnlock()

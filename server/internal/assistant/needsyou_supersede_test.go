@@ -154,6 +154,23 @@ func TestNeedsYouDetachedWithoutSuccessorKept(t *testing.T) {
 	assertNeedsYouProjection(t, ft, "old-reassigned", true)
 }
 
+// TestNeedsYouReusedSessionOnAnotherOpenTodoStays guards the cross-to-do edge:
+// the same session has a closed history row and an active link on a current open
+// task, so its live wait must not be suppressed by the old task's closure.
+func TestNeedsYouReusedSessionOnAnotherOpenTodoStays(t *testing.T) {
+	ft := needsYouFixture(t)
+	done := time.Now().Add(-time.Hour)
+	putTodo(ft.s, Todo{ID: "todo-old-closed", DoneAt: &done, DoneBy: db.DoneByReview,
+		Agents: []TodoAgent{{MachineID: "mac", SessionID: "still-active", ReleasedAt: &done}}})
+	putTodo(ft.s, Todo{ID: "todo-current-open",
+		Agents: []TodoAgent{{MachineID: "mac", SessionID: "still-active"}}})
+	keys := ft.s.supersededNeedsYouKeys()
+	if _, ok := keys[[2]string{"mac", "still-active"}]; ok {
+		t.Fatalf("session actively owning another open todo must stay: %+v", keys)
+	}
+	assertNeedsYouProjection(t, ft, "still-active", true)
+}
+
 // agentsNeedsYouCount runs the same fleet round the live loop runs and reads the
 // counts view's agents_needs_you number: the "Needs you: N" the clients draw.
 func agentsNeedsYouCount(t *testing.T, ft *fleetTest) int {
