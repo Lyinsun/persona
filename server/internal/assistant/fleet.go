@@ -431,6 +431,7 @@ var (
 	backgroundWaiting          = fleetstate.BackgroundWaiting
 	backgroundStalledShellOnly = fleetstate.BackgroundStalledShellOnly
 	backgroundIsWork           = fleetstate.BackgroundIsWork
+	awaitsReply                = fleetstate.AwaitsReply
 )
 
 // supersededNeedYouKeys maps the in-memory to-do book onto fleetstate's pure

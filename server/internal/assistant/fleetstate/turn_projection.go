@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/assistant/models"
+	todoruntime "github.com/nwverse/persona/server/internal/assistant/todo/runtime"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -37,4 +38,25 @@ func PendingUnseenResult(sess *proto.Session, quietHolds, quietRunHolds bool) bo
 	}
 	return assistantwire.NormalFinish(*sess) && BackgroundState(proto.StateUnread, *sess) == proto.StateUnread &&
 		!(sess.Assistant && quietRunHolds)
+}
+
+// AwaitsReply reports whether a stopped (Unread or Seen) session sits on a
+// question to the user the triage or its closing words ask, with nothing else to
+// answer it: no card (that is Needs You), no model error, no background work or
+// /loop. A done turn the triage found asks nothing; a blocked card the user put
+// off (Deferred) is not an await.
+func AwaitsReply(sess proto.Session) bool {
+	if sess.Assistant || sess.State != proto.StateUnread && sess.State != proto.StateIdle || sess.PendingInteractions > 0 ||
+		sess.TurnError != "" || sess.Loop != nil || todoruntime.BackgroundRunning(sess) {
+		return false
+	}
+	if w := sess.Work; w != nil {
+		switch w.Phase {
+		case proto.WorkDone:
+			return false
+		case proto.WorkBlocked:
+			return w.On == proto.WaitUser && !w.Deferred
+		}
+	}
+	return sess.Asks != ""
 }

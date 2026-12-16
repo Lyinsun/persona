@@ -202,24 +202,3 @@ func decorateAwaits(sess *proto.Session, asks askReader) {
 	}
 	sess.AwaitsReply = awaitsReply(*sess)
 }
-
-// awaitsReply: sess is stopped (Unread or Seen) on a question to the user — the triage says it waits on the user, or,
-// when the triage has no word on the turn (off, not yet, unsure), its closing words ask — with nothing else to answer
-// it: no card (that is Needs You), no model error (the triage or Retry handles it), no background work or /loop (it wakes
-// itself). A turn the triage found done asks nothing: its"shall I also…"is an offer, not a wait; nor one whose card the
-// user answered "Skip for now".
-func awaitsReply(sess proto.Session) bool {
-	if sess.Assistant || sess.State != proto.StateUnread && sess.State != proto.StateIdle || sess.PendingInteractions > 0 ||
-		sess.TurnError != "" || sess.Loop != nil || backgroundRunning(sess) {
-		return false
-	}
-	if w := sess.Work; w != nil {
-		switch w.Phase {
-		case proto.WorkDone:
-			return false
-		case proto.WorkBlocked:
-			return w.On == proto.WaitUser && !w.Deferred // put off on its card: the user chose to leave it
-		}
-	}
-	return sess.Asks != ""
-}
