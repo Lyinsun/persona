@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { permissionContext, permissionExcerpt } from "./permission-context";
+import { permissionContext, permissionExcerpt, stripPermissionProtocol } from "./permission-context";
 import type { Interaction, Item } from "./types";
 
 function item(partial: Partial<Item> & Pick<Item, "id" | "role" | "kind">): Item {
@@ -12,6 +12,34 @@ const permission = (over: Partial<Interaction> = {}): Interaction => ({
 });
 
 describe("permissionContext", () => {
+  it("drops a truncated protocol tag while preserving preceding text", () => {
+    expect(stripPermissionProtocol("Please help <persona-")).toBe("Please help");
+    expect(stripPermissionProtocol("<persona-approval-res")).toBe("");
+  });
+
+  it("skips approval callbacks and cleans mixed user and assistant text", () => {
+    const items: Item[] = [
+      item({ id: "u1", role: "user", kind: "text", text: '<persona-context kind="context">private</persona-context>\nFind the report' }),
+      item({ id: "u2", role: "user", kind: "text", text: '<persona-approval-result>{"status":"approved"}</persona-approval-result>' }),
+      item({ id: "u3", role: "user", kind: "text", text: '<persona-approval-result>{"status":"approved"}</persona-approval-result>' }),
+      item({ id: "a1", role: "assistant", kind: "text", text: '<persona-other>private</persona-other>Read the report' }),
+      item({ id: "a2", role: "assistant", kind: "text", text: '<persona-approval-result>{"status":' }),
+      item({ id: "t1", role: "assistant", kind: "tool_use", tool_use_id: "call_1" }),
+    ];
+    expect(permissionContext(permission(), items)).toEqual({
+      request: { id: "u1", text: "Find the report" },
+      rationale: { id: "a1", text: "Read the report" }, sourceItemId: "a1",
+    });
+  });
+
+  it("returns no context for consecutive internal and truncated messages", () => {
+    const items: Item[] = [
+      item({ id: "u1", role: "user", kind: "text", text: '<persona-approval-result>{}</persona-approval-result>' }),
+      item({ id: "u2", role: "user", kind: "text", text: '<persona-approval-result>{"status":' }),
+      item({ id: "t1", role: "assistant", kind: "tool_use", tool_use_id: "call_1" }),
+    ];
+    expect(permissionContext(permission(), items)).toEqual({});
+  });
   it("returns the assistant explanation right before the call and the owner request", () => {
     const items: Item[] = [
       item({ id: "u1", role: "user", kind: "text", text: "帮我查一下重启明细", ts: "2026-12-10T02:58:00Z" }),

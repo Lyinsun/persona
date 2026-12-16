@@ -29,6 +29,28 @@ function isVisibleText(item: Item | undefined): item is Item & { text: string } 
   return Boolean(item && item.kind === "text" && item.role && item.text?.trim() && !item.withdrawn);
 }
 
+export function stripPermissionProtocol(text: string): string {
+  const open = /<persona-[\w-]*(?=[\s/>]|$)/gi;
+  let result = "";
+  let from = 0;
+  for (let match = open.exec(text); match; match = open.exec(text)) {
+    result += text.slice(from, match.index);
+    const end = text.indexOf(">", open.lastIndex);
+    if (end < 0) return result.trim();
+    if (text[end - 1] === "/") {
+      from = end + 1;
+    } else {
+      const close = new RegExp(`</${match[0].slice(1)}\\s*>`, "gi");
+      close.lastIndex = end + 1;
+      const found = close.exec(text);
+      if (!found) return result.trim();
+      from = close.lastIndex;
+    }
+    open.lastIndex = from;
+  }
+  return (result + text.slice(from)).trim();
+}
+
 /** Normalize for excerpt display and matching: collapse whitespace, drop markdown emphasis. */
 export function permissionExcerpt(text: string, max = 240): string {
   const flat = text.replace(/\*\*|__|`/g, "").replace(/\s+/g, " ").trim();
@@ -73,8 +95,9 @@ export function permissionContext(ix: Interaction, items: readonly Item[]): Perm
   const scanFrom = call >= 0 ? call - 1 : items.length - 1;
   for (let i = scanFrom; i >= Math.max(0, items.length - WINDOW); i--) {
     const item = items[i]!;
-    if (rationaleIndex < 0 && item.role === "assistant" && isVisibleText(item)) rationaleIndex = i;
-    if (requestIndex < 0 && item.role === "user" && item.kind === "text" && !item.tool_use_id && isVisibleText(item)) {
+    if (!isVisibleText(item) || !stripPermissionProtocol(item.text)) continue;
+    if (rationaleIndex < 0 && item.role === "assistant") rationaleIndex = i;
+    if (requestIndex < 0 && item.role === "user" && !item.tool_use_id) {
       requestIndex = i;
     }
     if (rationaleIndex >= 0 && requestIndex >= 0) break;
@@ -89,12 +112,12 @@ export function permissionContext(ix: Interaction, items: readonly Item[]): Perm
   if (rationaleIndex >= 0) {
     const item = items[rationaleIndex]!;
     // Bounded excerpt, not the whole message: the card is a short background cue, and the jump opens the full one.
-    out.rationale = { id: item.id, text: permissionExcerpt(item.text!) };
+    out.rationale = { id: item.id, text: permissionExcerpt(stripPermissionProtocol(item.text!)) };
     out.sourceItemId = item.id;
   }
   if (requestIndex >= 0) {
     const item = items[requestIndex]!;
-    out.request = { id: item.id, text: permissionExcerpt(item.text!) };
+    out.request = { id: item.id, text: permissionExcerpt(stripPermissionProtocol(item.text!)) };
     out.sourceItemId ??= item.id;
   }
   return out;

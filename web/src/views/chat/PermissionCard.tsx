@@ -9,7 +9,7 @@ import { alwaysScope, offersAlways } from "../../lib/always-scope";
 import { gatedCommandRiskLabel } from "../../lib/inbox";
 import { lazyPage } from "../../lib/lazy-page";
 import { ownerApprovalAttempt, replyOwnerApproval } from "../../lib/owner-approval";
-import type { PermissionContext } from "../../lib/permission-context";
+import { stripPermissionProtocol, type PermissionContext } from "../../lib/permission-context";
 import { draftSha256 } from "../../lib/sha256";
 import { cardToolName } from "../../lib/turns";
 import type { Interaction } from "../../lib/types";
@@ -368,7 +368,7 @@ export function PermissionBody({ ix, sourceLabel, sourceHref, onOpenSource, comp
 function PermissionContextBlock({ ix, context, onJump }: { ix: Interaction; context?: PermissionContext; onJump?: () => void }) {
   const rationale = context?.rationale?.text?.trim() ?? "";
   const request = context?.request?.text?.trim() ?? "";
-  const serverText = ix.context_text?.trim() ?? "";
+  const serverText = stripPermissionProtocol(ix.context_text ?? "");
   // Prefer the transcript-derived text (it anchors a real message); the hook's context_text covers surfaces without items.
   const text = rationale || serverText || request;
   if (!text) return null;
