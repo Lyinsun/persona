@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -123,5 +124,71 @@ func TestReadAndMatchPersistedNotice(t *testing.T) {
 		if got := Read(root); len(got) != 0 {
 			t.Fatalf("Read() trusted %+v", got)
 		}
+	}
+}
+
+func TestAgyPromptNoticeReadAcceptsCompanionUTF16NoticeTextLimit(t *testing.T) {
+	dir := t.TempDir()
+	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	write := func(text string) {
+		t.Helper()
+		raw, err := json.Marshal(map[string]any{
+			"version": 1,
+			"notices": []any{map[string]any{
+				"input": 1, "startedAt": float64(at.UnixMilli()), "textHash": PromptTextHash("Check"),
+				"notice": map[string]any{"text": text, "ts": at.Add(time.Second).Format(time.RFC3339)},
+			}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(raw) > maxFileBytes {
+			t.Fatalf("fixture receipt is %d bytes, above the 64 KiB shared limit", len(raw))
+		}
+		if err := os.WriteFile(filepath.Join(dir, FileName), raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+
+	cjk := strings.Repeat("中", 16_384) // 16,384 UTF-16 code units, 49,152 UTF-8 bytes (under the 64 KiB file cap)
+	write(cjk)
+	if got := Read(root); len(got) != 1 || got[0].notice.text != cjk {
+		t.Fatalf("Read() rejected a valid 16,384-UTF-16-unit CJK notice: got %d receipts", len(got))
+	}
+	write(cjk + "中") // 16,385 UTF-16 code units
+	if got := Read(root); len(got) != 0 {
+		t.Fatalf("Read() accepted a notice over 16,384 UTF-16 code units: %d receipts", len(got))
+	}
+	multibyte := strings.Repeat("中", 6000) // 18,000 UTF-8 bytes but only 6,000 UTF-16 code units
+	write(multibyte)
+	if got := Read(root); len(got) != 1 || got[0].notice.text != multibyte {
+		t.Fatalf("Read() rejected a valid multibyte notice by UTF-8 byte length: got %d receipts", len(got))
+	}
+	emoji := strings.Repeat("😀", 8192) // 16,384 UTF-16 code units (2 each), 32,768 UTF-8 bytes
+	write(emoji)
+	if got := Read(root); len(got) != 1 || got[0].notice.text != emoji {
+		t.Fatalf("Read() rejected a valid surrogate-pair notice: got %d receipts", len(got))
+	}
+	write(strings.Repeat("😀", 8193))
+	if got := Read(root); len(got) != 0 {
+		t.Fatalf("Read() accepted a surrogate-pair notice over 16,384 UTF-16 code units: %d receipts", len(got))
+	}
+}
+
+func TestAgyPromptNoticeMixStepHashChangesWithNotice(t *testing.T) {
+	base := [32]byte{1, 2, 3}
+	a := Notice{text: "API Error: first", ts: "2026-01-01T00:00:05Z"}
+	b := Notice{text: "API Error: second", ts: "2026-01-01T00:00:05Z"}
+	ha, hb := a.MixStepHash(base), b.MixStepHash(base)
+	if ha == base || hb == base || ha == hb {
+		t.Fatalf("MixStepHash did not separate base and changed notices: base=%x a=%x b=%x", base, ha, hb)
+	}
+	if a.MixStepHash(base) != ha {
+		t.Fatal("MixStepHash is not deterministic")
 	}
 }

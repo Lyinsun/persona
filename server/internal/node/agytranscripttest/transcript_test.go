@@ -17,7 +17,7 @@ import (
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
-func TestDirectAgyReadMapsPlannerErrorsAndPersistedPromptNotices(t *testing.T) {
+func TestAgyDirectReadMapsPlannerErrorsAndPersistedPromptNotices(t *testing.T) {
 	dir, err := os.MkdirTemp("/tmp", "agy-tt-")
 	if err != nil {
 		t.Fatal(err)

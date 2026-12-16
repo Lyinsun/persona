@@ -17,6 +17,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/localpath"
 	"github.com/nwverse/persona/server/internal/node/agyfulltext"
+	"github.com/nwverse/persona/server/internal/node/agyinput"
 	"github.com/nwverse/persona/server/internal/node/agypromptnotice"
 	"github.com/nwverse/persona/server/internal/node/transcriptindex"
 	"github.com/nwverse/persona/server/internal/transcript/diskindex"
@@ -67,8 +68,10 @@ func agyExportReusable(info os.FileInfo, now time.Time) bool {
 
 func (f *agyPaneFiles) reusable(current *agyPaneFiles, now time.Time) bool {
 	return f != nil && !f.unverifiedAppend && f.source == current.source && f.screen == current.screen &&
-		sameAgyExport(f.primary, current.primary) && sameAgyExport(f.full, current.full) && sameAgyExport(f.receipts, current.receipts) && sameAgyExport(f.notices, current.notices) &&
-		agyExportReusable(current.primary, now) && agyExportReusable(current.full, now) && agyExportReusable(current.receipts, now) && agyExportReusable(current.notices, now)
+		sameAgyExport(f.primary, current.primary) && sameAgyExport(f.full, current.full) && sameAgyExport(f.receipts, current.receipts) &&
+		sameAgyExport(f.notices, current.notices) && sameAgyExport(f.steered, current.steered) &&
+		agyExportReusable(current.primary, now) && agyExportReusable(current.full, now) && agyExportReusable(current.receipts, now) &&
+		agyExportReusable(current.notices, now) && agyExportReusable(current.steered, now)
 }
 
 // Share the unadorned projection across the pane, watch and local RPC fallback.
@@ -107,12 +110,12 @@ func (n *Node) agyReadSnapshot(root *os.Root, key, conversation string, previous
 	if receiptsFile != nil && !receiptsFile.Mode().IsRegular() {
 		receiptsFile = nil
 	}
-	noticesFile := agypromptnotice.Stat(root)
+	noticesFile, steeredFile := agypromptnotice.Stat(root), agyinput.StatSteered(root)
 	if fullFile != nil && !fullFile.Mode().IsRegular() {
 		fullFile = nil
 	}
 	screenErrs, screenVersion := n.agyScreenErrorSteps(conversation)
-	files := &agyPaneFiles{source: source, primary: info, full: fullFile, receipts: receiptsFile, notices: noticesFile, screen: screenVersion}
+	files := &agyPaneFiles{source: source, primary: info, full: fullFile, receipts: receiptsFile, notices: noticesFile, steered: steeredFile, screen: screenVersion}
 	now := time.Now()
 	if previous.reusable(files, now) {
 		return agyHistory{}, previous, nil
@@ -159,7 +162,8 @@ func (n *Node) agyReadSnapshot(root *os.Root, key, conversation string, previous
 	if cached != nil && cached.files.source == source && primaryUnchanged && cached.files.screen == screenVersion &&
 		sameAgyExport(cached.files.primary, files.primary) &&
 		sameAgyExport(cached.files.receipts, files.receipts) && agyExportReusable(files.receipts, now) &&
-		sameAgyExport(cached.files.notices, files.notices) && sameAgyExport(cached.files.full, files.full) {
+		sameAgyExport(cached.files.notices, files.notices) && sameAgyExport(cached.files.steered, files.steered) &&
+		sameAgyExport(cached.files.full, files.full) {
 		switch {
 		case fullFile == nil && cached.full == nil:
 			fullChecked, fullUnchanged = true, true
@@ -200,7 +204,7 @@ func (n *Node) agyReadSnapshot(root *os.Root, key, conversation string, previous
 	}
 	files.unverifiedAppend = primary.unverifiedAppend || (full != nil && full.unverifiedAppend)
 	// errors Antigravity showed only on its screen, at the indexes its export skipped (agyscreenerror.go)
-	steps = withAgyPromptNotices(root, withAgyScreenErrors(steps, screenErrs))
+	steps = withAgyPromptNotices(root, withAgyScreenErrors(agyPrepareInputs(steps, agyinput.ReadSteered(root)), screenErrs))
 
 	if hasOld && old.branch == rev.branch {
 		rev.rewrite = old.rewrite

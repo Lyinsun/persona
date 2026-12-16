@@ -22,7 +22,7 @@ const FileName = ".persona-prompt-notices"
 const (
 	maxFileBytes = 64 << 10
 	maxReceipts  = 64
-	maxTextBytes = 16 << 10
+	maxTextUnits = 16 << 10
 	maxTS        = 64
 	maxInput     = 1_000_000
 	maxTime      = 8.64e15
@@ -234,6 +234,32 @@ func PromptTextHash(text string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+func utf16Units(text string) int {
+	units := 0
+	for _, r := range text {
+		if r > 0xFFFF {
+			units += 2
+		} else {
+			units++
+		}
+	}
+	return units
+}
+
+// MixStepHash mixes this notice into a step's rendered hash so a receipt-only change is visible to watchers.
+func (n *Notice) MixStepHash(base [32]byte) [32]byte {
+	h := sha256.New()
+	_, _ = h.Write(base[:])
+	if n != nil {
+		if data, err := json.Marshal(n); err == nil {
+			_, _ = h.Write(data)
+		}
+	}
+	var out [32]byte
+	h.Sum(out[:0])
+	return out
+}
+
 // Index matches explicit inputs to persisted receipts in input order.
 type Index struct {
 	receipts map[int]Receipt
@@ -339,7 +365,7 @@ func Read(root *os.Root) []Receipt {
 		if _, err := hex.DecodeString(hash); err != nil {
 			continue
 		}
-		if strings.TrimSpace(parsed.Notice.Text) == "" || len(parsed.Notice.Text) > maxTextBytes ||
+		if strings.TrimSpace(parsed.Notice.Text) == "" || utf16Units(parsed.Notice.Text) > maxTextUnits ||
 			parsed.Notice.TS == "" || len(parsed.Notice.TS) > maxTS {
 			continue
 		}

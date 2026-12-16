@@ -90,6 +90,7 @@ func classifyAgyTurnErrorKind(text string) string {
 // summarizeAgyTurn uses the same explicit inputs, visible assistant text, and trailing error steps as the pane history.
 // It also keeps the newest landed tool call the row shows as its activity, in transcript.Activity's wording.
 func summarizeAgyTurn(steps []agyStep) agyTurnEvidence {
+	steps = agyPrepareInputs(steps, nil)
 	var input, reply, final, turnErrStep, promptErrStep *agyStep
 	var afterWork, turnErrAfterWork, inCompactTurn bool
 	var cancelledSeq int
@@ -108,7 +109,15 @@ func summarizeAgyTurn(steps []agyStep) agyTurnEvidence {
 			// A system wake or a new input invalidates earlier terminal turn evidence.
 			// A standalone /compact command keeps the prior reply preview intact, including if agy emits a
 			// post-checkpoint PLANNER_RESPONSE inside the /compact turn.
-			if (step.Source == "" || step.Source == "USER_EXPLICIT") && isAgyCompactCommand(agyUserText(step.Content)) {
+			text := agyUserText(step.Content)
+			explicit := step.Source == "" || step.Source == "USER_EXPLICIT"
+			if explicit && step.Steered && !isAgyCompactCommand(text) {
+				if step.PromptNotice != nil && step.PromptNotice.Err() != nil && strings.TrimSpace(step.PromptNotice.Err().TurnError()) != "" {
+					promptErrStep = step
+				}
+				continue
+			}
+			if explicit && isAgyCompactCommand(text) {
 				inCompactTurn = true
 				input, final, turnErrStep, promptErrStep, cancelledSeq = step, nil, nil, nil, 0
 				afterWork, turnErrAfterWork = false, false
@@ -119,7 +128,7 @@ func summarizeAgyTurn(steps []agyStep) agyTurnEvidence {
 			input, reply, final, turnErrStep, promptErrStep, cancelledSeq = nil, nil, nil, nil, nil, 0
 			afterWork, turnErrAfterWork = false, false
 			clearActivity()
-			if step.Source == "" || step.Source == "USER_EXPLICIT" {
+			if explicit {
 				input = step
 				if step.PromptNotice != nil && step.PromptNotice.Err() != nil && strings.TrimSpace(step.PromptNotice.Err().TurnError()) != "" {
 					promptErrStep = step
