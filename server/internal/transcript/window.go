@@ -872,8 +872,12 @@ func (f *File) itemIdx() *itemIndex {
 
 func mergeItemIndex(dst, src *itemIndex) {
 	for k, v := range src.locs {
-		if _, ok := dst.locs[k]; !ok {
+		if old, ok := dst.locs[k]; !ok {
 			dst.locs[k] = v
+		} else if !old.hasBlob && v.hasBlob && old.off == v.off && old.n == v.n {
+			old.blob = v.blob
+			old.hasBlob = true
+			dst.locs[k] = old
 		}
 	}
 	for k, v := range src.stems {
@@ -881,6 +885,53 @@ func mergeItemIndex(dst, src *itemIndex) {
 			dst.stems[k] = v
 		}
 	}
+}
+
+func mergeHotItemIndex(dst, src *itemIndex, base int) {
+	for k, v := range src.locs {
+		if v.seq <= base {
+			continue
+		}
+		if old, ok := dst.locs[k]; !ok {
+			dst.locs[k] = v
+		} else if !old.hasBlob && v.hasBlob && old.off == v.off && old.n == v.n {
+			old.blob = v.blob
+			old.hasBlob = true
+			dst.locs[k] = old
+		}
+	}
+	for k, v := range src.stems {
+		if v.seq <= base {
+			continue
+		}
+		if _, ok := dst.stems[k]; !ok {
+			dst.stems[k] = v
+		}
+	}
+}
+
+// isCurrentDiskFile reports whether path on disk still matches meta's inode,
+// size, mtime, and ctime. Called inside diskWriteMu only when reconciling against
+// a newer, same-size-rewritten, or different-inode persisted record so truncated
+// or rewritten files can replace obsolete caches while stale handles cannot
+// downgrade newer ones.
+func isCurrentDiskFile(path string, meta diskindex.Meta) bool {
+	curSt, err := statTranscript(path)
+	if err != nil {
+		return false
+	}
+	curIno := inode(curSt)
+	if meta.Inode() != 0 && curIno != 0 && curIno != meta.Inode() {
+		return false
+	}
+	if curSt.Size() != meta.Size() || !curSt.ModTime().Equal(meta.ModTime()) {
+		return false
+	}
+	ct := diskindex.FileChangeTime(curSt)
+	if !meta.ChangeTime().IsZero() && !ct.IsZero() && !meta.ChangeTime().Equal(ct) {
+		return false
+	}
+	return true
 }
 
 // rememberLineIndex records a parsed line's item locations and externalizes
@@ -959,12 +1010,10 @@ func (f *File) ensureItemIndex(fh *os.File, st os.FileInfo) *itemIndex {
 		return idx
 	}
 	if !itemIndexMetaValid(meta, fh, st, inode(st)) {
-		store.DeleteRecord("items", f.Path)
 		return idx
 	}
 	stored, ok := decodeItemIndex(payload)
 	if !ok {
-		store.DeleteRecord("items", f.Path)
 		return idx
 	}
 	mergeItemIndex(idx, stored)
@@ -983,24 +1032,10 @@ func (f *File) persistItemIndex(fh *os.File, st os.FileInfo) {
 		return
 	}
 	ino := inode(st)
+	if ino == 0 {
+		ino = f.ino
+	}
 	if f.ino != 0 && ino != 0 && ino != f.ino {
-		return
-	}
-	if !f.idx.loaded {
-		f.ensureItemIndex(fh, st)
-	}
-	if !f.meta.Codex && !f.meta.Sidechain && !f.coldTreeLoaded() && f.idx.meta.Size() > 0 && f.idx.meta.Size() < st.Size() {
-		f.pruneColdIndexLocked()
-	}
-	f.syncIndexTreeLocked()
-	if len(f.idx.locs) == 0 && len(f.idx.stems) == 0 {
-		if f.idx.meta.Size() > 0 {
-			diskWriteMu.Lock()
-			store.DeleteRecord("items", f.Path)
-			diskWriteMu.Unlock()
-			f.idx.meta = diskindex.Meta{}
-		}
-		f.idx.dirty = false
 		return
 	}
 	size := st.Size()
@@ -1009,8 +1044,43 @@ func (f *File) persistItemIndex(fh *os.File, st os.FileInfo) {
 		return
 	}
 	meta := diskindex.NewMeta(ino, size, st.ModTime(), diskindex.FileChangeTime(st), sample, []byte{itemIndexRecordVersion})
+	if !f.meta.Codex && !f.meta.Sidechain && !f.coldTreeLoaded() && !sameDiskMeta(f.idx.meta, meta) {
+		f.pruneColdIndexLocked()
+	}
+	f.syncIndexTreeLocked()
 	diskWriteMu.Lock()
 	defer diskWriteMu.Unlock()
+	payload, oldMeta, oldOK := store.GetRecord("items", f.Path)
+	if oldOK && bytes.Equal(oldMeta.Tag(), meta.Tag()) {
+		diffIno := ino != 0 && oldMeta.Inode() != 0 && oldMeta.Inode() != ino
+		if !sameDiskMeta(oldMeta, meta) && (diffIno || oldMeta.Size() >= size) && !isCurrentDiskFile(f.Path, meta) {
+			return
+		}
+		if sameDiskMeta(oldMeta, meta) {
+			if stored, ok := decodeItemIndex(payload); ok {
+				mergeItemIndex(f.idx, stored)
+				f.syncIndexTreeLocked()
+			}
+		} else if !diffIno && oldMeta.Size() < size && itemIndexMetaValid(oldMeta, fh, st, ino) {
+			if stored, ok := decodeItemIndex(payload); ok {
+				if f.meta.Codex || f.meta.Sidechain || f.coldTreeLoaded() {
+					mergeItemIndex(f.idx, stored)
+				} else {
+					mergeHotItemIndex(f.idx, stored, f.base)
+				}
+				f.syncIndexTreeLocked()
+			}
+		}
+	}
+	f.idx.loaded = true
+	if len(f.idx.locs) == 0 && len(f.idx.stems) == 0 {
+		if oldOK || f.idx.meta.Size() > 0 {
+			store.DeleteRecord("items", f.Path)
+			f.idx.meta = diskindex.Meta{}
+		}
+		f.idx.dirty = false
+		return
+	}
 	if err := store.PutRecord("items", f.Path, meta, encodeItemIndex(f.idx)); err == nil {
 		f.idx.dirty = false
 		f.idx.meta = meta

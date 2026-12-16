@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript/diskindex"
@@ -1046,6 +1047,363 @@ func TestDiskItemsIndexRewindAndWithdrawnIntegrity(t *testing.T) {
 		// Active cold item must still be found via fallback and persist a v2 record.
 		if it, err := f.Full("u-live#0"); err != nil || it.Text != "Live branch" {
 			t.Fatalf("Full(u-live#0) = (%+v, %v), want Live branch", it, err)
+		}
+	})
+}
+
+func TestDiskIndexColdItemsPreservedAcrossRefreshAndRaces(t *testing.T) {
+	writeColdHotTranscript := func(t *testing.T, dir, name string) string {
+		t.Helper()
+		path := filepath.Join(dir, name)
+		pad := strings.Repeat("merge-pad-", 10)
+		var rows strings.Builder
+		fmt.Fprintln(&rows, `{"type":"user","uuid":"u-cold","message":{"role":"user","content":"Cold item"}}`)
+		fmt.Fprintln(&rows, `{"type":"assistant","uuid":"a-cold","parentUuid":"u-cold","message":{"role":"assistant","content":[{"type":"text","text":"Cold reply."}]}}`)
+		parent := "a-cold"
+		for i := range 45 {
+			u, a := fmt.Sprintf("u-%03d", i), fmt.Sprintf("a-%03d", i)
+			fmt.Fprintf(&rows, `{"type":"user","uuid":%q,"parentUuid":%q,"message":{"role":"user","content":"Q %03d"}}`+"\n", u, parent, i)
+			fmt.Fprintf(&rows, `{"type":"assistant","uuid":%q,"parentUuid":%q,"message":{"role":"assistant","content":[{"type":"text","text":"A %03d %s"}]}}`+"\n", a, u, i, pad)
+			parent = a
+		}
+		if err := os.WriteFile(path, []byte(rows.String()), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+
+	readDiskItems := func(t *testing.T, store *diskindex.Store, path string) (*itemIndex, diskindex.Meta) {
+		t.Helper()
+		payload, meta, ok := store.GetRecord("items", path)
+		if !ok {
+			t.Fatalf("missing items record on disk for %s", path)
+		}
+		idx, ok := decodeItemIndex(payload)
+		if !ok {
+			t.Fatalf("failed to decode items record for %s", path)
+		}
+		return idx, meta
+	}
+
+	t.Run("installColdScan_and_subsequent_refresh_preserve_cold_entries", func(t *testing.T) {
+		store := useTempDiskIndex(t, 64<<20)
+		smallColdWindow(t)
+		path := writeColdHotTranscript(t, t.TempDir(), "cold-preserve.jsonl")
+
+		f := NewFile(path)
+		if _, err := f.Refresh(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.CompactUserInputs(context.Background(), 0); err != nil {
+			t.Fatal(err)
+		}
+
+		// installColdScan must populate f.idx with cold entries in memory.
+		f.mu.Lock()
+		_, hasColdStem := f.idx.stems["u-cold"]
+		_, hasColdLoc := f.idx.locs["u-cold#0"]
+		f.mu.Unlock()
+		if !hasColdStem && !hasColdLoc {
+			t.Fatal("installColdScan did not merge cold items into f.idx")
+		}
+
+		// Append one new turn and Refresh: persistItemIndex must keep cold entries on disk.
+		fh, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = fh.WriteString(`{"type":"user","uuid":"u-new","parentUuid":"a-044","message":{"role":"user","content":"New turn"}}` + "\n")
+		fh.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.Refresh(); err != nil {
+			t.Fatal(err)
+		}
+
+		diskIdx, _ := readDiskItems(t, store, path)
+		if _, ok := diskIdx.stems["u-cold"]; !ok {
+			if _, ok2 := diskIdx.locs["u-cold#0"]; !ok2 {
+				t.Fatalf("persistItemIndex after Refresh wiped cold item u-cold from disk items record")
+			}
+		}
+		if _, ok := diskIdx.locs["u-new#0"]; !ok {
+			t.Fatalf("persistItemIndex missing newly appended u-new#0")
+		}
+	})
+
+	t.Run("second_file_persistItemIndex_at_same_size_merges_disk_cold_entries", func(t *testing.T) {
+		store := useTempDiskIndex(t, 64<<20)
+		smallColdWindow(t)
+		path := writeColdHotTranscript(t, t.TempDir(), "two-files-same-size.jsonl")
+
+		f1 := NewFile(path)
+		if _, err := f1.Refresh(); err != nil {
+			t.Fatal(err)
+		}
+		f2 := NewFile(path)
+		if _, err := f2.Refresh(); err != nil {
+			t.Fatal(err)
+		}
+		// f1 runs cold scan and writes cold entries at S1.
+		if _, err := f1.CompactUserInputs(context.Background(), 0); err != nil {
+			t.Fatal(err)
+		}
+
+		// f2 already had idx.loaded == true before f1's cold scan; persisting f2 at S1 must merge, not wipe.
+		fh, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer fh.Close()
+		st, err := fh.Stat()
+		if err != nil {
+			t.Fatal(err)
+		}
+		f2.mu.Lock()
+		f2.idx.dirty = true
+		f2.persistItemIndex(fh, st)
+		f2.mu.Unlock()
+
+		diskIdx, _ := readDiskItems(t, store, path)
+		if _, ok := diskIdx.stems["u-cold"]; !ok {
+			if _, ok2 := diskIdx.locs["u-cold#0"]; !ok2 {
+				t.Fatalf("second File persistItemIndex at same size wiped cold item u-cold from disk")
+			}
+		}
+	})
+
+	t.Run("saveColdDirDisk_merges_concurrent_same_size_blob_and_preserves_newer_size", func(t *testing.T) {
+		store := useTempDiskIndex(t, 64<<20)
+		smallColdWindow(t)
+		path := writeColdHotTranscript(t, t.TempDir(), "cold-dir-race.jsonl")
+
+		fh, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		st1, err := fh.Stat()
+		if err != nil {
+			fh.Close()
+			t.Fatal(err)
+		}
+		sample1, ok := diskindex.Sample(fh, st1.Size())
+		fh.Close()
+		if !ok {
+			t.Fatal("Sample failed")
+		}
+
+		// Seed a concurrent persistItemIndex write at S1 with a hot item + content-addressed blob.
+		blobRef, err := store.PutBlob([]byte(`{"id":"u-044#0","text":"hot"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		s1Meta := diskindex.NewMeta(inode(st1), st1.Size(), st1.ModTime(), diskindex.FileChangeTime(st1), sample1, []byte{itemIndexRecordVersion})
+		hotIdx := &itemIndex{
+			locs: map[string]itemLocation{
+				"u-044#0": {seq: 91, off: 100, n: 50, blob: blobRef, hasBlob: true},
+			},
+			stems: map[string]itemStem{},
+		}
+		if err := store.PutRecord("items", path, s1Meta, encodeItemIndex(hotIdx)); err != nil {
+			t.Fatal(err)
+		}
+
+		// Simulate coldScan finishing after reading empty existingItems before hotIdx was written.
+		scan := &coldScan{
+			path:    path,
+			ino:     inode(st1),
+			hotSize: st1.Size(),
+			dir:     map[string]itemStem{"u-cold": {seq: 1, off: 0, n: 80}},
+			locs:    map[string]itemLocation{"u-cold#0": {seq: 1, off: 0, n: 80}},
+		}
+		scan.saveColdDirDisk(store, st1, sample1, nil, diskindex.Meta{})
+
+		diskIdx, _ := readDiskItems(t, store, path)
+		gotHot, ok := diskIdx.locs["u-044#0"]
+		if !ok || !gotHot.hasBlob || gotHot.blob != blobRef {
+			t.Fatalf("saveColdDirDisk clobbered concurrent same-size hot blob entry: %+v (ok=%v)", gotHot, ok)
+		}
+		if _, ok := diskIdx.locs["u-cold#0"]; !ok {
+			t.Fatalf("saveColdDirDisk missing cold entry u-cold#0")
+		}
+
+		// Now grow the file to S2 and persist at S2; a stale coldScan at S1 must not downgrade S2.
+		afh, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = afh.WriteString(`{"type":"user","uuid":"u-s2","parentUuid":"a-044","message":{"role":"user","content":"S2 turn"}}` + "\n")
+		afh.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		f2 := NewFile(path)
+		if _, err := f2.Refresh(); err != nil {
+			t.Fatal(err)
+		}
+		_, metaBefore := readDiskItems(t, store, path)
+		if metaBefore.Size() <= st1.Size() {
+			t.Fatalf("expected S2 > S1, got %d <= %d", metaBefore.Size(), st1.Size())
+		}
+
+		scan.saveColdDirDisk(store, st1, sample1, nil, diskindex.Meta{})
+
+		diskIdx2, metaAfter := readDiskItems(t, store, path)
+		if metaAfter.Size() != metaBefore.Size() {
+			t.Fatalf("stale saveColdDirDisk downgraded disk items size from %d to %d", metaBefore.Size(), metaAfter.Size())
+		}
+		if _, ok := diskIdx2.locs["u-s2#0"]; !ok {
+			t.Fatalf("stale saveColdDirDisk wiped newer S2 item u-s2#0")
+		}
+	})
+
+	t.Run("persistItemIndex_does_not_downgrade_newer_larger_record", func(t *testing.T) {
+		store := useTempDiskIndex(t, 64<<20)
+		smallColdWindow(t)
+		path := writeColdHotTranscript(t, t.TempDir(), "persist-no-downgrade.jsonl")
+
+		f1 := NewFile(path)
+		if _, err := f1.Refresh(); err != nil {
+			t.Fatal(err)
+		}
+		fh1, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer fh1.Close()
+		st1, err := fh1.Stat()
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// Grow the file and persist from f2 at S2.
+		afh, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = afh.WriteString(`{"type":"user","uuid":"u-s2","parentUuid":"a-044","message":{"role":"user","content":"S2 turn"}}` + "\n")
+		afh.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		f2 := NewFile(path)
+		if _, err := f2.Refresh(); err != nil {
+			t.Fatal(err)
+		}
+		_, metaBefore := readDiskItems(t, store, path)
+
+		// f1 still holds st1 (size S1 == f1.offset); persisting f1 must not downgrade S2,
+		// both when f1.idx.loaded == true and when f1.idx.loaded == false.
+		for _, loaded := range []bool{false, true} {
+			f1.mu.Lock()
+			f1.idx.loaded = loaded
+			f1.idx.dirty = true
+			f1.persistItemIndex(fh1, st1)
+			f1.mu.Unlock()
+
+			diskIdx, metaAfter := readDiskItems(t, store, path)
+			if metaAfter.Size() != metaBefore.Size() {
+				t.Fatalf("stale persistItemIndex (loaded=%v) downgraded disk items size from %d to %d", loaded, metaBefore.Size(), metaAfter.Size())
+			}
+			if _, ok := diskIdx.locs["u-s2#0"]; !ok {
+				t.Fatalf("stale persistItemIndex (loaded=%v) wiped newer S2 item u-s2#0", loaded)
+			}
+		}
+	})
+
+	t.Run("in_place_truncation_replaces_obsolete_larger_items_record", func(t *testing.T) {
+		store := useTempDiskIndex(t, 64<<20)
+		smallColdWindow(t)
+		path := writeColdHotTranscript(t, t.TempDir(), "truncate-inplace.jsonl")
+
+		f1 := NewFile(path)
+		if _, err := f1.Refresh(); err != nil {
+			t.Fatal(err)
+		}
+		_, bigMeta := readDiskItems(t, store, path)
+
+		// Truncate/overwrite the same file in place to a smaller transcript.
+		small := `{"type":"user","uuid":"u-small","message":{"role":"user","content":"Fresh small file"}}` + "\n"
+		if err := os.WriteFile(path, []byte(small), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		// Refresh on f1 (which already had f1.idx.loaded == true) exercises isCurrentDiskFile under diskWriteMu.
+		if _, err := f1.Refresh(); err != nil {
+			t.Fatal(err)
+		}
+		smallIdx, smallMeta := readDiskItems(t, store, path)
+		if smallMeta.Size() >= bigMeta.Size() || smallMeta.Size() != int64(len(small)) {
+			t.Fatalf("expected truncated file to replace obsolete larger record: got size %d, want %d (old %d)", smallMeta.Size(), len(small), bigMeta.Size())
+		}
+		if _, ok := smallIdx.locs["u-small#0"]; !ok {
+			t.Fatalf("missing u-small#0 after in-place truncation")
+		}
+	})
+
+	t.Run("same_size_in_place_rewrite_blocks_stale_writer", func(t *testing.T) {
+		store := useTempDiskIndex(t, 64<<20)
+		path := filepath.Join(t.TempDir(), "same-size-rewrite.jsonl")
+		v1 := `{"type":"user","uuid":"u-v1","message":{"role":"user","content":"Version one text"}}` + "\n"
+		v2 := `{"type":"user","uuid":"u-v2","message":{"role":"user","content":"Version two text"}}` + "\n"
+		if len(v1) != len(v2) {
+			t.Fatalf("test setup error: len(v1)=%d != len(v2)=%d", len(v1), len(v2))
+		}
+		if err := os.WriteFile(path, []byte(v1), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		f1 := NewFile(path)
+		if _, err := f1.Refresh(); err != nil {
+			t.Fatal(err)
+		}
+		fh1, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer fh1.Close()
+		st1, err := statOpenedTranscript(fh1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sample1, ok := diskindex.Sample(fh1, st1.Size())
+		if !ok {
+			t.Fatal("Sample failed")
+		}
+
+		// Rewrite the same file in place at the exact same byte length with a distinct mtime.
+		if err := os.WriteFile(path, []byte(v2), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		nextTime := st1.ModTime().Add(2 * time.Second)
+		if err := os.Chtimes(path, nextTime, nextTime); err != nil {
+			t.Fatal(err)
+		}
+		f2 := NewFile(path)
+		if _, err := f2.Refresh(); err != nil {
+			t.Fatal(err)
+		}
+
+		// Stale persistItemIndex and stale saveColdDirDisk holding st1 must not overwrite v2.
+		f1.mu.Lock()
+		f1.idx.dirty = true
+		f1.persistItemIndex(fh1, st1)
+		f1.mu.Unlock()
+
+		scan := &coldScan{
+			path:    path,
+			ino:     inode(st1),
+			hotSize: st1.Size(),
+			dir:     map[string]itemStem{"u-v1": {seq: 1, off: 0, n: len(v1) - 1}},
+			locs:    map[string]itemLocation{"u-v1#0": {seq: 1, off: 0, n: len(v1) - 1}},
+		}
+		scan.saveColdDirDisk(store, st1, sample1, nil, diskindex.Meta{})
+
+		diskIdx, _ := readDiskItems(t, store, path)
+		if _, ok := diskIdx.locs["u-v2#0"]; !ok {
+			t.Fatalf("stale same-size writer overwrote v2 record: %+v", diskIdx.locs)
+		}
+		if _, ok := diskIdx.locs["u-v1#0"]; ok {
+			t.Fatalf("stale same-size writer resurrected u-v1#0: %+v", diskIdx.locs)
 		}
 	})
 }

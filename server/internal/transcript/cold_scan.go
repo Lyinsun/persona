@@ -234,6 +234,19 @@ func (f *File) installColdScan(s *coldScan) error {
 	} else {
 		f.coldInputs = &coldInputStructure{inputs: s.inputs}
 	}
+	if len(s.dir) > 0 || len(s.locs) > 0 {
+		idx := f.itemIdx()
+		for stem, v := range s.dir {
+			if _, ok := idx.stems[stem]; !ok {
+				idx.stems[stem] = v
+			}
+		}
+		for id, loc := range s.locs {
+			if _, ok := idx.locs[id]; !ok {
+				idx.locs[id] = loc
+			}
+		}
+	}
 	f.syncIndexTreeLocked()
 	return nil
 }
@@ -274,9 +287,11 @@ func (s *coldScan) run() {
 	sample, sampleOK := diskindex.Sample(fh, st.Size())
 	store := diskStore()
 	var existingItems []byte
+	var existingMeta diskindex.Meta
 	if sampleOK && store != nil {
 		if payload, meta, ok := store.GetRecord("items", s.path); ok && itemIndexMetaValid(meta, fh, st, inode(st)) {
 			existingItems = payload
+			existingMeta = meta
 		}
 	}
 	// Close the transcript handle before any cache write; Windows cannot rename
@@ -286,7 +301,7 @@ func (s *coldScan) run() {
 		return
 	}
 	s.saveColdDisk(store, st, sample)
-	s.saveColdDirDisk(store, st, sample, existingItems)
+	s.saveColdDirDisk(store, st, sample, existingItems, existingMeta)
 }
 
 // keepTree adds the line just decoded to the scan's branch tree and to its
@@ -434,7 +449,7 @@ func (s *coldScan) saveColdDisk(store *diskindex.Store, st os.FileInfo, sample u
 	_ = store.PutRecord("cold-projections", s.path, meta, encodeColdRecord(rec))
 }
 
-func (s *coldScan) saveColdDirDisk(store *diskindex.Store, st os.FileInfo, sample uint32, existing []byte) {
+func (s *coldScan) saveColdDirDisk(store *diskindex.Store, st os.FileInfo, sample uint32, existing []byte, existingMeta diskindex.Meta) {
 	if len(s.dir) == 0 && len(s.locs) == 0 {
 		return
 	}
@@ -463,9 +478,29 @@ func (s *coldScan) saveColdDirDisk(store *diskindex.Store, st os.FileInfo, sampl
 			hidden, withdrawn = s.hidden, s.withdrawn
 		}
 	}
+	ino := inode(st)
+	if ino == 0 {
+		ino = s.ino
+	}
+	meta := diskindex.NewMeta(ino, st.Size(), st.ModTime(), diskindex.FileChangeTime(st), sample, []byte{itemIndexRecordVersion})
+	diskWriteMu.Lock()
+	defer diskWriteMu.Unlock()
+	var basePayload []byte
+	payload, oldMeta, oldOK := store.GetRecord("items", s.path)
+	if oldOK && bytes.Equal(oldMeta.Tag(), meta.Tag()) {
+		diffIno := ino != 0 && oldMeta.Inode() != 0 && oldMeta.Inode() != ino
+		if !sameDiskMeta(oldMeta, meta) && (diffIno || oldMeta.Size() >= meta.Size()) && !isCurrentDiskFile(s.path, meta) {
+			return
+		}
+		if sameDiskMeta(oldMeta, meta) {
+			basePayload = payload
+		} else if existingMeta.Size() > 0 && sameDiskMeta(oldMeta, existingMeta) {
+			basePayload = existing
+		}
+	}
 	idx := &itemIndex{locs: map[string]itemLocation{}, stems: map[string]itemStem{}}
-	if len(existing) > 0 {
-		if old, ok := decodeItemIndex(existing); ok {
+	if len(basePayload) > 0 {
+		if old, ok := decodeItemIndex(basePayload); ok {
 			idx = old
 		}
 	}
@@ -511,9 +546,12 @@ func (s *coldScan) saveColdDirDisk(store *diskindex.Store, st os.FileInfo, sampl
 			idx.locs[id] = old
 		}
 	}
-	meta := diskindex.NewMeta(s.ino, st.Size(), st.ModTime(), diskindex.FileChangeTime(st), sample, []byte{itemIndexRecordVersion})
-	diskWriteMu.Lock()
-	defer diskWriteMu.Unlock()
+	if len(idx.locs) == 0 && len(idx.stems) == 0 {
+		if oldOK {
+			store.DeleteRecord("items", s.path)
+		}
+		return
+	}
 	_ = store.PutRecord("items", s.path, meta, encodeItemIndex(idx))
 }
 

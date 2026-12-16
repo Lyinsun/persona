@@ -291,7 +291,7 @@ func (f *File) refresh(strict bool) ([]proto.Item, Span, error) {
 	}
 	f.partial = append([]byte(nil), data...)
 	if st.Size() != f.offset { // a writer appended while the read was in progress
-		if latest, err := fh.Stat(); err == nil && latest.Size() == f.offset {
+		if latest, err := statOpenedTranscript(fh); err == nil && latest.Size() == f.offset {
 			st = latest
 		}
 	}
