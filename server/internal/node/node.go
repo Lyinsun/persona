@@ -76,8 +76,7 @@ type Node struct {
 	usageDirs usageDirsOn
 
 	// Only the manager's initial node.info can negotiate source delivery on this connection.
-	sourceInfoOnce        sync.Once
-	sourceSend            atomic.Bool
+	sourceSend            atomic.Pointer[bool]
 	managerInfoOnce       sync.Once
 	managerToolVisibility atomic.Bool
 	managerNetTunnel      atomic.Bool
@@ -857,7 +856,7 @@ func (n *Node) Serve(ctx context.Context, r io.Reader, w io.Writer, local *local
 	defer n.reload.peer(n.peer, nil)
 	// A tool call whose caller went away (the assistant's turn stopped, a hook killed) ends on the hub too: an
 	// approval it was waiting on is withdrawn, not left to run the call when allowed later (#2597).
-	n.peer.Cancels = map[string]bool{"mcp.call": true, "state.load": true}
+	n.peer.Cancels = map[string]bool{"mcp.call": true, "state.load": true, assistantwire.NodeInTurn: true}
 	n.peer.OnRequest = n.handle
 	n.streams = streams.New(n.peer.Notify)
 	n.netTunnels.reset()
@@ -870,7 +869,7 @@ func (n *Node) Serve(ctx context.Context, r io.Reader, w io.Writer, local *local
 	defer n.closeFulls()           // none of the web's full herdr clients outlives this hub connection (fullclient.go)
 	defer n.closeAgyModelRunPool() // tear down any warm agy acp model.run worker before Serve exits (modelrun_agy_pool.go)
 	n.peer.OnEvent = func(event string, params json.RawMessage) {
-		if !n.onMCPWait(event, params) && !n.streams.Event(event, params) && !n.onFullEvent(event, params) && !n.onRouteFenceEvent(event, params) &&
+		if !n.receipts.Signal(event, params) && !n.onMCPWait(event, params) && !n.streams.Event(event, params) && !n.onFullEvent(event, params) && !n.onRouteFenceEvent(event, params) &&
 			!n.onSessionsResync(event) {
 			n.onTerminalEvent(event, params)
 		}
@@ -1210,7 +1209,7 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 	}
 	switch method {
 	case nodeproto.SourceSend:
-		if !n.sourceSend.Load() {
+		if enabled := n.sourceSend.Load(); enabled == nil || !*enabled {
 			return nil, refusal("source_permissions_not_negotiated", "The connected manager did not negotiate source permissions", nil)
 		}
 		method = "session.send"
@@ -1890,11 +1889,9 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 	case "node.info":
 		var q nodeproto.NodeInfoQuery
 		if json.Unmarshal(params, &q) == nil {
-			// An empty first query still closes source negotiation. Other
-			// capabilities use the first non-empty feature announcement.
-			n.sourceInfoOnce.Do(func() {
-				n.sourceSend.Store(slices.Contains(q.ManagerFeatures, nodeproto.SourcePermissions))
-			})
+			// Source evidence is opt-in on the very first handshake. An empty
+			// feature list cannot be upgraded by a subsequent info probe.
+			n.sourceSend.CompareAndSwap(nil, new(slices.Contains(q.ManagerFeatures, nodeproto.SourcePermissions)))
 			if len(q.ManagerFeatures) > 0 {
 				n.managerInfoOnce.Do(func() {
 					n.managerToolVisibility.Store(slices.Contains(q.ManagerFeatures, nodeproto.ToolVisibility))

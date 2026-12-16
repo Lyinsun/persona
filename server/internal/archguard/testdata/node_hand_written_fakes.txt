@@ -17,7 +17,6 @@ assistant_config_dir_resume_test.go 1
 assistant_config_dir_test.go 1
 assistant_control_test.go 1
 assistant_fallback_hold_test.go 1
-assistant_lark_path_test.go 2
 assistant_manager_dir_test.go 1
 assistant_model_probe_test.go 1
 assistant_path_compact_window_test.go 1

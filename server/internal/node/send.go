@@ -482,7 +482,7 @@ func (n *Node) sendLocked(ctx context.Context, id, text string, images []proto.I
 		err = n.prompt(ctx, pane, text)
 		if errors.Is(err, host.ErrAgentBlocked) && (kind == "codex" || kind == traexAgent) {
 			// herdr refuses to prompt a Codex with an async question open; its box (checked above) takes the message.
-			err = n.codexType(ctx, pane, text, func(draft string) bool { return stillPrompted(draft, text) || codexPasted(draft, text) })
+			err = n.codexType(ctx, pane, text, func(draft, pasted string) bool { return stillPrompted(draft, pasted) || codexPasted(draft, pasted) })
 		}
 	}
 	if errors.Is(err, errTerminalFinished) {

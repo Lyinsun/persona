@@ -19,7 +19,7 @@
   "readonly_offline": "命令未执行。请检查 personad 是否正在运行且已更新，或在独立终端运行原生 lark-cli。",
   "readonly_hint": "只读命令可直接运行。写入或下载需在 Persona 受管会话中审批，也可向主管申请可写任务，或在独立终端运行原生 lark-cli。",
   "runtime_denied": "此飞书操作已被拒绝。",
-  "shell_env_unavailable": "无法设置飞书操作审批检查，会话已停止。",
+  "shell_env_unavailable": "助手无法设置可用命令，会话已停止。",
   "custom_rule_denied": "此命令被已配置的命令门禁规则阻止。",
   "custom_rule_confirm": "此命令命中已配置的命令门禁规则，需要你的批准后才能执行。",
   "custom_rule_allowed": "已按配置的命令门禁规则放行。"

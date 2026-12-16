@@ -364,12 +364,10 @@ func (n *Node) assistantCLICommand(shell, launcher, cwd string, itself bool, arg
 	if itself {
 		command = commandInProfile(localClaudeCommand(), envValue(env, "CLAUDE_CONFIG_DIR"), scriptPath)
 	}
-	// Shell startup files can replace PATH after cmd.Env was applied. Restore the
-	// managed CLI directory before Claude starts; SessionStart also persists it
-	// for Bash tool calls after Claude restores its separate shell snapshot.
+	// Restore command gates after shell startup resets PATH. SessionStart does
+	// the same for Bash tool calls after Claude restores its shell snapshot.
 	prefix := ""
-	if bin := envValue(env, "PERSONA_ASSISTANT_BIN"); bin != "" &&
-		envValue(env, "PERSONA_ASSISTANT") == "1" && envValue(env, "PERSONA_LARK_CLI_GATE") != "" {
+	if bin := envValue(env, "PERSONA_ASSISTANT_BIN"); bin != "" && envValue(env, "PERSONA_ASSISTANT") == "1" {
 		prefix = "export PATH=" + scriptPath(bin) + `:"$PATH"; `
 		if runtime.GOOS == "windows" {
 			prefix = "$env:PATH = " + powerShellQuote(bin+string(os.PathListSeparator)) + " + $env:PATH; "

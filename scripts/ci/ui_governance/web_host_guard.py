@@ -423,6 +423,9 @@ def page_entries(files, parse, owners, catalog, read=None, previous=None, *,
                 surface = catalog.location(path, mark["owner"])
                 condition = item["condition"]
                 label = f"row mark {wire or placement or local}"
+                # Removing a text span's ID leaves plain text and no new mount to compare.
+                if local == "span":
+                    filters[path, f"{label} in {mark['owner']}"] = 1
                 entries.append(Entry(surface, label, bool(condition), path,
                                      item["line"], registered=bool(wire), condition=condition))
                 continue

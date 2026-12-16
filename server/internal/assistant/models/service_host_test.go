@@ -857,18 +857,6 @@ func (h *serviceHost) StartEventWrite(write func()) { go write() }
 
 func (h *serviceHost) HistoryTimeout() time.Duration { return 5 * time.Second }
 
-func (h *serviceHost) MissingCode(text string) string {
-	t := strings.ToLower(text)
-	switch {
-	case strings.Contains(t, "command not found: claude") || strings.Contains(t, "claude: command not found") ||
-		strings.Contains(t, "claude not found"):
-		return proto.CodeClaudeMissing
-	case strings.Contains(t, "command not found"):
-		return proto.CodeLauncherMissing
-	}
-	return ""
-}
-
 // The root's per-request device list memo (devices_list_cache.go): the fake keeps no list, only the marks the models
 // read, and the models' settings memo the root's memo turns on with it. The fake has no WithRequestDevices: the root's
 // seeds the memo with the devices it is given; the tests that reach it get rootHostM8's (host_m8_test.go).

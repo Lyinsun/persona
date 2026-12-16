@@ -68,6 +68,9 @@ func (s *Service) setSessions(machine string, list []proto.Session) {
 		prev := was.Status
 		s.projectReviewSession(s.runCtx(), sess, prev)
 		wasWorking := prev == proto.StatusWorking || was.WorkingBeforeUnknown
+		if sess.Assistant && sess.Status == proto.StatusWorking && (reconnected || !wasWorking) && (s.a2aInTurn.HasMatching(sess.SessionID, nil) || s.queuedFor(sess.SessionID) > 0) {
+			s.signalInTurn(s.runCtx(), machine, sess.SessionID)
+		}
 		reconnectStop := reconnected || was.ReconnectedBeforeUnknown
 		lateRecovery := models.TurnErrorTransient(sess) || models.UpstreamInvalidArgument(sess) || sess.TurnErrorKind == proto.TurnErrorUsageLimit
 		if a2aIdle(sess) && (!was.A2AIdle || reconnected) {

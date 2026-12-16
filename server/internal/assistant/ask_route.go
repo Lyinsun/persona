@@ -718,16 +718,18 @@ func (s *Service) routeAsk(ix proto.Interaction) bool {
 // signalAsk tells conversation to that task todo's card ix (step: the rung it reached) waits for it: in its turn at its
 // next tool call (a2aAttachInTurn), as a chain card is (relayChainCard), or else in a supervision entry once idle.
 func (s *Service) signalAsk(todo, to string, ix proto.Interaction, step int) {
+	var machine string
 	held := time.Time{}
 	s.fleet.mu.Lock()
 	if p := s.fleet.interactions[ix.ID]; p != nil && p.route != nil && p.route.at() == to {
-		held = p.route.held
+		held, machine = p.route.held, p.route.machineAt()
 	}
 	s.fleet.mu.Unlock()
 	if !held.IsZero() {
 		ctx := context.Background()
 		text := routedCardRelay(ix, s.inputCardSource(ix, false), held, prompts.RoutedCard{Language: string(s.lang(ctx)), Supervisory: true}).Text
 		s.a2aInTurn.Hold(to, "card:"+ix.ID, time.Now(), inTurnNote{card: ix.ID, at: held, text: text})
+		s.signalInTurn(ctx, machine, to)
 	}
 	if s.askAlreadyQueued(todo, to) {
 		return

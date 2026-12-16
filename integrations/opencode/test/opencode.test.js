@@ -1618,3 +1618,89 @@ test('OpenCode 2.x job table surfaces background shell jobs, filters old/non-she
   assert.equal(settled.background_ended.at(-1).status, 'completed')
   assert.equal(settled.background_ended.at(-1).ended_at, new Date(clock).toISOString())
 })
+
+test('opencode plugin reconciles pre-restart zombies, dead sibling PIDs, exited pty pipes, and delivered notices while preserving live long-running and handoff shells', async (t) => {
+  const baseNow = Date.parse('2026-12-16T12:00:00.000Z')
+  const h = 60 * 60 * 1000
+  const clock = baseNow
+  const d = fakeDb()
+  d.db.exec(`
+    create table session_part (
+      message_id text not null, session_id text not null, ordinal integer not null, type text not null,
+      data text not null, primary key (message_id, ordinal)
+    );
+    create table job (
+      notification_id text primary key, id text not null, session_id text not null, child_session_id text,
+      kind text not null, title text, status text not null, output text, error text, recovery text not null,
+      time_created integer not null, time_updated integer not null
+    );
+  `)
+  // Session with only a 16h pre-restart zombie (older than listDays=7d): must NOT be pinned or show background.
+  d.session('ses_zombie_old', { title: 'Old zombie session', updated: baseNow - 10 * 24 * h })
+  d.assistant('ses_zombie_old', 1, 'Started shell.')
+  // Recent session with a mix of zombie and legitimate running shells.
+  d.session('ses_mix', { title: 'Mixed session', updated: baseNow - 10 * 60 * 1000 })
+  d.assistant('ses_mix', 1, 'Working.')
+
+  const insertJob = (j) => d.db.prepare(
+    'insert or replace into job (notification_id, id, session_id, child_session_id, kind, title, status, output, error, recovery, time_created, time_updated) values (?,?,?,?,?,?,?,?,?,?,?,?)',
+  ).run(j.notif, j.id, j.sid, null, 'shell', j.title ?? null, j.status, null, null, JSON.stringify(j.recovery), j.created, j.updated ?? j.created)
+  const insertPart = (msgId, sid, ord, meta) => d.db.prepare(
+    'insert or replace into session_part (message_id, session_id, ordinal, type, data) values (?,?,?,?,?)',
+  ).run(msgId, sid, ord, 'tool', JSON.stringify({ type: 'tool', name: 'shell', state: { status: 'completed', metadata: meta } }))
+
+  // Server booted 5 hours ago (`startedAt = baseNow - 5h`).
+  const serverStartedAt = baseNow - 5 * h
+
+  // 1. 16h-old pre-restart zombie on old session (reused PID 7001, not in pty) -> filtered, session unpinned!
+  insertJob({ notif: 'n_z_old', id: 'sh_z_old', sid: 'ses_zombie_old', title: 'Stuck build', status: 'running', recovery: { kind: 'shell', sessionID: 'ses_zombie_old', shellID: 'sh_z_old', command: 'make all' }, created: baseNow - 16 * h })
+  insertPart('m_z1', 'ses_zombie_old', 0, { shellID: 'sh_z_old', status: 'running', pid: 7001 })
+
+  // 2. Legitimate 4h-old running shell started after server boot (alive PID 7002) -> kept!
+  insertJob({ notif: 'n_live_4h', id: 'sh_live_4h', sid: 'ses_mix', title: '4h build', status: 'running', recovery: { kind: 'shell', sessionID: 'ses_mix', shellID: 'sh_live_4h', command: './gradlew test' }, created: baseNow - 4 * h })
+  insertPart('m_m1', 'ses_mix', 0, { shellID: 'sh_live_4h', status: 'running', pid: 7002 })
+
+  // 3. Legitimate 16h-old shell that survived handoff restart (proven running in opencode-pty) -> kept!
+  insertJob({ notif: 'n_handoff_16h', id: 'sh_handoff_16h', sid: 'ses_mix', title: 'Dev server', status: 'running', recovery: { kind: 'shell', sessionID: 'ses_mix', shellID: 'sh_handoff_16h', command: 'npm run dev' }, created: baseNow - 16 * h })
+
+  // 4. Crashed sibling opencode process job (created after server boot, but OS PID 7003 is ESRCH) -> filtered!
+  insertJob({ notif: 'n_dead_sib', id: 'sh_dead_sib', sid: 'ses_mix', title: 'Crashed sibling', status: 'running', recovery: { kind: 'shell', sessionID: 'ses_mix', shellID: 'sh_dead_sib', command: 'sleep 999' }, created: baseNow - 1 * h })
+  insertPart('m_m1', 'ses_mix', 1, { shellID: 'sh_dead_sib', status: 'running', pid: 7003 })
+
+  // 5. Shell reported exited by opencode-pty while DB still says running -> filtered!
+  insertJob({ notif: 'n_pty_done', id: 'sh_pty_done', sid: 'ses_mix', title: 'Exited in pty', status: 'running', recovery: { kind: 'shell', sessionID: 'ses_mix', shellID: 'sh_pty_done', command: 'go test ./...' }, created: baseNow - 30 * 60 * 1000 })
+
+  // 6. Recent completed job stays in background_ended.
+  insertJob({ notif: 'n_ended_ok', id: 'sh_ended_ok', sid: 'ses_mix', title: 'Fmt', status: 'completed', recovery: { kind: 'shell', sessionID: 'ses_mix', shellID: 'sh_ended_ok', command: 'gofmt' }, created: baseNow - 2 * h, updated: baseNow - 1 * h })
+
+  const n = await startFakeNode(t)
+  const host = createOpencodeHost({
+    openDb: d.openDb,
+    pid: 4249,
+    now: () => clock,
+    startedAt: serverStartedAt,
+    isPidAlive: (pid) => pid !== 7003,
+    probePtyPipes: async () => ({
+      available: true,
+      complete: true,
+      liveDaemons: 1,
+      pipes: new Map([
+        ['sh_handoff_16h', { running: true, status: 'running', pid: 7004, daemonPid: 900 }],
+        ['sh_pty_done', { running: false, status: 'exited', pid: 7005, daemonPid: 900 }],
+      ]),
+    }),
+  }, { socketPath: n.path, retryMs: 20, pushDelayMs: 5, listDays: 7 })
+  t.after(() => host.stop())
+  host.register(fakeCtx())
+  await n.ready
+
+  await until('plugin lists reconciled background shells', () => {
+    const list = n.last('runtime.sessions')?.sessions
+    return Array.isArray(list) && list.some((s) => s.session_id === 'ses_mix')
+  })
+  const list = n.last('runtime.sessions').sessions
+  assert.equal(list.find((s) => s.session_id === 'ses_zombie_old'), undefined, 'old session with only a pre-restart zombie must not stay pinned')
+  const mix = list.find((s) => s.session_id === 'ses_mix')
+  assert.deepEqual(mix.background.map((b) => b.id), ['sh_handoff_16h', 'sh_live_4h'])
+  assert.deepEqual(mix.background_ended.map((b) => b.id), ['sh_ended_ok'])
+})

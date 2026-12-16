@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/node/agygeminidir"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -76,29 +77,32 @@ func TestAgyKeepsFileSignIn(t *testing.T) {
 	}
 }
 
-// agyTokenIsolations is home's folder passed by flag and the same folder under a replaced HOME.
-func agyTokenIsolations(home string) []agyIsolation {
-	gemini := filepath.Join(home, ".gemini")
-	return []agyIsolation{{geminiDir: gemini}, {geminiDir: gemini, home: home}}
+// agyTokenIso is a model.run folder whose data directory links a token file when token is true.
+func agyTokenIso(t *testing.T, token, byFlag bool) agygeminidir.Isolation {
+	t.Helper()
+	_, data := agyTokenHome(t, token)
+	iso, err := agygeminidir.Prepare(t.TempDir(), data, "", agySignInFiles, byFlag)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return iso
 }
 
 func TestAgyWarmProcessEnvKeepsFileSignIn(t *testing.T) {
-	withToken, _ := agyTokenHome(t, true)
-	without, _ := agyTokenHome(t, false)
-	base := []string{"PATH=/usr/bin"}
-	for i, iso := range agyTokenIsolations(withToken) {
-		if got := fileSignInValues(agyWarmProcessEnv(base, iso)); !slices.Equal(got, []string{"1"}) {
-			t.Errorf("%d: isolated folder with a token file: %v, want [1]", i, got)
-		}
-		explicit := append(slices.Clone(base), agyFileSignInEnv+"=0")
-		if got := fileSignInValues(agyWarmProcessEnv(explicit, iso)); !slices.Equal(got, []string{"0"}) {
-			t.Errorf("%d: explicit value: %v, want [0]", i, got)
-		}
+	withToken, without := agyTokenIso(t, true, true), agyTokenIso(t, false, false)
+	base := []string{"PATH=/usr/bin", "HOME=/real-home"}
+	if got := fileSignInValues(agyWarmProcessEnv(base, withToken)); !slices.Equal(got, []string{"1"}) {
+		t.Errorf("isolated home with a token file: %v, want [1]", got)
 	}
-	for i, iso := range agyTokenIsolations(without) {
-		if got := fileSignInValues(agyWarmProcessEnv(base, iso)); len(got) != 0 {
-			t.Errorf("%d: isolated folder without a token file: %v, want none", i, got)
-		}
+	if got := fileSignInValues(agyWarmProcessEnv(base, without)); len(got) != 0 {
+		t.Errorf("isolated home without a token file: %v, want none", got)
+	}
+	explicit := append(slices.Clone(base), agyFileSignInEnv+"=0")
+	if got := fileSignInValues(agyWarmProcessEnv(explicit, withToken)); !slices.Equal(got, []string{"0"}) {
+		t.Errorf("explicit value: %v, want [0]", got)
+	}
+	if !slices.Contains(agyWarmProcessEnv(base, withToken), "HOME=/real-home") || !slices.Contains(agyWarmProcessEnv(base, without), "HOME="+without.Home()) {
+		t.Error("HOME is replaced only for an agy without the folder flag")
 	}
 }
 
@@ -106,16 +110,13 @@ func TestAgyWarmShellLauncherKeepsFileSignIn(t *testing.T) {
 	t.Setenv(agyFileSignInEnv, "")
 	os.Unsetenv(agyFileSignInEnv)
 	for _, token := range []bool{true, false} {
-		isoHome, _ := agyTokenHome(t, token)
-		for i, iso := range agyTokenIsolations(isoHome) {
-			cmd, err := (&Node{}).buildAgyWarmCmd(proto.ModelRunParams{Launcher: "agy"}, false, agyWarmLaunch{}, t.TempDir(), iso)
-			if err != nil {
-				t.Fatal(err)
-			}
-			script := strings.Join(cmd.Args, " ")
-			if got := strings.Contains(script, agyFileSignInEnv+`="${`); got != token {
-				t.Errorf("%d: token file %v: script sets %s: %v\n%s", i, token, agyFileSignInEnv, got, script)
-			}
+		cmd, err := (&Node{}).buildAgyWarmCmd(proto.ModelRunParams{Launcher: "agy"}, false, agyWarmLaunch{}, t.TempDir(), agyTokenIso(t, token, token))
+		if err != nil {
+			t.Fatal(err)
+		}
+		script := strings.Join(cmd.Args, " ")
+		if got := strings.Contains(script, agyFileSignInEnv+`="${`); got != token {
+			t.Errorf("token file %v: script sets %s: %v\n%s", token, agyFileSignInEnv, got, script)
 		}
 	}
 }
@@ -234,18 +235,13 @@ func TestAgyUnifiedTokenFileSupport(t *testing.T) {
 		t.Fatalf("readAgyTokenFileState(both) = (%q, %v, %v), want (%q, true, true)", id, valid, exists, wantUnified)
 	}
 
-	// Isolated model.run home links/copies both unified files so agy 1.5.31 reads them.
+	// The model.run folder links both unified files so agy 1.5.31 reads them.
 	n := &Node{home: home}
-	for _, copyToken := range []bool{false, true} {
-		for _, byFlag := range []bool{false, true} {
-			iso, err := prepareAgyIsolation(t.TempDir(), dataDir, home, copyToken, byFlag)
-			if err != nil {
-				t.Fatalf("prepareAgyIsolation(copy=%v, flag=%v): %v", copyToken, byFlag, err)
-			}
-			for _, name := range []string{agyUnifiedTokenFile, agyUnifiedSessionFile} {
-				if _, err := os.Stat(filepath.Join(iso.dataDir(), name)); err != nil {
-					t.Errorf("copy=%v flag=%v: missing %s in the isolated folder: %v", copyToken, byFlag, name, err)
-				}
+	for _, byFlag := range []bool{false, true} {
+		iso, err := agygeminidir.Prepare(t.TempDir(), dataDir, home, agySignInFiles, byFlag)
+		for _, name := range []string{agyUnifiedTokenFile, agyUnifiedSessionFile} {
+			if _, statErr := os.Stat(filepath.Join(iso.DataDir(), name)); err != nil || statErr != nil {
+				t.Errorf("flag=%v: missing %s in the model.run folder: %v %v", byFlag, name, err, statErr)
 			}
 		}
 	}

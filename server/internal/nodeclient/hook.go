@@ -265,7 +265,7 @@ func runHookRequest(ctx context.Context, input json.RawMessage, pane string, res
 // Result hooks have no waiter to resume after a restart. Bound the one
 // attempt while allowing the node's one-second event notification to finish.
 func dialHook(ctx context.Context, event string, req Request, dial Dialer) ([]byte, error) {
-	if event == "PostToolUse" || event == "PostToolUseFailure" {
+	if event == "PreCompact" || event == "PostToolUse" || event == "PostToolUseFailure" {
 		ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()
 		return dial(ctx, req)

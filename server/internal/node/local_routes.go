@@ -88,7 +88,24 @@ func (n *Node) serveHookConn(ctx context.Context, c net.Conn, binding *socketBin
 	var recoveryDelivered *compactRecoveryHookOutput
 	var waitID string
 	var wait *pendingMCPWait
-	if result, handled := localrpc.RouteHook(ctx, req, n.handleHook, &n.decided); handled {
+	// Only a live socket can prove the caller and acknowledge a complete write.
+	live := func(ctx context.Context, req sockRequest) (any, error) {
+		owns := func(session string) bool {
+			id, ok := n.assistantCaller(c)
+			if !ok || id != session {
+				return false
+			}
+			n.mu.Lock()
+			defer n.mu.Unlock()
+			p := n.procs[id]
+			return p != nil && p.agent == "claude" && !p.guest && p.origin != originInbox && p.attributable()
+		}
+		return n.handleHookWithResult(ctx, req, func(id, tool string, out any) any {
+			out, postWrite = n.receipts.Attach(ctx, id, tool, out, owns, n.peer.Call)
+			return out
+		})
+	}
+	if result, handled := localrpc.RouteHook(ctx, req, live, &n.decided); handled {
 		if result.Output != nil {
 			recoveryDelivered, _ = (*result.Output).(*compactRecoveryHookOutput)
 		}

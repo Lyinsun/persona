@@ -587,6 +587,7 @@ go server/internal/collabwire core
 go server/internal/collab core
 go server/internal/compat core
 go server/internal/compatprobe core
+go server/internal/compaction core
 go server/internal/component core
 go server/internal/configuration core
 go server/internal/connector core
@@ -732,12 +733,15 @@ go server/internal/node core
 go server/internal/node/agycompactiontest core
 go server/internal/node/agyfilelinks core
 go server/internal/node/agyfulltext core
+go server/internal/node/agygeminidir core
 go server/internal/node/agypanebind core
 go server/internal/node/agyplan core
 go server/internal/node/agyprofile core
 go server/internal/node/agyprofiletest core
+go server/internal/node/agypromptnotice core
 go server/internal/node/agyquota core
 go server/internal/node/agysubagent core
+go server/internal/node/agytranscripttest core
 go server/internal/node/agyusagedir core
 go server/internal/node/bgmatch core
 go server/internal/node/checkpointrewind core

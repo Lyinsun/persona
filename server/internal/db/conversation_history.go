@@ -417,6 +417,16 @@ func dropConversationHistoryTx(ctx context.Context, tx pgx.Tx, machine, session 
 // PutConversationSummary checkpoints the source engine's compaction result, without
 // calling a model. Both generation and revision must still match the source read.
 func (d *DB) PutConversationSummary(ctx context.Context, machine, session, history string, revision int64, summary string) error {
+	return d.putConversationSummary(ctx, machine, session, history, revision, nil, summary)
+}
+
+// PutConversationSummaryAtTail also fences the summary against the exact stored tail_seq it was read at, so a
+// concurrent same-generation tail append cannot let an older compaction summary verify for the newer boundary.
+func (d *DB) PutConversationSummaryAtTail(ctx context.Context, machine, session, history string, revision int64, tailSeq int, summary string) error {
+	return d.putConversationSummary(ctx, machine, session, history, revision, &tailSeq, summary)
+}
+
+func (d *DB) putConversationSummary(ctx context.Context, machine, session, history string, revision int64, tailSeq *int, summary string) error {
 	if len(summary) > logwire.MaxItemBytes {
 		return errors.New("conversation summary exceeds item limit")
 	}
@@ -424,8 +434,16 @@ func (d *DB) PutConversationSummary(ctx context.Context, machine, session, histo
 		if err := conversationAvailableTx(ctx, tx, machine, session); err != nil {
 			return err
 		}
-		tag, err := tx.Exec(ctx, `UPDATE conversation_histories SET summary=$5,summary_known=true
-			WHERE machine_id=$1 AND session_id=$2 AND history=$3 AND revision=$4`, machine, session, history, revision, []byte(summary))
+		if tailSeq == nil {
+			tag, err := tx.Exec(ctx, `UPDATE conversation_histories SET summary=$5,summary_known=true
+				WHERE machine_id=$1 AND session_id=$2 AND history=$3 AND revision=$4`, machine, session, history, revision, []byte(summary))
+			if err == nil && tag.RowsAffected() != 1 {
+				return ErrConversationHistoryChanged
+			}
+			return err
+		}
+		tag, err := tx.Exec(ctx, `UPDATE conversation_histories SET summary=$6,summary_known=true
+			WHERE machine_id=$1 AND session_id=$2 AND history=$3 AND revision=$4 AND tail_seq=$5`, machine, session, history, revision, *tailSeq, []byte(summary))
 		if err == nil && tag.RowsAffected() != 1 {
 			return ErrConversationHistoryChanged
 		}

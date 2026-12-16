@@ -529,6 +529,13 @@ func (s *Service) nodeRequest(ctx context.Context, machine, method string, param
 			}
 		}
 		return out, true, nil
+	case assistantwire.NodeInTurn:
+		var q assistantwire.InTurnQuery
+		if err := json.Unmarshal(params, &q); err != nil {
+			return nil, true, err
+		}
+		out, err := s.pullInTurn(ctx, machine, q)
+		return out, true, err
 	case "mcp.call":
 		p, err := mcpdedup.DecodeRequest(params)
 		if err != nil {
@@ -590,7 +597,7 @@ func (s *Service) nodeRequest(ctx context.Context, machine, method string, param
 				return s.guests.dm.Dispatch(ctx, key, p.SessionID(), p.Name(), p.Args(), p.Origin(),
 					func(ctx context.Context, session, name string, args json.RawMessage, origin string) proto.ToolResult {
 						res := s.mcpCallWithOrigin(ctx, machine, session, name, args, true, origin)
-						return s.a2aAttachInTurn(ctx, session, res)
+						return s.a2aAttachInTurn(ctx, session, res, machine)
 					})
 			}
 			if key, group, err := s.groupGuestOf(ctx, machine, p.SessionID()); err == nil && group {
@@ -621,7 +628,7 @@ func (s *Service) nodeRequest(ctx context.Context, machine, method string, param
 			session := s.guestEffectiveSession(ctx, machine, p.SessionID())
 			res := s.mcpCallWithOrigin(ctx, machine, session, p.Name(), p.Args(), p.Assistant(), p.Origin())
 			if p.Assistant() {
-				res = s.a2aAttachInTurn(ctx, session, res)
+				res = s.a2aAttachInTurn(ctx, session, res, machine)
 			}
 			return res
 		})

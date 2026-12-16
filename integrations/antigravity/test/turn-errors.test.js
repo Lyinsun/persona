@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -395,7 +395,7 @@ async function fixture(t, options = {}) {
     runtime.start()
     await until('restarted inventory', () => node.all('runtime.sessions').length > before)
   }
-  return { node, row, calls, items, write, state, refresh, restart, transcript, nativeFile, idle: () => runtime.idle() }
+  return { node, row, calls, items, write, state, refresh, restart, transcript, nativeFile, brainDir: join(config, 'brain', RAW), idle: () => runtime.idle() }
 }
 
 for (const exported of [false, true]) {
@@ -794,6 +794,46 @@ test('a streamed Verification Required error after tool activity is classified u
   assert.equal(row().turn_error, undefined)
   const workerIds = new Set(calls().filter((c) => c.method === 'session/prompt').map((c) => c.worker))
   assert.equal(workerIds.size, 2, 'accountTrouble should rotate the stale ACP worker after Verification Required')
+})
+
+test('persisted prompt failure notice survives restart and stays at the turn tail after tool calls', async (t) => {
+  const { node, row, items, idle, restart, brainDir } = await fixture(t, { initialCount: 1, promptQueue: [
+    {
+      export: true,
+      streamOnly: true,
+      toolStart: true,
+      calls: [{ name: 'run_command', args: { CommandLine: 'ls' } }],
+      toolOutput: 'ok',
+      reply: '\n⚠ Verification Required\n',
+    },
+    { export: true, reply: 'Recovered.' },
+  ] })
+  await node.peer.call('session.send', { session_id: SESSION, text: 'Run task.' })
+  await until('failure settled', () => idle() && row()?.turn_error === 'Verification Required')
+  const receipt = join(brainDir, '.persona-prompt-notices')
+  assert.equal(existsSync(receipt), true, 'prompt notice receipt persisted in brainDir')
+  assert.equal(statSync(receipt).mode & 0o777, 0o600)
+  const before = (await items()).items
+  const beforeNotice = before.find((item) => item.kind === 'notice' && item.text === 'API Error: Verification Required')
+  const beforeResult = before.findIndex((item) => item.kind === 'tool_result')
+  assert.ok(beforeNotice && beforeResult >= 0 && before.indexOf(beforeNotice) > beforeResult, 'notice follows the tool result')
+
+  await restart()
+  const restarted = (await items()).items
+  const afterNotice = restarted.find((item) => item.id === beforeNotice.id)
+  assert.ok(afterNotice, 'persisted notice is read again after a companion restart')
+  assert.equal(afterNotice.text, 'API Error: Verification Required')
+  assert.ok(restarted.indexOf(afterNotice) > restarted.findIndex((item) => item.kind === 'tool_result'))
+  await until('restarted failure row', () => row()?.turn_error === 'Verification Required')
+
+  await node.peer.call('session.send', { session_id: SESSION, text: 'Continue.' })
+  await until('successor settled', () => idle() && row()?.last_text === 'Recovered.')
+  const page = (await items()).items
+  const oldNotice = page.find((item) => item.id === beforeNotice.id)
+  const nextUser = page.findIndex((item) => item.role === 'user' && item.kind === 'text' && item.text === 'Continue.')
+  assert.ok(oldNotice && nextUser > page.indexOf(oldNotice), 'old turn notice stays before the next user input')
+  assert.ok(page.indexOf(oldNotice) > page.findIndex((item) => item.kind === 'tool_result'))
+  assert.equal(page.at(-1).kind, 'turn_duration')
 })
 
 test('mid-turn SYSTEM_MESSAGE keeps prompt_notice turnError and idle state consistent', () => {

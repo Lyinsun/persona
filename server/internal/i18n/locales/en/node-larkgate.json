@@ -19,7 +19,7 @@
   "readonly_offline": "No command ran. Check that personad is running and up to date, or run the original lark-cli in a separate terminal.",
   "readonly_hint": "Read-only commands can run directly. For writes or downloads, request approval in a Persona-managed session, ask your supervisor for a writable task, or run the original lark-cli in a separate terminal.",
   "runtime_denied": "This Lark operation was denied.",
-  "shell_env_unavailable": "The session stopped because it could not set up Lark approval checks.",
+  "shell_env_unavailable": "The session stopped because Assistant could not set up its commands.",
   "custom_rule_denied": "This command is blocked by a configured command gate rule.",
   "custom_rule_confirm": "This command requires your approval under a configured command gate rule.",
   "custom_rule_allowed": "Allowed by a configured command gate rule."

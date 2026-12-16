@@ -25,7 +25,7 @@ func TestLarkLeadingGlobalOptions(t *testing.T) {
 		{"bot", `lark-cli --as bot im +messages-send --text hi`, "write", "/im/+messages-send", "以机器人身份", "", 1, false, true},
 		{"formats", `lark-cli --format=json -q '.data' --output=out wiki spaces get_node`, "read", "/wiki/spaces/get_node", "以你的身份", "", 1, false, false},
 		{"unknown option", `lark-cli --weird x wiki spaces get_node`, "read", "", "", "", 0, true, true},
-		{"profile", `lark-cli --as user --profile other wiki spaces get_node`, "read", "", "", "deny", 0, false, false},
+		{"profile", `lark-cli --as user --profile other wiki spaces get_node`, "read", "/wiki/spaces/get_node", "以你的身份", "", 1, false, false},
 		{"auth", `lark-cli --as user auth login`, "read", "", "", "deny", 0, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

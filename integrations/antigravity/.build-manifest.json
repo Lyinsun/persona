@@ -59,6 +59,11 @@
       "out": "lib/oauth-account.js",
       "outSha256": "87b6f29e5fc2e96353e88ea70e04d5e8b2a65686b1105f0884df29e7da51410b"
     },
+    "src/prompt-notice.ts": {
+      "srcSha256": "4acd3bf0182b621402e5429cfd3813fad5fb6e6dbb250da4fc28977a08ab93d7",
+      "out": "lib/prompt-notice.js",
+      "outSha256": "1c28df9c45be3fbd660db813010fee1d38eba6c3ecedb24cc6650bb50ea6c581"
+    },
     "src/prompt-session.ts": {
       "srcSha256": "428f5d3f54a47a538a4971441c77c9ef337fe78c87103d5bba67ce315c61e34e",
       "out": "lib/prompt-session.js",

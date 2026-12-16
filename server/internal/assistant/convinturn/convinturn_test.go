@@ -47,3 +47,22 @@ func TestSelectClaimEmptyQueue(t *testing.T) {
 		t.Fatalf("empty queue = (%d,%v)", idx, allow)
 	}
 }
+
+func TestSelectPreservesReservedOrderAndDrainingHead(t *testing.T) {
+	queue := []string{"one", "two", "three"}
+	r := Reservation{}
+	r.Add("one")
+	r.Add("three")
+	taken, kept := Select(queue, true, true, r.Includes)
+	if len(taken) != 0 || len(kept) != 3 {
+		t.Fatal("batch passed an owned head")
+	}
+	taken, kept = Select(queue, true, false, r.Includes)
+	if len(taken) != 1 || taken[0] != "three" || len(kept) != 2 || kept[0] != "one" {
+		t.Fatal(taken, kept)
+	}
+	taken, kept = Select(queue, false, true, r.Includes)
+	if len(taken) != 2 || taken[0] != "one" || taken[1] != "three" || len(kept) != 1 || kept[0] != "two" || queue[0] != "one" || queue[1] != "two" {
+		t.Fatal(queue, taken, kept)
+	}
+}

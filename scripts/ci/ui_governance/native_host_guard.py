@@ -664,7 +664,7 @@ def page_actions(source, covered):
             yield 'page', word, name, ' && '.join(g for _, g in guards)
 
 
-def row_marks(source, block, condition=''):
+def row_marks(source, block, visibility, condition=''):
     """Count leaf views in a row builder. Skip arguments, layout wrappers and styling modifiers."""
     w = source.words
     guards = {}
@@ -675,17 +675,23 @@ def row_marks(source, block, condition=''):
             body = source.after(i + 1, '(')
             if body == i + 1:  # Swift and Loom use an unparenthesized condition.
                 body = w.index('{', body, source.ends[block])
-            guards[body] = ' && '.join(filter(None, (guard, ''.join(w[i + 1:body]))))
+            predicate = ''.join(w[i + 1:body])
+            predicate = visibility.get(predicate, predicate)
+            guards[body] = ' && '.join(filter(None, (guard, predicate)))
+            # The next branch runs only if every earlier test in this chain failed.
+            following = source.after(body, '{') if w[body] == '{' else source.after(body + 1, '(')
+            if w[following] == 'else':
+                guards[following + 1] = ' && '.join(filter(None, (guard, f'!({predicate})')))
         elif word == '{':
             if w[i - 2:i] != ['.', 'background']:
-                yield from row_marks(source, i, guard)
+                yield from row_marks(source, i, visibility, guard)
         elif word[0].isupper() and w[i + 1] == '(' and w[i - 1] not in ('.', '='):
             end = source.ends[i + 1]
             # Named Compose slots live inside the row call's argument list.
             for first, last in source.arguments(i + 1):
                 if (w[first] in ('accessory', 'titleAccessory', 'leading', 'trailing', 'trailingAccessory')
                         and w[first + 1:first + 3] == ['=', '{']):
-                    yield from row_marks(source, first + 2, guard)
+                    yield from row_marks(source, first + 2, visibility, guard)
                 if w[first:first + 2] == ['symbol', ':'] or source.language == 'ets' and first == i + 2:
                     if '?' in w[first:last]:
                         guard += ''.join(w[first:w.index('?', first, last)])
@@ -711,8 +717,8 @@ def row_entries(path, source, hosts):
                     break
         elif source.language == 'ets':
             block = next((source.body(i) for i in source.direct(block) if w[i] == 'build'), block)
-        for view, guard in row_marks(source, block):
-            yield name, view, visibility.get(guard, guard)
+        for view, guard in row_marks(source, block, visibility):
+            yield name, view, guard
     if source.language == 'loom':
         yield from loom.row_symbols(source, hosts)
 

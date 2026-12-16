@@ -179,9 +179,8 @@ var managerCatalog = sync.OnceValue(func() map[string]assistantwire.Setting {
 		},
 		CompactSummaryMaxBytesKey: {
 			Title: i18n.T(i18n.Default, "assistant-settings_tool.title_compact_summary_max_bytes"),
-			About: "Size ceiling rendered into the default compact template. 4096 (the default) keeps the historical 4 KB wording; " +
-				"0 removes the ceiling; any other non-zero value must be 256–65536 bytes. Ignored in custom and none modes",
-			Value: "an integer: 0 (no cap), or 256–65536; default 4096",
+			About: "Delivery limit in UTF-8 bytes. Zero removes the limit. Discussions use 10240. Ignored in custom and none modes",
+			Value: "0 for no limit, or 256–65536. Default 4096",
 		},
 		"assistant.conversation_topics_context": {
 			Title: i18n.T(i18n.Default, "assistant-settings_tool.title_conversation_topics_context"),

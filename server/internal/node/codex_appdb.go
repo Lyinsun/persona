@@ -4,9 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
@@ -15,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/codexdesktop"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/sqlitecli"
 )
@@ -198,22 +197,8 @@ func codexAppThreadsWithCursor(home string) (map[string]codexAppThread, codexApp
 	return rows, codexAppThreadsCursor{db: c, gen: c.gen}
 }
 
-// readCodexArchivedIDs reads thread ids marked archived in state_*.sqlite.
-// Returns nil when the database, sqlite3, or archived column is unavailable.
 func readCodexArchivedIDs(ctx context.Context, db string) map[string]bool {
-	var rows []struct {
-		ID string `json:"id"`
-	}
-	if err := querySQLite(ctx, db, `SELECT id FROM threads WHERE archived != 0`, &rows); err != nil || len(rows) == 0 {
-		return nil
-	}
-	out := make(map[string]bool, len(rows))
-	for _, r := range rows {
-		if r.ID != "" {
-			out[r.ID] = true
-		}
-	}
-	return out
+	return codexdesktop.ReadArchivedIDs(ctx, db, querySQLite)
 }
 
 // cachedCodexArchivedInDBMaps returns the immutable cached archived-id sets for home across both SQLite caches.
@@ -275,13 +260,7 @@ func cachedCodexArchivedInDB(home, thread string) bool {
 
 func codexDBTarget(db string) string { return sqlitecli.Target(db) }
 
-func fileStamp(path string) string {
-	st, err := os.Stat(path)
-	if err != nil {
-		return "-;"
-	}
-	return fmt.Sprintf("%d.%d;", st.ModTime().UnixNano(), st.Size())
-}
+func fileStamp(path string) string { return codexdesktop.FileStamp(path) }
 
 // readCodexAppThreads reads the unarchived rows of ids (validID only: they are put in the query as they are), plus
 // the migrated App's sidebar chats and their subagents, which have no legacy sidebar key (#6388). Exec runs are not

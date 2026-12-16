@@ -20,6 +20,7 @@ func TestLarkFileReadLoopsShape(t *testing.T) {
 		{`for t in $(cat threads.txt); do lark-cli im +threads-messages-list --thread "$t" | fgrep -i 'hello'; done`, true},
 		{`for t in $(cat threads.txt); do lark-cli im +threads-messages-list --thread "$t" | yq '.data.items'; done`, true},
 		{`for t in $(cat threads.txt); do lark-cli im +threads-messages-list --thread "$t" | yq eval '.data.items'; done`, true},
+		{`for LARKSUITE_CLI_PROFILE in $(cat profiles.txt); do lark-cli --profile "$LARKSUITE_CLI_PROFILE" docs +fetch --doc x; done`, true},
 
 		{`for t in a b; do lark-cli im +threads-messages-list --thread "$t"; done`, false}, // a literal list: not this reading
 		{`for t in $(cat threads.txt); do lark-cli im +threads-messages-list --thread "$t" | sed -nE '1,5p' /etc/passwd; done`, false},

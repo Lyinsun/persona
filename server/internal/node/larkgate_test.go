@@ -27,6 +27,7 @@ func TestAssistantLarkAccountEnvironment(t *testing.T) {
 	t.Setenv("PERSONA_SKILLS_DIR", t.TempDir())
 	n := &Node{dir: t.TempDir(), logger: log.New(io.Discard, "", 0)}
 	n.setPolicy(proto.AssistantLark{
+		CLI: &proto.LarkCLI{Bin: filepath.Join(t.TempDir(), "lark-cli"), Profile: "work"},
 		Gates: []proto.CommandGate{func() proto.CommandGate {
 			g := exampleGate("http://127.0.0.1:18000")
 			g.Env["EXAMPLE_ACCOUNT"] = "2"
@@ -38,8 +39,8 @@ func TestAssistantLarkAccountEnvironment(t *testing.T) {
 	_ = os.MkdirAll(skill, 0o755)
 	_ = os.WriteFile(filepath.Join(skill, "ex.sh"), []byte("#!/bin/bash\n"), 0o755)
 	env, _ := n.assistantLarkEnv(cwd, "")
-	if !strings.Contains(strings.Join(env, "\n"), "EXAMPLE_ACCOUNT=2") {
-		t.Fatal("assistant did not inherit the configured account")
+	if envValue(env, "EXAMPLE_ACCOUNT") != "2" || envValue(env, larkProfileEnvName) != "work" {
+		t.Fatal("assistant did not inherit both the gated account and the default CLI profile")
 	}
 }
 

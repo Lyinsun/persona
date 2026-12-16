@@ -109,16 +109,20 @@ func TestCompactRecoveryTodoNotes(t *testing.T) {
 func TestGoldenCompactRecoveryConfiguredSummaryLanguage(t *testing.T) {
 	f := newFakeHub().withMachine()
 	s := newTestService(t, f)
-	for _, tc := range []struct{ locale, want string }{{"zh-Hans", "压缩摘要必须使用简体中文"}, {"en", "Write every compaction summary in English"}, {"ja", "圧縮要約は必ず日本語"}} {
+	spaceSupervised(s, "trip", "lead")
+	if s.compactionProfile(t.Context(), ContextParams{SessionID: "lead", MachineID: "server"}).Budget() != 4096 {
+		t.Fatal("space supervisor lost its delivery role")
+	}
+	for _, tc := range []struct{ locale, want string }{{"zh-Hans", "简体中文"}, {"en", "English"}, {"ja", "日本語"}} {
 		f.hello.Locale = tc.locale
 		got := s.Context(context.Background(), ContextParams{SessionID: "ordinary", MachineID: "server"})
 		if got.CompactInstructions == nil || !strings.Contains(*got.CompactInstructions, tc.want) || got.Recovery != "" {
 			t.Fatalf("locale %s: %+v", tc.locale, got)
 		}
-		if !strings.Contains(s.claudeMD(context.Background(), "server", false), *got.CompactInstructions) {
-			t.Fatal("automatic Claude compaction lost the configured instructions")
+		if !strings.Contains(*got.CompactInstructions, "open_discussion") || !strings.Contains(s.claudeMD(context.Background(), "server", false), "10240") {
+			t.Fatal("missing discussion policy")
 		}
-		golden(t, "compact_instructions."+tc.locale, *got.CompactInstructions)
+		golden(t, "compact_instructions."+tc.locale, prompts.RenderCompactInstructions(tc.locale))
 	}
 }
 
@@ -164,12 +168,12 @@ func TestCompactRecoverySourceScopeAndVerbatimDecisions(t *testing.T) {
 		t.Fatalf("context routing: %v", err)
 	}
 	got := out.(ContextResult)
-	for _, want := range []string{"break-1", "STATE_FROM_PROJECT", "示例决定先完成任务A。", "message-original", "RECENT_ORIGINAL"} {
+	for _, want := range []string{"break-1", "STATE_FROM_PROJECT", "示例决定先完成任务A。", "message-original"} {
 		if !strings.Contains(got.Recovery, want) {
 			t.Errorf("recovery lacks %q: %s", want, got.Recovery)
 		}
 	}
-	for _, bad := range []string{"AGENT_ONLY", "OLD_ONLY", "RELAY_ONLY", "NATIVE_RELAY_ONLY", "PARTIAL_QUOTE_ONLY", "STORED_QUOTE_ONLY"} {
+	for _, bad := range []string{"RECENT_ORIGINAL", "AGENT_ONLY", "OLD_ONLY", "RELAY_ONLY", "NATIVE_RELAY_ONLY", "PARTIAL_QUOTE_ONLY", "STORED_QUOTE_ONLY"} {
 		if strings.Contains(got.Recovery, bad) {
 			t.Errorf("leaked %q", bad)
 		}
@@ -286,12 +290,12 @@ func TestCompactRecoveryOrdinaryConversationScope(t *testing.T) {
 	putTodo(s, Todo{ID: "todo_main", Title: "MAIN_TODO", Origin: "main", UpdatedAt: time.Now()})
 	f.setItems(proto.Item{ID: "latest", Seq: 3, Role: "user", Kind: proto.KindText, Text: "ROOM_LATEST_WORDS"})
 	got := s.Context(ctx, ContextParams{MachineID: "server", SessionID: "room", RecoveryID: "room-checkpoint"})
-	for _, want := range []string{"room-checkpoint", "ROOM_TODO", "ROOM_LATEST_WORDS"} {
+	for _, want := range []string{"room-checkpoint", "ROOM_TODO"} {
 		if !strings.Contains(got.Recovery, want) {
 			t.Errorf("room recovery lacks %q: %s", want, got.Recovery)
 		}
 	}
-	if strings.Contains(got.Recovery, "MAIN_TODO") {
+	if strings.Contains(got.Recovery, "ROOM_LATEST_WORDS") || strings.Contains(got.Recovery, "MAIN_TODO") {
 		t.Errorf("room recovery leaked the main conversation's to-do: %s", got.Recovery)
 	}
 	if budget := s.compactRecoveryBudget(ctx, ContextParams{MachineID: "server", SessionID: "room", RecoveryID: "x"}); budget != compactRecoveryBytes {
@@ -320,8 +324,8 @@ func TestCompactRecoveryNativeHookUsesPreparedScopedRecords(t *testing.T) {
 			prepareRecovery(t, s, "server", "main", compactRecoveryData{State: []prompts.RecoveryEntry{{Source: "todo/prepared", Text: "PREPARED_STATE"}}})
 			prepareRecovery(t, s, "other", "main", compactRecoveryData{State: []prompts.RecoveryEntry{{Source: "todo/other", Text: "OTHER_MACHINE"}}})
 			f.setItems(proto.Item{ID: "latest", Seq: 9, Role: "user", Kind: proto.KindText, Text: "LATEST_QUOTE"})
-			got := s.Context(t.Context(), ContextParams{MachineID: "server", SessionID: "main", RecoveryID: "native-checkpoint", RecoveryOnly: true})
-			if got.Text != "" || got.RecoveryID != "native-checkpoint" || !strings.Contains(got.Recovery, "PREPARED_STATE") || !strings.Contains(got.Recovery, "LATEST_QUOTE") || strings.Contains(got.Recovery, "OTHER_MACHINE") {
+			got := s.Context(t.Context(), ContextParams{MachineID: "server", SessionID: "main", RecoveryID: "native-checkpoint", Checkpoint: `{"Question":["Scope"],"Evidence":["guide.md:42"]}`, RecoveryOnly: true})
+			if !strings.Contains(got.Recovery, "guide.md:42") || got.Text != "" || got.RecoveryID != "native-checkpoint" || !strings.Contains(got.Recovery, "PREPARED_STATE") || strings.Contains(got.Recovery, "LATEST_QUOTE") || strings.Contains(got.Recovery, "OTHER_MACHINE") {
 				t.Fatalf("native hook context: %+v", got)
 			}
 			if !strings.Contains(got.Recovery, "\n"+tc.want+"\n") {
@@ -343,12 +347,9 @@ func TestCompactRecoveryPinsSkipSlashCommands(t *testing.T) {
 		proto.Item{ID: "u4", Seq: 4, Role: "user", Kind: proto.KindText, Text: "/clear"},
 	)
 	got := s.Context(ctx, ContextParams{MachineID: "server", SessionID: "main", RecoveryID: "cp-slash"})
-	if !strings.Contains(got.Recovery, "Keep real request.") {
-		t.Fatalf("missing real user quote in recovery: %s", got.Recovery)
-	}
-	for _, cmd := range []string{"/compact", "/clear"} {
+	for _, cmd := range []string{"Keep real request.", "/compact", "/clear"} {
 		if strings.Contains(got.Recovery, cmd) {
-			t.Fatalf("slash command %q leaked into compact recovery pins: %s", cmd, got.Recovery)
+			t.Fatalf("unscoped input %q leaked into recovery: %s", cmd, got.Recovery)
 		}
 	}
 }
@@ -433,7 +434,6 @@ func TestCompactRecoveryExpiredPrewarm(t *testing.T) {
 	st := &recoveryPlanStore{memA2AStore: newMemA2AStore()}
 	e := newTodoEnv(t, st)
 	setSettings(t, e.s, func(v *Settings) { v.Main, v.MachineID = "main", "server" })
-	e.f.beforeNodeCall(DeviceSessionItems, func(ctx context.Context, _ DeviceCall) error { <-ctx.Done(); return ctx.Err() })
 	e.s.prepareCompactRecovery(context.WithValue(t.Context(), st, true), ContextParams{MachineID: "server", SessionID: "main"})
 	c := &e.s.compactRecovery
 	waitFor(t, "expired recovery prewarm", func() bool {

@@ -23,8 +23,7 @@ import (
 // or "Risk: high-risk-write". Reads run at once; writes, and commands whose risk cannot be read, are confirmed on the
 // phone with the whole command on the card. A command lark-cli does not have runs too: it changes nothing, and lark-cli
 // itself tells the assistant so. `auth qrcode` only draws a URL as a QR code here, so it runs like a local download
-// (#23263). Logging in and out, switching apps or profiles, and updating lark-cli are the user's
-// to do: refused.
+// (#23263). Only the user may log in or out, change configuration or update lark-cli.
 
 // larkRisk asks lark-cli for a command's risk level ("" when it cannot say, larkCLIMissing when lark-cli has no such
 // command).
@@ -67,15 +66,6 @@ func isLarkCLI(name string) bool {
 // node sets it to lark.cli.profile in the assistant's environment (assistantLarkEnvNamed, #9123).
 const larkProfileEnvName = "LARKSUITE_CLI_PROFILE"
 
-// larkProfileEnv: a command names lark-cli's profile variable (to set it, unset it or pass it on), which like
-// --profile is the manager's to choose.
-var larkProfileEnv = lazyre.New(`(^|[^A-Za-z0-9_])LARKSUITE_CLI_PROFILE([^A-Za-z0-9_]|$)`)
-
-// larkProfileRead: reading the variable, which cannot change it, so a diagnostic passes: `$LARKSUITE_CLI_PROFILE`,
-// `${LARKSUITE_CLI_PROFILE}` and `printenv LARKSUITE_CLI_PROFILE`. An expansion with an operator
-// (`${LARKSUITE_CLI_PROFILE:=x}`) or any other mention still counts as naming it.
-var larkProfileRead = lazyre.New(`\$LARKSUITE_CLI_PROFILE|\$\{LARKSUITE_CLI_PROFILE\}|(^|[\s;&|(])printenv\s+LARKSUITE_CLI_PROFILE`)
-
 // larkDownloadOpts carries local download path policy context for `lark-cli im +messages-resources-download`.
 type larkDownloadOpts struct {
 	remote      bool
@@ -107,9 +97,6 @@ func parseLarkCLIWithOpts(args []string, risk larkRisk, opts larkDownloadOpts) (
 
 func parseLarkCLIArgsWithOpts(args []string, risk larkRisk, opts larkDownloadOpts, actual bool) (c larkCall, deny string, ok bool) {
 	c = larkCall{Gate: -1, CLI: true, Method: "CLI", Args: args}
-	if hasLarkCLIProfileFlag(args) {
-		return c, "lark-cli 的配置档由管理者定（manager.json 的 lark.cli.profile），不要自己传 --profile。", false
-	}
 	// The command words are collected with Cobra/pflag interspersed semantics: a flag may sit between the domain,
 	// resource and verb (`im --as user +messages-send`), and a bare value flag consumes the next token. Stopping at
 	// the first flag used to truncate the route to its domain, which let a send hide behind an interspersed flag.
@@ -676,53 +663,21 @@ func larkCLIUnambiguousValueFlag(key string) bool {
 	return larkCLIKnownValueFlags[key] && !larkCLIKnownBoolFlags[key] && !larkCLIBoolFlags[key]
 }
 
-// hasLarkCLIProfileFlag reports whether args pass --profile as a flag rather than as
-// the value of an unambiguous value flag or as a positional argument after "--" (when
-// no prior unknown/ambiguous flag could have consumed "--" as its own value).
-func hasLarkCLIProfileFlag(args []string) bool {
-	sawUnknown := false
-	for i := 0; i < len(args); i++ {
-		a := args[i]
-		if a == "--" {
-			if !sawUnknown {
-				break
-			}
-			continue
-		}
-		if !strings.HasPrefix(a, "-") || a == "-" {
-			continue
-		}
-		key, _, inline := strings.Cut(a, "=")
-		if key == "--profile" {
-			return true
-		}
-		if inline || larkCLIUnambiguousBoolFlag(key) {
-			continue
-		}
-		if larkCLIUnambiguousValueFlag(key) {
-			i++
-			continue
-		}
-		sawUnknown = true
-	}
-	return false
-}
-
 // larkCLIReadBoolFlags are read-side boolean flags that take no separate value argument.
 var larkCLIReadBoolFlags = map[string]bool{
 	"--no-reactions": true, "--page-all": true, "--is-at-me": true, "--json": true, "--download-resources": true,
 }
 
-// larkCLISensitiveFlags decide the actor, HTTP method, profile, or whether a write runs for real; an expansion in
+// larkCLISensitiveFlags decide the actor, HTTP method, or whether a write runs for real; an expansion in
 // their value keeps the call unclassifiable (#16755).
 var larkCLISensitiveFlags = map[string]bool{
-	"--as": true, "--method": true, "-X": true, "--request": true, "--profile": true,
+	"--as": true, "--method": true, "-X": true, "--request": true,
 	"--dry-run": true, "--help": true, "-h": true, "--version": true, "-v": true,
 }
 
 // larkCLIDynamicFlagsUnsafe reports whether a variable or expansion appears outside an ordinary flag-value slot:
 // in a flag name, a bare positional word after flags, after "--", or as the value of a sensitive flag (--as,
-// --method, -X, --request, --profile, --dry-run, --help, --version).
+// --method, -X, --request, --dry-run, --help, --version).
 func larkCLIDynamicFlagsUnsafe(flags []string) bool {
 	if !slices.ContainsFunc(flags, func(f string) bool { return strings.Contains(f, "$") }) {
 		return false
@@ -995,29 +950,4 @@ func larkCLIProfile(c *proto.LarkCLI) []string {
 // larkCLIEnv: lark-cli's own directory first on PATH, for an npm shim that runs `env node`.
 func larkCLIEnv(bin string) []string {
 	return append(os.Environ(), "PATH="+filepath.Dir(bin)+string(os.PathListSeparator)+os.Getenv("PATH"))
-}
-
-// writeLarkCLIWrapper puts `lark-cli` on the assistant's PATH (dir): the configured binary with the configured
-// profile. Without lark-cli in the config, or when it cannot be found, there is none.
-func (n *Node) writeLarkCLIWrapper(dir string, c *proto.LarkCLI) bool {
-	path := filepath.Join(dir, "lark-cli")
-	bin := ""
-	if c != nil {
-		bin = n.larkCLIBin(c)
-	}
-	if bin == "" || bin == path {
-		_ = os.Remove(path)
-		return false
-	}
-	args := ""
-	for _, a := range larkCLIProfile(c) {
-		args += " " + shellQuote(a)
-	}
-	wrapper := "#!/bin/sh\n# lark-cli as manager.json lark.cli says (node/larkcligate.go), on the assistant's PATH.\nPATH=" +
-		shellQuote(filepath.Dir(bin)) + ":\"$PATH\" exec " + shellQuote(bin) + args + " \"$@\"\n"
-	if n.bin != "" {
-		wrapper = "#!/bin/sh\n# lark-cli runtime approval; not a credential sandbox.\nexec " +
-			shellQuote(n.bin) + " lark-cli-run -- \"$@\"\n"
-	}
-	return os.WriteFile(path, []byte(wrapper), 0o755) == nil && n.bin != ""
 }

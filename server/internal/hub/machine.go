@@ -871,7 +871,7 @@ func (m *Machine) onEvent(event string, params json.RawMessage) {
 		m.hub.sessionCache.ApplyPush(sessioncache.NewKey(m.cfg.ID, p.SessionID),
 			sessioncache.NewSession(listed, listed && row.Assistant && row.PaneID == "",
 				m.conversationDeleted(p.SessionID) || listed && row.IsDeleted(), row.Rev),
-			sessioncache.NewSpan(p.History, p.FromSeq, p.ToSeq, p.ClearFloorSeq), p.Items)
+			sessioncache.NewSpan(p.History, p.FromSeq, p.ToSeq, p.ClearFloorSeq), p.MoreAfter, p.Items)
 		p.Items = m.hub.withInjected(p.Items)
 		m.hub.ttft.Annotate(m.cfg.ID, p.SessionID, p.Items, true)
 		m.hub.itemsToSubscribers(m.cfg.ID, p.SessionID, p.Items, p.itemSpan, p.MoreAfter)

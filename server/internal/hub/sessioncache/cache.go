@@ -12,6 +12,7 @@
 package sessioncache
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -162,9 +163,12 @@ func (p *Page) UnmarshalJSON(raw []byte) error {
 	return nil
 }
 
-// MarshalJSON writes the hub/node items wire shape, including the additive stale marker.
+// MarshalJSON writes the hub/node items wire shape, including the additive stale marker, without HTML escaping.
 func (p Page) MarshalJSON() ([]byte, error) {
-	return json.Marshal(struct {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(struct {
 		Items          []proto.Item          `json:"items"`
 		TailBranches   []proto.BranchSummary `json:"tail_branches,omitempty"`
 		HasMore        bool                  `json:"has_more"`
@@ -184,7 +188,10 @@ func (p Page) MarshalJSON() ([]byte, error) {
 		More: p.more, StrictRead: p.strictRead, Partial: p.partial, Fallback: p.fallback, Stale: p.stale,
 		CommittedToSeq: p.committedToSeq, History: p.span.history, FromSeq: p.span.fromSeq, ToSeq: p.span.toSeq,
 		ClearFloorSeq: p.span.clearFloorSeq,
-	})
+	}); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
 }
 
 // Query is the cache-relevant part of a session.items HTTP query.
@@ -258,18 +265,23 @@ func (c clearFloor) ptr() *int {
 }
 
 type entry struct {
-	key         Key
-	history     string
-	rev         int64
-	clear       clearFloor
-	items       []proto.Item
-	coveredFrom int
-	coveredTo   int
-	older       bool // there is transcript content before the cached window
-	atEnd       bool // coveredTo is the transcript's current end
-	folded      bool // items came from a fold_work response and cannot be served unfolded
-	bytes       int
-	lastUsed    time.Time
+	key            Key
+	history        string
+	rev            int64
+	clear          clearFloor
+	items          []proto.Item
+	coveredFrom    int
+	coveredTo      int
+	older          bool // there is transcript content before the cached window
+	atEnd          bool // coveredTo is the transcript's current end
+	imagesLazy     bool // items may carry image placeholders without the full bytes
+	folded         bool // items came from a node fold_work response
+	foldTurns      int  // the folded request's turn count (0 for a limit page)
+	foldLimit      int  // the folded request's normalized limit
+	tailBranches   []proto.BranchSummary
+	committedToSeq *int
+	bytes          int
+	lastUsed       time.Time
 }
 
 // Cache is the hub's hot-tail session message cache. Its zero value is ready to use.
@@ -343,7 +355,7 @@ func itemBytes(it proto.Item) int {
 		n += 256 + len(it.Image.Data) + len(it.Image.Mime)
 	}
 	if it.Fold != nil {
-		n += 256 + len(it.Fold.LatestThinking.Text)
+		n += 256
 		if it.Fold.LatestThinking != nil {
 			n += len(it.Fold.LatestThinking.Text)
 		}
@@ -382,6 +394,30 @@ func intOf(p *int) int {
 		return 0
 	}
 	return *p
+}
+
+func cloneBranches(in []proto.BranchSummary) []proto.BranchSummary {
+	if in == nil {
+		return nil
+	}
+	return slices.Clone(in)
+}
+
+func imagesComplete(items []proto.Item) bool {
+	for _, it := range items {
+		if it.Image != nil && (it.Image.Lazy || it.Image.Data == "") {
+			return false
+		}
+	}
+	return true
+}
+
+func limitOf(q Query) int {
+	limit := q.limit
+	if limit <= 0 || limit > maxPageLimit {
+		limit = defaultPageLimit
+	}
+	return limit
 }
 
 func maxSeq(items []proto.Item) int {
@@ -452,6 +488,7 @@ func (c *Cache) insertLocked(e *entry) {
 		c.entries = map[Key]*entry{}
 	}
 	trimLocked(e)
+	e.imagesLazy = !imagesComplete(e.items)
 	if e.bytes > MaxBytes {
 		return
 	}
@@ -495,6 +532,9 @@ func (c *Cache) Lookup(key Key, session Session, q Query) (Page, bool) {
 	if e == nil || e.history == "" || e.rev != session.rev {
 		return Page{}, false
 	}
+	if !q.lazyImages && e.imagesLazy {
+		return Page{}, false
+	}
 	p, ok := serveLocked(e, q)
 	if !ok {
 		return Page{}, false
@@ -513,6 +553,9 @@ func (c *Cache) Stale(key Key, session Session, q Query) (Page, bool) {
 	defer c.mu.Unlock()
 	e := c.entries[key]
 	if e == nil || e.history == "" {
+		return Page{}, false
+	}
+	if !q.lazyImages && e.imagesLazy {
 		return Page{}, false
 	}
 	p, ok := serveStaleLocked(e, q)
@@ -581,7 +624,9 @@ func (c *Cache) storeLatestLocked(key Key, session Session, q Query, p Page, ite
 	next := &entry{
 		key: key, history: p.span.history, rev: session.rev, clear: clear,
 		items: items, coveredFrom: from, coveredTo: to, older: older || from > 0, atEnd: true,
-		folded: q.foldWork,
+		folded: q.foldWork, foldTurns: q.turns, foldLimit: limitOf(q),
+		tailBranches: cloneBranches(p.tailBranches), committedToSeq: cloneInt(p.committedToSeq),
+		imagesLazy: !imagesComplete(items),
 	}
 	if e := c.entries[key]; e != nil {
 		if e.history != next.history || e.rev != next.rev || !e.clear.same(next.clear) {
@@ -632,19 +677,28 @@ func (c *Cache) storeAfterLocked(key Key, session Session, q Query, p Page, item
 	if e := c.entries[key]; e != nil {
 		if e.history != p.span.history || e.rev != session.rev || !e.clear.same(clear) {
 			c.deleteLocked(key)
-		} else if from >= e.coveredFrom && from <= e.coveredTo {
-			merged := mergeItems(e.items, items, intOf(p.span.toSeq))
-			e.items = merged
-			if to > e.coveredTo {
-				e.coveredTo = to
+		} else if e.folded {
+			if len(items) == 0 {
+				return
 			}
-			if atEnd && to >= e.coveredTo {
-				e.atEnd = true
+			// Raw after_seq rows facing a folded entry replace it as an unfolded entry.
+			c.deleteLocked(key)
+		} else if from >= e.coveredFrom && from <= e.coveredTo {
+			e.items = mergeItems(e.items, items, intOf(p.span.toSeq))
+			if to >= e.coveredTo {
+				e.coveredTo = to
+				e.atEnd = atEnd
 			}
 			if from < e.coveredFrom {
 				e.coveredFrom = from
 			}
 			e.older = e.coveredFrom > 0 && (e.older || older)
+			if p.tailBranches != nil {
+				e.tailBranches = cloneBranches(p.tailBranches)
+			}
+			if p.committedToSeq != nil {
+				e.committedToSeq = cloneInt(p.committedToSeq)
+			}
 			sortItems(e.items)
 			trimLocked(e)
 			c.replaceLocked(e)
@@ -655,18 +709,18 @@ func (c *Cache) storeAfterLocked(key Key, session Session, q Query, p Page, item
 			return
 		} else {
 			// The read starts before the cached window and reaches into it: absorb the newer tail.
-			if e.folded {
-				return
-			}
-			merged := mergeItems(e.items, items, e.coveredTo)
-			e.items = merged
+			e.items = mergeItems(e.items, items, e.coveredTo)
 			e.coveredFrom = from
-			e.older = older
-			if to > e.coveredTo {
+			e.older = e.older || older
+			if to >= e.coveredTo {
 				e.coveredTo = to
+				e.atEnd = atEnd
 			}
-			if atEnd && to >= e.coveredTo {
-				e.atEnd = true
+			if p.tailBranches != nil {
+				e.tailBranches = cloneBranches(p.tailBranches)
+			}
+			if p.committedToSeq != nil {
+				e.committedToSeq = cloneInt(p.committedToSeq)
 			}
 			sortItems(e.items)
 			trimLocked(e)
@@ -677,6 +731,8 @@ func (c *Cache) storeAfterLocked(key Key, session Session, q Query, p Page, item
 	c.insertLocked(&entry{
 		key: key, history: p.span.history, rev: session.rev, clear: clear,
 		items: items, coveredFrom: from, coveredTo: to, older: older, atEnd: atEnd,
+		tailBranches: cloneBranches(p.tailBranches), committedToSeq: cloneInt(p.committedToSeq),
+		imagesLazy: !imagesComplete(items),
 	})
 }
 
@@ -685,6 +741,7 @@ func (c *Cache) replaceLocked(e *entry) {
 	if ok {
 		c.total -= old.bytes
 		e.bytes = sumItems(e.items) + 256
+		e.imagesLazy = !imagesComplete(e.items)
 		c.total += e.bytes
 		c.entries[e.key] = e
 		return
@@ -694,7 +751,7 @@ func (c *Cache) replaceLocked(e *entry) {
 
 // ApplyPush writes a live session.items push frame through to the cache. A changed history or clear floor, a
 // from_seq=0 replay, or a non-contiguous gap invalidates the old tail immediately.
-func (c *Cache) ApplyPush(key Key, session Session, span Span, items []proto.Item) {
+func (c *Cache) ApplyPush(key Key, session Session, span Span, moreAfter bool, items []proto.Item) {
 	if c == nil || session.assistant || session.deleted || span.history == "" {
 		return
 	}
@@ -721,7 +778,11 @@ func (c *Cache) ApplyPush(key Key, session Session, span Span, items []proto.Ite
 			c.deleteLocked(key)
 			return
 		}
-		if from > e.coveredTo {
+		if e.folded {
+			// Raw push rows cannot join a folded tail; drop it and seed an unfolded push tail.
+			c.deleteLocked(key)
+			e = nil
+		} else if from > e.coveredTo {
 			c.deleteLocked(key)
 			e = nil
 		} else if to < e.coveredFrom {
@@ -738,7 +799,8 @@ func (c *Cache) ApplyPush(key Key, session Session, span Span, items []proto.Ite
 		sortItems(kept)
 		c.insertLocked(&entry{
 			key: key, history: span.history, rev: session.rev, clear: clear,
-			items: kept, coveredFrom: from, coveredTo: to, older: from > 0, atEnd: true,
+			items: kept, coveredFrom: from, coveredTo: to, older: from > 0, atEnd: !moreAfter,
+			imagesLazy: !imagesComplete(kept),
 		})
 		return
 	}
@@ -749,12 +811,14 @@ func (c *Cache) ApplyPush(key Key, session Session, span Span, items []proto.Ite
 	e.items = mergeItems(e.items, raw, e.coveredTo)
 	if newer > e.coveredTo {
 		e.coveredTo = newer
+		e.atEnd = !moreAfter
+	} else if newer == e.coveredTo {
+		e.atEnd = !moreAfter
 	}
 	if from < e.coveredFrom {
 		e.coveredFrom = from
 	}
 	e.older = e.older || e.coveredFrom > 0
-	e.atEnd = true
 	sortItems(e.items)
 	trimLocked(e)
 	c.replaceLocked(e)
@@ -767,47 +831,31 @@ func sliceItems(items []proto.Item) []proto.Item {
 	return slices.Clone(items)
 }
 
-// foldPage mirrors the node's FoldPage for Claude-shaped transcripts: folds each run of work between assistant
-// text items with transcript.FoldWork, keeping the public paragraphs and prompts visible.
-func foldPage(items []proto.Item) []proto.Item {
-	var out []proto.Item
-	start := 0
-	for i, it := range items {
-		if it.Kind == proto.KindText && it.Role == "assistant" {
-			if i > start {
-				out = append(out, transcript.FoldWork(items[start:i])...)
-			}
-			out = append(out, it)
-			start = i + 1
-		}
-	}
-	if start < len(items) {
-		out = append(out, transcript.FoldWork(items[start:])...)
-	}
-	if out == nil {
-		return items
-	}
-	return out
-}
-
 func serveLocked(e *entry, q Query) (Page, bool) {
+	if !q.lazyImages && e.imagesLazy {
+		return Page{}, false
+	}
 	if q.after {
 		return serveAfterLocked(e, q)
 	}
 	return servePageLocked(e, q)
 }
 
+func entryPage(e *entry, items []proto.Item, hasMore bool, to int) Page {
+	return Page{
+		items: items, tailBranches: cloneBranches(e.tailBranches), committedToSeq: cloneInt(e.committedToSeq),
+		hasMore: hasMore, span: Span{history: e.history, toSeq: &to, clearFloorSeq: e.clear.ptr()},
+	}
+}
+
 func serveStaleLocked(e *entry, q Query) (Page, bool) {
 	if p, ok := serveLocked(e, q); ok {
 		return p, true
 	}
-	if q.after || e.folded && !q.foldWork {
+	if q.after || q.foldWork || e.folded || !q.lazyImages && e.imagesLazy {
 		return Page{}, false
 	}
 	items := cloneItems(e.items)
-	if q.foldWork {
-		items = foldPage(items)
-	}
 	if q.beforeSeq > 0 {
 		items = filterBefore(items, q.beforeSeq)
 	}
@@ -815,10 +863,7 @@ func serveStaleLocked(e *entry, q Query) (Page, bool) {
 	if q.beforeSeq > 0 {
 		to = q.beforeSeq - 1
 	}
-	return Page{
-		items: items, hasMore: e.older || e.coveredFrom > 0,
-		span: Span{history: e.history, toSeq: &to, clearFloorSeq: e.clear.ptr()},
-	}, true
+	return entryPage(e, items, e.older || e.coveredFrom > 0, to), true
 }
 
 func filterBefore(items []proto.Item, before int) []proto.Item {
@@ -867,7 +912,8 @@ func serveAfterLocked(e *entry, q Query) (Page, bool) {
 	}
 	from := n
 	return Page{
-		items: all, hasMore: false, moreAfter: moreAfter,
+		items: all, tailBranches: cloneBranches(e.tailBranches), committedToSeq: cloneInt(e.committedToSeq),
+		hasMore: false, moreAfter: moreAfter,
 		span: Span{history: e.history, fromSeq: &from, toSeq: &to, clearFloorSeq: e.clear.ptr()},
 	}, true
 }
@@ -876,7 +922,20 @@ func servePageLocked(e *entry, q Query) (Page, bool) {
 	if !e.atEnd {
 		return Page{}, false
 	}
-	if e.folded && (!q.foldWork || q.turns <= 0) {
+	if q.foldWork {
+		if !e.folded || q.beforeSeq > 0 {
+			return Page{}, false
+		}
+		if q.turns > 0 {
+			if e.foldTurns != q.turns {
+				return Page{}, false
+			}
+		} else if e.foldTurns > 0 || e.foldLimit != limitOf(q) {
+			return Page{}, false
+		}
+		return entryPage(e, cloneItems(e.items), e.older || e.coveredFrom > 0, e.coveredTo), true
+	}
+	if e.folded {
 		return Page{}, false
 	}
 	all := e.items
@@ -890,7 +949,6 @@ func servePageLocked(e *entry, q Query) (Page, bool) {
 	if q.beforeSeq > 0 {
 		to = q.beforeSeq - 1
 	}
-	sp := Span{history: e.history, toSeq: &to, clearFloorSeq: e.clear.ptr()}
 	if q.turns > 0 {
 		turns := min(q.turns, maxTurns)
 		end := len(all)
@@ -908,16 +966,10 @@ func servePageLocked(e *entry, q Query) (Page, bool) {
 			return Page{}, false
 		}
 		pageItems := cloneItems(all[start:end])
-		if q.foldWork {
-			pageItems = foldPage(pageItems)
-		}
 		hasMore := start > 0 || e.older || e.coveredFrom > 0
-		return Page{items: pageItems, hasMore: hasMore, span: sp}, true
+		return entryPage(e, pageItems, hasMore, to), true
 	}
-	limit := q.limit
-	if limit <= 0 || limit > maxPageLimit {
-		limit = defaultPageLimit
-	}
+	limit := limitOf(q)
 	end := len(all)
 	start := max(end-limit, 0)
 	for start > 0 && all[start].Seq == all[start-1].Seq {
@@ -927,9 +979,6 @@ func servePageLocked(e *entry, q Query) (Page, bool) {
 		return Page{}, false
 	}
 	pageItems := cloneItems(all[start:end])
-	if q.foldWork {
-		pageItems = foldPage(pageItems)
-	}
 	hasMore := start > 0 || e.older || e.coveredFrom > 0
-	return Page{items: pageItems, hasMore: hasMore, span: sp}, true
+	return entryPage(e, pageItems, hasMore, to), true
 }

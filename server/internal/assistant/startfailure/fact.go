@@ -1,13 +1,19 @@
 package startfailure
 
-import "github.com/nwverse/persona/server/internal/proto"
+import (
+	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
+)
 
 // Observation holds the evidence for one failed start or launcher check.
 // Its zero value supplies no evidence.
 type Observation struct {
-	err     error
-	session *proto.Session
-	text    string
+	err          error
+	session      *proto.Session
+	text         string
+	resume       bool
+	launcherOnly bool
 }
 
 // Observe combines a possibly wrapped RPC or transport error, the session
@@ -17,13 +23,27 @@ func Observe(err error, session *proto.Session, text string) Observation {
 	return Observation{err: err, session: session, text: text}
 }
 
+// ObserveAppStart preserves the hub's distinction between a new start and
+// an attempt to resume one particular session on an older node.
+func ObserveAppStart(r assistantwire.StartEnded) Observation {
+	return Observation{err: &rpc.Error{Code: r.Code, Message: r.Error, Data: r.Data}, resume: r.SessionID != ""}
+}
+
+// ObserveLauncher is a launcher diagnostic without a start request. Turn
+// and retry callers read the full text. For example, "invalid model" here
+// describes a model route, whereas an old node can refuse a start with it.
+func ObserveLauncher(text string) Observation {
+	return Observation{text: text, launcherOnly: true}
+}
+
 // Fact describes a failure independently of retry, readiness and health
 // policy. Its zero value means no recognizable evidence.
 type Fact struct {
-	kind     Kind
-	evidence EvidenceLevel
-	command  Command
-	problem  CommandProblem
+	kind       Kind
+	evidence   EvidenceLevel
+	command    Command
+	problem    CommandProblem
+	signInHint bool
 }
 
 // Accept reports the cause, its reach and duration, the strength of the
@@ -31,6 +51,13 @@ type Fact struct {
 func (f Fact) Accept(visit func(Kind, Scope, Persistence, EvidenceLevel, Command, CommandProblem)) {
 	visit(f.kind, f.kind.scope, f.kind.persistence, f.evidence, f.command, f.problem)
 }
+
+// Is reports whether the failure has the given cause.
+func (f Fact) Is(k Kind) bool { return f.kind == k }
+
+// SuggestsSignIn includes CLI sign-in prompts and credential hints. Only a
+// structured signed-out refusal confirms the result of a sign-in check.
+func (f Fact) SuggestsSignIn() bool { return f.kind == KindSignedOut() || f.signInHint }
 
 // RetainsStartSite reports whether the node keeps the tab for inspection or
 // an answer. Whether a particular tab is still available depends on its lease.

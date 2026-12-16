@@ -1,7 +1,6 @@
 package assistant
 
 import (
-	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/inturn"
@@ -38,74 +37,34 @@ func (b *relayBook) ownerNoticeTextFiltered(sessionID string, now time.Time, exc
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.ownerNoticeTextLocked(sessionID, now, exclude)
-}
-
-// ownerNoticeKey identifies one queued message for the per-process announcement dedup set. It mirrors the delivery
-// identity used by relay_once.go so the mark survives queue rotation and field updates that do not change identity.
-func ownerNoticeKey(sessionID string, msg relayMsg) string {
-	return sessionID + "/" + relayMsgID(sessionID, msg)
-}
-
-// ownerNoticeTextLocked collects the strictly verified quotes (Quote != nil — hub-verified in relay_quote.go), announces
-// each unmarked message once, prunes marks for messages that left the queue and renders the newest arrival; exclude
-// drops quotes the same tool call's in-turn block already shows in full. The caller holds b.mu.
-func (b *relayBook) ownerNoticeTextLocked(sessionID string, now time.Time, exclude func(relayMsg) bool) string {
-	quotes := make([]relayMsg, 0)
-	for _, msg := range b.st.Queue[sessionID] {
-		if msg.Quote == nil {
-			continue // plain conversation_send / supervision notices are not owner corrections
+	var quotes inturn.Quotes
+	for _, m := range b.st.Queue[sessionID] {
+		if m.Quote == nil || exclude != nil && exclude(m) {
+			continue
 		}
-		if exclude != nil && exclude(msg) {
-			continue // the in-turn block shows this full message with the same tool result
+		at := m.At
+		if at.IsZero() {
+			at = m.QueuedAt
 		}
-		quotes = append(quotes, msg)
+		quotes.Add(relayMsgID(sessionID, m), m.From, m.FromTitle, m.Quote.Text, at)
 	}
-
-	fresh := inturn.FreshQuotes(&b.ownerNoticeAnnounced, sessionID, quotes, ownerNoticeKey)
-	if len(fresh) == 0 {
-		return ""
-	}
-
-	// Summarize the timestamp-newest arrival. The queue slice is a delivery ordering, not an arrival log:
-	// frontLocked moves a rank-selected message to the head in place (a never-failed newer quote can jump ahead of
-	// an older quote still in its retry gap), and a hub restart reloads the reordered slice with the in-memory
-	// announced set reset. Taking the slice's last element could therefore label an older tail message "newest".
-	// Select by the message's event time (At; QueuedAt only fills a zero At) with a stable slice-order tie-break.
-	latest := inturn.NewestByTime(fresh, ownerQuoteTime)
-	fromTitle := strings.TrimSpace(latest.FromTitle)
-	if fromTitle == "" {
-		fromTitle = strings.TrimSpace(latest.From)
-	}
-	if fromTitle == "" {
-		fromTitle = "the owner"
-	}
-	return inturn.RenderOwnerNotice(inturn.NewOwnerNotice(len(quotes), fromTitle, ownerQuoteTime(latest), latest.Quote.Text), now)
-}
-
-// ownerQuoteTime is the event time used to order verified owner corrections: the relay's At (the owner message
-// time carried by the quote), falling back to QueuedAt for records that only stamped queue admission.
-func ownerQuoteTime(msg relayMsg) time.Time {
-	if !msg.At.IsZero() {
-		return msg.At
-	}
-	return msg.QueuedAt
+	return quotes.Notice(&b.ownerNoticeAnnounced, sessionID, now)
 }
 
 // appendOwnerWaitingNotice is the tools.go hook: it appends the notice as a separate second text block without
 // touching the first block's JSON. When there is no notice it returns result unchanged (same slice header and
 // contents), preserving the byte-for-byte no-wait contract.
 func appendOwnerWaitingNotice(result proto.ToolResult, sessionID string, s *Service) proto.ToolResult {
-	var notice string
-	if s != nil {
-		// Suppress the waiting summary for verified quotes the same tool call's in-turn block delivers in full.
-		notice = s.relays.ownerNoticeTextFiltered(sessionID, time.Now().UTC(), func(m relayMsg) bool {
-			once := relayMsgID(sessionID, m)
-			return s.a2aInTurn.HasMatching(sessionID, func(n inTurnNote) bool {
-				return n.conv != nil && relayMsgID(sessionID, *n.conv) == once
-			})
-		})
+	if s == nil || s.a2aInTurn.Busy(sessionID) {
+		// An outstanding claim must not clear the existing announcement marks.
+		return result
 	}
+	notice := s.relays.ownerNoticeTextFiltered(sessionID, time.Now().UTC(), func(m relayMsg) bool {
+		once := relayMsgID(sessionID, m)
+		return s.a2aInTurn.HasMatching(sessionID, func(n inTurnNote) bool {
+			return n.conv != nil && relayMsgID(sessionID, *n.conv) == once
+		})
+	})
 	if notice == "" {
 		return result
 	}

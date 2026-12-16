@@ -77,17 +77,13 @@ func TestLarkCLIGate(t *testing.T) {
 		{`lark-cli config init`, "deny"},
 		{`lark-cli profile use other`, "deny"},
 		{`lark-cli update`, "deny"},
-		{`lark-cli --profile other im +chat-list`, "deny"},
-		{`lark-cli im +chat-list --profile=other`, "deny"},
 		{`cat ~/.lark-cli/config.json`, "deny"},
-		// …nor through its environment variable, which the node sets to the manager's profile (#9123).
-		{`LARKSUITE_CLI_PROFILE=other lark-cli im +chat-list`, "deny"},
-		{`unset LARKSUITE_CLI_PROFILE; lark-cli im +chat-list`, "deny"},
-		{`env -u LARKSUITE_CLI_PROFILE lark-cli im +chat-list`, "deny"},
-		{`export LARKSUITE_CLI_PROFILE=other && timeout 30 lark-cli im +chat-list`, "deny"},
-		{`: ${LARKSUITE_CLI_PROFILE:=other}; lark-cli im +chat-list`, "deny"},
-		{`read LARKSUITE_CLI_PROFILE; lark-cli im +chat-list`, "deny"},
-		{`printenv LARKSUITE_CLI_PROFILE; LARKSUITE_CLI_PROFILE=other lark-cli im +chat-list`, "deny"},
+		{`lark-cli --profile other auth login`, "deny"},
+		// A profile selects the account for this call. The command still decides the risk.
+		{`lark-cli --profile other im +chat-list`, "allow"},
+		{`lark-cli im +chat-list --profile=other`, "allow"},
+		{`lark-cli im --profile other +messages-send --text hi`, "confirm"},
+		{`LARKSUITE_CLI_PROFILE=other lark-cli im +chat-list`, "allow"},
 		// Reading it changes nothing, so it is not refused: a diagnostic beside a read runs, and printenv (not a filter)
 		// goes the way of any other command.
 		{`echo "PROFILE=$LARKSUITE_CLI_PROFILE"; lark-cli calendar +agenda --as user`, "allow"},
@@ -118,6 +114,22 @@ func TestLarkCLIGate(t *testing.T) {
 		got := cliGateTestAction(v)
 		if got != tc.want {
 			t.Errorf("%s\n  got %s, want %s (%+v)", tc.cmd, got, tc.want, v)
+		}
+	}
+}
+
+func TestLarkCLIProfileEnv(t *testing.T) {
+	needsLarkGate(t)
+	for _, cmd := range []string{
+		`unset LARKSUITE_CLI_PROFILE; lark-cli im +chat-list`,
+		`env -u LARKSUITE_CLI_PROFILE lark-cli im +chat-list`,
+		`export LARKSUITE_CLI_PROFILE=other && timeout 30 lark-cli im +chat-list`,
+		`: ${LARKSUITE_CLI_PROFILE:=other}; lark-cli im +chat-list`,
+		`read LARKSUITE_CLI_PROFILE; lark-cli im +chat-list`,
+		`printenv LARKSUITE_CLI_PROFILE; LARKSUITE_CLI_PROFILE=other lark-cli im +chat-list`,
+	} {
+		if v := classifyLark(cmd, nil, "", fakeRisk); v.deny != "" {
+			t.Errorf("%s: %s", cmd, v.deny)
 		}
 	}
 }
@@ -200,17 +212,13 @@ func TestLarkCLISummary(t *testing.T) {
 	}
 }
 
-// The risk level comes from the command's --help, asked once per command; the binary is the configured one, with the
-// configured profile, and the assistant gets a wrapper doing the same.
-func TestLarkCLIRiskAndWrapper(t *testing.T) {
+// Risk discovery still probes the configured binary and profile once per command.
+func TestLarkCLIRiskProbe(t *testing.T) {
 	dir := t.TempDir()
 	calls := filepath.Join(dir, "calls")
-	bin := filepath.Join(dir, "lark-cli")
 	script := "#!/bin/sh\necho \"$@\" >> " + shellQuote(calls) + "\n" +
 		"case \"$*\" in *+messages-send*) echo 'Risk: write' ;; *+chat-list*) echo '  Risk: read' ;; *) echo 'no risk here' ;; esac\n"
-	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	bin := writeExecutable(t, filepath.Join(dir, "lark-cli"), script)
 	n := &Node{dir: t.TempDir(), logger: log.New(io.Discard, "", 0)}
 	cfg := proto.AssistantLark{CLI: &proto.LarkCLI{Bin: bin, Profile: "work"}}
 	risk := n.larkCLIRisk(cfg)
@@ -230,34 +238,70 @@ func TestLarkCLIRiskAndWrapper(t *testing.T) {
 	if len(lines) != 3 || lines[0] != "--profile work im +chat-list --help" {
 		t.Fatalf("lark-cli asked %d times (cached?): %q", len(lines), lines)
 	}
+}
 
-	wrapper := filepath.Join(n.dir, "lark-cli")
-	n.writeLarkCLIWrapper(n.dir, cfg.CLI)
-	w, err := os.ReadFile(wrapper)
-	if err != nil || !strings.Contains(string(w), "exec "+bin+" --profile work \"$@\"") {
-		t.Fatalf("wrapper: %v\n%s", err, w)
-	}
-	n.writeLarkCLIWrapper(n.dir, nil)
-	if _, err := os.Stat(wrapper); !os.IsNotExist(err) {
-		t.Fatalf("wrapper without lark.cli: %v", err)
+func TestAssistantLarkEnvLarkCLI(t *testing.T) {
+	t.Setenv("PERSONA_SKILLS_DIR", t.TempDir())
+	user, dir := t.TempDir(), t.TempDir()
+	sep := string(os.PathListSeparator)
+	cli := &proto.LarkCLI{Bin: filepath.Join(dir, "lark-cli"), Profile: "work"}
+	for _, tc := range []struct {
+		name, path, want, profile string
+		cli                       *proto.LarkCLI
+	}{
+		{"append", user, user + sep + dir, "work", cli},
+		{"already present", dir + sep + user, dir + sep + user, "", &proto.LarkCLI{Bin: cli.Bin}},
+		{"unconfigured", user, user, "", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("PATH", tc.path)
+			n := &Node{dir: t.TempDir(), bin: "personad"}
+			n.setPolicy(proto.AssistantLark{CLI: tc.cli}, time.Now())
+			cwd := t.TempDir()
+			env, release := n.assistantLarkEnv(cwd, testThread)
+			defer release()
+			defer n.gates().close()
+			if got, want := envValue(env, "PATH"), sep+tc.want; !strings.HasSuffix(got, want) {
+				t.Errorf("PATH = %q, want suffix %q", got, want)
+			}
+			if _, ok := lookupEnv(env, "PERSONA_LARK_CLI_GATE"); ok || n.larkCLIRuntimeSession(testThread) || strings.Contains(strings.Join(env, "\n"), "_TOKEN=") {
+				t.Error("unexpected Lark CLI lease or token")
+			}
+			if _, err := os.Lstat(filepath.Join(n.assistantBin(cwd), "lark-cli")); !os.IsNotExist(err) {
+				t.Errorf("unexpected lark-cli wrapper: %v", err)
+			}
+			if got, ok := lookupEnv(env, larkProfileEnvName); got != tc.profile || ok != (tc.profile != "") {
+				t.Errorf("profile = %q, present = %v", got, ok)
+			}
+		})
 	}
 }
 
-// With lark.cli in the hub's config the assistant gets lark-cli on its PATH; without it, none.
-func TestAssistantLarkEnvLarkCLI(t *testing.T) {
-	t.Setenv("PERSONA_SKILLS_DIR", t.TempDir())
-	bin := filepath.Join(t.TempDir(), "lark-cli")
-	_ = os.WriteFile(bin, []byte("#!/bin/sh\n"), 0o755)
-	n := &Node{dir: t.TempDir(), logger: log.New(io.Discard, "", 0)}
-	n.setPolicy(proto.AssistantLark{CLI: &proto.LarkCLI{Bin: bin}}, time.Now())
-	cwd := t.TempDir()
-	vars, _ := n.assistantLarkEnv(cwd, "")
-	env := strings.Join(vars, "\n")
-	if strings.Contains(env, "_TOKEN=") {
-		t.Fatal("lark-cli only: no gated command's token")
-	}
-	if _, err := os.Stat(filepath.Join(n.assistantBin(cwd), "lark-cli")); err != nil {
-		t.Fatalf("no lark-cli wrapper: %v", err)
+func TestAssistantLarkEnvWrapperCleanup(t *testing.T) {
+	cli := &proto.LarkCLI{Bin: filepath.Join(t.TempDir(), "lark-cli")}
+	for _, tc := range []struct {
+		name, content string
+		cli           *proto.LarkCLI
+		remove        bool
+	}{
+		{"manager", "#!/bin/sh\n# lark-cli as manager.json lark.cli says (node/larkcligate.go), on the assistant's PATH.\n", nil, true},
+		{"runtime", "#!/bin/sh\n# lark-cli runtime approval; not a credential sandbox.\n", cli, true},
+		{"user", "#!/bin/sh\nexec /opt/bin/lark-cli \"$@\"\n", cli, false},
+		{"binary", "\x7fELF\x00\n# lark-cli as manager.json", nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n := &Node{dir: t.TempDir()}
+			n.setPolicy(proto.AssistantLark{CLI: tc.cli}, time.Now())
+			cwd := n.assistantDirOf(".persona/assistant")
+			path := filepath.Join(n.assistantBin(cwd), "lark-cli")
+			writeFile(t, path, tc.content)
+			_, release := n.assistantLarkEnv(cwd, "")
+			release()
+			n.gates().close()
+			if got, err := os.ReadFile(path); tc.remove && !os.IsNotExist(err) || !tc.remove && (err != nil || string(got) != tc.content) {
+				t.Fatalf("after cleanup: %q, %v", got, err)
+			}
+		})
 	}
 }
 
@@ -276,28 +320,6 @@ func TestLarkCLIRiskLive(t *testing.T) {
 	} {
 		if got := risk(strings.Fields(cmd)); got != want {
 			t.Errorf("%s: lark-cli says %q, the gate expects %q", cmd, got, want)
-		}
-	}
-}
-
-// With lark.cli.profile set, the assistant's process gets LARKSUITE_CLI_PROFILE beside the wrapper: Claude Code's Bash
-// runs through the user's shell snapshot, whose PATH may find another lark-cli first, and lark-cli reads the variable
-// as --profile (#9123). Without a profile, nothing is set.
-func TestAssistantEnvNamesTheLarkCLIProfile(t *testing.T) {
-	t.Setenv("PERSONA_SKILLS_DIR", t.TempDir())
-	bin := filepath.Join(t.TempDir(), "lark-cli")
-	if err := os.WriteFile(bin, []byte("#!/bin/sh\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	for _, profile := range []string{"work", ""} {
-		n := &Node{dir: t.TempDir(), logger: log.New(io.Discard, "", 0)}
-		n.setPolicy(proto.AssistantLark{CLI: &proto.LarkCLI{Bin: bin, Profile: profile}}, time.Now())
-		env, release := n.assistantLarkEnv(t.TempDir(), "")
-		release()
-		n.gates().close()
-		got, ok := envOf(env, larkProfileEnvName)
-		if profile != "" && got != profile || profile == "" && ok {
-			t.Fatalf("profile %q: %s=%q (set %v)", profile, larkProfileEnvName, got, ok)
 		}
 	}
 }
@@ -433,17 +455,12 @@ func TestLarkCLIUnambiguousValueFlagsDashValues(t *testing.T) {
 		t.Errorf("unknown flag before --as: got %q, want empty", got)
 	}
 
-	// 3. --profile denial applies to actual --profile flags, not values of unambiguous value flags or args after "--".
+	// 3. A literal --profile in text or after "--" stays data.
 	for _, tc := range []struct{ cmd, want string }{
 		{`lark-cli im +messages-search --query "--profile"`, "allow"},
 		{`lark-cli im +messages-search --query "--profile=dev"`, "allow"},
 		{`lark-cli im +messages-search -- --profile`, "allow"},
 		{`lark-cli im +messages-send --chat-id oc_x --text "--profile=dev"`, "confirm"},
-		{`lark-cli --profile other im +chat-list`, "deny"},
-		{`lark-cli im +chat-list --profile=other`, "deny"},
-		{`lark-cli im +chat-list --future-flag --profile other`, "deny"},
-		{`lark-cli im +chat-list --json --profile other`, "deny"},
-		{`lark-cli im +chat-list --future-flag -- --profile other`, "deny"},
 	} {
 		v := classifyLark(tc.cmd, nil, "", fakeRisk)
 		if got := cliGateTestAction(v); got != tc.want {
