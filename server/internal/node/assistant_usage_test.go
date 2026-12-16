@@ -319,7 +319,7 @@ func TestCheckTurnUsageRetriesARefusedMessageOnce(t *testing.T) {
 		p := &assistantProc{id: id, agent: "claude", launcher: "opus", cwd: "/home/u/.persona/assistant", exited: exited,
 			stdin: nopCloser{io.Discard}, cmd: &exec.Cmd{}}
 		n.mu.Lock()
-		n.procs[id] = p
+		n.processes.Register(id, "", p)
 		n.mu.Unlock()
 		return p
 	}
@@ -330,7 +330,7 @@ func TestCheckTurnUsageRetriesARefusedMessageOnce(t *testing.T) {
 		t.Fatalf("sent %q", sent)
 	}
 	n.mu.Lock()
-	_, running := n.procs[id]
+	running := n.processes.Has(id)
 	n.mu.Unlock()
 	if running {
 		t.Error("the process holding the number was not let go")
@@ -357,7 +357,7 @@ func TestCheckTurnUsageRetriesARefusedMessageOnce(t *testing.T) {
 		t.Errorf("sent without a repair: %q", sent)
 	}
 	n.mu.Lock()
-	_, running = n.procs[id]
+	running = n.processes.Has(id)
 	n.mu.Unlock()
 	if !running {
 		t.Error("let go without a repair")
@@ -381,12 +381,12 @@ func TestCheckTurnUsageAfterAFinishedTurn(t *testing.T) {
 		exited := make(chan struct{})
 		close(exited)
 		p := &assistantProc{id: id, agent: "claude", exited: exited, stdin: nopCloser{io.Discard}, cmd: &exec.Cmd{}, tasks: tasks}
-		n.procs[id] = p
+		n.processes.Register(id, "", p)
 		n.checkTurnUsage(p, false)
 		if b, _ := os.ReadFile(path); bytes.Contains(b, []byte("1176124")) {
 			t.Errorf("tasks %v: not repaired", tasks)
 		}
-		if _, running := n.procs[id]; running != (tasks != nil) {
+		if running := n.processes.Has(id); running != (tasks != nil) {
 			t.Errorf("tasks %v: running %v", tasks, running)
 		}
 	}
@@ -405,9 +405,9 @@ func TestCheckTurnUsageLeavesABusyProcess(t *testing.T) {
 	}
 	t.Cleanup(func() { usageResend = nil })
 	p := &assistantProc{id: id, agent: "claude", exited: make(chan struct{}), stdin: nopCloser{io.Discard}, cmd: &exec.Cmd{}, busy: true}
-	n.procs[id] = p
+	n.processes.Register(id, "", p)
 	n.checkTurnUsage(p, true)
-	if _, running := n.procs[id]; !running {
+	if running := n.processes.Has(id); !running {
 		t.Error("the busy process was let go")
 	}
 	if b, _ := os.ReadFile(path); bytes.Count(b, []byte("1706464")) != 2 { // the subagent's line keeps its own

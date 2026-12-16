@@ -521,7 +521,7 @@ func (n *Node) meterDirs(m *usageMeter, dirs *usageDirs) {
 // newFile is newUsageFile with the start directory of the file's session, when m keeps directories.
 func (m *usageMeter) newFile(f usagePath, off int64) *usageFile {
 	uf := newUsageFile(f, off)
-	if m.legacyCodex != "" && f.ad.agent() == tokenuse.Codex {
+	if m.legacyCodex != "" && f.ad.Agent() == tokenuse.Codex {
 		uf.session = codexUsageSource(f.path, m.legacyCodex)
 	}
 	if m.fileDir != nil {
@@ -545,12 +545,12 @@ func (m *usageMeter) dirOfRecord(q usageQuery, r tokenuse.Record) string {
 func (n *Node) usageFileDirs(temps bool) func(usagePath) string {
 	sessions := map[string]string{}
 	return func(f usagePath) string {
-		session := f.ad.session(f.path)
-		key := f.ad.agent() + "\x00" + session
+		session := f.ad.Session(f.path)
+		key := f.ad.Agent() + "\x00" + session
 		if dir, ok := sessions[key]; ok && session != "" {
 			return dir
 		}
-		dir := n.usageSessionDir(session, f.ad.startDir(f.path), temps)
+		dir := n.usageSessionDir(session, f.ad.StartDir(f.path, headCwd), temps)
 		sessions[key] = dir
 		return dir
 	}

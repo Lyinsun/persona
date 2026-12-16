@@ -220,9 +220,9 @@ func TestLarkLiteralPrefixPermissionModes(t *testing.T) {
 			n := codexTestNode(t)
 			fh := withFakeHub(t, n)
 			cwd := t.TempDir()
-			n.larkCfg, n.larkCfgAt = olCfg(), time.Now().Add(time.Hour)
-			n.larkCfg.Gates = []proto.CommandGate{exampleGate("")}
-			n.procs[testThread] = &assistantProc{id: testThread, agent: "claude", origin: tc.origin, cwd: cwd, exited: make(chan struct{})}
+			n.setPolicy(olCfg(), time.Now().Add(time.Hour))
+			n.editPolicy(func(c *proto.AssistantLark) { c.Gates = []proto.CommandGate{exampleGate("")} })
+			n.processes.Register(testThread, "", &assistantProc{id: testThread, agent: "claude", origin: tc.origin, cwd: cwd, exited: make(chan struct{})})
 			n.persistModes(testThread, tc.mode, "")
 			if tc.health {
 				n.gates().markSpace(testThread)
@@ -552,9 +552,9 @@ func TestLarkLiteralConcatSubshellPermissionModes(t *testing.T) {
 			n := codexTestNode(t)
 			fh := withFakeHub(t, n)
 			cwd := t.TempDir()
-			n.larkCfg, n.larkCfgAt = olCfg(), time.Now().Add(time.Hour)
-			n.larkCfg.Gates = []proto.CommandGate{exampleGate("")}
-			n.procs[testThread] = &assistantProc{id: testThread, agent: "claude", origin: tc.origin, cwd: cwd, exited: make(chan struct{})}
+			n.setPolicy(olCfg(), time.Now().Add(time.Hour))
+			n.editPolicy(func(c *proto.AssistantLark) { c.Gates = []proto.CommandGate{exampleGate("")} })
+			n.processes.Register(testThread, "", &assistantProc{id: testThread, agent: "claude", origin: tc.origin, cwd: cwd, exited: make(chan struct{})})
 			n.persistModes(testThread, tc.mode, "")
 			if tc.health {
 				n.gates().markSpace(testThread)
@@ -683,9 +683,9 @@ func TestLarkLiteralFileOutputPermissionModes(t *testing.T) {
 			n := codexTestNode(t)
 			fh := withFakeHub(t, n)
 			cwd := t.TempDir()
-			n.larkCfg, n.larkCfgAt = olCfg(), time.Now().Add(time.Hour)
-			n.larkCfg.Gates = []proto.CommandGate{exampleGate("")}
-			n.procs[testThread] = &assistantProc{id: testThread, agent: "claude", origin: tc.origin, cwd: cwd, exited: make(chan struct{})}
+			n.setPolicy(olCfg(), time.Now().Add(time.Hour))
+			n.editPolicy(func(c *proto.AssistantLark) { c.Gates = []proto.CommandGate{exampleGate("")} })
+			n.processes.Register(testThread, "", &assistantProc{id: testThread, agent: "claude", origin: tc.origin, cwd: cwd, exited: make(chan struct{})})
 			n.persistModes(testThread, tc.mode, "")
 			if tc.health {
 				n.gates().markSpace(testThread)

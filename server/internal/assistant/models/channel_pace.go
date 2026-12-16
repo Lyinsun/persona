@@ -7,11 +7,50 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/channelpace"
+	"github.com/nwverse/persona/server/internal/assistant/devicelist"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/modelretry"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
+
+type fleetTurnInventoryKey struct{}
+
+// WithFleetTurnInventory allows a list's turn observations to reuse recent device inventory, even when the
+// persisted launcher snapshot has yet to be loaded. The caller supplies a memo scoped to the session list.
+func WithFleetTurnInventory(ctx context.Context) context.Context {
+	return context.WithValue(devicelist.WithCachedDevices(ctx), fleetTurnInventoryKey{}, true)
+}
+
+// SessionTurnOutcome is the part of a fleet row used for capacity cooldowns and shared channel pacing.
+// The zero value means the row has no stopped turn to observe.
+type SessionTurnOutcome struct {
+	status, launcher, model, scope            string
+	lastText, errorText, errorKind, errorCode string
+	updatedAt                                 time.Time
+	resumes, hasReset                         bool
+}
+
+// SessionTurnOutcomeOf keeps the raw turn status before fleet bookkeeping can mark a reconnecting row unknown.
+func SessionTurnOutcomeOf(sess *proto.Session) SessionTurnOutcome {
+	if sess.Launcher == "" || (sess.Status != proto.StatusDone && sess.Status != proto.StatusIdle) {
+		return SessionTurnOutcome{}
+	}
+	return SessionTurnOutcome{
+		status: sess.Status, launcher: sess.Launcher, model: sess.Model, scope: sess.QuotaScope(),
+		lastText: sess.LastText, errorText: sess.TurnError, errorKind: sess.TurnErrorKind, errorCode: sess.TurnErrorCode,
+		updatedAt: sess.UpdatedAt.UTC(), resumes: sess.TurnErrorResumes, hasReset: sess.TurnErrorResetsAt != nil,
+	}
+}
+
+// ObserveFleetSessionTurn records new outcomes. Replayed polls must not count as separate recovery successes.
+func (c *Component) ObserveFleetSessionTurn(ctx context.Context, machine string, sess proto.Session, previous SessionTurnOutcome, cfg assistantwire.TriageConfig, now time.Time) {
+	if outcome := SessionTurnOutcomeOf(&sess); outcome == (SessionTurnOutcome{}) || outcome == previous {
+		return
+	}
+	errText, _ := LatestTurnError(sess)
+	c.ObserveSessionTurn(ctx, machine, sess, errText, cfg, now)
+}
 
 // ChannelPaceKey resolves the shared upstream channel/pool key for a worker session or launch target.
 //

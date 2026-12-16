@@ -13,9 +13,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/node/managedworkspace"
+	"github.com/nwverse/persona/server/internal/moduleswitch"
 	repository "github.com/nwverse/persona/server/internal/repositorywire"
 	"github.com/nwverse/persona/server/internal/taskworkspace"
+	localws "github.com/nwverse/persona/server/internal/taskworkspace/local"
+	"github.com/nwverse/persona/server/internal/taskworkspace/local/managedworkspace"
 	"github.com/nwverse/persona/server/internal/workspacenaming"
 )
 
@@ -29,6 +31,7 @@ func workspaceGit(t *testing.T, dir string, args ...string) string {
 	}
 	return string(out)
 }
+
 func workspaceRemote(t *testing.T, branch string) string {
 	t.Helper()
 	dir := workspaceTemp(t)
@@ -42,6 +45,7 @@ func workspaceRemote(t *testing.T, branch string) string {
 	workspaceGit(t, dir, "commit", "-m", "Initial")
 	return dir
 }
+
 func workspacePlan(t *testing.T, home string, layout repository.Layout, urls ...string) workspacenaming.Plan {
 	t.Helper()
 	rows := []repository.PreparationRepository{}
@@ -57,6 +61,7 @@ func workspacePlan(t *testing.T, home string, layout repository.Layout, urls ...
 	}
 	return *preview.Plan
 }
+
 func workspaceCall(t *testing.T, n *Node, method string, req taskworkspace.Request) taskworkspace.Record {
 	t.Helper()
 	raw, _ := json.Marshal(req)
@@ -98,7 +103,7 @@ func TestBackendWorkspaceWithoutRepositories(t *testing.T) {
 	if got := workspaceCall(t, n, "cleanup", req); got.Error == nil || got.Error.Code != "cleanup_retained" {
 		t.Fatal(got)
 	}
-	if err := n.guardBackendDeletion(root); err == nil {
+	if err := n.localWorkspace().GuardBackendDeletion(root); err == nil {
 		t.Fatal("generic deletion bypassed the ownership receipt")
 	}
 	if err := os.Remove(userFile); err != nil {
@@ -230,6 +235,7 @@ func TestBackendWorkspaceRealLayoutsAndRecovery(t *testing.T) {
 		})
 	}
 }
+
 func TestBackendWorkspaceConcurrentAndCorrectedInput(t *testing.T) {
 	home := workspaceTemp(t)
 	n := &Node{home: home, dir: filepath.Join(home, ".persona")}
@@ -439,11 +445,11 @@ func TestBackendWorkspaceLegacyResumesBranchCreatedBeforeCheckout(t *testing.T) 
 	}
 	journal.State = "preparing"
 	journal.Repositories[0].State = "materializing"
-	journal.Identities[instance.Path], err = workspaceFileID(instance.Path)
+	journal.Identities[instance.Path], err = localws.FileID(instance.Path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = workspaceWrite(path, &journal); err != nil {
+	if err = localws.WriteReceipt(path, &journal); err != nil {
 		t.Fatal(err)
 	}
 	n = &Node{home: home, dir: filepath.Join(home, ".persona")}
@@ -630,34 +636,6 @@ func TestBackendWorkspaceLogsGitStderrOnFailure(t *testing.T) {
 	})
 }
 
-func TestSanitizeGitStderrScrubsCredentialsAndKeepsTail(t *testing.T) {
-	raw := "hint: using default branch\nfatal: unable to access 'https://user:top-secret@git.example.com/org/repo.git/': " +
-		"Received HTTP code 407 from proxy http://proxy-user:proxy-pass@proxy.example.com:8118 (contact ops@example.com)\n"
-	got := sanitizeGitStderr(raw)
-	if strings.Contains(got, "top-secret") || strings.Contains(got, "proxy-pass") {
-		t.Fatalf("credentials leaked into sanitized stderr: %q", got)
-	}
-	if !strings.Contains(got, "https://<redacted>@git.example.com/org/repo.git/") ||
-		!strings.Contains(got, "http://<redacted>@proxy.example.com:8118") ||
-		!strings.Contains(got, "ops@example.com") {
-		t.Fatalf("unexpected sanitized stderr: %q", got)
-	}
-
-	var buf workspaceStderr
-	buf.limit = 64
-	_, _ = buf.Write([]byte(strings.Repeat("x", 100)))
-	_, _ = buf.Write([]byte("fatal: tail error"))
-	if !strings.HasSuffix(buf.String(), "fatal: tail error") || len(buf.String()) != 64 {
-		t.Fatalf("tail buffer lost error suffix: len=%d val=%q", len(buf.String()), buf.String())
-	}
-
-	long := strings.Repeat("hint: verbose line ", 60) + "fatal: final reason"
-	truncated := sanitizeGitStderr(long)
-	if !strings.HasPrefix(truncated, "...") || !strings.HasSuffix(truncated, "fatal: final reason") || len([]rune(truncated)) > workspaceStderrLogLimit {
-		t.Fatalf("truncated stderr lost final reason: len=%d val=%q", len([]rune(truncated)), truncated)
-	}
-}
-
 func TestBackendWorkspaceCorrectionSkipsDeletedRemoteRef(t *testing.T) {
 	for _, kind := range []string{"branch", "tag"} {
 		t.Run(kind, func(t *testing.T) {
@@ -799,5 +777,44 @@ exec "$WORKSPACE_TEST_GIT" "$@"
 				t.Fatal("user's branch was changed", string(out), expected, err)
 			}
 		})
+	}
+}
+
+// Decode the durable receipt independently of the local executor. This is
+// also the shape older nodes can leave behind on a rolling upgrade.
+type workspaceJournal struct {
+	taskworkspace.Record
+	Identities           map[string]string `json:"identities"`
+	Tombstones           []string          `json:"tombstones"`
+	InFlight             bool              `json:"in_flight"`
+	LocalGitIdentity     string            `json:"local_git_identity,omitempty"`
+	SharedGitIdentities  map[string]string `json:"shared_git_identities,omitempty"`
+	LastGitStderrSummary string            `json:"last_git_stderr_summary,omitempty"`
+}
+
+func TestModuleSwitchPreservesWorkspaceAndClaim(t *testing.T) {
+	old := hubModules.Swap(nil)
+	t.Cleanup(func() { hubModules.Store(old) })
+	home := workspaceTemp(t)
+	n := &Node{home: home, dir: filepath.Join(home, ".persona")}
+	req := taskworkspace.Request{WorkspaceID: "ws_keep", OperationID: "op_keep", UseID: "launch_keep", Plan: workspacePlan(t, home, repository.LayoutContainer)}
+	if got := workspaceCall(t, n, "prepare", req); got.Error != nil {
+		t.Fatal(got)
+	}
+	if got := workspaceCall(t, n, "acquire", req); got.Error != nil {
+		t.Fatal(got)
+	}
+	file := filepath.Join(req.Plan.RootPath, "notes.txt")
+	if err := os.WriteFile(file, []byte("draft"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, features := range [][]string{{moduleswitch.Marker}, nil} {
+		n.applyHubModules(features)
+		if got := workspaceCall(t, n, "inspect", req); got.Error != nil || len(got.Uses) != 1 {
+			t.Fatal(got)
+		}
+		if b, err := os.ReadFile(file); err != nil || string(b) != "draft" {
+			t.Fatalf("notes: %q %v", b, err)
+		}
 	}
 }

@@ -36,7 +36,7 @@ vi.mock("./store", () => {
 vi.mock("./router", () => ({ navigate: vi.fn() }));
 vi.mock("../ui/atoms", async (actual) => ({ ...(await actual<typeof import("../ui/atoms")>()), toast: vi.fn() }));
 
-import { acceptOutgoing, arrived, checkOutbox, conversationSwitching, entryReason, failureText, forgetOutgoing, askPersona, discardOutbox, inSendOrder, keepFailed, keepOutgoing, noteSent, noteWritten, outboxMessage, placeFailed, queueToSession, registerOutboxRecheck, resetOutboxClaimsForTests, resetRestoredForTests, restoreOutbox, retryCompactionWaiters, retryOutbox, sendToSession, waitsForCompaction, settle, settleOutbox, SENT_GRACE_MS, startOutboxRechecks, type OutboxEntry } from "./outbox";
+import { acceptOutgoing, arrived, checkOutbox, conversationSwitching, entryReason, FAILED_RETENTION_MS, failureText, forgetOutgoing, askPersona, discardOutbox, inSendOrder, keepFailed, keepOutgoing, notePendingHandoff, noteSent, noteWritten, outboxMessage, outboxWhileLoading, placeFailed, pruneOutboxBefore, queueToSession, registerOutboxRecheck, resetOutboxClaimsForTests, resetRestoredForTests, restoreOutbox, retryCompactionWaiters, retryOutbox, sendToSession, waitsForCompaction, settle, settleOutbox, SENT_GRACE_MS, startOutboxRechecks, type OutboxEntry } from "./outbox";
 import { askPersona as askPersonaLoaded, askPersonaOfWithContext } from "./ask-persona";
 import { messageFeedback, resetMessageFeedback } from "./message-send";
 import type { ChatLine } from "./turns";
@@ -143,6 +143,18 @@ describe("which bubbles stay", () => {
     noteSent("m", "s", { text: "帮我看看" });
     settleOutbox("m", "s", [{ id: "u1", client_msg_id: "hub-made", text: "帮我看看", images: [] }]);
     expect(outbox()["m/s"]).toBeUndefined();
+  });
+
+  it("expires abandoned failed entries after the bounded retention while keeping fresh refusals", () => {
+    const now = 10_000_000_000;
+    const stale = entry({ id: "stale", state: "failed", newId: true, at: now - FAILED_RETENTION_MS });
+    const staleDoubt = entry({ id: "stale-doubt", state: "failed", inDoubt: true, at: now - FAILED_RETENTION_MS - 1 });
+    const freshRefusal = entry({ id: "fresh-refusal", state: "failed", newId: true, at: now - FAILED_RETENTION_MS + 1 });
+    const freshDoubt = entry({ id: "fresh-doubt", state: "failed", inDoubt: true, at: now - 60_000 });
+    expect(settle([stale, staleDoubt, freshRefusal, freshDoubt], [], now).map((e) => e.id)).toEqual(["fresh-refusal", "fresh-doubt"]);
+    // A fresh definite refusal is never settled by words alone, so its Retry stays available.
+    const copy = { id: "u1", text: "你好", images: [] };
+    expect(settle([freshRefusal], [copy], now).map((e) => e.id)).toEqual(["fresh-refusal"]);
   });
 
   it("shows contexts as cards and images as images", () => {
@@ -871,6 +883,40 @@ describe("where a failed message goes (#1122)", () => {
     expect(failureText(busy)).not.toBe(t("lib-outbox.conversation_switching"));
   });
 
+  it("holds restored failures while loading while keeping current-session sends and failures", () => {
+    const list = [
+      entry({ id: "restored-failed", state: "failed", restored: true }),
+      entry({ id: "fresh-failed", state: "failed", newId: true }),
+      entry({ id: "sending", state: "sending" }),
+      entry({ id: "sent", state: "sent", restored: true }),
+    ];
+    expect(outboxWhileLoading(list).map((e) => e.id)).toEqual(["fresh-failed", "sending", "sent"]);
+  });
+
+  it("omits failed entries older than the loaded history window and reveals them as older pages load", () => {
+    const oldest = Date.parse("2026-12-10T10:00:00Z");
+    const newer = Date.parse("2026-12-12T10:00:00Z");
+    const day = 86_400_000;
+    const lines = [line("l1", { ts: oldest }), line("l2", { ts: newer })];
+    const recent = entry({ id: "recent", state: "failed", at: oldest + 60_000 });
+    const old = entry({ id: "old", state: "failed", at: oldest - 3 * day });
+    const sending = entry({ id: "sending", state: "sending", at: oldest - 3 * day });
+    const scoped = placeFailed(lines, [old, recent, sending], oldest);
+    expect([...scoped.before.entries()].map(([id, es]) => [id, es.map((e) => e.id)])).toEqual([["l2", ["recent"]]]);
+    expect(scoped.rest.map((e) => e.id)).toEqual(["sending"]);
+    // Two minutes of clock slack around the oldest loaded line.
+    const withinSlack = entry({ id: "slack", state: "failed", at: oldest - 120_000 });
+    const beforeSlack = entry({ id: "before-slack", state: "failed", at: oldest - 120_001 });
+    const slack = placeFailed(lines, [withinSlack, beforeSlack], oldest);
+    expect([...slack.before.entries()].map(([id, es]) => [id, es.map((e) => e.id)])).toEqual([["l2", ["slack"]]]);
+    expect(slack.rest).toEqual([]);
+    // The older page arrives: the old failure returns at its chronological place.
+    const loaded = placeFailed(lines, [old, recent], oldest - 7 * day);
+    expect([...loaded.before.entries()].map(([id, es]) => [id, es.map((e) => e.id)])).toEqual([["l1", ["old"]], ["l2", ["recent"]]]);
+    // No older history remains (hasMore false): every failed entry is in scope again.
+    expect([...placeFailed(lines, [old, recent]).before.keys()]).toEqual(["l1", "l2"]);
+  });
+
   it("keepFailed puts the composer's message in the outbox as failed, with why", () => {
     keepFailed("m", "s", { id: "k1", text: "你好", images: [], at: 1000 }, new Error("断了"));
     expect(outbox()["m/s"]).toEqual([expect.objectContaining({ id: "k1", state: "failed", error: "断了", text: "你好" })]);
@@ -901,7 +947,7 @@ describe("messages kept across a reload", () => {
   });
 
   it.each(retryPrompts)("restores $kind after a reload, and Retry preserves the same identity and payload", async ({ text }) => {
-    keepFailed("m", "s", { id: "a1", text, images: [], at: 1000, launcher: "codex" }, new TypeError("Failed to fetch"));
+    keepFailed("m", "s", { id: "a1", text, images: [], at: Date.now(), launcher: "codex" }, new TypeError("Failed to fetch"));
     expect(store.size).toBe(1);
     reload();
     restoreOutbox("m", "s");
@@ -924,7 +970,7 @@ describe("messages kept across a reload", () => {
 
   it("keeps the dialog and its terminal across a reload and clears them on successful retry", async () => {
     const refused = new ApiError(409, "a dialog is open", refusal);
-    keepFailed("m", "s", { id: "d1", text: "go on", images: [], at: 1000 }, refused);
+    keepFailed("m", "s", { id: "d1", text: "go on", images: [], at: Date.now() }, refused);
     expect(outbox()["m/s"]).toMatchObject([{ id: "d1", state: "failed", code: "dialog_open", ...blocker }]);
     expect(failureText(refused)).toContain(dialog);
     reload();
@@ -946,7 +992,7 @@ describe("messages kept across a reload", () => {
 
   it("restores the dialog and its terminal when Check finds a definite refusal", async () => {
     const id = "123e4567-e89b-42d3-a456-426614174001";
-    keepFailed("m", "s", { id, text: "go on", images: [], at: 1000 }, new ApiError(502, "no response", { delivered: "unknown" }));
+    keepFailed("m", "s", { id, text: "go on", images: [], at: Date.now() }, new ApiError(502, "no response", { delivered: "unknown" }));
     const body = Buffer.from(JSON.stringify({ error: "a dialog is open", ...refusal })).toString("base64");
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response({
       id, kind: "message", target: { path: "/api/v1/sessions/m/s/messages" }, state: "failed", result: { status: 423, body },
@@ -961,14 +1007,14 @@ describe("messages kept across a reload", () => {
 
   it.each([undefined, "", "  ", 42])("keeps the existing fallback for dialog title %s", (title) => {
     const refused = new ApiError(409, "a dialog is open", { code: "dialog_open", delivered: "none", dialog: title });
-    keepFailed("m", "s", { id: "d1", text: "go on", images: [], at: 1000 }, refused);
+    keepFailed("m", "s", { id: "d1", text: "go on", images: [], at: Date.now() }, refused);
     reload();
     restoreOutbox("m", "s");
     expect(entryReason(outbox()["m/s"][0])).toBe(t("lib-outbox.dialog_open"));
   });
 
   it("shows the title and the missing-images warning when only the message text survived a reload", () => {
-    keepFailed("m", "s", { id: "d1", text: "go on", images: [{ mime: "image/png", data: "AA==" }], at: 1000 }, new ApiError(409, "a dialog is open", refusal));
+    keepFailed("m", "s", { id: "d1", text: "go on", images: [{ mime: "image/png", data: "AA==" }], at: Date.now() }, new ApiError(409, "a dialog is open", refusal));
     reload();
     restoreOutbox("m", "s");
     const [restored] = outbox()["m/s"];
@@ -977,7 +1023,7 @@ describe("messages kept across a reload", () => {
   });
 
   it("restores an uncertain message with uncertainty copy when no error was stored", () => {
-    keepOutgoing("m/s", { id: "uncertain", text: "Read the summary", images: [], at: 1000, state: "failed", inDoubt: true });
+    keepOutgoing("m/s", { id: "uncertain", text: "Read the summary", images: [], at: Date.now(), state: "failed", inDoubt: true });
     reload();
     restoreOutbox("m", "s");
     expect(outbox()["m/s"][0]).toMatchObject({ inDoubt: true, error: t("lib-outbox.delivery_unknown") });
@@ -1071,6 +1117,60 @@ describe("messages kept across a reload", () => {
     }
   });
 
+  it("expires abandoned failed entries past retention on restore while keeping fresh refusals retryable", async () => {
+    const now = 10_000_000_000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    try {
+      keepOutgoing("m/s", entry({ id: "stale", text: "Old failure", at: now - FAILED_RETENTION_MS, state: "failed", error: "refused", newId: true }));
+      keepFailed("m", "s", { id: "fresh", text: "Fresh refusal", images: [], at: now - 60_000 }, new ApiError(409, "refused", { error: "refused", delivered: "none" }));
+      reload();
+      restoreOutbox("m", "s");
+      expect(outbox()["m/s"]).toEqual([expect.objectContaining({ id: "fresh", state: "failed", restored: true, newId: true })]);
+      expect(store.has("outbox-msg:m/s/stale")).toBe(false);
+      expect(store.has("outbox-msg:m/s/fresh")).toBe(true);
+      const fetcher = vi.fn().mockResolvedValueOnce(response({ ok: true }));
+      vi.stubGlobal("fetch", fetcher);
+      expect(await retryOutbox("m", "s", "fresh")).toBe(true);
+      expect(JSON.parse(fetcher.mock.calls[0][1].body).client_msg_id).not.toBe("fresh");
+      expect(outbox()["m/s"].find((e) => e.text === "Fresh refusal")?.state).toBe("sent");
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("forgets stored failed words once settle passes retention", () => {
+    const now = 10_000_000_000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    try {
+      keepFailed("m", "s", { id: "old-settle", text: "Old failure", images: [], at: now - FAILED_RETENTION_MS }, new ApiError(409, "refused", { error: "refused", delivered: "none" }));
+      expect(store.has("outbox-msg:m/s/old-settle")).toBe(true);
+      settleOutbox("m", "s", []);
+      expect(outbox()["m/s"]).toBeUndefined();
+      expect(store.size).toBe(0);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("prunes failed entries before a conversation clear floor in memory and storage, keeping fresh refusals", async () => {
+    const floor = Date.parse("2026-12-16T10:00:00Z");
+    const refusal = () => new ApiError(409, "refused", { error: "refused", delivered: "none" });
+    keepFailed("m", "s", { id: "before", text: "Before clear", images: [], at: floor - 60_000 }, refusal());
+    keepFailed("m", "s", { id: "after", text: "After clear", images: [], at: floor + 60_000 }, refusal());
+    notePendingHandoff("m", "s", "sending", "In flight", "inbox-item");
+    keepOutgoing("m/s", entry({ id: "stored-before", text: "Stored before clear", at: floor - 1, state: "failed", error: "refused", newId: true }));
+    expect(pruneOutboxBefore("m", "s", "2026-12-16T10:00:00Z")).toBe(2);
+    expect(outbox()["m/s"].map((e) => e.id)).toEqual(["after", "sending"]);
+    expect(store.has("outbox-msg:m/s/before")).toBe(false);
+    expect(store.has("outbox-msg:m/s/stored-before")).toBe(false);
+    expect(store.has("outbox-msg:m/s/after")).toBe(true);
+    expect(store.has("outbox-msg:m/s/sending")).toBe(true);
+    const fetcher = vi.fn().mockResolvedValueOnce(response({ ok: true }));
+    vi.stubGlobal("fetch", fetcher);
+    expect(await retryOutbox("m", "s", "after")).toBe(true);
+    expect(JSON.parse(fetcher.mock.calls[0][1].body).client_msg_id).not.toBe("after");
+  });
+
   it("does not revive an echo settled before acceptance or overwrite another tab's cleanup", () => {
     keepOutgoing("m/s", entry({ id: "early", state: "sending" }));
     restoreOutbox("m", "s");
@@ -1118,7 +1218,7 @@ describe("messages kept across a reload", () => {
   });
 
   it("a restored uncertain send keeps its reason and Check, never a new id", () => {
-    keepFailed("m", "s", { id: "a6", text: "到了吗", images: [], at: 1000 }, new ApiError(502, "x", { delivered: "unknown" }));
+    keepFailed("m", "s", { id: "a6", text: "到了吗", images: [], at: Date.now() }, new ApiError(502, "x", { delivered: "unknown" }));
     const reason = outbox()["m/s"][0].error;
     reload();
     restoreOutbox("m", "s");
@@ -1189,7 +1289,7 @@ describe("messages kept across a reload", () => {
   });
 
   it("a message still sending when the page closed comes back too", () => {
-    keepOutgoing("m/s", { id: "a2", text: "发出去了吗", images: [], at: 2000 });
+    keepOutgoing("m/s", { id: "a2", text: "发出去了吗", images: [], at: Date.now() });
     restoreOutbox("m", "s");
     expect(outbox()["m/s"]).toMatchObject([{ id: "a2", state: "failed", restored: true }]);
   });
@@ -1293,7 +1393,7 @@ describe("messages kept across a reload", () => {
   });
   it("clears private in-memory images on logout but restores the kept text after pairing again", () => {
     setPairedToken("test");
-    keepFailed("m", "s", { id: "private-image", text: "recover my words", images: [{ mime: "image/png", data: "SECRET" }], at: 1000 }, new TypeError("offline"));
+    keepFailed("m", "s", { id: "private-image", text: "recover my words", images: [{ mime: "image/png", data: "SECRET" }], at: Date.now() }, new TypeError("offline"));
     restoreOutbox("m", "s"); // this page already visited the conversation before logout
     setToken("");
     delete outbox()["m/s"]; // store.reset() does this in the app

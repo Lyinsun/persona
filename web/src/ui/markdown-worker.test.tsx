@@ -10,6 +10,7 @@ import { Markdown } from "./Markdown";
 import { forgetMarkdown } from "./markdown-cache";
 import { compileMarkdownSync } from "./markdown-compile";
 import { markdownWorkerSupported, resetMarkdownWorkerForTests } from "./markdown-worker";
+import { forgetShown } from "./stream/wordFade";
 import type { MarkdownWorkerReply, MarkdownWorkerRequest } from "./markdown-worker-protocol";
 
 const api = vi.hoisted(() => vi.fn(async (url: string) => {
@@ -73,11 +74,13 @@ beforeEach(() => {
   compileInProcess();
   resetMarkdownWorkerForTests();
   forgetMarkdown();
+  forgetShown();
 });
 
 afterEach(() => {
   resetMarkdownWorkerForTests();
   forgetMarkdown();
+  forgetShown();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -157,6 +160,74 @@ describe("the lazy Markdown worker", () => {
     }, { timeout: 2000 });
     resetPathPresence();
     unmount();
+  });
+
+  it("keeps the rendered rich tree while a path-link compile-key change recompiles in the worker", async () => {
+    const { resetPathPresence } = await import("../lib/path-presence");
+    resetPathPresence();
+    FakeWorker.handler = null;
+    const text = "见 src/a.ts:12 和 **加粗**";
+    const { host, root, unmount } = mount();
+    await act(async () => root.render(<Markdown text={text} mid="mac" cwd="/repo" />));
+    const worker = FakeWorker.instances[0];
+    const first = compileRequests(worker)[0];
+    expect(first.request.linkable).toEqual([]);
+    await act(async () => {
+      worker.reply({ kind: "compile-result", id: first.id, result: compileMarkdownSync(first.request) });
+    });
+    expect(host.querySelector("strong")?.textContent).toBe("加粗");
+    expect(host.querySelector(".whitespace-pre-wrap")).toBeNull();
+    // The path lookup answers: the compile key changes and the second worker request goes out, unanswered for now.
+    await vi.waitFor(() => {
+      expect(compileRequests(worker).length).toBeGreaterThanOrEqual(2);
+    }, { timeout: 2000 });
+    const second = compileRequests(worker).at(-1)!;
+    expect(second.request.linkable).toEqual(["src/a.ts"]);
+    expect(host.querySelector("strong")?.textContent).toBe("加粗");
+    expect(host.querySelector(".whitespace-pre-wrap")).toBeNull();
+    expect(host.textContent).not.toContain("**加粗**");
+    await act(async () => {
+      worker.reply({ kind: "compile-result", id: second.id, result: compileMarkdownSync(second.request) });
+    });
+    await vi.waitFor(() => {
+      expect(host.querySelector("a")?.getAttribute("href")).toContain("path=%2Frepo%2Fsrc%2Fa.ts");
+    }, { timeout: 2000 });
+    expect(host.querySelector("strong")?.textContent).toBe("加粗");
+    resetPathPresence();
+    unmount();
+  });
+
+  it("does not flash raw Markdown when a whole-block fade hands off to the compiled block", async () => {
+    FakeWorker.handler = null;
+    const text = "**整块淡入** 到达";
+    const { host, root, unmount } = mount();
+    await act(async () => root.render(<Markdown text={text} fade />));
+    expect(host.querySelector("strong")?.textContent).toBe("整块淡入");
+    await vi.waitFor(() => {
+      expect(FakeWorker.instances[0] && compileRequests(FakeWorker.instances[0]).length).toBe(1);
+    }, { timeout: 3000 });
+    await act(async () => {});
+    const worker = FakeWorker.instances[0];
+    const compile = compileRequests(worker)[0];
+    // The fade has ended and FinishedMarkdown waits for the worker: the rich text stays, with no raw placeholder.
+    expect(host.querySelector("strong")?.textContent).toBe("整块淡入");
+    expect(host.querySelector(".whitespace-pre-wrap")).toBeNull();
+    expect(host.textContent).not.toContain("**整块淡入**");
+    await act(async () => {
+      worker.reply({ kind: "compile-result", id: compile.id, result: compileMarkdownSync(compile.request) });
+    });
+    expect(host.querySelector("strong")?.textContent).toBe("整块淡入");
+    expect(host.querySelector(".whitespace-pre-wrap")).toBeNull();
+    expect(host.textContent).not.toContain("**整块淡入**");
+    unmount();
+    // The compiled tree is cached: a remount is rich at once without another worker compile.
+    const again = mount();
+    act(() => again.root.render(<Markdown text={text} fade />));
+    expect(again.host.querySelector("strong")?.textContent).toBe("整块淡入");
+    expect(again.host.querySelector(".whitespace-pre-wrap")).toBeNull();
+    expect(compileRequests(worker)).toHaveLength(1);
+    expect(FakeWorker.instances).toHaveLength(1);
+    again.unmount();
   });
 
   it("falls back to the main-thread compiler when the worker errors, without leaving the block plain", async () => {

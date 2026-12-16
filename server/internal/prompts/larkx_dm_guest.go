@@ -38,6 +38,22 @@ func RenderLarkxDMGuestTurn(d LarkxDMGuestTurn) string {
 	return render("assistant/larkx_dm_guest_turn", d)
 }
 
+// LarkxDMFullTurn is one visitor turn routed into an opt-in ordinary Persona conversation.
+type LarkxDMFullTurn struct {
+	Owner     string
+	Language  string
+	Max       int
+	RequestID string
+	Question  string
+	Empty     bool
+	OwnerNote string
+}
+
+// RenderLarkxDMFullTurn renders one full-session visitor turn.
+func RenderLarkxDMFullTurn(d LarkxDMFullTurn) string {
+	return render("assistant/larkx_dm_full_turn", d)
+}
+
 // LarkxDMReview is the cheap model's output-boundary review prompt.
 type LarkxDMReview struct{ Language string }
 

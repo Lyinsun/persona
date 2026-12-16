@@ -43,6 +43,9 @@ func (n *Node) applyHubModules(features []string) {
 	changed, terms := n.syncExtraEngineHostsLocked(on)
 	n.eng.use.Unlock()
 
+	if !screenport.On(nodeModules()) {
+		n.endScreenLinks()
+	}
 	if wasOn != on {
 		select {
 		case n.engRep.extraKick <- struct{}{}:
@@ -62,4 +65,19 @@ func (n *Node) screenLinks() screenport.Links {
 		return nil
 	}
 	return n.links
+}
+
+func (n *Node) screenSession(pair string) screenport.Session {
+	if links := n.screenLinks(); links != nil {
+		return links.Get(pair)
+	}
+	return nil
+}
+
+func (n *Node) endScreenLinks() {
+	n.linksMu.Lock()
+	defer n.linksMu.Unlock()
+	if n.links != nil {
+		n.links.EndAll()
+	}
 }

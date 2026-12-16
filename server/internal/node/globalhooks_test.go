@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/hooks"
+	"github.com/nwverse/persona/server/internal/hooks/hookwire"
 	"github.com/nwverse/persona/server/internal/nodeclient"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -433,8 +435,7 @@ func hookHub(t *testing.T, n *Node) *hookEvents {
 }
 
 func reportInput(event, sid, tool string) json.RawMessage {
-	b, _ := json.Marshal(map[string]any{"hook_event_name": event, "session_id": sid, "tool_name": tool, "cwd": "/work/project",
-		"transcript_path": "/work/t.jsonl", "message": "m"})
+	b, _ := json.Marshal(hookInput{HookEventName: event, SessionID: hookwire.SessionID(sid), ToolName: tool, Cwd: "/work/project", TranscriptPath: "/work/t.jsonl", Message: "m"})
 	return b
 }
 
@@ -516,23 +517,23 @@ func TestReportOnlySkipsWhatPersonaAlreadyReports(t *testing.T) {
 // plugin's hooks do: a prompt opens a turn, a Stop closes it and carries the reply's signature for the hub.
 func TestReportOnlyDrivesTheTurnCounters(t *testing.T) {
 	n, _ := testNode(t)
-	n.hooks = &hookTurns{}
+	n.hooks = newHookTurns()
 	rec := hookHub(t, n)
 	report := func(sid, event, reply string) {
-		b, _ := json.Marshal(map[string]any{"hook_event_name": event, "session_id": sid, "last_assistant_message": reply})
+		b, _ := json.Marshal(hookInput{HookEventName: event, SessionID: hookwire.SessionID(sid), LastAssistantMessage: reply})
 		_, _ = n.handleHook(context.Background(), sockRequest{Kind: "hook", Pane: "p_1", ReportOnly: true, Input: b})
 	}
 
 	report(reportSession, "UserPromptSubmit", "")
-	if tr, _ := n.hooks.get(reportSession); !tr.open() {
+	if tr, _ := n.hooks.Get(reportSession); !tr.Open() {
 		t.Fatalf("a reported prompt did not open a turn: %+v", tr)
 	}
 	report(reportSession, "Stop", "all done")
-	if tr, _ := n.hooks.get(reportSession); tr.open() || !tr.stopped {
+	if tr, _ := n.hooks.Get(reportSession); tr.Open() || !tr.Stopped() {
 		t.Fatalf("a reported Stop did not close it: %+v", tr)
 	}
 	waitFor(t, "both reports", func() bool { return len(rec.all()) == 2 })
-	if got := rec.all()[1]; got["report_only"] != true || got["stop_sig"] != stopSignature("all done") {
+	if got := rec.all()[1]; got["report_only"] != true || got["stop_sig"] != hooks.StopSignature("all done") {
 		t.Errorf("the Stop report = %v", got)
 	}
 
@@ -540,7 +541,7 @@ func TestReportOnlyDrivesTheTurnCounters(t *testing.T) {
 	ours := "88888888-2222-3333-4444-555555555555"
 	n.state.put(ours, sessionState{Pane: "p_2", Launcher: "claude"})
 	report(ours, "UserPromptSubmit", "")
-	if _, ok := n.hooks.get(ours); ok {
+	if _, ok := n.hooks.Get(ours); ok {
 		t.Error("a report-only prompt of a Persona session was counted")
 	}
 }

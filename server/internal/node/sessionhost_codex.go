@@ -271,7 +271,7 @@ func (r codexRunner) spawn(n *Node, id, cwd, launcher string, resume, spare bool
 	return n.spawnAssistantAppServer(r.agent, id, cwd, launcher, resume, spare, mode, options...)
 }
 
-func (r codexRunner) handOff(_ string, p *assistantProc, cursor uint64, gp *gateProxy) ([]byte, error) {
+func (r codexRunner) handOff(_ string, p *assistantProc, cursor uint64, gp runnerLeases) ([]byte, error) {
 	c := p.cx
 	if c == nil || p.runner == nil {
 		return nil, errors.New("not an app-server conversation")
@@ -401,7 +401,7 @@ func (r codexRunner) restore(ctx context.Context, n *Node, entry sessionhost.Hos
 		n.pathsAt[id] = time.Now()
 		n.mu.Unlock()
 	}
-	p.owner.Store(n)
+	p.owner.Bind(n)
 	liveAssistants.Store(p, struct{}{})
 	go n.watchCodexStderr(p, r.agent, h.Key, runner.stderr)
 	go c.read(runner.stdout)

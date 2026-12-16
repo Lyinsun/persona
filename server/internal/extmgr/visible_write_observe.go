@@ -97,7 +97,7 @@ func visibleSampleForLang(vals []string, policyFmt visiblewrite.ContentFormat) s
 // Layer 1 visible-write boundary. Write tools fail closed to AudienceHumanExternal unless explicitly
 // declared owner_internal/machine_or_admin; read tools are skipped unless they explicitly declare
 // AudienceHumanExternal (such as webpublishing_publish).
-func observeMCPToolWrite(name string, item extension.MCPToolItem, isWrite bool, args json.RawMessage, logf func(string, ...any)) visiblewrite.Result {
+func observeMCPToolWrite(extID, name string, item extension.MCPToolItem, isWrite bool, args json.RawMessage, logf func(string, ...any)) visiblewrite.Result {
 	if strings.TrimSpace(name) == "webpublishing_publish" && !isWebPublishingPublishAction(args) {
 		return visiblewrite.Result{}
 	}
@@ -120,7 +120,8 @@ func observeMCPToolWrite(name string, item extension.MCPToolItem, isWrite bool, 
 	policy := visiblewrite.ResolvePolicy(name, mp, isWrite)
 	res := visiblewrite.PrepareVisibleWrite(policy, visiblewrite.WithArgsJSON(args))
 	if res.HasFindings() && logf != nil {
-		logf("visiblewrite: %s", formatVisibleWriteLog("mcp_tool", "", name, res))
+		draftHash := visiblewrite.CanonicalToolRawJSONPayloadHash(name, args, visiblewrite.NewPayloadTarget(visiblewrite.ChannelGeneric, extID))
+		logf("visiblewrite: %s", formatVisibleWriteTelemetryLog("mcp_tool", "", name, res, draftHash, 0))
 	}
 	return res
 }
@@ -258,6 +259,37 @@ func nodeSentVisiblePolicy(method, path string) (visiblewrite.ToolPolicy, bool) 
 // formatVisibleWriteLog formats strictly anonymous observation counters (never raw prose or raw IDs).
 func formatVisibleWriteLog(surface, connectorID, tool string, res visiblewrite.Result) string {
 	return formatObservationsWithLeaksLog(surface, connectorID, tool, res.Observations(), res.InternalKeyLeakCount())
+}
+
+func formatVisibleWriteTelemetryLog(surface, connectorID, tool string, res visiblewrite.Result, draftHash string, unresolvedEntities int) string {
+	base := formatVisibleWriteLog(surface, connectorID, tool, res)
+	var extra []string
+	if trimmed := strings.ToLower(strings.TrimSpace(draftHash)); isValidHexSHA256(trimmed) {
+		extra = append(extra, "draft_hash="+trimmed[:12])
+	}
+	if unresolvedEntities > 0 {
+		extra = append(extra, fmt.Sprintf("unresolved_entities=%d", unresolvedEntities))
+	}
+	if len(extra) == 0 {
+		return base
+	}
+	if base == "" {
+		return strings.Join(extra, " ")
+	}
+	return base + " " + strings.Join(extra, " ")
+}
+
+func isValidHexSHA256(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
 }
 
 func formatObservationsLog(surface, connectorID, tool string, obs []proto.VoiceLintObservation) string {

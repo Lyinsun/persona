@@ -20,6 +20,7 @@ import { cx, IconButton, useExit } from "../../ui/atoms";
 import { OriginMark } from "../../ui/ChannelMark";
 import { Icon } from "../../ui/icons";
 import { Chip } from "../inbox/InboxParts";
+import { conversationMachineProps, renderConversationRowDecorations, useConversationRowDisplay } from "../ConversationRowDecorations";
 import { useEscapeClose } from "../../ui/overlay";
 import { SEARCH_FOCUS } from "../../ui/SearchField";
 import { StatusMark } from "../../ui/StatusMark";
@@ -69,6 +70,7 @@ export function AllChatsPopover({ open, onClose, anchor, chats, background, task
   const [at, setAt] = useState(0);
   const [place, setPlace] = useState<{ left: number; top: number; maxHeight: number; origin: string } | null>(null);
   const orthogonal = conversationPinsOrthogonal(assistant);
+  const rowDisplay = useConversationRowDisplay();
   const leaderIds = useMemo(() => sidebarLeaders(assistant), [assistant]);
   const leaderSet = useMemo(() => new Set(leaderIds), [leaderIds]);
   const hasDirections = useMemo(() => chats.some((s) => leaderSet.has(s.session_id)), [chats, leaderSet]);
@@ -250,6 +252,7 @@ export function AllChatsPopover({ open, onClose, anchor, chats, background, task
               // one line, so a scheduled task's clock mark and the time say what the phone's second line says.
               const st = activityOf(s);
               const origin = autoOrigin(s, effectiveBackground, resolvedTaskChats);
+              const computer = isSwitchedMachine(s, assistantMachine) ? machineWithHub(executionMachineId(s), machines) : undefined;
               return (
                 <a
                   key={s.session_id}
@@ -271,26 +274,9 @@ export function AllChatsPopover({ open, onClose, anchor, chats, background, task
                     <StatusMark state={st === "working" || st === "unread" || st === "needs_you" ? st : "idle"} />
                   </span>
                   <span className={cx("min-w-0 flex-1 truncate", st === "needs_you" || st === "unread" ? "font-medium" : undefined)}>{conversationTitle(s)}</span>
-                  {orthogonal && leaderSet.has(s.session_id) && (
-                    <span
-                      data-direction-indicator=""
-                      title={t("sidebar.direction_badge")}
-                      aria-label={t("sidebar.direction_badge")}
-                      className="inline-flex shrink-0 items-center text-ink-3"
-                    >
-                      <Icon name="target" size={12} stroke={1.9} />
-                    </span>
-                  )}
+                  {renderConversationRowDecorations({ rowDisplay, isDirection: orthogonal && leaderSet.has(s.session_id) })}
                   {origin && <OriginMark origin={origin} size={16} session={s} />}
-                  {isSwitchedMachine(s, assistantMachine) && (
-                    <span
-                      data-execution-machine={s.execution_machine_id}
-                      title={t("chat-chatview.running_on_computer", { computer: machineWithHub(executionMachineId(s), machines) })}
-                      className="max-w-24 shrink-0 truncate rounded-full bg-field px-1.5 py-0.5 text-label text-ink-3"
-                    >
-                      {machineWithHub(executionMachineId(s), machines)}
-                    </span>
-                  )}
+                  {computer !== undefined && <span {...conversationMachineProps(s, computer)}>{computer}</span>}
                   <span className="shrink-0 text-submeta text-ink-3 tabular-nums">{shortTime(s.updated_at)}</span>
                 </a>
               );

@@ -6,7 +6,7 @@ import { currentLanguage, initI18n } from "../../i18n";
 import earlyNamespaces from "../../i18n/early-namespaces.json";
 import startupNamespaces from "../../i18n/startup-namespaces.json";
 import { displayLines, type FeedItem } from "../../lib/feed";
-import { foldsLeaderChatBackground, foldsMainChatBackground } from "../../lib/main-chat-fold";
+import { foldsLeaderChatBackground, foldsMainChatBackground, resolveLeaderTimelineMode, type LeaderTimelineMode } from "../../lib/main-chat-fold";
 import { splitBackgroundActivity } from "../../lib/quiet-activity";
 import { reset } from "../../lib/store";
 import { emptyTaskIndex } from "../../lib/tasks";
@@ -99,8 +99,9 @@ function LeaderTimelineHarness({
   collaborationRoles?: boolean;
 }) {
   const [fullLog, setFullLog] = useState(initialFull);
-  const allLines = chatLines(items, { background: true, leader: true, leaderFullLog: fullLog, collaborationRoles });
-  const leaderFold = foldsLeaderChatBackground({ isLeader: true, foldBackground: true, fullLog });
+  const mode: LeaderTimelineMode = fullLog ? "full" : "focused";
+  const allLines = chatLines(items, { background: true, leaderTimelineMode: mode, collaborationRoles });
+  const leaderFold = foldsLeaderChatBackground({ mode, foldBackground: true });
   const quiet = splitBackgroundActivity(allLines, feed);
   const feedByLine = leaderFold && quiet.activity.length
     ? new Map(quiet.activity.map((e) => [e.line.id, e.feed]))
@@ -162,12 +163,18 @@ async function mount(node: React.ReactNode) {
 }
 
 describe("leader conversation fold gate", () => {
-  it("activates only for leader conversations in Focused view with background folding on, leaving main chat gate untouched", () => {
-    expect(foldsLeaderChatBackground({ isLeader: true, foldBackground: true, fullLog: false })).toBe(true);
-    expect(foldsLeaderChatBackground({ isLeader: true, foldBackground: true })).toBe(true);
-    expect(foldsLeaderChatBackground({ isLeader: true, foldBackground: true, fullLog: true })).toBe(false);
-    expect(foldsLeaderChatBackground({ isLeader: true, foldBackground: false, fullLog: false })).toBe(false);
-    expect(foldsLeaderChatBackground({ isLeader: false, foldBackground: true, fullLog: false })).toBe(false);
+  it("derives one mode (legacy / focused / full) and folds only in focused mode with background folding on", () => {
+    expect(resolveLeaderTimelineMode({ enabled: false, isDirectionLeader: true, preferredFullLog: false })).toBe("legacy");
+    expect(resolveLeaderTimelineMode({ enabled: false, isDirectionLeader: true, preferredFullLog: true })).toBe("legacy");
+    expect(resolveLeaderTimelineMode({ enabled: true, isDirectionLeader: false, preferredFullLog: false })).toBe("legacy");
+    expect(resolveLeaderTimelineMode({ enabled: true, isDirectionLeader: true, preferredFullLog: false })).toBe("focused");
+    expect(resolveLeaderTimelineMode({ enabled: true, isDirectionLeader: true, preferredFullLog: true })).toBe("full");
+
+    expect(foldsLeaderChatBackground({ mode: "focused", foldBackground: true })).toBe(true);
+    expect(foldsLeaderChatBackground({ mode: "full", foldBackground: true })).toBe(false);
+    expect(foldsLeaderChatBackground({ mode: "legacy", foldBackground: true })).toBe(false);
+    expect(foldsLeaderChatBackground({ mode: "focused", foldBackground: false })).toBe(false);
+    expect(foldsLeaderChatBackground({ foldBackground: true })).toBe(false);
     expect(foldsMainChatBackground({ isMain: false, foldBackground: true, pushGrading: true })).toBe(false);
   });
 });
@@ -335,7 +342,7 @@ describe("leader conversation grouping and Focused vs Full log toggle", () => {
 
   it("keeps terminal assistant API errors out of routine folds for every automated source", () => {
     for (const input of [relayItem(1), patrolItem(2), scheduledTaskItem(3), followupItem(4), extensionItem(5), noticeItem(6)]) {
-      const lines = chatLines([input, answer(100, "API Error: 503 Service Unavailable")], { background: true, leader: true });
+      const lines = chatLines([input, answer(100, "API Error: 503 Service Unavailable")], { background: true, leaderTimelineMode: "focused" });
       expect(lines.some((line) => line.kind === "apiError"), input.source?.kind).toBe(true);
       expect(lines.some((line) => line.kind === "supervision"), input.source?.kind).toBe(false);
     }
@@ -380,11 +387,16 @@ describe("leader conversation grouping and Focused vs Full log toggle", () => {
     expect(host.textContent).toContain("Quiet 2");
   });
 
-  it("keeps ordinary main chat and side chat behavior unaffected", () => {
+  it("keeps ordinary main chat, side chat, and legacy mode behavior identical to pre-#33055 rules", () => {
     const items: Item[] = [patrolItem(1), answer(2, "Patrol reply"), scheduledTaskItem(3), answer(4, "Scheduled reply")];
     // Ordinary side conversation (not main, not leader)
-    const side = chatLines(items, { background: false, main: false, leader: false });
+    const side = chatLines(items, { background: false, main: false, leaderTimelineMode: "legacy" });
     expect(side.every((l) => l.kind === "segment" && l.seg.user?.compactAutomated === undefined)).toBe(true);
+    // Direction leader in legacy mode matches baseline pre-#33055 chatLines with zero compactAutomated and zero leader-only folds
+    const legacy = chatLines(items, { background: true, main: false, leaderTimelineMode: "legacy" });
+    const baseline = chatLines(items, { background: true, main: false });
+    expect(legacy).toEqual(baseline);
+    expect(legacy.every((l) => l.kind === "segment" && l.seg.user?.compactAutomated === undefined)).toBe(true);
     // Main conversation with pushGrading off keeps legacy unmarked patrol and scheduled task un-folded
     const mainOff = chatLines(items, { background: true, main: true, pushGrading: false });
     expect(mainOff.every((l) => l.kind === "segment" && l.seg.user?.compactAutomated === undefined)).toBe(true);
@@ -394,23 +406,32 @@ describe("leader conversation grouping and Focused vs Full log toggle", () => {
     expect(startupNamespaces.some((entry) => entry.startsWith("chat-leader-view"))).toBe(false);
     expect(earlyNamespaces.some((entry) => entry.startsWith("chat-leader-view"))).toBe(false);
 
-    const folded = (count: number) => chatLines(Array.from({ length: count }, (_, i) => [supervisionItem(i * 10 + 1), answer(i * 10 + 2, "Routine")]).flat(), { background: true, leader: true });
-    const attention = chatLines([extensionItem(1, "warning")], { background: true, leader: true });
+    const folded = (count: number) => chatLines(Array.from({ length: count }, (_, i) => [supervisionItem(i * 10 + 1), answer(i * 10 + 2, "Routine")]).flat(), { background: true, leaderTimelineMode: "focused" });
+    const attention = chatLines([extensionItem(1, "warning")], { background: true, leaderTimelineMode: "focused" });
 
-    for (const [lang, expectedFocused, expectedFull, expectedStatus] of [
-      ["zh-Hans", "精简视图", "完整日志", "已折叠 2 条自动化事件"],
-      ["en", "Focused", "Full log", "2 automated events folded"],
-      ["ja", "フォーカス", "全ログ", "自動イベント 2 件を折りたたみ"],
+    for (const [lang, expectedFocused, expectedFull, expectedStatus, expectedDismiss] of [
+      ["zh-Hans", "精简视图", "完整日志", "已折叠 2 条自动化事件", "关闭视图切换栏"],
+      ["en", "Focused", "Full log", "2 automated events folded", "Hide view bar"],
+      ["ja", "フォーカス", "全ログ", "自動イベント 2 件を折りたたみ", "表示切替バーを閉じる"],
     ] as const) {
       await initI18n(lang);
-      await mount(<LeaderTimelineBar lines={folded(2)} expanded={false} collapse={() => {}} expand={() => {}} />);
+      const onDismiss = vi.fn();
+      await mount(<LeaderTimelineBar lines={folded(2)} expanded={false} collapse={() => {}} expand={() => {}} onDismiss={onDismiss} />);
       expect(host.querySelector('[data-testid="leader-view-focused"]')?.textContent).toBe(expectedFocused);
       expect(host.querySelector('[data-testid="leader-view-full"]')?.textContent).toBe(expectedFull);
       expect(host.querySelector('[data-testid="leader-timeline-status"]')?.textContent).toBe(expectedStatus);
+      const close = host.querySelector<HTMLButtonElement>('[data-testid="leader-timeline-dismiss"]');
+      expect(close).not.toBeNull();
+      expect(close?.getAttribute("aria-label")).toBe(expectedDismiss);
+      expect(close?.getAttribute("title")).toBe(expectedDismiss);
+      expect(close?.classList.contains("touch-hit")).toBe(true);
+      await act(async () => { close!.click(); });
+      expect(onDismiss).toHaveBeenCalledTimes(1);
     }
 
     await initI18n("en");
     await mount(<LeaderTimelineBar lines={folded(1)} expanded={false} collapse={() => {}} expand={() => {}} />);
+    expect(host.querySelector('[data-testid="leader-timeline-dismiss"]')).toBeNull();
     expect(host.querySelector('[data-testid="leader-timeline-status"]')?.textContent).toBe("1 automated event folded");
     await mount(<LeaderTimelineBar lines={attention} expanded={false} collapse={() => {}} expand={() => {}} />);
     expect(host.querySelector('[data-testid="leader-timeline-status"]')?.textContent).toBe("Showing 1 attention event");

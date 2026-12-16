@@ -16,6 +16,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import { fileURLToPath } from "node:url";
 import parser from "@typescript-eslint/parser";
 import hooks from "eslint-plugin-react-hooks";
+import ts from "typescript";
 
 const MODULES_DIR = new URL("./src/modules/", import.meta.url);
 
@@ -95,22 +96,85 @@ function verdict(place, target) {
   return outside;
 }
 
+// Shell implementations may compose one another. Pages and modules consume core/ui-contracts.
+// Keep this boundary at the host level so ordinary view helpers and message body renderers remain reusable.
+const HOSTS = new Set([
+  "main", "App", "views/MacChrome", "views/side-panel-chunks",
+  "views/Sidebar", "views/SidebarDerived", "views/SidebarRail", "views/SidebarRows",
+  "views/ConversationRowDecorations", "views/assistant/AllChatsPopover",
+  "views/PersonaAssistant", "views/PhoneTabBar", "views/SplitStage", "views/SidePanel", "views/Palette",
+  "views/chat/ChatView", "views/chat/ChatHeaderActions", "views/chat/LeaderTimelineBar", "views/chat/Messages",
+  "views/chat/MessageActions", "views/chat/ReplyBar", "views/chat/Composer", "views/chat/ComposerPanel",
+  "views/chat/AgentStatusLine", "views/chat/RunningStatusBar",
+]);
+const CONTRACTS = "core/ui-contracts";
+const SHELL_DIRS = ["core/shell", "views/shell", "shell"];
+const pages = JSON.parse(readFileSync(new URL("../spec/ui-governance/page-exemptions.json", import.meta.url), "utf8")).pages;
+const pageBodies = new Set(pages.filter((p) => p.client === "web").map((p) => p.path));
+// changed_ratchets.py rejects new list items, including replacements. Audit mode also catches stale edges.
+const debt = new Set(JSON.parse(readFileSync(new URL("./shell-imports.baseline.json", import.meta.url), "utf8")));
+const srcPath = (file) => relative(SRC, file).split(sep).join("/");
+const stem = (file) => file.replace(/\.[cm]?[jt]sx?$/, "");
+const under = (path, dir) => path === dir || path.startsWith(dir + "/");
+
+function shellHost(path) {
+  return HOSTS.has(path) || SHELL_DIRS.some((dir) => under(path, dir)) || /^core\/[^/]+Slots$/.test(path);
+}
+
+function shellVerdict(file, abs, partial, audit) {
+  if (TEST.test(file)) return null;
+  const from = srcPath(file);
+  const target = stem(srcPath(abs));
+  if (under(from, CONTRACTS)) {
+    if (under(target, CONTRACTS) || target.startsWith("lib/ui-placements-")) return null;
+    return "The public shell contracts may only depend on placement readers and other contracts.";
+  }
+  const page = pageBodies.has("web/src/" + from);
+  if (!page) {
+    if (from.startsWith("core/") || shellHost(stem(from))) return null;
+    // The existing conversation and sidebar implementations are split across sibling files.
+    if (from.startsWith("views/chat/") && target.startsWith("views/chat/")) return null;
+    if (/^views\/(Sidebar|sidebar-)/.test(from) && target.startsWith("views/Sidebar")) return null;
+  }
+  if (partial) {
+    if (under(target, "core") || shellHost(target) || ["core", ...HOSTS, ...SHELL_DIRS].some((host) => host.startsWith(target))) {
+      return "Use a literal import so the shell boundary can be checked.";
+    }
+    return null;
+  }
+  if (target === CONTRACTS || target === CONTRACTS + "/index") return null;
+  if (!shellHost(target) && !under(target, CONTRACTS)) return null;
+  // Resolve only protected imports. The debt key includes both concrete files, regardless of import spelling.
+  const resolved = ts.resolveModuleName(abs, file, { moduleResolution: ts.ModuleResolutionKind.Bundler }, ts.sys);
+  const edge = from + " -> " + srcPath(resolved.resolvedModule?.resolvedFileName ?? abs);
+  if (audit) return edge;
+  if (!page && debt.has(edge)) return null;
+  return edge + ": import the public core/ui-contracts API instead of a shell implementation.";
+}
+
 const boundary = {
-  meta: { type: "problem", schema: [] },
+  meta: { type: "problem", schema: [{ enum: ["audit"] }] },
   create(context) {
     const file = context.filename ?? context.getFilename();
     const place = placeOf(file);
     const check = (node, source) => {
       if (!source) return;
-      let spec, partial = false;
+      let spec = "", partial = false;
       if (source.type === "Literal" && typeof source.value === "string") spec = source.value;
       else if (source.type === "TemplateLiteral") {
         spec = source.quasis[0].value.cooked ?? "";
         partial = source.expressions.length > 0;
-      } else return;
-      if (!spec.startsWith(".")) return;
+      }
+      if (!spec) {
+        if (!TEST.test(file)) context.report({ node, message: "Use a literal path or a template with a static directory for imports." });
+        return;
+      }
+      spec = spec.split(/[?#]/)[0];
+      if (!spec.startsWith(".") && !spec.startsWith("/src/")) return;
+      const abs = spec.startsWith("/") ? resolve(SRC, "..", spec.slice(1)) : resolve(dirname(file), spec);
       const incomplete = partial && !spec.endsWith("/") && !spec.endsWith(".");
-      const message = verdict(place, landing(resolve(dirname(file), spec), partial, incomplete));
+      const message = verdict(place, landing(abs, partial, incomplete)) ??
+        shellVerdict(file, abs, partial, context.options[0] === "audit");
       if (message) context.report({ node: source, message });
     };
     return {
@@ -119,6 +183,8 @@ const boundary = {
       ExportAllDeclaration: (n) => check(n, n.source),
       TSImportType: (n) => check(n, n.source ?? n.argument?.literal),
       ImportExpression: (n) => check(n, n.source),
+      TSExternalModuleReference: (n) => check(n, n.expression),
+      CallExpression: (n) => { if (n.callee.name === "require") check(n, n.arguments[0]); },
     };
   },
 };
@@ -133,7 +199,7 @@ const base = {
 const LIST = ["(^|/)modules/?$", "(^|/)modules/(index|standalone)(\\.[jt]sx?)?$"];
 
 export default [
-  { ...base, files: ["src/**/*.ts", "src/**/*.tsx"], rules: { "persona-modules/boundary": "error" } },
+  { ...base, files: ["src/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}"], rules: { "persona-modules/boundary": "error" } },
   { ...base, files: ["src/**/*.ts", "src/**/*.tsx"], ignores: ["src/modules/**", "src/**/*.test.ts", "src/**/*.test.tsx"], rules: { "persona-modules/boundary": "error", ...forbid([INTO_A_MODULE], outside) } },
   { ...base, files: ["src/core/**/*.ts", "src/core/**/*.tsx"], rules: { "persona-modules/boundary": "error", ...forbid([INTO_A_MODULE, ...LIST], inCore) } },
   ...moduleNeeds().map(({ id, needs }) => {

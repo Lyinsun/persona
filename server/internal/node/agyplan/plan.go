@@ -270,7 +270,7 @@ func MapTool(name string, args map[string]any) (string, map[string]any, bool) {
 	if !req {
 		return "", nil, false
 	}
-	plan := firstString(args, "plan", "Plan", "CodeContent", "Content", "content", "ReplacementContent", "new_string")
+	plan := extractPlanText(args, meta)
 	out := make(map[string]any, len(args)+1)
 	for k, v := range args {
 		out[k] = v
@@ -280,6 +280,37 @@ func MapTool(name string, args map[string]any) (string, map[string]any, bool) {
 		out["file_path"] = fp
 	}
 	return "ExitPlanMode", out, true
+}
+
+func extractPlanText(args, meta map[string]any) string {
+	if s := firstString(args, "plan", "Plan", "CodeContent", "Content", "content", "ReplacementContent", "Replacement", "new_string"); s != "" {
+		return s
+	}
+	if s := joinReplacementEntries(args["Edits"], "Replacement", "ReplacementContent", "new_string"); s != "" {
+		return s
+	}
+	if s := joinReplacementEntries(args["ReplacementChunks"], "ReplacementContent", "Replacement", "new_string"); s != "" {
+		return s
+	}
+	return firstString(meta, "Summary", "summary")
+}
+
+func joinReplacementEntries(v any, keys ...string) string {
+	list, ok := decodeStepSlice(v)
+	if !ok || len(list) == 0 {
+		return ""
+	}
+	var parts []string
+	for _, elem := range list {
+		entry, ok := elem.(map[string]any)
+		if !ok || entry == nil {
+			continue
+		}
+		if s := firstString(entry, keys...); s != "" {
+			parts = append(parts, s)
+		}
+	}
+	return strings.Join(parts, "\n\n")
 }
 
 func parseArtifactMetadata(v any) map[string]any {

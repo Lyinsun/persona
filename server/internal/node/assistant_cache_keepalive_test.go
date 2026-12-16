@@ -948,8 +948,8 @@ func TestCacheWarmBreakerCooldownAndPolicyReset(t *testing.T) {
 func TestCacheWarmRecyclingRetainsFailureBeforeReplacement(t *testing.T) {
 	n := assistantNode(t)
 	p := &assistantProc{id: newUUID(), agent: "claude", stdin: &stdinBuf{}, turnError: "502 upstream request failed"}
-	n.procs[p.id] = p
-	defer n.assistantLife.lock(p.id)()
+	n.processes.Register(p.id, "", p)
+	defer n.assistantExec().Life().Take(p.id)()
 	if !n.recycleTrippedCacheWarm(p) || !p.stopped.Load() {
 		t.Fatal("idle CLI was not stopped")
 	}

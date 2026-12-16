@@ -11,6 +11,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/closeout"
+	"github.com/nwverse/persona/server/internal/hooks/hookwire"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
@@ -78,7 +79,7 @@ func TestFallbackReportFormSkipsStartupAndReturnsAfterContextReset(t *testing.T)
 }
 
 func startHook(sid string) hookInput {
-	return hookInput{HookEventName: "SessionStart", SessionID: sid, Cwd: "/code/app", Source: "startup"}
+	return hookInput{HookEventName: "SessionStart", SessionID: hookwire.SessionID(sid), Cwd: "/code/app", Source: "startup"}
 }
 
 // A starting session in a pane gets the manager's text as its additional context; the manager is asked once per
@@ -114,7 +115,7 @@ func TestCloseoutStartLeavesOthersAlone(t *testing.T) {
 	n, asked := closeoutStartNode(t, func() (string, error) { return "the form", nil })
 	const chat = "11111111-1111-4111-8111-111111111111"
 	n.mu.Lock()
-	n.procs[chat] = &assistantProc{id: chat, agent: "claude", exited: make(chan struct{})}
+	n.processes.Register(chat, "", &assistantProc{id: chat, agent: "claude", exited: make(chan struct{})})
 	n.mu.Unlock()
 	pane := sockRequest{Kind: "hook", Pane: "w1:p1"}
 	sub, prompt := startHook("s1"), startHook("s1")

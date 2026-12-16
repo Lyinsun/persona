@@ -37,7 +37,7 @@ func (n *Node) agyProfilesCall(method string, raw json.RawMessage) (any, error) 
 			change.DisplayName != nil && !validAgyProfileName(*change.DisplayName) {
 			return nil, agyProfilesRefusal("invalid_request", "Invalid Antigravity profile ID or display name.")
 		}
-		if err := n.changeAgyProfiles(method, change); err != nil {
+		if err := agyprofile.MapError(n.changeAgyProfiles(method, change)); err != nil {
 			if errors.Is(err, agyprofile.ErrDrainAfterCommit) && n.peer != nil {
 				_ = n.peer.Notify("launchers.changed", map[string]any{})
 			}
@@ -68,7 +68,7 @@ func (n *Node) changeAgyProfiles(method string, change assistantwire.AgyProfileC
 	case assistantwire.AgyProfilesPatchRPC:
 		return patchAgyProfiles(n.home, change, n.drainAgyProfile)
 	case assistantwire.AgyProfilesDeleteRPC:
-		return removeAgyProfile(n.home, string(change.ID), n.drainAgyProfile, clearAgyProfileSignInAndIndex)
+		return removeAgyProfile(n.home, string(change.ID), n.drainAgyProfile, clearAgyProfileSignInAndIndex, false)
 	default:
 		return agyProfilesRefusal("invalid_request", "Unknown Antigravity profile operation.")
 	}
@@ -101,6 +101,9 @@ func clearAgyProfileSignInAndIndex(root *os.Root, id string) error {
 
 func patchAgyProfiles(home string, change assistantwire.AgyProfileChange, drain func(string) error) error {
 	root, err := openAgyProfileRegistry(home, change.PoolMode != "")
+	if change.PoolMode == "" && errors.Is(err, os.ErrNotExist) {
+		return agyprofile.ErrNotFound
+	}
 	if err != nil {
 		return err
 	}

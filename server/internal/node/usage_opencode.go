@@ -3,13 +3,12 @@ package node
 import (
 	"context"
 	"os"
-	"path/filepath"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/node/opencodeusage"
 	"github.com/nwverse/persona/server/internal/tokenuse"
+	usagemeterlocal "github.com/nwverse/persona/server/internal/usagemeter/local"
 )
 
 // opencode's token usage (docs/server/machines.md "Token usage"): it keeps its sessions in a SQLite database, a row a
@@ -41,14 +40,7 @@ func (n *Node) opencodeDB() string {
 	if n.sessionScope != nil {
 		return ""
 	}
-	if p := strings.TrimSpace(os.Getenv("PERSONA_OPENCODE_DB")); p != "" {
-		return p
-	}
-	data := strings.TrimSpace(os.Getenv("XDG_DATA_HOME"))
-	if data == "" {
-		data = filepath.Join(n.home, ".local", "share")
-	}
-	return filepath.Join(data, "opencode", "opencode.db")
+	return usagemeterlocal.OpencodeDB(n.home)
 }
 
 // opencodeUsage reads opencode's steps.

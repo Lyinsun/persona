@@ -987,6 +987,23 @@ setting key: it is stored in the existing `navigation` record.
 | Older iPhone, web, Android or HarmonyOS client, new manager | They never read or send `tabs`. Their `PUT`s carry only the fields they change (`start`, `pages`, `overview`), so they cannot clear the pins. |
 | Any client, manager rolled back | The older manager reads the record without `tabs` and drops it at the next write; a newer iPhone falls back to its own copy, as with an older manager. |
 
+## Node compatibility boundaries (#33387)
+
+These boundaries serve operators who upgrade or restore a computer independently of its hub.
+Keep the fixtures while any supported upgrade, rollback or restore still has the consumer in the middle column.
+
+| Edge | Current consumer and behavior | Exit condition |
+| --- | --- | --- |
+| [Session import](../../server/internal/node/session_state_compat.go) | Restored pre-Postgres computers read `sessions.json` and send ordinary `state.put` events. A failed write keeps the source for retry. A completed upload archives it as `.migrated`. Corrupt input goes to `.corrupt`. | Retire when every supported restore source has hub-backed session state or a separate importer. Never delete old files during startup. |
+| [Built-in RPC names](../../server/internal/node/builtin_compat.go) | Hubs predating `builtin_programs` use `computer.*`, `browser.*` and five `connector.*` calls. The last group keeps its method name and the installed package's live lease takes priority. | Retire direct names when all supported hub versions use `plugin.node.call`, including after rollback. Keep connector names inside its payload. |
+| [MCP registration](../../server/internal/node/hub_capability_snapshot.go) | Older hubs and resumed launchers need the historical server identifier. The last confirmed snapshot seeds restart. A full handshake without `persona_contracts_v1` restores both names. Partial updates preserve the policy. | Drop the alias only after all supported hubs advertise the capability and resumable tool permissions use the canonical namespace. |
+| [Route translation](../../server/internal/node/route_compat.go) | Older managers and single-route writers omit `route_epoch`. Supplied epochs are fenced against the canonical session. External runtimes receive their own session ID without manager lease fields. | Require the epoch only when every supported writer, including single-route calls, supplies it. Keep runtime translation until the runtime contract itself changes. |
+| [Closed task cleanup](../../server/internal/taskworkspace/local/worktree_reclaim.go) | Older managers send `worktree.reclaim` for a registered checkout on its exact task branch. The managed workspace deletion guard still applies. | Remove when all supported managers and outstanding cleanup requests use workspace receipts. |
+
+Regression coverage includes `TestLegacyStateRetryAndWireRoundTrip`, `TestBuiltinProgramsAnswerLikeTheirOldNames`,
+`TestConfigureHubFeaturesNarrowsSharedMCPConfig`, `TestRouteEpochCompatibilityAcrossVersions` and
+`TestNodeRouteEpochFencingOnResumeWakeAndAlias` in the node package.
+
 ## Start-defaults field convergence (#11719)
 
 The rule fields of `GET`/`PUT /api/v1/assistant/start-defaults` and of the nested `start_defaults` in `PUT /api/v1/assistant` converge on new names in #11719. This is extension-facing JSON, and the same structure is persisted in the Postgres settings, so dual-read must cover both live requests and already-stored policies.

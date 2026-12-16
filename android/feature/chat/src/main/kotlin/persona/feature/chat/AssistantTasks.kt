@@ -139,6 +139,11 @@ internal class AssistantTaskHost(
     val collaborationRolesEnabled: Boolean = false,
     /** Opens an Agent session's terminal (e.g. from a blocked decision round); null when unavailable. */
     val onOpenTerminal: ((SessionKey) -> Unit)? = null,
+    /**
+     * Quotes a decision into another assistant conversation's composer and opens it without sending (Ask in direction
+     * chat, #33365). The host resolves the target session's computer and navigation; null when the surface cannot.
+     */
+    val onAskDecisionInChat: ((targetSessionId: String, quote: String) -> Unit)? = null,
 ) {
     /** Each session's first card ([firstBySession]). */
     val cards: Map<SessionKey, persona.core.contracts.Interaction> by lazy { pending.ownerPendingCards().firstBySession() }

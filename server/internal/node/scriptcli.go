@@ -277,13 +277,13 @@ func (n *Node) notifyCall(ctx context.Context, req sockRequest, spoolID string) 
 	return reply, wakeErr
 }
 
-// handleDirectionFile forwards `personad file-session` to the manager once. When machine_id is omitted or blank, the
-// node fills in its own canonical machine_id before forwarding.
+// handleDirectionFile forwards `personad file-session` (direction.file, or direction.filing for its --get read) to the
+// manager once. When machine_id is omitted or blank, the node fills in its own canonical machine_id before forwarding.
 func (n *Node) handleDirectionFile(ctx context.Context, req sockRequest) map[string]any {
 	input := req.Input
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(req.Input, &fields); err != nil || fields == nil {
-		return map[string]any{"status": nodeclient.DirectionInvalid, "error": "invalid direction.file payload"}
+		return map[string]any{"status": nodeclient.DirectionInvalid, "error": "invalid " + req.Kind + " payload"}
 	}
 	var machineID string
 	if raw, ok := fields["machine_id"]; ok {

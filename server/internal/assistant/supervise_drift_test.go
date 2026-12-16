@@ -131,6 +131,14 @@ func newDriftTestLeaderServiceOn(t *testing.T, st Store, now time.Time) (*Servic
 func TestDriftCheckContinueIsSilentAndReadOnlyOverHTTP(t *testing.T) {
 	now := time.Now().UTC()
 	s, f, todo := newDriftTestLeaderService(t, now)
+	// This comparison is research. The shared repair fixture otherwise
+	// retains an execution brief that takes precedence over the general stage.
+	b := &s.tbriefs
+	b.mu.Lock()
+	if brief := b.briefs[b.links[todo.ID].Brief]; brief != nil {
+		brief.rec.WorkMode = assistantwire.WorkModeResearch
+	}
+	b.mu.Unlock()
 	ctx := t.Context()
 
 	var (
@@ -297,10 +305,7 @@ func TestDriftCheckFailureLoopConvergeAndEscalate(t *testing.T) {
 			putTodo(s, todo)
 			agent := todo.Agents[0]
 			s.supervise.progress.mu.Lock()
-			w := s.supervise.progress.watchLocked([2]string{agent.MachineID, agent.SessionID}, now)
-			w.since = since
-			w.calls = 6
-			w.waits = 6
+			s.supervise.progress.watchLocked([2]string{agent.MachineID, agent.SessionID}, since).Restart(since)
 			s.supervise.progress.mu.Unlock()
 
 			s.signal(superviseSignal{Todo: todo.ID, Kind: sigNoProgress, Key: noProgressKey(agent.SessionID, since), Machine: agent.MachineID,

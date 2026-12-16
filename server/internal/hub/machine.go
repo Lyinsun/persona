@@ -15,6 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/buswire"
 	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/hub/sessioncache"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -866,8 +867,13 @@ func (m *Machine) onEvent(event string, params json.RawMessage) {
 			m.lastHistory[p.SessionID] = p.History
 		}
 		m.mu.Unlock()
+		row, listed := m.session(p.SessionID)
+		m.hub.sessionCache.ApplyPush(sessioncache.NewKey(m.cfg.ID, p.SessionID),
+			sessioncache.NewSession(listed, listed && row.Assistant && row.PaneID == "",
+				m.conversationDeleted(p.SessionID) || listed && row.IsDeleted(), row.Rev),
+			sessioncache.NewSpan(p.History, p.FromSeq, p.ToSeq, p.ClearFloorSeq), p.MoreAfter, p.Items)
 		p.Items = m.hub.withInjected(p.Items)
-		m.hub.ttft.annotate(m.cfg.ID, p.SessionID, p.Items, true)
+		m.hub.ttft.Annotate(m.cfg.ID, p.SessionID, p.Items, true)
 		m.hub.itemsToSubscribers(m.cfg.ID, p.SessionID, p.Items, p.itemSpan, p.MoreAfter)
 	case "session.screen":
 		var p struct {
@@ -928,7 +934,7 @@ func (m *Machine) onEvent(event string, params json.RawMessage) {
 		}
 		if json.Unmarshal(params, &p) == nil {
 			if p.Text != "" {
-				m.hub.ttft.firstToken(m.cfg.ID, p.SessionID, time.Now())
+				m.hub.ttft.FirstToken(m.cfg.ID, p.SessionID, time.Now())
 			}
 			m.hub.rememberLiveText(m.cfg.ID, p.SessionID, p.Text)
 			m.hub.toSubscribers(m.cfg.ID, p.SessionID, deltaPush{Type: "delta", MachineID: m.cfg.ID, SessionID: p.SessionID, Text: p.Text})

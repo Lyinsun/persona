@@ -1,5 +1,8 @@
 package persona.feature.assistant
 
+import persona.core.moduleapi.SecondaryAction
+import persona.core.moduleapi.SecondaryPlacementRegion
+import persona.core.moduleapi.rememberSecondaryPlacement
 import persona.core.moduleapi.serves
 import persona.feature.chat.ConversationHeaderAction as HeaderAction
 import persona.feature.chat.ConversationHeaderPlacement
@@ -2381,6 +2384,8 @@ internal fun AssistantDrawer(
     val shadeConversations = shadedPlace == null || shadedPlace == AssistantSidebarShade.Conversation
     // "All chats" opens the rest of the conversations in place: this app has no all-conversations page.
     var showAllChats by rememberSaveable { mutableStateOf(false) }
+    val showDirectionBadges = orthogonalPins && rememberSecondaryPlacement(SecondaryPlacementRegion.SidebarConversations)
+        .pinned(SecondaryAction.ConversationDirectionMark)
     var directionsOnly by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(showAllChats, orthogonalPins) {
         if (!showAllChats || !orthogonalPins) directionsOnly = false
@@ -2627,7 +2632,7 @@ internal fun AssistantDrawer(
                     compact = narrowDrawer, disclosure = disclosure,
                     working = if (isLeader) groups.counts[session.sessionId]?.running == true else node?.running == true,
                     reserveLeadingSlot = narrowDrawer && reserveSlot,
-                    showDirectionMark = isLeader && orthogonalPins,
+                    showDirectionMark = isLeader && showDirectionBadges,
                     orthogonalPins = orthogonalPins)
             }
         }
@@ -2858,7 +2863,7 @@ internal fun AssistantDrawer(
                         showState = external == null,
                         said = row.hit?.takeIf { external == null }?.let(::markedSnippet),
                         compact = narrowDrawer,
-                        showDirectionMark = isLeader && orthogonalPins,
+                        showDirectionMark = isLeader && showDirectionBadges,
                         orthogonalPins = orthogonalPins)
                 }
                 if (rows.isEmpty() && !showFoundMain) item {

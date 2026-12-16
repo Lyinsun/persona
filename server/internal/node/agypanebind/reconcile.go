@@ -415,10 +415,31 @@ func (e Env) resolveReport(raw string, bound Binding, cleared map[string]bool) r
 	}
 	switch e.ClassifyCandidate(dir, bound.conversation, raw) {
 	case CandidateSubagent:
+		if parent := e.ResolveSubagentParent(dir, raw); parent != "" {
+			if !strings.EqualFold(parent, bound.conversation) {
+				return resolvedReport{
+					binding:   Binding{conversation: parent, verified: true},
+					confirmed: true,
+				}
+			}
+			return resolvedReport{
+				binding:   Binding{conversation: bound.conversation, verified: bound.verified},
+				keepBound: true,
+				confirmed: bound.verified,
+			}
+		}
+		confirmed := bound.verified
+		if confirmed {
+			if kind, sender := e.ProbeConversationWithSender(dir, raw); kind == TranscriptSubagent && sender != "" && !strings.EqualFold(sender, bound.conversation) {
+				if _, children := e.parentInfo(e.dirFor(bound.conversation, dir), bound.conversation); !children[strings.ToLower(raw)] {
+					confirmed = false
+				}
+			}
+		}
 		return resolvedReport{
 			binding:   Binding{conversation: bound.conversation, verified: bound.verified},
 			keepBound: true,
-			confirmed: bound.verified,
+			confirmed: confirmed,
 		}
 	case CandidatePending:
 		return resolvedReport{

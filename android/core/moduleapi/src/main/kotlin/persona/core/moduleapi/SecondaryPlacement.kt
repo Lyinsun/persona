@@ -16,6 +16,7 @@ import persona.core.contracts.generated.UIPlacementVisibility.Pinned
 import persona.core.designsystem.LocalWindowLayout
 
 enum class SecondaryPlacementRegion(private val surface: String) {
+    SidebarConversations("navigation.sidebar-conversations"),
     InboxList("inbox.list-toolbar"),
     InboxDetail("inbox.detail-toolbar"),
     Messages("messages.workspace-toolbar"),
@@ -57,6 +58,7 @@ enum class SecondaryAction(
     name: String,
     override val defaultVisibility: UIPlacementVisibility = Hidden,
 ) : PlacementAction {
+    ConversationDirectionMark(SecondaryPlacementRegion.SidebarConversations, "conversation-row-direction-badge", Hidden),
     InboxFilters(SecondaryPlacementRegion.InboxList, "filters", Pinned),
     InboxSearch(SecondaryPlacementRegion.InboxList, "search", Pinned),
     InboxSources(SecondaryPlacementRegion.InboxList, "source-scopes", Pinned),

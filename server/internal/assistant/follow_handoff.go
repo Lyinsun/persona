@@ -40,20 +40,20 @@ func (s *Service) followHandoff(ctx context.Context, machine, sid string, p map[
 			return false
 		}
 	}
-	b, err := s.models().ResolveModel(ctx, s.conversationModelPurpose(ctx, machine, sid))
+	binding, err := s.models().ReadBinding(ctx, s.conversationModelPurpose(ctx, machine, sid))
 	if err != nil {
 		return false
 	}
 	row, known := s.session(ctx, machine, sid)
 	text, _ := p["text"].(string)
 	now := time.Now()
-	req, ok := convswitch.PlanFollowHandoffWithSource(machine, sid, row, known, c, b, sharedelegation.HasOwnerMessageContent(text, p["images"]), now, &s.logical.handoffs,
+	req, ok := convswitch.PlanFollowHandoffWithSource(machine, sid, row, known, c, binding.Effective(), sharedelegation.HasOwnerMessageContent(text, p["images"]), now, &s.logical.handoffs,
 		func(on, l string) string { return s.models().LauncherAgent(models.WithUnhidden(ctx, l), on, l) },
 		func(on, l string) string { return s.models().LauncherRuntimeSource(models.WithUnhidden(ctx, l), on, l) })
 	if !ok {
 		return false
 	}
-	switch _, err = s.beginLogicalSwitch(ctx, machine, sid, req); {
+	switch _, err = s.beginLogicalSwitchWithBinding(ctx, machine, sid, req, &binding); {
 	case isLogicalRefusal(err, "busy") || errors.Is(err, db.ErrConversationSwitchBusy):
 		s.logf("[%s] %s: busy, handing it off to %s on a later message", machine, short(sid), req.Launcher)
 		return false

@@ -158,6 +158,7 @@ final class ConversationSidebarTests: XCTestCase {
         XCTAssertEqual(rows(legacy["recent"]).compactMap { $0["id"]?.asString }, ["recent-1", "pin-b", "pin-a"])
     }
 
+    @MainActor
     func testOrthogonalPinsCollapseToTwoSectionsAndPreserveDirectionTreesInPinnedAndRecent() throws {
         let expanded = try value(#"""
         {"directions":[
@@ -191,7 +192,8 @@ final class ConversationSidebarTests: XCTestCase {
             "conversations": .list(conversations),
         ])
 
-        let projected = fields(project(classic: expanded, expanded: expanded, enabled: true, assistant: orthogonalRoster))
+        let conversationsValue = project(classic: expanded, expanded: expanded, enabled: true, assistant: orthogonalRoster)
+        let projected = fields(conversationsValue)
         // Standalone Directions section is omitted in orthogonal mode.
         XCTAssertEqual(rows(projected["directions"]), [])
         // Pinned contains pinned direction + pinned ordinary chat (server order) + outside direction.
@@ -211,11 +213,118 @@ final class ConversationSidebarTests: XCTestCase {
         XCTAssertEqual(recent[1]["isDirection"], .bool(true))
         XCTAssertEqual(rows(recent[1]["tasks"]).map { $0["id"] }, [.string("recent-dir-task")])
 
+        // Changing only the placement must redraw both symbols without replacing the rows or closing their work.
+        let profile = try loadBundledProfile()
+        let libraries = profile.libraries()
+        let document = try Document(data: profile.compile("sidebar", libraries: libraries).encoded())
+        let sidebar = LoomRuntime(document: document, libraries: libraries, trust: .app)
+        sidebar.set("conversations", conversationsValue)
+        sidebar.set("openWork", .list([.string("chat-lead-pin")]))
+        let direction = "arrow.triangle.turn.up.right.diamond"
+        XCTAssertEqual(sidebar.value(of: "directionMarkVisible"), .bool(false))
+        for visible in [false, true, false] {
+            sidebar.set("directionMarkVisible", .bool(visible))
+            _ = sidebar.flush()
+            var icons: [String: String] = [:]
+            var taskVisible = false
+            sidebar.root.forEachDescendant { row in
+                if row.style.id == "task-chat-lead-pin-pin-dir-task" { taskVisible = true }
+                guard row.style.id.hasPrefix("chat-") else { return }
+                row.forEachDescendant { if $0.kind == .image { icons[row.style.id] = $0.style.image } }
+            }
+            XCTAssertEqual(icons["chat-lead-pin"], visible ? direction : "pin")
+            XCTAssertEqual(icons["chat-lead-recent"], visible ? direction : "bubble.left")
+            XCTAssertEqual(icons["chat-chat-pin"], "pin")
+            XCTAssertEqual(icons["chat-outside-dir"], direction)
+            XCTAssertTrue(taskVisible)
+        }
+
         // Classic tree off still keeps unpinned conversation-backed directions visible in Recent.
         let treeOff = fields(project(classic: expanded, expanded: expanded, enabled: false, assistant: orthogonalRoster))
         XCTAssertEqual(rows(treeOff["directions"]), [])
         XCTAssertEqual(rows(treeOff["pinned"]).compactMap { $0["id"]?.asString }, ["lead-pin", "chat-pin", "outside-dir"])
         XCTAssertEqual(rows(treeOff["recent"]).compactMap { $0["id"]?.asString }, ["lead-recent"])
+    }
+
+    @MainActor
+    func testDirectionBadgeSettingsPreviewAndOrthogonalPinPrerequisiteOnMac() throws {
+        let unsupported = ConversationSidebar.AssistantRoster(Value.record([
+            "conversation_pins_supported": .bool(true),
+            "conversation_pins_orthogonal": .bool(false),
+        ]))
+        XCTAssertFalse(unsupported.supportsOrthogonalConversationPins)
+        let missingPinsSupport = ConversationSidebar.AssistantRoster(Value.record([
+            "conversation_pins_supported": .bool(false),
+            "conversation_pins_orthogonal": .bool(true),
+        ]))
+        XCTAssertFalse(missingPinsSupport.supportsOrthogonalConversationPins)
+        let supported = ConversationSidebar.AssistantRoster(Value.record([
+            "conversation_pins_supported": .bool(true),
+            "conversation_pins_orthogonal": .bool(true),
+        ]))
+        XCTAssertTrue(supported.supportsOrthogonalConversationPins)
+
+        let profile = try loadBundledProfile()
+        let libraries = profile.libraries()
+        let document = try Document(data: profile.compile("settings", libraries: libraries).encoded())
+        let runtime = LoomRuntime(document: document, libraries: libraries, trust: .app)
+        runtime.set("openLayoutRegion", .string("core/navigation.sidebar-conversations"))
+
+        func setLayout(visibility: String, available: Bool) {
+            runtime.set("secondaryLayout", .list([.record([
+                "id": .string("core/navigation.sidebar-conversations"),
+                "title": .string("Layout.ConversationRows"),
+                "status": .string("ready"),
+                "feedback": .string(""),
+                "hasOverride": .bool(visibility == "pinned"),
+                "available": .bool(available),
+                "actions": .list([.record([
+                    "id": .string("core/navigation.conversation-row-direction-badge"),
+                    "visibility": .string(visibility),
+                    "allowsMore": .bool(false),
+                    "available": .bool(available),
+                    "unavailableReason": .string(available ? "" : ConversationSidebar.directionBadgeUnavailableReasonKey),
+                    "status": .string("ready"),
+                ])]),
+            ])]))
+            _ = runtime.flush()
+        }
+
+        func node(id: String) -> LoomCore.Element? {
+            var match: LoomCore.Element?
+            runtime.root.forEachDescendant { if $0.style.id == id { match = $0 } }
+            return match
+        }
+
+        func images(in root: LoomCore.Element?) -> [String] {
+            var found: [String] = []
+            root?.forEachDescendant { if $0.kind == .image, !$0.style.image.isEmpty { found.append($0.style.image) } }
+            return found
+        }
+
+        // Available + hidden: Before panel selected, After panel unselected, control enabled, no unavailable note.
+        setLayout(visibility: "hidden", available: true)
+        XCTAssertEqual(node(id: "placement-core/navigation.conversation-row-direction-badge")?.style.disabled, false)
+        XCTAssertNil(node(id: "placement-unavailable-core/navigation.conversation-row-direction-badge"))
+        let hiddenCard = try XCTUnwrap(node(id: "direction-badge-preview-hidden"))
+        let shownCard = try XCTUnwrap(node(id: "direction-badge-preview-shown"))
+        XCTAssertEqual(images(in: hiddenCard), ["checkmark", "pin", "bubble.left"])
+        XCTAssertEqual(images(in: shownCard), ["arrow.triangle.turn.up.right.diamond", "arrow.triangle.turn.up.right.diamond"])
+
+        // Available + shown: After panel selected immediately without changing sample icons.
+        setLayout(visibility: "pinned", available: true)
+        XCTAssertEqual(images(in: node(id: "direction-badge-preview-hidden")), ["pin", "bubble.left"])
+        XCTAssertEqual(images(in: node(id: "direction-badge-preview-shown")),
+                       ["checkmark", "arrow.triangle.turn.up.right.diamond", "arrow.triangle.turn.up.right.diamond"])
+
+        // Unavailable: control & restore disabled, prerequisite explanation visible, neither preview panel selected.
+        setLayout(visibility: "pinned", available: false)
+        XCTAssertEqual(node(id: "placement-core/navigation.conversation-row-direction-badge")?.style.disabled, true)
+        XCTAssertEqual(node(id: "restore-core/navigation.sidebar-conversations")?.style.disabled, true)
+        XCTAssertNotNil(node(id: "placement-unavailable-core/navigation.conversation-row-direction-badge"))
+        XCTAssertEqual(images(in: node(id: "direction-badge-preview-hidden")), ["pin", "bubble.left"])
+        XCTAssertEqual(images(in: node(id: "direction-badge-preview-shown")),
+                       ["arrow.triangle.turn.up.right.diamond", "arrow.triangle.turn.up.right.diamond"])
     }
 
     private func value(_ json: String) throws -> Value { try ValueJSON.value(data: Data(json.utf8)) }

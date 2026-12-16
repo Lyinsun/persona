@@ -82,7 +82,9 @@ type LarkxDMGuestTurn struct {
 	// VisitorRules is the exact sender+chat visitor-specific rules text. It wins over OwnerNote when non-empty.
 	VisitorRules string `json:"visitor_rules,omitempty"`
 	// ReadOnlyTools opens the curated standard read-only hub tool tier (KB/task/todo/agent reads).
-	ReadOnlyTools     bool     `json:"readonly_tools,omitempty"`
+	ReadOnlyTools bool `json:"readonly_tools,omitempty"`
+	// FullSession opens or reuses an ordinary Persona conversation instead of an isolated guest process.
+	FullSession       bool     `json:"full_session,omitempty"`
 	Review            string   `json:"review,omitempty"`
 	OnReviewError     string   `json:"on_review_error,omitempty"`
 	MaxAnswer         int      `json:"max_answer,omitempty"`

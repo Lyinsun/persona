@@ -16,10 +16,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 type fakeClock struct {
@@ -222,13 +224,13 @@ func TestRetryableFailureForgetsReceiptWhileDefiniteAndUnknownStayRecorded(t *te
 	st := NewMemStore(nil, 64)
 	d := New()
 
-	// 1. Pre-start retryable failure (503 node_unreachable, delivered: none, retryable: true) releases receipt.
+	// 1. Pre-start retryable failure (503 offline, delivered: none, retryable: true) releases receipt.
 	const retryOp = "33333333-3333-4333-8333-333333333333"
 	var retryRuns atomic.Int32
 	w1 := httptest.NewRecorder()
 	d.ServeStart(t.Context(), st, w1, startReq(retryOp, "extension", "lark", ""), samplePayload("retry"), 5*time.Second, func(context.Context, i18n.Lang, proto.StartOpID) Outcome {
 		retryRuns.Add(1)
-		return ClassifyHTTP(http.StatusServiceUnavailable, []byte(`{"code":"node_unreachable","delivered":"none","retryable":true}`), false)
+		return dispatchError(t.Context(), apierr.ErrOffline)
 	})
 	if w1.Code != http.StatusServiceUnavailable {
 		t.Fatalf("retryable first = %d %s", w1.Code, w1.Body.String())
@@ -248,7 +250,7 @@ func TestRetryableFailureForgetsReceiptWhileDefiniteAndUnknownStayRecorded(t *te
 	wd1 := httptest.NewRecorder()
 	d.ServeStart(t.Context(), st, wd1, startReq(deadlineOp, "extension", "lark", ""), samplePayload("deadline"), 5*time.Second, func(context.Context, i18n.Lang, proto.StartOpID) Outcome {
 		deadlineRuns.Add(1)
-		return ClassifyHTTP(http.StatusGatewayTimeout, []byte(`{"code":"deadline","delivered":"none","retryable":true,"stage":"preparation_timeout"}`), false)
+		return dispatchError(t.Context(), &rpc.Error{Code: "deadline", Data: json.RawMessage(`{"delivered":"none","retryable":true,"stage":"preparation_timeout"}`)})
 	})
 	if wd1.Code != http.StatusGatewayTimeout {
 		t.Fatalf("deadline first = %d %s", wd1.Code, wd1.Body.String())
@@ -269,7 +271,7 @@ func TestRetryableFailureForgetsReceiptWhileDefiniteAndUnknownStayRecorded(t *te
 		w := httptest.NewRecorder()
 		d.ServeStart(t.Context(), st, w, startReq(busyOp, "extension", "lark", ""), samplePayload("busy"), 5*time.Second, func(context.Context, i18n.Lang, proto.StartOpID) Outcome {
 			busyRuns.Add(1)
-			return ClassifyHTTP(http.StatusConflict, []byte(`{"code":"conversation_busy","delivered":"none","retryable":false}`), false)
+			return dispatchError(t.Context(), &rpc.Error{Code: "conversation_busy", Data: json.RawMessage(`{"delivered":"none","retryable":false}`)})
 		})
 		if w.Code != http.StatusConflict {
 			t.Fatalf("busy = %d %s", w.Code, w.Body.String())
@@ -286,7 +288,7 @@ func TestRetryableFailureForgetsReceiptWhileDefiniteAndUnknownStayRecorded(t *te
 		w := httptest.NewRecorder()
 		d.ServeStart(t.Context(), st, w, startReq(unknownOp, "extension", "lark", ""), samplePayload("uncertain"), 5*time.Second, func(context.Context, i18n.Lang, proto.StartOpID) Outcome {
 			unknownRuns.Add(1)
-			return ClassifyHTTP(http.StatusBadGateway, []byte(`{"code":"timeout","delivered":"unknown","retryable":false}`), true)
+			return dispatchError(t.Context(), &rpc.Error{Code: "timeout", Data: json.RawMessage(`{"delivered":"unknown","retryable":false}`)})
 		})
 		if w.Code != http.StatusBadGateway {
 			t.Fatalf("uncertain = %d %s", w.Code, w.Body.String())
@@ -436,7 +438,7 @@ func TestUnknownReceiptReconcilesViaNodeStartStatus(t *testing.T) {
 	w1 := httptest.NewRecorder()
 	d.ServeStart(t.Context(), st, w1, startReq(opID.String(), "extension", "lark", ""), payload, 5*time.Second, func(context.Context, i18n.Lang, proto.StartOpID) Outcome {
 		runs.Add(1)
-		return ClassifyHTTP(http.StatusBadGateway, []byte(`{"code":"node_unreachable","delivered":"unknown"}`), true)
+		return dispatchError(t.Context(), &rpc.Error{Code: "node_unreachable", Data: json.RawMessage(`{"delivered":"unknown"}`)})
 	})
 	if w1.Code != http.StatusBadGateway {
 		t.Fatalf("first = %d %s", w1.Code, w1.Body.String())

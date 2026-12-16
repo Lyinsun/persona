@@ -18,6 +18,7 @@ import (
 	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/sessionexec"
 	"github.com/nwverse/persona/server/internal/textfmt"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
@@ -419,7 +420,7 @@ func (n *Node) runtimeHandle(ctx context.Context, h *runtimeConn, method string,
 		var opts sendOpts
 		_ = json.Unmarshal(params, &opts)
 		var retry *echoRecord
-		var previous *sendRecord
+		var previous *sessionexec.Receipt
 		if method == proto.MethodSessionSendUnseen {
 			check := n.checkEcho(ctx, p.SessionID, opts.ClientMsgID)
 			switch check.state {
@@ -433,13 +434,21 @@ func (n *Node) runtimeHandle(ctx context.Context, h *runtimeConn, method string,
 		}
 		var said json.RawMessage // what the runtime answered: it may say the message only queued behind the turn
 		syntheticSegment := isSyntheticSegmentMsgID(opts.ClientMsgID)
-		err := n.sends.onceReplacing(opts.ClientMsgID, previous, func() error {
+		err := n.execution().Deliveries().OnceReplacing(opts.ClientMsgID, previous, func() error {
+			release, err := n.inputTurn(ctx, p.SessionID)
+			if err != nil {
+				if retry != nil {
+					return echoUnconfirmed()
+				}
+				return err
+			}
+			defer release()
 			sendFn := func() error {
 				if err := n.a2aSendReady(ctx, p.SessionID); err != nil {
 					return err
 				}
 				if h.agent() == agyAgent {
-					if err := n.agyIdleCompactBeforeInput(ctx, h, p.SessionID, p.Text, p.Images, false, false); err != nil {
+					if err := n.agyIdleCompactBeforeInput(ctx, h, p.SessionID, p.Text, p.Images, false, true); err != nil {
 						return err
 					}
 				}
@@ -497,6 +506,9 @@ func (n *Node) runtimeHandle(ctx context.Context, h *runtimeConn, method string,
 				if h.agent() == agyAgent && p.SessionID != "" && !n.isAssistantSession(p.SessionID) {
 					n.prewarmMCPDiscovery(p.SessionID, false)
 				}
+				if err := admissionFrom(ctx).Check(); err != nil {
+					return err
+				}
 				sentAt := time.Now()
 				n.ttft.arm(p.SessionID, sentAt, "")
 				finishAgy := n.runtimes.agyWorkBegin(h, method, p.SessionID)
@@ -506,7 +518,7 @@ func (n *Node) runtimeHandle(ctx context.Context, h *runtimeConn, method string,
 					n.logRuntimeSendErr(h, method, p.SessionID, err)
 				}
 				said = out
-				if err == nil {
+				if err == nil && admissionFrom(ctx).Check() == nil {
 					h.clearStopCause(p.SessionID)
 					h.clearClosed(p.SessionID)
 					if h.agent() == agyAgent && n.clearAgyStopped(p.SessionID, sentAt) {
@@ -533,12 +545,7 @@ func (n *Node) runtimeHandle(ctx context.Context, h *runtimeConn, method string,
 				}
 			}
 			if retry != nil {
-				// As sendUnseen: another send can start a turn while this retry waits for the input lock.
-				unlock, err := n.inputTurn(ctx, p.SessionID)
-				if err != nil {
-					return echoUnconfirmed()
-				}
-				defer unlock()
+				// The turn may have changed while waiting for prior input.
 				check := n.readEcho(ctx, p.SessionID, opts.ClientMsgID)
 				if check.state == proto.EchoSeen {
 					return nil

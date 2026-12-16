@@ -618,7 +618,7 @@ func TestAssistantCodexPersistedModelNotFoundClearsSessionState(t *testing.T) {
 		p.launcher = "codex"
 		p.model = modelExecution{Model: "stale-codex", PersistedModel: true}
 		p.busy = true
-		n.procs[testThread] = p
+		n.processes.Register(testThread, "", p)
 		n.state.put(testThread, sessionState{
 			Launcher:         "codex",
 			Cwd:              p.cwd,
@@ -655,7 +655,7 @@ func TestAssistantCodexPersistedModelNotFoundClearsSessionState(t *testing.T) {
 		p.launcher = "codex"
 		p.model = modelExecution{Model: "explicit-codex", Fingerprint: "fp-pick", PersistedModel: false, FromRecovery: false}
 		p.busy = true
-		n.procs[testThread] = p
+		n.processes.Register(testThread, "", p)
 		n.state.put(testThread, sessionState{
 			Launcher:         "codex",
 			Cwd:              p.cwd,

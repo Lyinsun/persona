@@ -6,51 +6,91 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 )
 
-// The legacy environment switches that predate the saved settings document. Each strategy package owns its gate
-// expression; this package mirrors those expressions so a GET without a document can report the effective snapshot
-// instead of an all-false one. memorycontrols cannot import the strategy packages (they import it), so the mirror is
-// kept here and pinned by tests. Each line keeps the exact spelling its own gate accepts.
+// The legacy names predate the saved memory settings document.
 const (
-	envMemoryLab                = "PERSONA_MEMORYLAB"
-	envQualityReport            = "PERSONA_MEMORYLAB_EVAL"
-	envTaskOutcomeEvidence      = "PERSONA_MEMORYLAB_TASK_LOOP"
+	EnvMemoryLab                = "PERSONA_MEMORYLAB"
+	EnvQualityReport            = "PERSONA_MEMORYLAB_EVAL"
+	EnvTaskOutcomeEvidence      = "PERSONA_MEMORYLAB_TASK_LOOP"
 	envPreferenceSourceEvidence = "PERSONA_MEMORYLAB_PREFERENCE_EVIDENCE"
-	envWeightedLexicalRanking   = "PERSONA_MEMORYLAB_SCORE_V2"
-	envUniqueProjectAlias       = "PERSONA_MEMORYLAB_PROJECT_ALIAS"
-	envRepeatMemoryCooldown     = "PERSONA_MEMORYLAB_TURN_FATIGUE"
+	EnvWeightedLexicalRanking   = "PERSONA_MEMORYLAB_SCORE_V2"
+	EnvUniqueProjectAlias       = "PERSONA_MEMORYLAB_PROJECT_ALIAS"
+	EnvRepeatMemoryCooldown     = "PERSONA_MEMORYLAB_TURN_FATIGUE"
 	envStyleRegressionGate      = "PERSONA_MEMORYLAB_REGRESSION_GATE"
 	envBudgetFairness           = "PERSONA_MEMORYLAB_BUDGET_V2"
+	envCacheGuard               = "PERSONA_MEMORYLAB_CACHE_GUARD"
+	envRegressionPromptVersion  = "PERSONA_MEMORYLAB_REGRESSION_PROMPT_VERSION"
+	envRegressionModelVersion   = "PERSONA_MEMORYLAB_REGRESSION_MODEL_VERSION"
 )
 
-// legacySettingsFromEnv reports every switch the legacy gates would enable on their own. It is the snapshot GET serves
-// while no settings document exists, so the client echoes exactly what the strategies resolve and a later full PUT does
-// not overwrite an environment-enabled switch with false. A nil getenv means no environment and therefore all off.
-func legacySettingsFromEnv(getenv func(string) string) assistantwire.MemoryQualitySettings {
-	if getenv == nil {
-		return assistantwire.MemoryQualitySettings{}
-	}
-	memoryLab := getenv(envMemoryLab) == "1"
-	return assistantwire.MemoryQualitySettings{
-		QualityReport:            memoryLab && getenv(envQualityReport) == "1",
-		TaskOutcomeEvidence:      memoryLab && getenv(envTaskOutcomeEvidence) == "1",
-		PreferenceSourceEvidence: memoryLab && getenv(envPreferenceSourceEvidence) == "1",
-		// memrecall's recall gate accepts 1/true/on/yes for both switches, unlike the exact "1" gates above.
-		WeightedLexicalRanking: recallGateOn(getenv, envMemoryLab) && recallGateOn(getenv, envWeightedLexicalRanking),
-		UniqueProjectAlias:     memoryLab && getenv(envUniqueProjectAlias) == "1",
-		// The turn-fatigue gate trims whitespace before comparing, so " 1 " enables it.
-		RepeatMemoryCooldown: strings.TrimSpace(getenv(envMemoryLab)) == "1" &&
-			strings.TrimSpace(getenv(envRepeatMemoryCooldown)) == "1",
-		StyleRegressionGate: memoryLab && getenv(envStyleRegressionGate) == "1",
-		BudgetFairness:      memoryLab && getenv(envBudgetFairness) == "1",
-	}
+// LegacyEnv interprets the original memory switches without consulting saved settings.
+// Its zero value disables every switch.
+type LegacyEnv struct {
+	master string
+	getenv func(string) string
 }
 
-// recallGateOn mirrors memrecall.recallEnvEnabled: a case-insensitive 1/true/on/yes after trimming.
-func recallGateOn(getenv func(string) string, key string) bool {
-	switch strings.ToLower(strings.TrimSpace(getenv(key))) {
+// ParseLegacyEnv reads the master once. Each strategy reads only its own switch,
+// and a settings GET uses the same rules for the entire snapshot.
+func ParseLegacyEnv(getenv func(string) string) LegacyEnv {
+	if getenv == nil {
+		return LegacyEnv{}
+	}
+	return LegacyEnv{master: getenv(EnvMemoryLab), getenv: getenv}
+}
+
+func (e LegacyEnv) exact(key string) bool {
+	return e.master == "1" && e.getenv(key) == "1"
+}
+
+func (e LegacyEnv) QualityReport() bool            { return e.exact(EnvQualityReport) }
+func (e LegacyEnv) TaskOutcomeEvidence() bool      { return e.exact(EnvTaskOutcomeEvidence) }
+func (e LegacyEnv) PreferenceSourceEvidence() bool { return e.exact(envPreferenceSourceEvidence) }
+func (e LegacyEnv) UniqueProjectAlias() bool       { return e.exact(EnvUniqueProjectAlias) }
+func (e LegacyEnv) StyleRegressionGate() bool      { return e.exact(envStyleRegressionGate) }
+func (e LegacyEnv) BudgetFairness() bool           { return e.exact(envBudgetFairness) }
+
+// RepeatMemoryCooldown accepts whitespace around either "1".
+func (e LegacyEnv) RepeatMemoryCooldown() bool {
+	return strings.TrimSpace(e.master) == "1" && strings.TrimSpace(e.getenv(EnvRepeatMemoryCooldown)) == "1"
+}
+
+// WeightedLexicalRanking accepts the recall spellings on both switches.
+func (e LegacyEnv) WeightedLexicalRanking() bool {
+	return RecallSwitchOn(e.master) && RecallSwitchOn(e.getenv(EnvWeightedLexicalRanking))
+}
+
+// RecallSwitchOn interprets the loose boolean values shared by the recall selectors.
+func RecallSwitchOn(value string) bool {
+	switch strings.ToLower(strings.TrimSpace(value)) {
 	case "1", "true", "on", "yes":
 		return true
 	default:
 		return false
 	}
+}
+
+// Settings returns the legacy values to echo until the owner saves a document.
+func (e LegacyEnv) Settings() assistantwire.MemoryQualitySettings {
+	return assistantwire.MemoryQualitySettings{
+		QualityReport:            e.QualityReport(),
+		TaskOutcomeEvidence:      e.TaskOutcomeEvidence(),
+		PreferenceSourceEvidence: e.PreferenceSourceEvidence(),
+		WeightedLexicalRanking:   e.WeightedLexicalRanking(),
+		UniqueProjectAlias:       e.UniqueProjectAlias(),
+		RepeatMemoryCooldown:     e.RepeatMemoryCooldown(),
+		StyleRegressionGate:      e.StyleRegressionGate(),
+		BudgetFairness:           e.BudgetFairness(),
+	}
+}
+
+// CacheGuard is environment-only and has no saved switch.
+func (e LegacyEnv) CacheGuard() bool { return e.exact(envCacheGuard) }
+
+// RegressionVersions identifies the replay environment independently of the gate.
+func (e LegacyEnv) RegressionVersions() (assistantwire.MemoryDreamRegressionPromptVersion, assistantwire.MemoryDreamRegressionModelVersion) {
+	if e.getenv == nil {
+		return "", ""
+	}
+	return assistantwire.MemoryDreamRegressionPromptVersion(strings.TrimSpace(e.getenv(envRegressionPromptVersion))),
+		assistantwire.MemoryDreamRegressionModelVersion(strings.TrimSpace(e.getenv(envRegressionModelVersion)))
 }

@@ -6,7 +6,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
-	"github.com/nwverse/persona/server/internal/assistant/readiness"
+	"github.com/nwverse/persona/server/internal/assistant/secrets"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
@@ -14,8 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// models is the Service's models component (internal/assistant/models). New makes it; a Service a test builds as a
-// literal gets one at its first use, with the empty books the Service's own fields had before the move (#23574).
+// New sets up models. A Service built as a literal in tests gets the same empty component on first use (#23574).
 func (s *Service) models() *models.Component {
 	if c := s.modelsComponent.Load(); c != nil {
 		return c
@@ -173,7 +172,7 @@ func (h modelsHost) SavedEffectiveLauncher(ctx context.Context) (string, bool) {
 }
 
 func (h modelsHost) SavedLauncher(ctx context.Context) (string, bool) { return h.s.savedLauncher(ctx) }
-func (h modelsHost) SecretRefs() models.LauncherSecrets               { return h.s.refs }
+func (h modelsHost) SecretRefs() models.LauncherSecrets               { return secrets.ForModels(h.s.refs) }
 
 func (h modelsHost) SendOnPick(ctx context.Context, machine string, sid string, p map[string]any, pick models.ModelPick, lang i18n.Lang) error {
 	return h.s.sendOnPick(ctx, machine, sid, p, pick, lang)
@@ -213,9 +212,6 @@ func (h modelsHost) LimitOfTurn(sess proto.Session) proto.Session { return limit
 func (h modelsHost) LatestTurnError(sess proto.Session) (text, kind string) {
 	return latestTurnError(sess)
 }
-
-func (h modelsHost) MissingCode(text string) string   { return readiness.MissingCode(text) }
-func (h modelsHost) TransientStartErr(err error) bool { return transientStartErr(err) }
 
 func (h modelsHost) LogicalRefusal(ctx context.Context, code string) error {
 	return logicalRefusal(ctx, code)

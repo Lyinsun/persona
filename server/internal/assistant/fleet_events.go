@@ -1,7 +1,6 @@
 package assistant
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/cardreceipt"
+	"github.com/nwverse/persona/server/internal/assistant/convpins"
 	"github.com/nwverse/persona/server/internal/assistant/mcpdedup"
 	"github.com/nwverse/persona/server/internal/assistant/meetingtools"
 	"github.com/nwverse/persona/server/internal/assistant/models"
@@ -341,27 +341,24 @@ func (s *Service) nodeRequest(ctx context.Context, machine, method string, param
 		if !s.fleetOn() {
 			return nil, false, nil
 		}
-		var in struct {
-			MachineID string          `json:"machine_id"`
-			SessionID string          `json:"session_id"`
-			Direction json.RawMessage `json:"direction"`
-		}
-		if err := json.Unmarshal(params, &in); err != nil {
-			return directionFileNodeReply(directionFilingResult{}, nil, directionInvalidf("arguments: %v", err)), true, nil
-		}
-		if len(bytes.TrimSpace(in.Direction)) == 0 {
-			return directionFileNodeReply(directionFilingResult{}, nil, directionInvalidf("direction is required (string or null)")), true, nil
-		}
-		target, err := directionTarget(in.Direction)
+		mid, sid, target, err := convpins.DirectionFileNodeArgs(params, machine)
 		if err != nil {
-			return directionFileNodeReply(directionFilingResult{}, nil, directionInvalidf("direction: %v", err)), true, nil
+			return directionFileNodeReply(directionFilingResult{}, nil, directionInvalidf("%v", err)), true, nil
 		}
-		mid := strings.TrimSpace(in.MachineID)
-		if mid == "" {
-			mid = machine
-		}
-		out, refusal, err := s.fileDirectionSessionInput(ctx, fileDirectionSessionInput{Machine: mid, Session: in.SessionID, Target: target})
+		out, refusal, err := s.fileDirectionSessionInput(ctx, fileDirectionSessionInput{Machine: mid, Session: sid, Target: target})
 		return directionFileNodeReply(out, refusal, err), true, nil
+	case assistantwire.MethodDirectionFiling: // personad file-session --get (#33333)
+		if !s.fleetOn() {
+			return nil, false, nil
+		}
+		return convpins.DirectionFilingNode(params, machine, s.canonical, validSessionID, func(k [2]string) (string, bool, error) {
+			records, err := s.directionSessionRecords(ctx)
+			if err != nil {
+				return "", false, err
+			}
+			e, ok := s.directionEntries(records)[k]
+			return e.Direction, ok && e.live(), nil
+		}, func(id string) string { d, _, _ := s.directionSnapshot(ctx, id); return d.Project }), true, nil
 	}
 	if err := s.conversationParamsAvailable(ctx, machine, params); err != nil {
 		return nil, true, err
@@ -532,6 +529,13 @@ func (s *Service) nodeRequest(ctx context.Context, machine, method string, param
 			}
 		}
 		return out, true, nil
+	case assistantwire.NodeInTurn:
+		var q assistantwire.InTurnQuery
+		if err := json.Unmarshal(params, &q); err != nil {
+			return nil, true, err
+		}
+		out, err := s.pullInTurn(ctx, machine, q)
+		return out, true, err
 	case "mcp.call":
 		p, err := mcpdedup.DecodeRequest(params)
 		if err != nil {
@@ -593,7 +597,7 @@ func (s *Service) nodeRequest(ctx context.Context, machine, method string, param
 				return s.guests.dm.Dispatch(ctx, key, p.SessionID(), p.Name(), p.Args(), p.Origin(),
 					func(ctx context.Context, session, name string, args json.RawMessage, origin string) proto.ToolResult {
 						res := s.mcpCallWithOrigin(ctx, machine, session, name, args, true, origin)
-						return s.a2aAttachInTurn(ctx, session, res)
+						return s.a2aAttachInTurn(ctx, session, res, machine)
 					})
 			}
 			if key, group, err := s.groupGuestOf(ctx, machine, p.SessionID()); err == nil && group {
@@ -624,7 +628,7 @@ func (s *Service) nodeRequest(ctx context.Context, machine, method string, param
 			session := s.guestEffectiveSession(ctx, machine, p.SessionID())
 			res := s.mcpCallWithOrigin(ctx, machine, session, p.Name(), p.Args(), p.Assistant(), p.Origin())
 			if p.Assistant() {
-				res = s.a2aAttachInTurn(ctx, session, res)
+				res = s.a2aAttachInTurn(ctx, session, res, machine)
 			}
 			return res
 		})

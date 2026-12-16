@@ -21,12 +21,12 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
-
 	"github.com/nwverse/persona/server/internal/assistantskills"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/sessionexec"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
 
@@ -117,7 +117,7 @@ type codexRemote struct {
 	mu         sync.Mutex
 	threads    map[string]remoteThread
 	asks       map[string]*remoteAsk
-	joins      typingLocks
+	joins      sessionexec.Queue
 	finished   map[string]bool
 	ready      bool
 	// models: the efforts each model takes, from model/list (codex_effort.go); nil until read.
@@ -1021,7 +1021,7 @@ func (n *Node) codexSharedRemoteIn(home string, pass *codexListPass) *codexRemot
 // coldResume explicitly loads and subscribes an idle history thread on this shared app-server after the caller
 // verified no live writer or active writer lock holds it. Never called during session listing.
 func (c *codexRemote) coldResume(ctx context.Context, id string, src codexSource, cwd string) error {
-	defer c.joins.lock(id)()
+	defer c.joins.Take(id)()
 	c.mu.Lock()
 	ready, wire := c.ready, c.wire
 	existing, loaded := c.threads[src.thread]
@@ -1195,7 +1195,7 @@ func (c *codexRemote) coldResume(ctx context.Context, id string, src codexSource
 }
 
 func (c *codexRemote) join(ctx context.Context, id string, remember bool) error {
-	defer c.joins.lock(id)()
+	defer c.joins.Take(id)()
 	owner, t, err := c.n.codexOwnerCtx(ctx, id)
 	if err != nil || owner != c {
 		if err != nil {
@@ -1284,7 +1284,7 @@ func (c *codexRemote) join(ctx context.Context, id string, remember bool) error 
 }
 
 func (n *Node) attachCodex(ctx context.Context, id string) error {
-	defer n.typing.lock(id)()
+	defer n.execution().Writes().Take(id)()
 	c, _, err := n.codexOwnerCtx(ctx, id)
 	if err != nil {
 		return codexOwnerRefusal(err, "仅查看")
@@ -1616,7 +1616,7 @@ func (c *codexRemote) activeTurn(ctx context.Context, thread string) string {
 }
 
 func (n *Node) interruptCodex(ctx context.Context, id string) error {
-	defer n.typing.lock(id)()
+	defer n.execution().Writes().Take(id)()
 	c, t, err := n.codexOwnerCtx(ctx, id)
 	if errors.Is(err, errCodexNoOwner) {
 		if src, ok := n.codexSource(id); ok && codexDesktopChat(src) {

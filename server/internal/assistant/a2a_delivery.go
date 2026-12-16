@@ -539,6 +539,7 @@ func (s *Service) a2aDeliver(ctx context.Context, st a2aStore, cfg assistantwire
 			if !wakeClaim.empty() {
 				keep, keepCancel := context.WithTimeout(context.WithoutCancel(wakeCtx), 3*time.Second)
 				s.finishWakeInTurn(keep, st, wakeClaim, receipt, reason, noDelivery)
+				s.signalInTurn(keep, to.Machine, to.Session)
 				keepCancel()
 			}
 			s.a2aWakes.finish(to, senderKey, wakeAt, noDelivery, reason)
@@ -784,10 +785,7 @@ func (s *Service) a2aLaunch(ctx context.Context, st a2aStore, t *a2aTask) error 
 			s.models().ApplyResolvedToParams(ctx, resolved, request)
 			request["prompt"] = a2aPrompt(&taskSnap, &first, from, lang, s.a2aLaunchExecutable(ctx, dev, request))
 			started, err = s.startResolved(context.WithValue(ctx, placementTaskKey{}, taskID), resolved, request, launchCustodyMeta{
-				ParentMachine: from.Machine,
-				ParentSession: from.Session,
-				Origin:        proto.SubagentOriginA2A,
-				A2ATaskID:     taskID,
+				ParentMachine: from.Machine, ParentSession: from.Session, Origin: proto.SubagentOriginA2A, A2ATaskID: taskID,
 			})
 			definite = err != nil && !startResultUnknown(err) && !sendUnknown(err)
 		}

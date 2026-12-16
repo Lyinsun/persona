@@ -674,6 +674,19 @@ its task decision together before sending it to a hook. A plan approval must sel
 mode can fall back to bypass permissions on the node. Count confirmation dispatch at `tellUser`, not interaction
 creation or app presentation; quiet tasks and supervisor routing also show cards without ringing the user.
 
+## Compacting a revocation history must not drop what it matches on (#33362)
+
+Shrinking a bounded denial list by deleting a field changes what it holds. Dropping a revoked directory's physical path
+and keeping only its repository hash let a nested repository or submodule inside that directory start cardless. Keep a
+fixed-size digest of the path instead and match it against every ancestor of the target, so the hold keeps its subtree
+semantics. A marker that stands for many entries must change its key with every entry it absorbs (a seal chained over
+their keys), or a Start card confirmed before a later revocation still matches. A new stored shape also has to read the
+old one: an older history recorded a retargeted grant as two entries, and the first update after upgrade merges them
+rather than counting them against the new cap. Size the saving the way the cap measures it: a path counted in raw bytes
+skipped compaction when JSON escaping (`<` becomes six bytes) made it long, and the machine collapsed instead. And a
+key the owner confirmed for one unreadable path was confirmed against the revocations of that moment: a later
+revocation of a directory containing the path needs its own key, or the old card starts inside it.
+
 ## Supervisor assignment must respect the policy channel (#10338)
 
 A runtime-backed chat can plan work and receive owner replies. A task reviewer needs a separate policy channel on every supervised turn. Check the session's execution source when dispatch assigns the reviewer, including plans that waited for approval and scheduled chats listed as leaders. A permanent policy refusal ends that relay. The task and its worker reports stay available for review. Routing only at dispatch is not enough: tasks a runtime chat supervised before that, and digests already queued for it, must route around it when they are delivered (`digestTarget`), and the node must never shut the owner out because a policy came with an ordinary message: it refuses only the manager's supervision message (#11121).

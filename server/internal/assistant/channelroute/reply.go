@@ -19,18 +19,26 @@ const ReplyTool = "channel_reply"
 // ObserveReplyText evaluates a full, unsplit channel_reply text against Persona's Layer 1
 // observation-only visible-write boundary using optional connector-manifest prefixes and autolinks.
 func ObserveReplyText(text string, handlePrefixes, autolinks []string) visiblewrite.Result {
+	return ObserveReplyEnvelope(text, handlePrefixes, autolinks).Result()
+}
+
+// ObserveReplyEnvelope runs deterministic airlock preparation over a channel_reply body and
+// returns the full PreparedWrite (including anonymous payload hash and unresolved entity count).
+func ObserveReplyEnvelope(text string, handlePrefixes, autolinks []string) visiblewrite.PreparedWrite {
 	policy, ok := visiblewrite.LookupBuiltin(ReplyTool)
 	if !ok {
-		return visiblewrite.Result{}
+		return visiblewrite.PreparedWrite{}
 	}
-	opts := []visiblewrite.PrepareOption{visiblewrite.WithDeltaText(text)}
+	opts := []visiblewrite.EnvelopeOption{
+		visiblewrite.WithChannel(visiblewrite.ChannelChannelReply),
+	}
 	if len(handlePrefixes) > 0 {
-		opts = append(opts, visiblewrite.WithHandlePrefixes(handlePrefixes))
+		opts = append(opts, visiblewrite.WithEnvelopeHandlePrefixes(handlePrefixes))
 	}
 	if len(autolinks) > 0 {
-		opts = append(opts, visiblewrite.WithAutolinks(autolinks))
+		opts = append(opts, visiblewrite.WithEnvelopeAutolinks(autolinks))
 	}
-	return visiblewrite.PrepareVisibleWrite(policy, opts...)
+	return visiblewrite.PrepareEnvelope(visiblewrite.NewEnvelope(policy, text, opts...))
 }
 
 func (anchors Anchors) SendReply(machine, session string, args []byte, send func(assistantwire.ChannelAnchor, string, channel.SendParams) error) (string, error) {

@@ -9,7 +9,7 @@ import (
 
 var (
 	gwCmdNameRe = lazyre.New(`^[A-Za-z0-9._-]+$`)
-	gwPsColsRe  = lazyre.New(`^[A-Za-z0-9_,=%:-]+$`)
+	gwPsColsRe  = lazyre.New(`^[A-Za-z0-9_,=%: -]+$`)
 	gwPsPIDsRe  = lazyre.New(`^[0-9]+(?:,[0-9]+)*$`)
 )
 
@@ -80,32 +80,96 @@ func proveCommandVArgs(args []string) bool {
 	return true
 }
 
+func validPsCols(v string) bool {
+	trimmed := strings.TrimSpace(v)
+	return trimmed != "" && !strings.HasPrefix(trimmed, "-") && gwPsColsRe.MatchString(v)
+}
+
 func provePsArgs(args []string) bool {
 	if len(args) == 0 {
 		return true
 	}
 	for i := 0; i < len(args); i++ {
 		a := args[i]
-		switch a {
-		case "aux", "ax", "-ef", "-e", "-f", "-A", "--no-headers":
-			continue
-		case "-o":
-			if i+1 >= len(args) || !gwPsColsRe.MatchString(args[i+1]) {
+		if strings.HasPrefix(a, "--") {
+			flag, val, inline := strings.Cut(a, "=")
+			switch flag {
+			case "--no-headers":
+				if inline {
+					return false
+				}
+			case "--format":
+				if !inline {
+					if i+1 >= len(args) {
+						return false
+					}
+					i++
+					val = args[i]
+				}
+				if !validPsCols(val) {
+					return false
+				}
+			case "--pid":
+				if !inline {
+					if i+1 >= len(args) {
+						return false
+					}
+					i++
+					val = args[i]
+				}
+				if !gwPsPIDsRe.MatchString(val) {
+					return false
+				}
+			default:
 				return false
 			}
-			i++
-		case "-p":
-			if i+1 >= len(args) || !gwPsPIDsRe.MatchString(args[i+1]) {
+			continue
+		}
+		if strings.HasPrefix(a, "-") && len(a) > 1 {
+			// POSIX dashed flags only: reject macOS/BSD -E (environment dump) and unknown flags.
+			for j := 1; j < len(a); j++ {
+				switch a[j] {
+				case 'e', 'f', 'A', 'a', 'x', 'w':
+				case 'o':
+					val := a[j+1:]
+					if val == "" {
+						if i+1 >= len(args) {
+							return false
+						}
+						i++
+						val = args[i]
+					}
+					if !validPsCols(val) {
+						return false
+					}
+					j = len(a)
+				case 'p':
+					val := a[j+1:]
+					if val == "" {
+						if i+1 >= len(args) {
+							return false
+						}
+						i++
+						val = args[i]
+					}
+					if !gwPsPIDsRe.MatchString(val) {
+						return false
+					}
+					j = len(a)
+				default:
+					return false
+				}
+			}
+			continue
+		}
+		switch a {
+		case "aux", "auxw", "auxww", "ax", "axw", "axww":
+		case "axo", "axwo", "axwwo":
+			if i+1 >= len(args) || !validPsCols(args[i+1]) {
 				return false
 			}
 			i++
 		default:
-			if val, ok := strings.CutPrefix(a, "-o"); ok && val != "" && gwPsColsRe.MatchString(val) {
-				continue
-			}
-			if val, ok := strings.CutPrefix(a, "-p"); ok && val != "" && gwPsPIDsRe.MatchString(val) {
-				continue
-			}
 			// Reject BSD `e` (environment dump, e.g., `ps auxe`, `ps eww`, `ps e`) and all other unknown flags.
 			return false
 		}
@@ -339,7 +403,17 @@ func ContainerQuery(w []string) bool {
 	case "network", "volume":
 		return len(w) == 3 && w[2] == "ls"
 	case "compose":
-		return len(w) == 3 && w[2] == "ps"
+		if len(w) < 3 || w[2] != "ps" {
+			return false
+		}
+		for _, arg := range w[3:] {
+			switch arg {
+			case "-a", "--all", "-q", "--quiet", "-aq", "-qa":
+			default:
+				return false
+			}
+		}
+		return true
 	case "ps", "images", "logs", "inspect", "version", "info", "stats":
 	default:
 		return false
@@ -353,8 +427,12 @@ func ContainerQuery(w []string) bool {
 				return false
 			}
 			noStream = true
-		case "-a", "--all", "-q", "--quiet", "--no-trunc":
+		case "-a", "--all", "-q", "--quiet", "-aq", "-qa", "--no-trunc":
 			if cmd != "ps" && cmd != "images" && cmd != "stats" {
+				return false
+			}
+		case "-t", "--timestamps":
+			if cmd != "logs" {
 				return false
 			}
 		default:
@@ -365,12 +443,20 @@ func ContainerQuery(w []string) bool {
 				operands++
 				continue
 			}
+			if cmd == "logs" {
+				if v, ok := strings.CutPrefix(w[i], "-n"); ok && v != "" && !strings.HasPrefix(v, "=") {
+					if !digits(v) {
+						return false
+					}
+					continue
+				}
+			}
 			k, v, ok := optionValue(w, &i)
 			if !ok {
 				return false
 			}
 			switch k {
-			case "--tail":
+			case "--tail", "-n":
 				if cmd != "logs" || !digits(v) {
 					return false
 				}
@@ -415,12 +501,7 @@ func KubeQuery(w []string) bool {
 	if len(w) < 2 || w[0] != "kubectl" {
 		return false
 	}
-	switch w[1] {
-	case "get", "describe", "logs", "explain", "version", "top", "api-resources":
-	default:
-		return false
-	}
-	for _, arg := range w[2:] {
+	for _, arg := range w[1:] {
 		lower := strings.ToLower(arg)
 		if strings.Contains(lower, "secret") || strings.Contains(lower, "template") || strings.Contains(lower, "file") || strings.Contains(arg, "..") {
 			return false
@@ -431,7 +512,23 @@ func KubeQuery(w []string) bool {
 			}
 		}
 	}
-	for i := 2; i < len(w); i++ {
+	subIdx := 1
+	for subIdx < len(w) && strings.HasPrefix(w[subIdx], "-") {
+		k, v, ok := optionValue(w, &subIdx)
+		if !ok || (k != "-n" && k != "--namespace") || !BareName(v) {
+			return false
+		}
+		subIdx++
+	}
+	if subIdx >= len(w) {
+		return false
+	}
+	switch w[subIdx] {
+	case "get", "describe", "logs", "explain", "version", "top", "api-resources":
+	default:
+		return false
+	}
+	for i := subIdx + 1; i < len(w); i++ {
 		if !strings.HasPrefix(w[i], "-") {
 			continue
 		}
@@ -591,7 +688,32 @@ func LsofQuery(w []string) bool {
 	return true
 }
 
-var treeFlag = lazyre.New("^-[adfspugDhxNCncrQvq]+$")
+const treeShortBoolFlags = "adfspugDhxNCncrQvq"
+
+var treeFlag = lazyre.New("^-[" + treeShortBoolFlags + "]+$")
+
+// TreeFlagTakesNext reports whether arg is a single-dash short-flag bundle
+// accepted by TreeReads whose final character ('L', 'I', or 'P') consumes the
+// following argument.
+func TreeFlagTakesNext(arg string) bool {
+	return treeShortValueFlag(arg) != 0
+}
+
+func treeShortValueFlag(arg string) byte {
+	if len(arg) < 2 || arg[0] != '-' || arg[1] == '-' {
+		return 0
+	}
+	last := arg[len(arg)-1]
+	if last != 'L' && last != 'I' && last != 'P' {
+		return 0
+	}
+	for i := 1; i < len(arg)-1; i++ {
+		if strings.IndexByte(treeShortBoolFlags, arg[i]) < 0 {
+			return 0
+		}
+	}
+	return last
+}
 
 func TreeReads(w []string) bool {
 	if len(w) == 0 || w[0] != "tree" {
@@ -606,21 +728,21 @@ func TreeReads(w []string) bool {
 			afterEnd = true
 			continue
 		}
-		if w[i] == "-L" {
+		switch treeShortValueFlag(w[i]) {
+		case 'L':
 			if i+1 >= len(w) || !digits(w[i+1]) {
+				return false
+			}
+			i++
+			continue
+		case 'I', 'P':
+			if i+1 >= len(w) || w[i+1] == "" || strings.HasPrefix(w[i+1], "-") {
 				return false
 			}
 			i++
 			continue
 		}
 		if v, ok := strings.CutPrefix(w[i], "-L"); ok && digits(v) {
-			continue
-		}
-		if w[i] == "-I" || w[i] == "-P" {
-			if i+1 >= len(w) || w[i+1] == "" || strings.HasPrefix(w[i+1], "-") {
-				return false
-			}
-			i++
 			continue
 		}
 		if strings.HasPrefix(w[i], "--") {

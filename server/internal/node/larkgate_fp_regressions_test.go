@@ -245,9 +245,9 @@ func TestLarkFPFixesPermissionModes(t *testing.T) {
 			n := codexTestNode(t)
 			fh := withFakeHub(t, n)
 			cwd := t.TempDir()
-			n.larkCfg, n.larkCfgAt = olCfg(), time.Now().Add(time.Hour)
-			n.larkCfg.Gates = []proto.CommandGate{exampleGate("")}
-			n.procs[testThread] = &assistantProc{id: testThread, agent: "claude", origin: tc.origin, cwd: cwd, exited: make(chan struct{})}
+			n.setPolicy(olCfg(), time.Now().Add(time.Hour))
+			n.editPolicy(func(c *proto.AssistantLark) { c.Gates = []proto.CommandGate{exampleGate("")} })
+			n.processes.Register(testThread, "", &assistantProc{id: testThread, agent: "claude", origin: tc.origin, cwd: cwd, exited: make(chan struct{})})
 			n.persistModes(testThread, tc.mode, "")
 			if tc.health {
 				n.gates().markSpace(testThread)
@@ -285,7 +285,7 @@ func TestLarkCommandLookupFlags(t *testing.T) {
 		{"command -- -v lark-cli stays non-lookup", `command -- -v lark-cli`, true, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			v := classifyLark(tc.command, gates, t.TempDir(), testGatewayRisk)
+			v := classifyLark(tc.command, gates, t.TempDir(), fakeRisk)
 			if v.unknown != tc.wantUnknown || len(v.calls) != tc.wantCalls {
 				t.Fatalf("classifyLark(%q): unknown=%v calls=%d (nonCall=%v), want unknown=%v calls=%d",
 					tc.command, v.unknown, len(v.calls), v.nonCallMentionsGateOrCLI, tc.wantUnknown, tc.wantCalls)

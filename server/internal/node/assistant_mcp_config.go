@@ -1,6 +1,8 @@
 package node
 
 import (
+	"github.com/nwverse/persona/server/internal/localpath"
+
 	"errors"
 	"os"
 	"path/filepath"
@@ -32,7 +34,7 @@ func privateAssistantMCPFlags(flags []string) ([]string, func(), error) {
 	if i < 0 || i+1 >= len(flags) {
 		return nil, cleanup, errors.New("missing assistant MCP config")
 	}
-	dir, err := privateCacheDir("assistant-mcp")
+	dir, err := localpath.PrivateCacheDir("assistant-mcp")
 	if err != nil {
 		return nil, cleanup, err
 	}

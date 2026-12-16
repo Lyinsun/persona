@@ -18,6 +18,7 @@ import (
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/localpath"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -164,7 +165,7 @@ func newIDFrom(ctx context.Context) string {
 // one that failed to start left nothing to resume; its start asked again starts it.
 func (n *Node) knowsConversation(id string) bool {
 	n.mu.Lock()
-	p := n.procs[id]
+	p := n.processes.Session(id)
 	n.mu.Unlock()
 	return p != nil || n.transcriptPath(id) != ""
 }
@@ -930,7 +931,7 @@ func (n *Node) localGuestLauncherBootstrap(ctx context.Context, c net.Conn, laun
 		return nil, false
 	}
 	n.mu.Lock()
-	p := n.procs[id]
+	p := n.processes.Session(id)
 	n.mu.Unlock()
 	if p == nil || !p.guest || p.agent != "claude" || !p.attributable() || p.hasStarted() || p.guestLaunchDone.Load() {
 		return nil, false
@@ -1341,4 +1342,11 @@ func (n *Node) customDataDir() bool {
 	}
 	d := filepath.Clean(n.dir)
 	return d != filepath.Join(n.home, ".persona") && d != filepath.Join(n.home, compat.StateDir)
+}
+
+func workspaceDiskCaseIn(path string, pass *codexListPass) string {
+	if pass == nil {
+		return localpath.DiskCase(path)
+	}
+	return localpath.DiskCaseIn(path, &pass.diskNames)
 }

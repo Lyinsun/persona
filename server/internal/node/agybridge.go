@@ -803,8 +803,10 @@ func (rh *RuntimeHost) localAgyAccount(h *runtimeConn, hello runtimeHello) bool 
 		return false
 	}
 	home := userHome()
-	if n := rh.current(); n != nil && n.home != "" {
-		home = n.home
+	if n := rh.current(); n != nil {
+		if dir, _, _ := n.runtimePaths(); dir != "" {
+			home = dir
+		}
 	}
 	return sameDir(hello.DataDir, agyDataRootIn(home))
 }

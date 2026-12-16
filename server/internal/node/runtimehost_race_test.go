@@ -116,7 +116,7 @@ func TestRuntimeHostStaleDetachDoesNotInvertHubStateAndPreservesOfflineEdge(t *t
 		synctest.Wait()
 
 		armed.Store(true)
-		rh.detach(a)
+		detachTestHub(rh, a)
 
 		// Wait until the blocked runtime is mid-write of connected:false.
 		<-inBlock
@@ -177,7 +177,7 @@ func TestRuntimeHostStaleAttachDoesNotInvertHubState(t *testing.T) {
 		// Wait until one runtime is mid-write of connected:true.
 		<-inBlock
 
-		rh.detach(a)
+		detachTestHub(rh, a)
 		synctest.Wait()
 		close(release)
 		synctest.Wait()
@@ -239,7 +239,7 @@ func TestRuntimeHostWedgedRuntimeDoesNotStarveHealthyRuntimes(t *testing.T) {
 			t.Fatalf("healthy runtime starved by wedged peer on attach(a): got %v, want [true]", got)
 		}
 
-		rh.detach(a)
+		detachTestHub(rh, a)
 		synctest.Wait()
 		if got := healthyRec.snapshot(); !slices.Equal(got, []bool{true, false}) {
 			t.Fatalf("healthy runtime starved by wedged peer on detach(a): got %v, want [true false]", got)
@@ -317,7 +317,7 @@ func TestRuntimeHostHelloReplyPrecedesConcurrentHubEventsOnWire(t *testing.T) {
 						if json.Unmarshal(bytes.TrimSpace(line), &msg) == nil && msg.ID != "" && len(msg.Result) > 0 {
 							triggerOnce.Do(func() {
 								if tc.startAttached {
-									rh.detach(a)
+									detachTestHub(rh, a)
 								} else {
 									rh.attach(b)
 								}
@@ -431,7 +431,7 @@ func TestRuntimeHostConcurrentAttachHostOffAndWatchesInvariant(t *testing.T) {
 		for !stop.Load() {
 			// Under rh.mu -> rh.reg.mu, hostOff must always match the currently attached node.
 			rh.mu.Lock()
-			cur := rh.node
+			cur := rh.hub.Load()
 			rh.reg.mu.Lock()
 			off := rh.reg.hostOff
 			rh.reg.mu.Unlock()
@@ -450,14 +450,14 @@ func TestRuntimeHostConcurrentAttachHostOffAndWatchesInvariant(t *testing.T) {
 			paseoNode := &Node{}
 			paseoNode.eng.name = proto.EnginePaseo
 			rh.attach(paseoNode)
-			rh.detach(paseoNode)
+			detachTestHub(rh, paseoNode)
 		}()
 		go func() {
 			defer wg.Done()
 			herdrNode := &Node{}
 			herdrNode.eng.name = proto.EngineHerdr
 			rh.attach(herdrNode)
-			rh.detach(herdrNode)
+			detachTestHub(rh, herdrNode)
 		}()
 	}
 	wg.Wait()
@@ -478,7 +478,7 @@ func TestRuntimeHostConcurrentAttachHostOffAndWatchesInvariant(t *testing.T) {
 	rh.reg.mu.Lock()
 	rh.reg.watching["session-b"] = 11
 	rh.reg.mu.Unlock()
-	rh.detach(a)
+	detachTestHub(rh, a)
 
 	rh.reg.mu.Lock()
 	gotSeq := rh.reg.watching["session-b"]
@@ -532,7 +532,7 @@ func TestRuntimeHostListenFailureAndHubHoldCoalescing(t *testing.T) {
 
 			a := &Node{}
 			rh.attach(a)
-			rh.detach(a)
+			detachTestHub(rh, a)
 			// Releasing the first holder must keep notifications gated while holder #2 is active.
 			rh.releaseHubAfterHello(h)
 			synctest.Wait()

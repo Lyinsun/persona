@@ -97,7 +97,7 @@ func (n *Node) assistantResumeLauncher(ctx context.Context, id, launcher string,
 // conversationAgent preserves the engine that owns a conversation across a cold resume.
 func (n *Node) conversationAgent(id string) string {
 	n.mu.Lock()
-	p := n.procs[id]
+	p := n.processes.Session(id)
 	n.mu.Unlock()
 	if p != nil {
 		return p.agent

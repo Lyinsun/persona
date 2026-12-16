@@ -618,7 +618,7 @@ func withFakeHub(t *testing.T, n *Node) *fakeHub {
 
 func codexTestNode(t testing.TB) *Node {
 	n, _ := testNode(t)
-	n.akeys = map[string]*assistantProc{}
+
 	n.modes = map[string]sessionModes{}
 	n.metas = map[string]quickMeta{}
 	n.bgScans = map[string]*bgScan{}
@@ -768,9 +768,7 @@ func TestCodexStartAndTurns(t *testing.T) {
 func TestCodexApprovals(t *testing.T) {
 	n := codexTestNode(t)
 	fh := withFakeHub(t, n)
-	n.mu.Lock()
-	n.larkCfg, n.larkCfgAt = olCfg(), time.Now().Add(time.Hour) // a plugin's gated command as the hub hands it over
-	n.mu.Unlock()
+	n.setPolicy(olCfg(), time.Now().Add(time.Hour)) // a plugin's gated command as the hub hands it over
 	cwd := t.TempDir()
 	p, c, f := newFakeCodex(t, n, cwd)
 	p.id = testThread
@@ -901,7 +899,7 @@ func TestCodexArgsAndShell(t *testing.T) {
 func TestResolveAssistantKey(t *testing.T) {
 	n := codexTestNode(t)
 	p := &assistantProc{id: testThread}
-	n.akeys["proc-1"] = p
+	n.processes.Register("", "proc-1", p)
 	if got := n.resolveAssistantKey("proc-1"); got != testThread {
 		t.Errorf("key → %s", got)
 	}
@@ -1207,7 +1205,7 @@ func TestAssistantCodexTurnError(t *testing.T) {
 	p, c, f := newFakeCodex(t, n, cwd)
 	p.id = testThread
 	c.threadID = testThread
-	n.procs[testThread] = p
+	n.processes.Register(testThread, "", p)
 	n.state.put(testThread, sessionState{Launcher: "codex", Cwd: cwd, OriginKnown: true})
 
 	turn := func(id string) {

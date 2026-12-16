@@ -436,3 +436,101 @@ func TestCommandReadOnlyFileQueriesAndFd(t *testing.T) {
 		t.Error("YqQuery with file operand = true, want stdin-only false")
 	}
 }
+
+func TestAttachedShortOptionValuesAndSedQuitStatus(t *testing.T) {
+	for _, line := range []string{
+		"rg -g'*.go' -ne --pre notes.txt",
+		"rg -ng'*.go' -- --pre notes.txt",
+		"rg -tgo -e --pre notes.txt",
+		"rg -A2 -- --pre notes.txt",
+		"rg -e--pre -- --pre=cat notes.txt",
+		"sort -t: -- --output",
+		"tree -L2 -- --output",
+		"file -F: -- --compile",
+		"sed -n '1Q2' README.md",
+		"sed -n '1Q 2' README.md",
+		"sed -n '1q2' README.md",
+		"sed -n '1q 2;p' README.md",
+		"cat README.md | sed -n '1Q2'",
+	} {
+		if !Command(line) {
+			t.Errorf("Command(%q) = false, want read-only", line)
+		}
+	}
+
+	for _, line := range []string{
+		"rg -ng -ne --pre=cat pattern notes.txt",
+		"rg -g -ne --pre=cat pattern notes.txt",
+		"rg -g -- --pre=cat pattern notes.txt",
+		"rg -Z -e --pre=cat notes.txt",
+		"sort -t -- --output=x file.txt",
+		"tree -L -- --output=x .",
+		"file -F -- --compile a.txt",
+		"sed -n '1q2w out.txt' README.md",
+		"sed -n '1Q -1' README.md",
+		"cat README.md | sed -n '1q2w out.txt'",
+	} {
+		if Command(line) {
+			t.Errorf("Command(%q) = true, want refused", line)
+		}
+	}
+}
+
+func TestGitHubQuerySpaceSeparatedLongValueFlags(t *testing.T) {
+	for _, line := range []string{
+		"gh pr list --search '-review:approved'",
+		"gh issue list --search '-no:assignee'",
+		"gh pr list --search '-org:acme'",
+		"gh pr view 42 --json body --template '- {{.body}}'",
+		"gh pr list --json number --jq '- .[].owner'",
+		"gh issue list --label '-wontfix'",
+		"gh pr list --head '-worktree-fix'",
+		"gh pr diff 42 --exclude '-old/*'",
+		"gh run list --workflow '-owner-ci.yml'",
+		"gh label list --search '-wontfix'",
+		"gh repo list --topic '-workflow'",
+		"gh search prs fix --label '-wontfix' --template '- {{.author.login}}'",
+		"gh search issues bug --milestone '-ongoing'",
+		"gh search code query --filename '-work.go'",
+		"gh search commits fix --author-name '-owen'",
+		"gh search repos persona --topic '-workflow'",
+		"gh workflow view ci.yml --ref '-work'",
+		"gh pr list --json",
+	} {
+		if !Command(line) {
+			t.Errorf("Command(%q) = false, want read-only", line)
+		}
+	}
+
+	for _, line := range []string{
+		"gh pr list --draft --web",
+		"gh pr list --draft -w",
+		"gh pr checks 42 --required --watch",
+		"gh pr checks 42 --fail-fast --web",
+		"gh run view 42 --log --web",
+		"gh run view 42 --verbose -w",
+		"gh pr view 42 --comments -w",
+		"gh issue view 42 --comments --web",
+		"gh pr diff 42 --name-only --web",
+		"gh pr diff 42 --patch -w",
+		"gh repo list --archived --web",
+		"gh search issues bug --no-assignee --web",
+		"gh search prs fix --merged -w",
+		"gh search commits fix --merge --web",
+		"gh workflow view ci.yml --yaml --web",
+		"gh pr list --search '-review:approved' --web",
+		"gh pr list --search='-review:approved' --web",
+		"gh pr list --search='-review:approved' -w",
+		"gh run list --workflow '-owner-ci.yml' --web",
+		"gh pr diff 42 --json --web",
+		"gh workflow view ci.yml --template --web",
+		"gh repo view --repo --web",
+		"gh search repos persona --repo --web",
+		"gh pr list --unknown --web",
+		"gh pr list --template '- {{.author.login}}' --output out.txt",
+	} {
+		if Command(line) {
+			t.Errorf("Command(%q) = true, want refused", line)
+		}
+	}
+}

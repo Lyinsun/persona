@@ -84,6 +84,7 @@ type guidedPgHub struct {
 	startCalls       []guidedStartCall
 	startedCh        chan struct{}
 	nextStartSeq     int
+	broadcasts       []json.RawMessage
 }
 
 func newGuidedPgHub() *guidedPgHub {

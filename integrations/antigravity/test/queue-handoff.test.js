@@ -3695,6 +3695,42 @@ test('incompatible queue heads are refused for background work and left to the h
   }
 })
 
+// #33670: when an incompatible assistant head expires and leaves the queue, PromptSession.next() must immediately
+// re-evaluate the newly promoted head so a compatible follow-up hands off instead of parking without a timer.
+test('compatible follow-up hands off immediately after an incompatible assistant head expires', async (t) => {
+  const fx = await startFixture(t, {}, {
+    promptInactivityMs: 0, quietSettleMs: 70, exportPollMs: 20, interruptSettleMs: 120,
+  })
+  const history = heldPromptExport(fx)
+  await fx.n.peer.call('session.start', { cwd: fx.dir, assistant: true, prompt: 'Hold the native request' })
+  await until('initial prompt written', () => history.prompts().length === 1)
+  history.input('Hold the native request')
+  history.reply('The foreground reply is complete.')
+  await until('foreground releases before the native reply', () => fx.row()?.status === 'done' && history.marker())
+
+  const firstText = 'Incompatible head.'
+  const secondText = 'Compatible follow-up.'
+  const first = fx.n.peer.call('session.send', {
+    session_id: fx.pid, assistant: true, text: firstText, client_msg_id: 'q-incompat', model: 'other-model',
+  })
+  await until('incompatible head queued', () => fx.row()?.queued?.[0] === firstText)
+  const second = fx.n.peer.call('session.send', {
+    session_id: fx.pid, assistant: true, text: secondText, client_msg_id: 'q-compat',
+  })
+
+  await assert.rejects(first, BACKGROUND_BUSY)
+  await until('compatible follow-up hands off onto the open prompt', () => history.prompts().length === 2, 1_500)
+  await second
+  assert.deepEqual(history.prompts(), ['Hold the native request', secondText])
+  assert.equal(fx.calls().some(call => call.method === 'session/cancel'), false)
+
+  history.input(secondText)
+  history.reply('Follow-up finished.')
+  await until('follow-up settles', () => fx.row()?.status === 'done' && !fx.row().queued)
+  history.respond(0)
+  await until('the native request ends', () => fx.runtime.idle(), SLOW)
+})
+
 // A message already answered queued stays queued behind the background work. Send now says why and changes nothing
 // (the owner may decline); Stop background tasks and send ends the held request, and the head goes in as a new turn.
 test('Send now behind background work is refused with its reason; stop_background ends the held request and sends the head', async (t) => {

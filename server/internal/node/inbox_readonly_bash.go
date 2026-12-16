@@ -1844,9 +1844,9 @@ func (n *Node) inboxCheckUniq(args []string, baseCwd string) bool {
 }
 
 // inboxSedScriptReadsOnly verifies a sed script uses only read-only, non-executing,
-// non-file-reading commands (delegating to the allowlist scanner in sedScriptReadsOnly).
+// non-file-reading commands (delegating to the allowlist scanner in larkgateport.SedScriptReadsOnly).
 func inboxSedScriptReadsOnly(code string) bool {
-	return sedScriptReadsOnly(code)
+	return larkgateport.SedScriptReadsOnly(code)
 }
 
 func (n *Node) inboxCheckSed(args []string, baseCwd string) bool {
@@ -3005,14 +3005,14 @@ func (n *Node) inboxGitSingleTokenAllowed(tok, gitCwd string, recursive bool) bo
 	if inboxGitAtRevRe.MatchString(checkTok) {
 		return true
 	}
-	if larkMentionsConfigPath(checkTok) || inboxHasCredentialSegment(checkTok) {
+	if larkgateport.MentionsConfigPath(checkTok) || inboxHasCredentialSegment(checkTok) {
 		return false
 	}
 	if !n.inboxReadOnlyPathAllowed(checkTok, gitCwd, recursive) {
 		return false
 	}
 	if baseTok := inboxStripGitRevSuffix(checkTok); baseTok != "" && baseTok != checkTok {
-		if larkMentionsConfigPath(baseTok) || inboxHasCredentialSegment(baseTok) {
+		if larkgateport.MentionsConfigPath(baseTok) || inboxHasCredentialSegment(baseTok) {
 			return false
 		}
 		if !n.inboxReadOnlyPathAllowed(baseTok, gitCwd, recursive) {
@@ -3041,7 +3041,7 @@ func (n *Node) inboxGitOperandAllowed(arg, gitCwd string, recursive bool) bool {
 			strings.HasPrefix(arg, ":^") || strings.HasPrefix(arg, ":/") {
 			return false
 		}
-		if larkMentionsConfigPath(arg) || inboxHasCredentialSegment(arg) {
+		if larkgateport.MentionsConfigPath(arg) || inboxHasCredentialSegment(arg) {
 			return false
 		}
 		if strings.HasPrefix(arg, ":") {
@@ -4105,7 +4105,7 @@ func (n *Node) inboxReadOnlyPathAllowed(arg, baseCwd string, recursive bool) boo
 	if strings.HasPrefix(arg, "~") && (n.home == "" || arg != "~" && !strings.HasPrefix(arg, "~/")) {
 		return false
 	}
-	if larkMentionsConfigPath(arg) {
+	if larkgateport.MentionsConfigPath(arg) {
 		return false
 	}
 	if n.inboxSecretPathDeniedWithMode(arg, baseCwd, recursive) {
@@ -4151,7 +4151,7 @@ func (n *Node) inboxReadOnlyPathAllowed(arg, baseCwd string, recursive bool) boo
 			}
 		}
 		for _, cand := range candidates {
-			if larkMentionsConfigPath(cand) {
+			if larkgateport.MentionsConfigPath(cand) {
 				return false
 			}
 			if readGuarded(cand, "", n.home, stateDirs) {
@@ -4240,7 +4240,7 @@ func (n *Node) inboxContentTreeDenied(dir string, stateDirs []string) bool {
 			denied = true
 			return fs.SkipAll
 		}
-		if credentialName(d.Name()) || larkMentionsConfigPath(p) {
+		if credentialName(d.Name()) || larkgateport.MentionsConfigPath(p) {
 			denied = true
 			return fs.SkipAll
 		}

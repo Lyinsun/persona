@@ -162,7 +162,7 @@ func (n *Node) agyOutsideCall(ctx context.Context, method, id string, params jso
 		return nil, nil, false
 	}
 	if method == "session.send" {
-		unlock := n.typing.lock(id)
+		unlock := n.execution().Writes().Take(id)
 		defer unlock()
 	}
 	ctx, cancel := context.WithTimeout(ctx, agyInputSendWait)

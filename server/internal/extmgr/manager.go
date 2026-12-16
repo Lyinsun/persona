@@ -195,6 +195,7 @@ type Manager struct {
 	build         update.Build
 	logger        *log.Logger
 	store         Store
+	kbHealth      kbHealthCache
 	sourceSyncNow func() time.Time // test clock for source observations
 	secret        *secretkey.Box
 

@@ -320,6 +320,65 @@ func DirectionTarget(raw json.RawMessage) (*string, error) {
 	return &id, nil
 }
 
+// DirectionFileNodeArgs reads direction.file's arguments (#22440): the session's computer (the calling node's when
+// machine_id is blank), the session and the target (DirectionTarget). The direction key is required, as a string or
+// null; an error says what is wrong with the arguments.
+func DirectionFileNodeArgs(params json.RawMessage, machine string) (mid, sid string, target *string, err error) {
+	var in struct {
+		MachineID string          `json:"machine_id"`
+		SessionID string          `json:"session_id"`
+		Direction json.RawMessage `json:"direction"`
+	}
+	if err := json.Unmarshal(params, &in); err != nil {
+		return "", "", nil, errors.New("arguments: " + err.Error())
+	}
+	if len(bytes.TrimSpace(in.Direction)) == 0 {
+		return "", "", nil, errors.New("direction is required (string or null)")
+	}
+	if target, err = DirectionTarget(in.Direction); err != nil {
+		return "", "", nil, errors.New("direction: " + err.Error())
+	}
+	if mid = strings.TrimSpace(in.MachineID); mid == "" {
+		mid = machine
+	}
+	return mid, in.SessionID, target, nil
+}
+
+// DirectionFilingNode answers direction.filing (#33333), the read of one session's filing. Its arguments are the
+// session and its computer (the calling node's when machine_id is blank), keyed as writes key them: canonical computer
+// id, trimmed session id. filed returns the live entry's direction for that key and whether there is one; project
+// names a direction's project ("" when it has none). It writes nothing.
+func DirectionFilingNode(params json.RawMessage, machine string, canonical func(string) string, valid func(string) bool,
+	filed func(key [2]string) (string, bool, error), project func(direction string) string) assistantwire.DirectionFilingReply {
+	var in struct {
+		MachineID string `json:"machine_id"`
+		SessionID string `json:"session_id"`
+	}
+	if err := json.Unmarshal(params, &in); err != nil {
+		return assistantwire.DirectionFilingReply{Status: assistantwire.DirectionFileInvalid, Message: "arguments: " + err.Error()}
+	}
+	mid := strings.TrimSpace(in.MachineID)
+	if mid == "" {
+		mid = machine
+	}
+	key := [2]string{canonical(strings.TrimSpace(mid)), strings.TrimSpace(in.SessionID)}
+	if key[0] == "" || !valid(key[1]) {
+		return assistantwire.DirectionFilingReply{Status: assistantwire.DirectionFileInvalid, Message: "a valid session_id is required"}
+	}
+	dir, ok, err := filed(key)
+	if err != nil {
+		return assistantwire.DirectionFilingReply{Status: assistantwire.DirectionFileUnavailable, Message: err.Error()}
+	}
+	out := assistantwire.DirectionFilingReply{Status: assistantwire.DirectionFileOK}
+	if ok {
+		out.Direction = &dir
+		if dir != "" {
+			out.Project = project(dir)
+		}
+	}
+	return out
+}
+
 // MatchListedSession finds sid in a computer's session list by exact id or alias.
 func MatchListedSession(list []proto.Session, sid string) (row proto.Session, found, deleted bool) {
 	for _, c := range list {

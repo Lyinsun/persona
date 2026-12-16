@@ -30,9 +30,10 @@ Use `docs/architecture/core-ui-governance.md` from the trusted checkout. Name th
 the same person can reach after upgrading. Review every new Core entry, including page, card, conditional,
 system and single-client actions. Apply only these exclusions.
 
-- Ordinary Settings rows and Labs internals. Top-level Settings categories remain governed.
-- Plugin, extension and optional module business internals as established by `schema/module-classification.txt`.
-  The Web extensions view is Core. Check all launchers supplied to Core shells and attachments.
+- Only the isolated body of a standalone business page audited at the same exact path in both versions
+  of `spec/ui-governance/page-exemptions.json`. Check new audits. Modules, Settings and Labs have no
+  blanket exclusion. Keep launchers, children, ConversationContent, message streams, navigation, root
+  shells and all registered hosts in scope.
 - Atomic confirm, cancel, close, form input, expand or collapse, plain copy, Back and Retry.
 - Pure copy, color, icon or accessibility edits and equivalent refactors.
 - Required Send, Stop, approval, pairing, recovery and Settings access. Verify they remain reachable.

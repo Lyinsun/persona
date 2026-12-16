@@ -231,6 +231,10 @@ final class MainWindow: NSObject, NSWindowDelegate {
     }
 
     func secondaryLayoutChanged() {
+        let mark = Value.bool(controller.directionMarkVisible)
+        if sidebar?.view.runtime.value(of: "directionMarkVisible") != mark {
+            sidebar?.set("directionMarkVisible", mark)
+        }
         guard let current else { return }
         switch current.name {
         case "inbox": current.set("layout", controller.secondaryPlacementValue(in: .inboxList))

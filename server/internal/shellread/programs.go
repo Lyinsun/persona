@@ -62,21 +62,24 @@ func programReads(name string, args []string) bool {
 	case "sort":
 		// -o FILE and --output write; --compress-program runs a program.
 		const sortShortBool = "bdfgiMhnRrVcCmsuz"
-		return shortOptionsAvoid(args, 'o', "kStTo", sortShortBool, sortLongBool) &&
-			!anyLongOption(args, sortShortBool, sortLongBool, "--output", "--compress-program")
+		const sortShortVal = "kStTo"
+		return shortOptionsAvoid(args, 'o', sortShortVal, sortShortBool, sortLongBool) &&
+			!anyLongOption(args, sortShortBool, sortShortVal, sortLongBool, "--output", "--compress-program")
 	case "rg":
 		// --pre and --hostname-bin run a program (ripgrep takes no abbreviations).
 		return rgReads(args)
 	case "file":
 		const fileShortBool = "biILhszkN0"
-		return shortOptionsAvoid(args, 'C', "eFfmP", fileShortBool, fileLongBool) &&
-			!anyLongOption(args, fileShortBool, fileLongBool, "--compile")
+		const fileShortVal = "eFfmP"
+		return shortOptionsAvoid(args, 'C', fileShortVal, fileShortBool, fileLongBool) &&
+			!anyLongOption(args, fileShortBool, fileShortVal, fileLongBool, "--compile")
 	case "tree":
 		// -o FILE writes; -R writes an index file into every directory.
 		const treeShortBool = "adlfspugDhxNCncrQvq"
-		return shortOptionsAvoid(args, 'l', "LPI", treeShortBool, treeLongBool) && shortOptionsAvoid(args, 'o', "LPI", treeShortBool, treeLongBool) &&
-			shortOptionsAvoid(args, 'R', "LPI", treeShortBool, treeLongBool) &&
-			!anyLongOption(args, treeShortBool, treeLongBool, "--output")
+		const treeShortVal = "LPI"
+		return shortOptionsAvoid(args, 'l', treeShortVal, treeShortBool, treeLongBool) && shortOptionsAvoid(args, 'o', treeShortVal, treeShortBool, treeLongBool) &&
+			shortOptionsAvoid(args, 'R', treeShortVal, treeShortBool, treeLongBool) &&
+			!anyLongOption(args, treeShortBool, treeShortVal, treeLongBool, "--output")
 	case "uniq":
 		return uniqReads(args)
 	case "printf":
@@ -165,7 +168,7 @@ func commandReads(args []string) bool {
 }
 
 // canEndOptions reports whether args[i] ("--") cannot have been consumed as the value of args[i-1].
-func canEndOptions(args []string, i int, shortBool string, longBool map[string]bool) bool {
+func canEndOptions(args []string, i int, shortBool, shortVal string, longBool map[string]bool) bool {
 	if i == 0 {
 		return true
 	}
@@ -176,22 +179,30 @@ func canEndOptions(args []string, i int, shortBool string, longBool map[string]b
 	if strings.HasPrefix(prev, "--") {
 		return strings.Contains(prev, "=") || longBool[prev]
 	}
-	for j := 1; j < len(prev); j++ {
-		if strings.IndexByte(shortBool, prev[j]) < 0 {
-			return false
-		}
+	if len(prev) <= 1 {
+		return false
 	}
-	return len(prev) > 1
+	for j := 1; j < len(prev); j++ {
+		if strings.IndexByte(shortBool, prev[j]) >= 0 {
+			continue
+		}
+		if strings.IndexByte(shortVal, prev[j]) >= 0 {
+			return j+1 < len(prev)
+		}
+		return false
+	}
+	return true
 }
 
 // rgReads checks ripgrep options before `--`, skipping the pattern operand of `-e` / `--regexp`.
 func rgReads(args []string) bool {
 	// Known boolean short flags in ripgrep that may precede a trailing `e` in a short option bundle.
 	const rgShortBool = "nNHIisSFvwxcloqUPua0bp.Lhz"
+	const rgShortVal = "ABCdeEfgjmMrtT"
 	prevConsumed := false
 	for i := 0; i < len(args); i++ {
 		a := args[i]
-		canEnd := prevConsumed || canEndOptions(args, i, rgShortBool, rgLongBool)
+		canEnd := prevConsumed || canEndOptions(args, i, rgShortBool, rgShortVal, rgLongBool)
 		prevConsumed = false
 		if a == "--" && canEnd {
 			break
@@ -317,7 +328,7 @@ func FdReads(args []string) bool {
 // A letter in valued takes a value, so the rest of its cluster is that value, not more options.
 func shortOptionsAvoid(args []string, bad byte, valued, shortBool string, longBool map[string]bool) bool {
 	for idx, a := range args {
-		if a == "--" && canEndOptions(args, idx, shortBool, longBool) {
+		if a == "--" && canEndOptions(args, idx, shortBool, valued, longBool) {
 			break
 		}
 		if len(a) < 2 || a[0] != '-' || a[1] == '-' {
@@ -337,9 +348,9 @@ func shortOptionsAvoid(args []string, bad byte, valued, shortBool string, longBo
 
 // anyLongOption reports whether args (before a real `--`) hold one of the long options, spelled out or abbreviated as
 // getopt_long accepts (any prefix of at least three characters, `--o` for `--output`), with or without `=value`.
-func anyLongOption(args []string, shortBool string, longBool map[string]bool, options ...string) bool {
+func anyLongOption(args []string, shortBool, shortVal string, longBool map[string]bool, options ...string) bool {
 	for idx, a := range args {
-		if a == "--" && canEndOptions(args, idx, shortBool, longBool) {
+		if a == "--" && canEndOptions(args, idx, shortBool, shortVal, longBool) {
 			break
 		}
 		if !strings.HasPrefix(a, "--") {
@@ -365,7 +376,7 @@ func uniqReads(args []string) bool {
 			operands += len(args) - i - 1
 			i = len(args)
 		case strings.HasPrefix(a, "--") && !strings.Contains(a, "="):
-			if anyLongOption([]string{a}, "", nil, "--skip-fields", "--skip-chars", "--check-chars") {
+			if anyLongOption([]string{a}, "", "", nil, "--skip-fields", "--skip-chars", "--check-chars") {
 				if i+1 >= len(args) {
 					return false
 				}

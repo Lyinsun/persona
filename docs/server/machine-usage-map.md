@@ -170,8 +170,8 @@ provider takes the item is its own answer (`offload.run` with `dry_run`).
   bytes?}]}`, no side effect; `kind` is `file`, `dir`, `app` or empty when the path is not there, `bytes` the cached
   size when the map knows it. The manager calls it before handing paths to an extension.
 
-None of these is on the read-only facade (`node.MachineOps`), the `ops` command line or the opt-in MCP server:
-the usage scan may join them later; the mutating three never do.
+The usage map has its own node RPCs. The local diagnostics provider (`probe.Local`), the `ops` command line and the
+opt-in MCP server exclude these operations, including all trash actions.
 
 ## Manager routes
 

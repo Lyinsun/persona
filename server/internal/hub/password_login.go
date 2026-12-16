@@ -14,6 +14,7 @@ import (
 
 	"github.com/bytemare/opaque"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/hub/httpauth"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/passwordpake"
@@ -297,7 +298,7 @@ func (h *Hub) passwordLoginHandler() http.Handler {
 		}
 		if r.Method != http.MethodGet {
 			if forwarded {
-				if code, err := adminForwardedWriteCheck(r); err != nil {
+				if code, err := httpauth.ForwardedWriteCheck(r); err != nil {
 					writeErrCode(w, 403, code, err)
 					return
 				}

@@ -23,7 +23,7 @@ import { OpencodeAcpClient, opencodeCliMajorOf, privateAcpArgs } from './acp.js'
 import { createAssistantWorkers } from './assistant-workers.js'
 import { isMemoryWritePath } from './memory-write.js'
 import { createSupervisionStore, policyEnvironment, policyFingerprint, supportsSystemPrompt } from './supervision.js'
-import { defaultDbPath, openReadOnly } from './db.js'
+import { defaultDbPath, defaultPtyDir, openReadOnly } from './db.js'
 import {
   COMPACT_NOTICE,
   acpPermissionCard,
@@ -34,10 +34,12 @@ import {
   hydrateSessionParts,
   imageOf,
   isCompactCommand,
+  isProcessAlive,
   lastText,
   loadBackgroundShells,
   loadBlobImage,
   messageItems,
+  probeOpencodePtyPipes,
   promptWithContext,
   toolInput,
   toolName,
@@ -191,6 +193,12 @@ export function createOpencodeCompanion(options = {}) {
   const displayName = typeof options.displayName === 'string' && options.displayName.trim() ? options.displayName.trim() : label
   const assistantEnabled = options.assistant !== false
   const openDb = options.openDb || (() => openReadOnly(options.dbPath || defaultDbPath(env, home)))
+  const ptyEnv = options.env || (options.home ? {} : process.env)
+  const ptyDir = options.ptyDir ?? defaultPtyDir(ptyEnv, home)
+  const isPidAlive = typeof options.isPidAlive === 'function' ? options.isPidAlive : isProcessAlive
+  const probePtyPipes = typeof options.probePtyPipes === 'function'
+    ? options.probePtyPipes
+    : (ptyDir ? () => probeOpencodePtyPipes(ptyDir, { isPidAlive }) : undefined)
   const discoverModelsFn = options.discoverModels || (() => discoverCliModels({ bin, env }))
 
   const explicitDefaultModel = typeof options.model === 'string' && options.model.trim()
@@ -223,7 +231,7 @@ export function createOpencodeCompanion(options = {}) {
   let assistantWorkers
   let assistantReaper
   const acpEnv = buildAcpEnv(env)
-  const acpOptions = { bin, args: options.args, cwd: home, env: acpEnv, log, cliMajor: options.cliMajor || (() => opencodeCliMajorOf(bin, acpEnv)) }
+  const acpOptions = { bin, args: options.args, cwd: home, env: acpEnv, log, now, cliMajor: options.cliMajor || (() => opencodeCliMajorOf(bin, acpEnv)) }
   const policyStore = options.policyStore || createSupervisionStore({ home, bin, env: acpOptions.env, directory: options.policyDir })
   let supervisionReady = null
   let nativesError = null
@@ -267,7 +275,16 @@ export function createOpencodeCompanion(options = {}) {
           session.abort?.abort()
           for (const ask of session.asks) ask.abort()
           rt.sessionsChanged(0)
+        } else if (!stopped) {
+          listCache.at = 0
+          rt.sessionsChanged(0)
         }
+      }
+    })
+    else client.on('process', (pid) => {
+      if (!pid && !stopped) {
+        listCache.at = 0
+        rt.sessionsChanged(0)
       }
     })
     return client
@@ -414,6 +431,10 @@ export function createOpencodeCompanion(options = {}) {
       session.loadedGeneration = 0
       session.mcpRoute?.release()
       session.mcpRoute = null
+      if (!stopped) {
+        listCache.at = 0
+        rt.sessionsChanged(0)
+      }
     },
   })
 
@@ -1359,6 +1380,22 @@ export function createOpencodeCompanion(options = {}) {
       rows.map((r) => live.get(r.session_id)?.native || r.session_id),
       hasJobTable,
       now(),
+      {
+        hasPartTable: () => hasSessionPartTable(false),
+        checkMessages: true,
+        isPidAlive,
+        probePtyPipes,
+        includeRunning: (nativeId) => {
+          const id = ownerOf(nativeId)
+          return live.has(id) && !closedSessions.has(id)
+        },
+        sessionProcess: (nativeId) => {
+          const s = live.get(ownerOf(nativeId))
+          if (!s || closedSessions.has(s.id)) return { alive: false, startedAt: 0 }
+          const acp = s.assistant ? s.worker?.acp : sharedAcp
+          return { alive: Boolean(acp?.pid), startedAt: Number(acp?.startedAt) || 0 }
+        },
+      },
     )
     for (const r of rows) {
       const bg = bgMap.get(live.get(r.session_id)?.native || r.session_id)

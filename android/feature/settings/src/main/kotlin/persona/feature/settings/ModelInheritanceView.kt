@@ -28,6 +28,7 @@ private val ASSISTANT_CHILD_ORDER = listOf(
     "assistant.supervise",
     "meeting.room",
     "lark.agent",
+    "larkx.guest",
     "owner_words.progress",
 )
 private val AGENT_CHILD_ORDER = listOf("inbox.agent")

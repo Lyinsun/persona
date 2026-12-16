@@ -81,7 +81,12 @@ type conversationHistoryBook struct {
 	reads       histguard.Reads[Page]
 	pressure    histguard.Pressure
 	archiveSync singleflight.Group
+	deltaSync   singleflight.Group
 	persisting  histguard.PersistGate[searchKey]
+	// deltaPending and deltaWorker coalesce active-conversation rev/activity hints into one bounded incremental
+	// catch-up worker (delta_sync.go).
+	deltaPending map[searchKey]struct{}
+	deltaWorker  bool
 	// remembered, when set (tests), is told each time a background store ends.
 	remembered func(searchKey, error)
 	// durableRead, when set (tests), replaces historyDurableReadTimeout.
@@ -421,6 +426,37 @@ func (s *Component) Answer(ctx context.Context, machine, method string, raw json
 				return out, true, nil
 			}
 		}
+		if !fresh && !offline && !frozenCovered && listed && method == assistantwire.DeviceSessionItems &&
+			newestHistoryRead(p) && h.History != "" && h.TailSeq != nil && *h.TailSeq > 0 {
+			res := s.catchUpHistoryDelta(ctx, st, machine, p.SessionID, h)
+			switch res.kind {
+			case deltaPersisted:
+				if res.updated != nil {
+					h = res.updated
+					if res.summaryPending {
+						s.Wake()
+					} else {
+						s.noteDeltaSynced(searchKey{machine, p.SessionID}, res.change, res.revision)
+					}
+					s.startDeltaUpgrade(ctx, st, machine, p.SessionID, h, res)
+					if out, coveragePartial, payloadIncomplete, ok := s.historyPage(ctx, st, h, p, true, false); ok {
+						histguard.RecordPageMeta(ctx, coveragePartial, payloadIncomplete)
+						return out, true, nil
+					}
+				}
+				// Not enough stored turns coverage: read the full source page below.
+			case deltaSourceError:
+				if ctx.Err() != nil {
+					return nil, true, ctx.Err()
+				}
+				// The bounded delta read failed while the caller still has time: use the ordinary full source
+				// read below with the caller's remaining deadline, as before this delta path existed.
+			case deltaPersistError:
+				// Database failure while storing the delta: keep the runtime read path below.
+			case deltaFallback:
+				// Generation change, rewind, clear floor, overflow or too little coverage: read the source as before.
+			}
+		}
 	}
 	params := map[string]any{}
 	_ = json.Unmarshal(raw, &params)
@@ -721,6 +757,21 @@ func (c *Component) historyPage(ctx context.Context, st PageStore, h *db.Convers
 	answer.Items = FinalizeItems(answer.Items, p)
 	out, err = json.Marshal(answer)
 	return out, coveragePartial, payloadIncomplete, err == nil
+}
+
+type tailFencedSummaryStore interface {
+	PutConversationSummaryAtTail(context.Context, string, string, string, int64, int, string) error
+}
+
+// putHistorySummary stores a handoff summary, fencing it to the exact stored tail when the store supports it so an
+// older compaction summary cannot verify for a newer same-generation tail boundary.
+func putHistorySummary(ctx context.Context, st PageStore, machine, sid, history string, revision int64, tailSeq *int, summary string) error {
+	if tailSeq != nil {
+		if fenced, ok := st.(tailFencedSummaryStore); ok {
+			return fenced.PutConversationSummaryAtTail(ctx, machine, sid, history, revision, *tailSeq, summary)
+		}
+	}
+	return st.PutConversationSummary(ctx, machine, sid, history, revision, summary)
 }
 
 type compactInputIndex interface {
@@ -1068,6 +1119,7 @@ func (c *Component) Signal(machine, event string, raw json.RawMessage) {
 	}
 	c.history.mu.Unlock()
 	c.Wake()
+	c.promptDeltaSync(keys)
 }
 
 // Sweep stores what changed of every listed assistant conversation on the machines that are online or reachable, and
@@ -1282,7 +1334,7 @@ func (s *Component) Sync(ctx context.Context, st PageStore, machine string, c pr
 			return err
 		}
 		revision := c.Rev
-		if !force && h != nil && revision > 0 && h.Revision == revision && h.TailSeq != nil && logread.Covers(h.Coverage, 0, *h.TailSeq) {
+		if !force && h != nil && revision > 0 && h.Revision == revision && h.TailSeq != nil && logread.Covers(h.Coverage, 0, *h.TailSeq) && h.SummaryKnown {
 			s.history.mu.Lock()
 			if s.history.settled == nil {
 				s.history.settled = map[searchKey]historySettled{}
@@ -1345,6 +1397,7 @@ func (s *Component) Sync(ctx context.Context, st PageStore, machine string, c pr
 			for _, it := range page.Items {
 				needSummary = needSummary || it.Compact != nil
 			}
+			summaryFailed := false
 			if needSummary {
 				var handoff historyHandoffAnswer
 				cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -1361,9 +1414,11 @@ func (s *Component) Sync(ctx context.Context, st PageStore, machine string, c pr
 					if generation != fresh.History {
 						return db.ErrConversationHistoryChanged
 					}
-					if err := st.PutConversationSummary(ctx, machine, c.SessionID, fresh.History, fresh.Revision, textfmt.ClipHandoffSummaryBytes(handoff.Summary, textfmt.HandoffSummaryMaxBytes)); err != nil {
+					if err := putHistorySummary(ctx, st, machine, c.SessionID, fresh.History, fresh.Revision, fresh.TailSeq, textfmt.ClipHandoffSummaryBytes(handoff.Summary, textfmt.HandoffSummaryMaxBytes)); err != nil {
 						return err
 					}
+				} else {
+					summaryFailed = true
 				}
 			}
 			probedAt := s.historyNow()
@@ -1375,7 +1430,15 @@ func (s *Component) Sync(ctx context.Context, st PageStore, machine string, c pr
 				s.history.probed = map[searchKey]time.Time{}
 			}
 			s.history.checked[k], s.history.probed[k] = change, probedAt
-			delete(s.history.retry, k)
+			if summaryFailed {
+				if s.history.retry == nil {
+					s.history.retry = map[searchKey]historyRetry{}
+				}
+				s.history.retry[k] = historyRetry{until: probedAt.Add(time.Minute), revision: c.Rev, change: change}
+				delete(s.history.settled, k)
+			} else {
+				delete(s.history.retry, k)
+			}
 			s.history.mu.Unlock()
 			return nil
 		}

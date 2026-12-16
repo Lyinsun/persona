@@ -68,72 +68,17 @@ func TestLarkPythonFStringExpressionsRemainChecked(t *testing.T) {
 }
 
 func TestSedScriptAndInlineArgsFailClosed(t *testing.T) {
+	// Full sed script parser coverage lives in larkgateport.TestSedScriptReadsOnly; verify delegation here.
 	for _, tc := range []struct {
-		name string
 		code string
 		want bool
 	}{
-		{name: "line range print", code: "1,25p", want: true},
-		{name: "regex address range print", code: "/## Messages/,/## Summary/p", want: true},
-		{name: "regex with bracket class", code: "s/[0-9a-z]+//gi", want: true},
-		{name: "regex with POSIX character class", code: "s/[[:space:]]\\+/ /g", want: true},
-		{name: "regex with literal leading close bracket", code: "s/[]a/b]/x/g", want: true},
-		{name: "regex with negated leading close bracket", code: "s/[^]a/b]/x/g", want: true},
-		{name: "hash delimiter substitution", code: "s#foo#bar#g", want: true},
-		{name: "grouped commands", code: "1,10{s/a/b/g;p}", want: true},
-		{name: "y transliteration", code: "y/abc/xyz/", want: true},
-		{name: "hash comment before command", code: "# extract header\n1,10p", want: true},
-		{name: "hash quiet pragma with command", code: "#n\n1,5p", want: true},
-		{name: "hash comment after semicolon and in group", code: "1p; # note\n/foo/{\n# inside\np\n}", want: true},
-		{name: "alternate regex address delimiter hash", code: `\#https://example.com#p`, want: true},
-		{name: "alternate regex address range pipe", code: `1,\|/usr/local/bin|d`, want: true},
-		{name: "alternate regex address with GNU flags", code: `\%hello%Ip`, want: true},
-		{name: "join lines with label and branch", code: `:a;N;$!ba;s/\n/ /g`, want: true},
-		{name: "branch and conditional branch without label", code: `/skip/b;s/a/b/;t done;p;:done`, want: true},
-		{name: "label only segment for multi -e", code: ":loop_1", want: true},
-		{name: "hash comment only script", code: "# comment only", want: false},
-		{name: "hash comment with bare CR", code: "# comment\r1p", want: false},
-		{name: "address before hash comment", code: "1 # comment\np", want: false},
-		{name: "addressed label rejected", code: "1:a;p", want: false},
-		{name: "label followed by write rejected", code: ":a;w /tmp/out", want: false},
-		{name: "branch followed by exec rejected", code: "b a;e id", want: false},
-		{name: "empty label definition rejected", code: ":;p", want: false},
-		{name: "unclosed alternate regex address rejected", code: `\#https://example.com`, want: false},
-		{name: "hash comment hiding write", code: "#/\ns|.*|x|w out\n#/", want: false},
-		{name: "hash comment hiding exec", code: "#/\ns|.*|id|e\n#/", want: false},
-		{name: "hash comment hiding read", code: "#/\nr /etc/passwd\n#/", want: false},
-		{name: "bracket slash desync write", code: "/[/]/w out\n#/", want: false},
-		{name: "bracket slash desync exec", code: "s/[/]/x/e;#/", want: false},
-		{name: "bracket class slash desync exec", code: "s/[[:alpha:]/]/x/e;#/", want: false},
-		{name: "malformed POSIX class hiding write", code: "s|[[:]|x|w /tmp/pwn:]]|y|", want: false},
-		{name: "malformed POSIX class hiding exec", code: "s/[[:]/x/e;s/:]]/y/", want: false},
-		{name: "malformed collating symbol hiding exec", code: "s/[[.]/x/e;s/.]]/y/", want: false},
-		{name: "malformed equivalence class hiding exec", code: "s/[[=]/x/e;s/=]]/y/", want: false},
-		{name: "empty POSIX class", code: "s/[[::]/x/e;s/]/y/", want: false},
-		{name: "bracket backslash portability differential", code: `s/[\]]/x/w out`, want: false},
-		{name: "close bracket delimiter substitution", code: "s]a[b]x]w /tmp/pwn]", want: false},
-		{name: "non-ASCII delimiter substitution", code: "s\u00e9a\u00e9b\u00e9g", want: false},
-		{name: "branch label slash desync write", code: "t /; w out; : /", want: false},
-		{name: "append text slash desync write", code: "a /\nw out\na /", want: false},
-		{name: "backslash custom address", code: `\#foo#w out`, want: false},
-		{name: "bracket delimiter substitution", code: "s[a[b[e", want: false},
-		{name: "multiline regex section", code: "/a\n/w out", want: false},
-		{name: "grouped exec command", code: "${e}p", want: false},
-		{name: "unknown POSIX class", code: "s/[[:foo:]]//g", want: false},
-		{name: "space separated commands", code: "p d", want: false},
-		{name: "NUL byte in script", code: "1p\x00", want: false},
-		{name: "semicolon only script", code: ";", want: false},
-		{name: "empty group script", code: "{}", want: false},
-		{name: "empty script", code: "", want: false},
+		{"1,25p", true},
+		{"s/[/]/x/e;#/", false},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := sedScriptReadsOnly(tc.code); got != tc.want {
-				t.Errorf("sedScriptReadsOnly(%q) = %v, want %v", tc.code, got, tc.want)
-			}
-			if got := inboxSedScriptReadsOnly(tc.code); got != tc.want {
-				t.Errorf("inboxSedScriptReadsOnly(%q) = %v, want %v", tc.code, got, tc.want)
-			}
-		})
+		if got := inboxSedScriptReadsOnly(tc.code); got != tc.want {
+			t.Errorf("inboxSedScriptReadsOnly(%q) = %v, want %v", tc.code, got, tc.want)
+		}
 	}
 
 	for _, tc := range []struct {
@@ -358,21 +303,32 @@ func TestLarkReadOnlyNodeAndSedUnbufferedFalsePositives(t *testing.T) {
 	})
 	cwd := t.TempDir()
 	for _, tc := range []struct {
-		name, command string
-		wantUnknown   bool
+		name, command          string
+		wantUnknown, wantOther bool
 	}{
-		{name: "node -pe pipeline", command: `lark-cli docs +fetch --doc-id example | node -pe '1 + 2'`, wantUnknown: false},
-		{name: "node --eval= pipeline", command: `lark-cli docs +fetch --doc-id example | node --eval='console.log(1)'`, wantUnknown: false},
-		{name: "sed -u pipeline", command: `lark-cli docs +fetch --doc-id example | sed -u 's/foo/bar/g'`, wantUnknown: false},
-		{name: "sed --unbuffered pipeline", command: `lark-cli docs +fetch --doc-id example | sed --unbuffered -n '1,10p'`, wantUnknown: false},
-		{name: "node -pe require blocked", command: `lark-cli docs +fetch --doc-id example | node -pe 'require("child_process")'`, wantUnknown: true},
-		{name: "node --eval= eval blocked", command: `lark-cli docs +fetch --doc-id example | node --eval='eval("x")'`, wantUnknown: true},
-		{name: "sed -ui blocked", command: `lark-cli docs +fetch --doc-id example | sed -ui 's/a/b/' /tmp/x`, wantUnknown: true},
+		{name: "node -pe pipeline", command: `lark-cli docs +fetch --doc-id example | node -pe '1 + 2'`, wantUnknown: false, wantOther: true},
+		{name: "node --eval= pipeline", command: `lark-cli docs +fetch --doc-id example | node --eval='console.log(1)'`, wantUnknown: false, wantOther: true},
+		{name: "sed -u pipeline", command: `lark-cli docs +fetch --doc-id example | sed -u 's/foo/bar/g'`, wantUnknown: false, wantOther: false},
+		{name: "sed --unbuffered pipeline", command: `lark-cli docs +fetch --doc-id example | sed --unbuffered -n '1,10p'`, wantUnknown: false, wantOther: false},
+		{name: "fgrep pipeline", command: `lark-cli docs +fetch --doc-id example | fgrep -i 'hello'`, wantUnknown: false, wantOther: false},
+		{name: "yq pipeline", command: `lark-cli docs +fetch --doc-id example | yq '.data.items'`, wantUnknown: false, wantOther: false},
+		{name: "yq eval pipeline", command: `lark-cli docs +fetch --doc-id example | yq eval '.data.items'`, wantUnknown: false, wantOther: false},
+		{name: "fgrep file operand stays other", command: `lark-cli docs +fetch --doc-id example | fgrep 'hello' /etc/passwd`, wantUnknown: false, wantOther: true},
+		{name: "yq file operand stays other", command: `lark-cli docs +fetch --doc-id example | yq '.data' secret.yaml`, wantUnknown: false, wantOther: true},
+		{name: "node --no-warnings heredoc pipeline", command: "lark-cli docs +fetch --doc-id example | node --no-warnings <<'EOF'\nconsole.log(1 + 2)\nEOF", wantUnknown: false, wantOther: true},
+		{name: "node --no-warnings dash heredoc pipeline", command: "lark-cli docs +fetch --doc-id example | node --no-warnings - <<'EOF'\nconsole.log(1 + 2)\nEOF", wantUnknown: false, wantOther: true},
+		{name: "node --no-deprecation heredoc pipeline", command: "lark-cli docs +fetch --doc-id example | node --no-deprecation <<'EOF'\nconsole.log(1 + 2)\nEOF", wantUnknown: false, wantOther: true},
+		{name: "node --no-warnings heredoc require blocked", command: "lark-cli docs +fetch --doc-id example | node --no-warnings <<'EOF'\nrequire('child_process').execSync('id')\nEOF", wantUnknown: true, wantOther: true},
+		{name: "node --require heredoc blocked", command: "lark-cli docs +fetch --doc-id example | node --require ./evil.js <<'EOF'\nconsole.log(1)\nEOF", wantUnknown: true, wantOther: true},
+		{name: "node --input-type=module heredoc blocked", command: "lark-cli docs +fetch --doc-id example | node --input-type=module <<'EOF'\nimport cp from 'child_process'\nEOF", wantUnknown: true, wantOther: true},
+		{name: "node -pe require blocked", command: `lark-cli docs +fetch --doc-id example | node -pe 'require("child_process")'`, wantUnknown: true, wantOther: true},
+		{name: "node --eval= eval blocked", command: `lark-cli docs +fetch --doc-id example | node --eval='eval("x")'`, wantUnknown: true, wantOther: true},
+		{name: "sed -ui blocked", command: `lark-cli docs +fetch --doc-id example | sed -ui 's/a/b/' /tmp/x`, wantUnknown: true, wantOther: true},
 	} {
 		t.Run("classify/"+tc.name, func(t *testing.T) {
 			v := classifyLark(tc.command, nil, cwd, risk)
-			if v.unknown != tc.wantUnknown {
-				t.Errorf("classifyLark(%q).unknown = %v, want %v (verdict=%+v)", tc.command, v.unknown, tc.wantUnknown, v)
+			if v.unknown != tc.wantUnknown || v.other != tc.wantOther {
+				t.Errorf("classifyLark(%q) unknown=%v other=%v, want unknown=%v other=%v (verdict=%+v)", tc.command, v.unknown, v.other, tc.wantUnknown, tc.wantOther, v)
 			}
 		})
 	}

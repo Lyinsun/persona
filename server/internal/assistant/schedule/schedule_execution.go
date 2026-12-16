@@ -36,6 +36,8 @@ func writeTaskExecutionError(w http.ResponseWriter, err error) {
 // TaskExecution is the shared execution context for scheduled prompts and their content references.
 // An empty model or effort means the launcher's own default, not another provider's default.
 type TaskExecution struct {
+	SourceTitle *string `json:"source_title,omitempty"` // present even for an untitled source, absent on older views and dedicated runs
+
 	MachineID          string `json:"machine_id"`
 	Launcher           string `json:"launcher"`
 	Agent              string `json:"agent,omitempty"`
@@ -104,6 +106,10 @@ func checkTaskExecutionSpace(t Task) error {
 // Before continuing a space's assistant, verify its actual cwd against the node's canonical directory of the space
 // (a space without one fails: prepareSpace refuses it).
 func (s *Component) TaskSourceCwd(ctx context.Context, t Task) (string, bool) {
+	return s.taskSourceCwd(ctx, t, false)
+}
+
+func (s *Component) taskSourceCwd(ctx context.Context, t Task, ongoing bool) (string, bool) {
 	if t.Space == "" {
 		return "", true
 	}
@@ -111,7 +117,11 @@ func (s *Component) TaskSourceCwd(ctx context.Context, t Task) (string, bool) {
 	if !known || !c.Assistant || c.Space != t.Space {
 		return "", false
 	}
-	cwd, err := s.host.PrepareSpace(ctx, t.MachineID, t.Space)
+	machine := t.MachineID
+	if ongoing && c.ExecutionMachineID() != "" {
+		machine = string(c.ExecutionMachineID())
+	}
+	cwd, err := s.host.PrepareSpace(ctx, machine, t.Space)
 	return cwd, err == nil && cwd != "" && c.Cwd == cwd
 }
 
@@ -137,7 +147,34 @@ func (c *Component) resolvedTaskCwd(ctx context.Context, machine, cwd string) st
 }
 
 func (c *Component) TaskExecution(ctx context.Context, t Task, validate bool, binding ...assistantwire.ModelBinding) (TaskExecution, error) {
+	if !validate && t.ContinuesSource() {
+		return c.sourceExecutionView(t), nil
+	}
 	return c.taskExecutionOn(ctx, t, c.TaskMachine(ctx, t), validate, binding...)
+}
+
+// Use the same decorated conversation as the chat list. Preparing a send here could
+// start a model handoff. An unavailable source tells us nothing about the defaults.
+func (c *Component) sourceExecutionView(t Task) TaskExecution {
+	ex := TaskExecution{MachineID: t.MachineID, PermissionMode: t.PermissionMode}
+	row, ok := c.host.DecoratedSession(t.MachineID, t.SessionID)
+	if !ok || row.IsDeleted() {
+		return ex
+	}
+	ex.SourceTitle = new(row.Title)
+	ex.MachineID = cmp.Or(string(row.ExecutionMachineID()), t.MachineID)
+	ex.Agent, ex.Launcher, ex.Cwd = row.Agent, row.Launcher, row.Cwd
+	ex.PermissionMode = cmp.Or(t.PermissionMode, row.PermissionMode)
+	ex.Model, ex.Effort = row.Model, row.Effort
+	if row.RequestedModel != nil {
+		ex.Model = *row.RequestedModel
+	}
+	if pick := row.ModelPick; pick != nil {
+		ex.Launcher = cmp.Or(pick.Launcher, row.Launcher)
+		ex.Model, ex.Effort = pick.Model, pick.Effort
+		ex.Runtime = pick.Runtime
+	}
+	return ex
 }
 
 func (c *Component) taskExecutionOn(ctx context.Context, t Task, machine string, validate bool, binding ...assistantwire.ModelBinding) (TaskExecution, error) {

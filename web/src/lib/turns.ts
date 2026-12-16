@@ -12,7 +12,7 @@ import { engineSwitchOf, type EngineSwitch } from "./engine-switch";
 import { IMAGE_EXTS, isImagePath } from "./files";
 import { injectedOf } from "./injected";
 import { markModelChanges, markReplyModels, type ModelChange, type ReplyModel } from "./model-change";
-import { backgroundFoldCategory, backgroundNewsNotice, foldsLeaderChatBackground, foldsMainChatBackground, ownerVisibleBackgroundRound, receiptOf, type BackgroundFoldCategory } from "./main-chat-fold";
+import { backgroundFoldCategory, backgroundNewsNotice, foldsLeaderChatBackground, foldsMainChatBackground, ownerVisibleBackgroundRound, receiptOf, type BackgroundFoldCategory, type LeaderTimelineMode } from "./main-chat-fold";
 import { sourceKey, sourceOf, userSourceSentinel } from "./message-source";
 import { canonicalMcpToolName, isPersonaMcpServer, readPersonaToolCall } from "./persona-tool-call";
 import { attachedAgentNotices, taskCalls } from "./task-association";
@@ -1292,10 +1292,8 @@ export interface ChatLinesOptions {
   background?: boolean;
   /** This is the main conversation: unpromoted supervision belongs in Background activity. */
   main?: boolean;
-  /** This is a direction leader conversation: automated inputs render compactly and routine automated rounds fold inline in Focused view. */
-  leader?: boolean;
-  /** When `leader` is true, expand all automated rounds chronologically instead of folding routine ones. */
-  leaderFullLog?: boolean;
+  /** Leader timeline mode (`"legacy"` keeps pre-#33055 rules; `"focused"` / `"full"` enable compact automated strips and Focused/Full log filtering). */
+  leaderTimelineMode?: LeaderTimelineMode;
   /** The main conversation opted in to folding ordinary nonempty relay replies. Explicit promotions stay visible. */
   foldRoutineRelayReplies?: boolean;
   /** The hub's push grading switch. With `main` and `background` on, the main chat folds every background category
@@ -1390,17 +1388,34 @@ function turnLines(t: Turn, live: boolean, results?: ReadonlyMap<string, Item>, 
   return out;
 }
 
+/** The unanswered owner segment a queued supervision/background round continues, walking back past notices, recaps,
+ *  folded supervision rounds and other queued segments absorbed into the same run. */
+function absorbedOwnerSegment(out: ChatLine[]): Segment | undefined {
+  for (let i = out.length - 1; i >= 0; i--) {
+    const line = out[i];
+    if (line.kind === "notice" || line.kind === "recaps" || line.kind === "compact" || line.kind === "supervision") continue;
+    if (line.kind === "apiError") return undefined;
+    const seg = line.seg;
+    if (seg.user?.queued) continue;
+    if (seg.user && isOwnMessage(seg.user) && !seg.answer && !seg.cut) return seg;
+    return undefined;
+  }
+  return undefined;
+}
+
 /** The chat as lines (iOS ChatLines.lines): exchanges, the notices that opened or closed them, recaps, API errors as cards. */
 export function chatLines(items: Item[], opts: ChatLinesOptions = {}): ChatLine[] {
   const attached = attachedAgentNotices(items);
   const feed = withoutReplayedInputs(items).filter((i) => !attached.has(i.id));
   const background = opts.background === true;
-  const leader = opts.leader === true && !opts.main;
-  const leaderFullLog = leader && opts.leaderFullLog === true;
+  const leaderMode: LeaderTimelineMode = !opts.main && (opts.leaderTimelineMode === "focused" || opts.leaderTimelineMode === "full")
+    ? opts.leaderTimelineMode
+    : "legacy";
+  const leaderFullLog = leaderMode === "full";
   // Full-caliber background folding (lib/main-chat-fold.ts, #7711): the main chat with both switches on, or a
   // direction leader conversation in Focused view, folds every category that module names.
   const mainFullFold = foldsMainChatBackground({ isMain: opts.main, foldBackground: background, pushGrading: opts.pushGrading });
-  const leaderFold = foldsLeaderChatBackground({ isLeader: leader, foldBackground: background, fullLog: leaderFullLog });
+  const leaderFold = foldsLeaderChatBackground({ mode: leaderMode, foldBackground: background });
   const fullFold = mainFullFold || leaderFold;
   const blocks = buildBlocks(foldCompactions(feed), background, fullFold || leaderFullLog);
   const source = feed.at(-1);
@@ -1476,17 +1491,15 @@ export function chatLines(items: Item[], opts: ChatLinesOptions = {}): ChatLine[
   for (const b of blocks) {
     if (b.kind === "turn" && b.turn.users.length) {
       flush(b.turn.users[0]?.ts);
-      const supervision = !leaderFullLog && b.turn.users.some(isSupervisionInput);
-      const source = !leaderFullLog && !supervision && background
-        ? (fullFold ? fullFoldSource(b.turn.users[0]) : backgroundSource(b.turn.users[0]))
+      const supervision = b.turn.users.some(isSupervisionInput);
+      const source = !supervision && background
+        ? (fullFold || leaderFullLog ? fullFoldSource(b.turn.users[0]) : backgroundSource(b.turn.users[0]))
         : undefined;
-      if (supervision || source) {
-        // Taken in mid-turn right after the owner's unanswered message: that exchange went on in this round, so it is
-        // not the turn's end and never "No response returned" (a queued message of the owner's is treated the same).
-        const prev = out.at(-1);
-        const owner = b.turn.users[0].queued && prev?.kind === "segment" && prev.seg.user && isOwnMessage(prev.seg.user) &&
-          !prev.seg.answer && !prev.seg.cut ? prev.seg : undefined;
-        if (owner) delete owner.emptyResponse;
+      // Taken in mid-turn after the owner's unanswered message: that exchange went on in this round, so it is
+      // not the turn's end and never "No response returned" (a queued message of the owner's is treated the same).
+      const owner = b.turn.users[0].queued && (supervision || source) ? absorbedOwnerSegment(out) : undefined;
+      if (owner) delete owner.emptyResponse;
+      if (!leaderFullLog && (supervision || source)) {
         const ownerVisible = ownerVisibleBackgroundRound({ items: b.turn.users, source });
         round = { lines: [], ordered: [], live: false, source, absorbed: !!owner, ownerVisible };
       }
@@ -1512,7 +1525,7 @@ export function chatLines(items: Item[], opts: ChatLinesOptions = {}): ChatLine[
   lineUsage(out, items);
   const lines = markReplyModels(markModelChanges(foldRecaps(foldAPIErrors(out)), opts.collaborationRoles), opts);
   if (background) hideScheduledPrompts(lines);
-  if (leader) compactAutomatedInputs(lines);
+  if (leaderMode !== "legacy") compactAutomatedInputs(lines);
   let previous: string | undefined;
   for (const line of lines) {
     if (line.kind === "supervision") {

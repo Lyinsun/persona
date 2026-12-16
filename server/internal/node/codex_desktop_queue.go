@@ -215,14 +215,7 @@ func (n *Node) recordCodexHeldFailure(t *codexDesktopThread, msgs []codexDesktop
 			continue
 		}
 		ctx := i18n.With(context.Background(), m.lang)
-		receipt := &sendRecord{at: time.Now(), done: make(chan struct{}), err: codexDesktopDeliveryError(ctx, err)}
-		close(receipt.done)
-		n.sends.mu.Lock()
-		if n.sends.sent == nil {
-			n.sends.sent = make(map[string]*sendRecord)
-		}
-		n.sends.sent[m.clientID] = receipt
-		n.sends.mu.Unlock()
+		n.execution().Deliveries().Replace(m.clientID, codexDesktopDeliveryError(ctx, err))
 		if !maybeDelivered(err) {
 			if _, ok := n.echoes.record(id, m.clientID); ok {
 				n.echoes.forget(id, m.clientID)

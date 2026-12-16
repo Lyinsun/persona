@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { Writable } from 'node:stream'
 import { test } from 'node:test'
 import { AgyAcpClient } from '../lib/acp.js'
-import { selectForegroundCompletion } from '../lib/turn-lifecycle.js'
+import { BG_WAIT_GRACE_MS, replyMatchesStep, selectForegroundCompletion } from '../lib/turn-lifecycle.js'
 import { createWorkProgress, FOREGROUND_LIMIT_MS, PROBE_MS, promptProbeMs } from '../lib/work-progress.js'
 
 // Focused coverage for the "foreground reply finished, only a non-daemon background task keeps
@@ -58,10 +58,48 @@ test('T1 positive: a completed reply with fresh background work can settle befor
   assert.equal(completion(good), undefined, 'the settled turn needs a wake before it can settle again')
 })
 
+test('a compact UTF-8 reply settles at the background grace boundary with the complete stream', () => {
+  // Match the observed 2,046 + 734 + 2,048 byte split in agy's compact export (#33494).
+  const head = '中'.repeat(682)
+  const middle = '答'.repeat(244) + '..'
+  const tail = '文'.repeat(682) + '!!'
+  const streamingText = head + middle + tail
+  assert.equal(Buffer.byteLength(streamingText), 4828)
+  for (const separator of ['\n', '']) {
+    const content = `${head}${separator}<truncated 734 bytes>${separator}${tail}`
+    const fx = fixture({
+      turn: { streamingText, foregroundAt: NOW - BG_WAIT_GRACE_MS },
+      lastStep: { content, truncated_fields: ['content'] },
+    })
+    fx.options.now = NOW - 1
+    assert.equal(completion(fx), undefined)
+    fx.options.now = NOW
+    assert.equal(completion(fx)?.replyText, streamingText)
+  }
+})
+
+test('a compact reply keeps real newlines at both cuts and rejects mismatched streams', () => {
+  const head = 'a'.repeat(2047) + '\n'
+  const tail = '\n' + 'b'.repeat(2047)
+  const step = completedStep({ content: `${head}\n<truncated 6 bytes>\n${tail}`, truncated_fields: ['content'] })
+  const full = head + '正文' + tail
+  assert.equal(replyMatchesStep(step, full), true)
+  assert.equal(replyMatchesStep(step, full, true), true)
+  assert.equal(replyMatchesStep(step, full.replace('\n', ' '), true), false)
+  for (const streamingText of [
+    head + '正文!!' + tail, // Counting the two synthetic newlines would accept this.
+    head.slice(0, -1) + ' 正文' + tail,
+    head + '正文 ' + tail.slice(1),
+  ]) {
+    assert.equal(completion(fixture({ turn: { streamingText }, lastStep: step })), undefined)
+  }
+})
+
 test('T3 long-thinking / no completed disk reply never pauses (mutation M1 guard)', () => {
   // An active thought block blocks on condition 2 even if everything else looks settled.
   const thinking = fixture({ turn: { activeThoughtStep: { step_index: 12, thinking: 'long reasoning…' } } })
   assert.equal(completion(thinking), undefined)
+  assert.equal(completion(fixture({ turn: { pendingThought: 'Still checking' } })), undefined)
 
   // M1 isolation: no active thought, but the last disk step is not a completed matched reply.
   const streaming = fixture({ lastStep: { status: 'RUNNING', content: undefined } })

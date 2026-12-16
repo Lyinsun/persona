@@ -157,7 +157,7 @@ func (n *Node) cursorAnswer(ctx context.Context, session, id string, createdAt t
 	if r.Allow == nil {
 		return refusal("answer_invalid", i18n.T(lang, "node-cursor.approval_no_choice"), nil)
 	}
-	defer n.typing.lock(session)()
+	defer n.execution().Writes().Take(session)()
 	a, ok := n.agent(session)
 	if !ok || a.Agent != cursorAgent {
 		return changed()

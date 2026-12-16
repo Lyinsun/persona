@@ -299,10 +299,21 @@ func (c *Component) ScheduleGrantRoutes() {
 // conversation checks its turn against (scheduledRoundOf). In memory only: after a hub restart a round's plan asks.
 type schedRound struct {
 	Task     string `json:"-"`
+	runID    string
 	at       time.Time
 	basis    string
 	label    string
 	briefing bool
+}
+
+func (r schedRound) matchesRun(run ScheduleRun) bool {
+	if r.Task != run.RefID {
+		return false
+	}
+	if r.runID != "" {
+		return r.runID == run.ID
+	}
+	return r.at.Equal(run.At)
 }
 
 // RoundTTL bounds how long after it was sent a round's turn may still hand out work under its schedule's grant.
@@ -312,6 +323,10 @@ func RoundKey(machine, session string) string { return machine + "\x00" + sessio
 
 // NoteRound records that the hub is sending a round of task into session on machine.
 func (c *Component) NoteRound(machine, session, task, basis string, at time.Time, snapshot ...Task) {
+	c.noteRunRound(machine, session, task, basis, "", at, snapshot...)
+}
+
+func (c *Component) noteRunRound(machine, session, task, basis, runID string, at time.Time, snapshot ...Task) {
 	if machine == "" || session == "" {
 		return
 	}
@@ -321,9 +336,9 @@ func (c *Component) NoteRound(machine, session, task, basis string, at time.Time
 		c.sched.rounds = map[string][]schedRound{}
 	}
 	k := RoundKey(machine, session)
-	// Its own earlier round there is over by now (one round of a task at a time, sched.begin): this one replaces it.
+	// The latest occurrence owns the live round even while the previous watcher is still settling.
 	list := slices.DeleteFunc(c.sched.rounds[k], func(r schedRound) bool { return r.Task == task || at.Sub(r.at) > RoundTTL })
-	round := schedRound{Task: task, at: at, basis: basis}
+	round := schedRound{Task: task, runID: runID, at: at, basis: basis}
 	if len(snapshot) == 1 && snapshot[0].ID == task {
 		round.label = snapshot[0].Label()
 		round.briefing = snapshot[0].ScheduledBriefingAllowed()
@@ -346,19 +361,23 @@ func (c *Component) ScheduledBriefingTurn(ctx context.Context, machine, session 
 	return RoundTurn(turn, round.at, round.label)
 }
 
-// EndRound forgets task's round in session once its turn ended (watchScheduledRun), and its clean mark.
-func (c *Component) EndRound(machine, session, task string) {
+// EndRound forgets the round and its clean mark. A watcher supplies its run so cleanup cannot end its replacement.
+func (c *Component) EndRound(machine, session, task string, watched ...ScheduleRun) {
 	c.sched.Mu.Lock()
 	defer c.sched.Mu.Unlock()
+	k := RoundKey(machine, session)
+	rounds := c.sched.rounds[k]
+	if len(watched) > 0 && !slices.ContainsFunc(rounds, func(r schedRound) bool { return r.matchesRun(watched[0]) }) {
+		return
+	}
 	if c.sched.Clean[session] == task {
 		delete(c.sched.Clean, session)
 	}
-	k := RoundKey(machine, session)
 	if c.sched.EndedRounds == nil {
 		c.sched.EndedRounds = map[string]time.Time{}
 	}
 	c.sched.EndedRounds[k] = time.Now().UTC()
-	list := slices.DeleteFunc(c.sched.rounds[k], func(r schedRound) bool { return r.Task == task })
+	list := slices.DeleteFunc(rounds, func(r schedRound) bool { return r.Task == task })
 	if len(list) == 0 {
 		delete(c.sched.rounds, k)
 		return
@@ -400,8 +419,12 @@ func (c *Component) roundUnderWay(machine, session string) bool {
 func (c *Component) LiveRound(machine, session string, now time.Time) (schedRound, bool) {
 	c.sched.Mu.Lock()
 	defer c.sched.Mu.Unlock()
+	return c.sched.liveRoundLocked(machine, session, now)
+}
+
+func (sc *Schedule) liveRoundLocked(machine, session string, now time.Time) (schedRound, bool) {
 	var live []schedRound
-	for _, r := range c.sched.rounds[RoundKey(machine, session)] {
+	for _, r := range sc.rounds[RoundKey(machine, session)] {
 		if now.Sub(r.at) <= RoundTTL {
 			live = append(live, r)
 		}

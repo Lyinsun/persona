@@ -213,7 +213,7 @@ func TestAttachCarriesBackgroundScans(t *testing.T) {
 	}
 	// listed checks discovery through the hub, then the background state on this connection. The shared offline list
 	// can already hold the previous node's row without having read this node's meta at all.
-	listed := func(hub *rpc.Peer, i int) bool {
+	listed := func(hub *rpc.Peer, i int, readMeta bool) bool {
 		t.Helper()
 		offlineCache.Lock() // the transcript's row is read again for every list, not taken from the last 20 s
 		offlineCache.at = time.Time{}
@@ -240,12 +240,14 @@ func TestAttachCarriesBackgroundScans(t *testing.T) {
 		n.mu.Lock()
 		m := n.metas[path]
 		n.mu.Unlock()
-		if i == 1 {
+		// Discovery can reuse a cached offline row. Only a metadata read
+		// observes the completion of a scan that initially returned pending.
+		if readMeta {
 			st, err := os.Stat(path)
 			if err != nil {
 				t.Fatal(err)
 			}
-			m = n.meta(path, st) // first use must return the carried task without scheduling another scan
+			m = n.meta(path, st)
 		}
 		return !m.bgWait && len(m.bg) == 1 && strings.Contains(m.bg[0].Command, "sleep 600")
 	}
@@ -259,16 +261,16 @@ func TestAttachCarriesBackgroundScans(t *testing.T) {
 	}
 
 	hub, conn := connect()
-	if listed(hub, 0) {
+	if listed(hub, 0, false) {
 		t.Fatal("first connection: the first list has the task before any read of the transcript")
 	}
-	waitFor(t, "the first connection's read of the transcript", func() bool { return listed(hub, 0) })
+	waitFor(t, "the first connection's read of the transcript", func() bool { return listed(hub, 0, true) })
 	first := scanOf(0)
 	conn.Close()
 
 	hub, conn = connect()
 	defer conn.Close()
-	if !listed(hub, 1) {
+	if !listed(hub, 1, true) {
 		t.Fatal("second connection: first use of the transcript's meta lacks the carried background task")
 	}
 	if sc := scanOf(1); sc != first {

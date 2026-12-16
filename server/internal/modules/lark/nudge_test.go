@@ -41,10 +41,12 @@ func TestNudgeLineIsOneShortLine(t *testing.T) {
 	}
 	// All three languages have all the nudge lines and the context summary format.
 	for _, l := range []i18n.Lang{"en", "zh-Hans", "ja"} {
-		for _, key := range []string{"nudge", "nudge_permission", "nudge_bare", "nudge_with_where",
-			"nudge_permission_with_where", "nudge_bare_with_where", "ask_summary_with_where"} {
+		for _, key := range []string{"nudge", "nudge_permission", "nudge_permission_detail", "nudge_bare", "nudge_with_where",
+			"nudge_permission_with_where", "nudge_permission_detail_with_where", "nudge_bare_with_where",
+			"nudge_tag", "nudge_permission_target", "nudge_permission_sender", "nudge_permission_preview",
+			"nudge_permission_open_to_approve", "ask_summary_with_where"} {
 			got := i18n.T(l, "assistant-feishu_cards."+key,
-				i18n.Args{"what": "W", "tool": "T", "where": "Task", "summary": "S"})
+				i18n.Args{"what": "W", "tool": "T", "where": "Task", "summary": "S", "detail": "D", "target": "Chat", "sender": "Bot", "preview": "Hi"})
 			if got == "" || got == "assistant-feishu_cards."+key || strings.Contains(got, "{") {
 				t.Errorf("%s has no complete %s: %q", l, key, got)
 			}

@@ -18,7 +18,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/imessagewire"
@@ -27,12 +26,6 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
-
-// builtinPrograms are the built-in programs' ids (node.info's builtin_programs) and the prefix of their old method
-// names that legacyBuiltinCall answers ("" for imessage: its old names, connector.*, have a case of their own in
-// handle, and its methods keep those names over plugin.node.call, as the connector protocol has them; "" for iphone too:
-// it came after builtin_programs, so a node that has it is never asked by an old name).
-var builtinPrograms = map[string]string{"cua": "computer.", "ego": "browser.", "imessage": "", "iphone": ""}
 
 // builtinHandoffs are the built-in program ids an installed package of the same id may take over (#16271). A package
 // of one of these ids is allowed through plugin.node.start and answers calls while it runs; the built-in stays the
@@ -176,24 +169,6 @@ func builtinCall(ctx context.Context, id, method string, params json.RawMessage,
 		}
 	}
 	return nil, errNoBuiltinMethod
-}
-
-// legacyBuiltinCall answers a built-in program's method by its old name (computer.status, browser.call…), for a hub
-// from before builtin_programs; a name it does not have is an unknown method, as it was.
-func legacyBuiltinCall(ctx context.Context, method string, params json.RawMessage, lcu lcuCaller) (any, error) {
-	for id, prefix := range builtinPrograms {
-		if prefix == "" {
-			continue
-		}
-		if short, ok := strings.CutPrefix(method, prefix); ok {
-			out, err := builtinCall(ctx, id, short, params, lcu)
-			if errors.Is(err, errNoBuiltinMethod) {
-				return nil, fmt.Errorf("unknown method %s", method)
-			}
-			return out, err
-		}
-	}
-	return nil, fmt.Errorf("unknown method %s", method)
 }
 
 // callBuiltin is plugin.node.call for a built-in program: its answer as the JSON a program's would be.

@@ -225,6 +225,8 @@ struct AutoConversationsView: View {
     /// `among`: the ids the list shows, in its order, for the menu's Move Up / Move Down.
     private func row(_ s: Session, among: [String]?) -> some View {
         let isDirection = model.assistantLeaders.contains(s.sessionID)
+        let directionMarkVisible = DirectionRowIndicator.isVisible(in: model, isDirection: isDirection)
+        let directionRole = DirectionRowIndicator.accessibilityRoleLabel(in: model, isDirection: isDirection)
         let named = isDirection ? model.directionNames[s.sessionID].flatMap { $0.isEmpty ? nil : $0 } : nil
         let title = named ?? (s.title.isEmpty || s.title == "Claude Code" ? String(localized: "New Chat [Quick Actions ea4b29]") : s.title)
         let from = AutoConversations.source(of: s, tasks: taskChats.known(on: model.api))
@@ -243,7 +245,7 @@ struct AutoConversationsView: View {
                         } else {
                             Text(title).font(Theme.Font.body).foregroundStyle(Color.primary).lineLimit(1)
                         }
-                        if model.conversationPinsOrthogonal && isDirection { DirectionRowIndicator() }
+                        if directionMarkVisible { DirectionRowIndicator() }
                         if let from { AutoSourceMark(source: from, opener: opener) } // what opened it, as in the sidebar (#3758, #5195)
                     }
                     if !detail.isEmpty {
@@ -258,7 +260,7 @@ struct AutoConversationsView: View {
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .sourceLabel([title, (model.conversationPinsOrthogonal && isDirection) ? String(localized: "Direction [Direction Membership]") : nil],
+        .sourceLabel([title, directionRole],
                      source: filter == .all ? nil : from, opener: opener, [detail.isEmpty ? nil : detail],
                      separator: String(localized: ", ", comment: "Separator between the parts of a VoiceOver label"))
         .accessibilityIdentifier("auto-conversation")

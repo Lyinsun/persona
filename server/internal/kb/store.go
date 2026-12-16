@@ -223,17 +223,21 @@ type Item struct {
 	Signals  []string  `json:"signals,omitempty"` // kbwire.Signal*: why it concerns the owner, as the source told
 	// The fields below come only from sources that know them (the Lark user sync); kbwire.Item says what each means.
 	// An item without a CanonicalKey is collected exactly as before them (CollectItems).
-	CanonicalKey string             `json:"canonical_key,omitempty"`
-	Aliases      []string           `json:"aliases,omitempty"`
-	Revision     int64              `json:"revision,omitempty"`
-	BodyHash     string             `json:"body_hash,omitempty"`
-	Content      string             `json:"content,omitempty"`
-	Summary      string             `json:"summary,omitempty"`
-	Category     string             `json:"category,omitempty"`
-	Sensitive    bool               `json:"sensitive,omitempty"`
-	ModifiedAt   time.Time          `json:"modified_at,omitzero"`
-	Writer       *kbwire.DocWriter  `json:"writer,omitempty"`
-	Sources      []kbwire.SourceRef `json:"sources,omitempty"`
+	CanonicalKey        string             `json:"canonical_key,omitempty"`
+	Aliases             []string           `json:"aliases,omitempty"`
+	Revision            int64              `json:"revision,omitempty"`
+	BodyHash            string             `json:"body_hash,omitempty"`
+	BodyState           string             `json:"body_state,omitempty"`
+	BodyBytes           int                `json:"body_bytes,omitempty"`
+	BodyFetchedAt       time.Time          `json:"body_fetched_at,omitzero"`
+	BodySourceUpdatedAt time.Time          `json:"body_source_updated_at,omitzero"`
+	Content             string             `json:"content,omitempty"`
+	Summary             string             `json:"summary,omitempty"`
+	Category            string             `json:"category,omitempty"`
+	Sensitive           bool               `json:"sensitive,omitempty"`
+	ModifiedAt          time.Time          `json:"modified_at,omitzero"`
+	Writer              *kbwire.DocWriter  `json:"writer,omitempty"`
+	Sources             []kbwire.SourceRef `json:"sources,omitempty"`
 	Tagging
 }
 
@@ -595,6 +599,7 @@ func (s *Store) Item(kind, id string) (*Item, bool) {
 	if !ok || err != nil {
 		return nil, false
 	}
+	it.normalizeBody()
 	it.Persisted = true
 	return &it, true
 }
@@ -610,11 +615,13 @@ func (s *Store) ItemStrict(kind, id string) (*Item, bool, error) {
 	if err != nil || !ok {
 		return nil, false, err
 	}
+	it.normalizeBody()
 	it.Persisted = true
 	return &it, true, nil
 }
 
 func (s *Store) PutItem(it *Item) error {
+	it.normalizeBody()
 	return s.putEntity(it.Kind, it.ID, it, &it.Tagging, false)
 }
 

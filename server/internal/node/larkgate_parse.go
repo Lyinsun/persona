@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/nwverse/persona/server/internal/execpolicy"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/node/larkgateport"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -138,6 +139,11 @@ func classifyLarkAt(cmd string, gates []proto.CommandGate, cwd string, risk lark
 		v.nonCallMentionsGateOrCLI = true
 		return v
 	}
+	// Keep the raw command for credential checks and literal loops. Even
+	// their early returns need the normalized text for whole-command rules.
+	resolvedPrefixes := map[int]bool{}
+	stdinPrograms := map[string]bool{}
+	v.analysisCommand = normalizeLarkCommandRelaxed(cmd, cwd, gates, resolvedPrefixes, stdinPrograms, relax)
 	v.unknown = shellCommandUnknown(cmd, false, depth)
 	merge := func(child larkVerdict) {
 		v.calls = append(v.calls, child.calls...)
@@ -159,11 +165,7 @@ func classifyLarkAt(cmd string, gates []proto.CommandGate, cwd string, risk lark
 		}
 		return v
 	}
-	if larkProfileEnv.MatchString(larkProfileRead.ReplaceAllString(cmd, "")) && larkCLIRe.MatchString(cmd) {
-		v.deny = "lark-cli 的配置档由管理者定（manager.json 的 lark.cli.profile），不要自己设或清 LARKSUITE_CLI_PROFILE。"
-		return v
-	}
-	if larkMentionsConfigPath(cmd) {
+	if larkgateport.MentionsConfigPath(cmd) {
 		v.deny = "不要读或改 lark-cli 的配置和凭据（~/.lark-cli）：飞书用 lark-cli 命令，它自己带登录。"
 		return v
 	}
@@ -182,10 +184,10 @@ func classifyLarkAt(cmd string, gates []proto.CommandGate, cwd string, risk lark
 		}
 		return v
 	}
-	resolvedPrefixes := map[int]bool{}
-	stdinPrograms := map[string]bool{}
-	cmd = normalizeLarkCommandRelaxed(cmd, cwd, gates, resolvedPrefixes, stdinPrograms, relax)
-	v.unknown = shellCommandUnknown(cmd, false, depth)
+	if cmd != v.analysisCommand {
+		cmd = v.analysisCommand
+		v.unknown = shellCommandUnknown(cmd, false, depth)
+	}
 	segs, ok := shellcmd.Split(cmd)
 	if !ok {
 		// The line splitter cannot represent every compound statement. Walk the shell AST instead, preserving simple
@@ -799,12 +801,12 @@ func larkSubstitutionFilter(cmd string, inlineCode bool, projectFile func([]stri
 }
 
 func (opts larkDownloadOpts) safeProjectionPath(path string) bool {
-	return !opts.remote && isSafeReadOnlyPath(path) && !isVirtualFSPath(path) && !inboxHasCredentialSegment(path) &&
+	return !opts.remote && larkgateport.SafeReadOnlyPath(path) && !isVirtualFSPath(path) && !inboxHasCredentialSegment(path) &&
 		(opts.secretCheck == nil || !opts.secretCheck(path, opts.cwd))
 }
 
 func larkFileReadSubstitution(cmd string) bool {
-	return larkgateport.FileReadSubstitution(cmd, isSafeReadOnlyPath)
+	return larkgateport.FileReadSubstitution(cmd, larkgateport.SafeReadOnlyPath)
 }
 
 // larkSegmentCLI: a segment's command, past loop keywords, assignments and wrappers (timeout N…), is lark-cli.
@@ -1042,11 +1044,6 @@ func larkVariableScopeStable(cmd string, gates []proto.CommandGate) bool {
 }
 
 var (
-	// larkConfigPathRe matches lark-cli's credential and configuration directories (~/.lark-cli and
-	// ~/.config/lark-cli), including variable-concatenated prefixes (e.g. $S.lark-cli, ${S}.config/lark-cli)
-	// and redundant slashes or dot segments (e.g. .config//lark-cli, .config/./lark-cli), whether followed by
-	// '/', whitespace, quotes, shell separators, or end of string.
-	larkConfigPathRe  = lazyre.New(`(?:\.lark-cli|\.config(?:/+\.)*/+lark-cli)(?:$|[^A-Za-z0-9_-])`)
 	larkConstantValue = lazyre.New(`^[A-Za-z0-9_-]+$`)
 	larkConstantName  = lazyre.New(`^(?:[a-z][A-Za-z0-9_]*|[A-Z])$`)
 	// zsh's lowercase special parameters and hook arrays: the shell sets or reads them itself (=~ fills match, cd runs
@@ -1125,12 +1122,6 @@ func larkStripLeadingKeywords(raw string, keywords ...string) string {
 	}
 }
 
-// larkMentionsConfigPath reports whether s references lark-cli's credential/configuration directory,
-// preserving the original .lark-cli/ substring and .lark-cli suffix checks alongside larkConfigPathRe.
-func larkMentionsConfigPath(s string) bool {
-	return strings.Contains(s, ".lark-cli/") || strings.HasSuffix(s, ".lark-cli") || larkConfigPathRe.MatchString(s)
-}
-
 // larkExpandForConfigCheck expands known variables (and trusted $HOME/${HOME}) for credential-path denial checks.
 // Used exclusively to trigger denials, never to allow a command.
 func larkExpandForConfigCheck(s string, table map[string]string, homeTrusted bool) string {
@@ -1143,13 +1134,13 @@ func larkExpandForConfigCheck(s string, table map[string]string, homeTrusted boo
 	return expanded
 }
 
-// larkWordMentionsConfigPath checks a single shell word (raw and path-cleaned) against larkMentionsConfigPath.
+// larkWordMentionsConfigPath checks a single shell word (raw and path-cleaned) against larkgateport.MentionsConfigPath.
 func larkWordMentionsConfigPath(w string, vars, assignVars map[string]string, homeTrusted bool) bool {
 	check := func(candidate string) bool {
-		if larkMentionsConfigPath(candidate) {
+		if larkgateport.MentionsConfigPath(candidate) {
 			return true
 		}
-		if strings.Contains(candidate, "lark-cli") && larkMentionsConfigPath(shellcmd.CleanPath(candidate)) {
+		if strings.Contains(candidate, "lark-cli") && larkgateport.MentionsConfigPath(shellcmd.CleanPath(candidate)) {
 			return true
 		}
 		return false
@@ -1197,7 +1188,7 @@ func larkSafePathInspection(cmd, rawText string, words []string, vars, assignVar
 				check = strings.ReplaceAll(check, "$HOME/", "/home/")
 				check = strings.ReplaceAll(check, "${HOME}/", "/home/")
 			}
-			if larkMentionsConfigPath(check) || larkMentionsConfigPath(shellcmd.CleanPath(check)) {
+			if larkgateport.MentionsConfigPath(check) || larkgateport.MentionsConfigPath(shellcmd.CleanPath(check)) {
 				return false, true
 			}
 			if strings.ContainsAny(check, "$`") {
@@ -1241,7 +1232,7 @@ func larkSafePlainTestSegment(rawText string, vars, assignVars map[string]string
 			return false, false
 		}
 		for _, table := range []map[string]string{vars, assignVars} {
-			if val, _, ok := literalLoopWord(arg, table); ok && (larkMentionsConfigPath(val) || larkMentionsConfigPath(shellcmd.CleanPath(val))) {
+			if val, _, ok := literalLoopWord(arg, table); ok && (larkgateport.MentionsConfigPath(val) || larkgateport.MentionsConfigPath(shellcmd.CleanPath(val))) {
 				return false, true
 			}
 		}
@@ -1665,7 +1656,7 @@ func parseGateCall(g proto.CommandGate, args []string, vars map[string]string, e
 	method := strings.ToUpper(args[0])
 	path, resolved := expand(args[1])
 	path, _, _ = strings.Cut(path, "#") // curl never sends a URL fragment, including one after a raw path query.
-	route, _, _ := strings.Cut(path, "?")
+	route, query, _ := strings.Cut(path, "?")
 	if strings.Contains(route, "$") || strings.Contains(path, "$(") || strings.Contains(path, "`") || !resolved && method != "GET" {
 		return larkCall{}, "", false
 	}
@@ -1677,14 +1668,7 @@ func parseGateCall(g proto.CommandGate, args []string, vars map[string]string, e
 	if _, err := validateGateProxyPath(strings.TrimPrefix(route, "/")); err != nil {
 		return larkCall{}, "", false
 	}
-	c := larkCall{Method: method}
-	if g.PathPrefix != "" {
-		path = strings.TrimPrefix(path, g.PathPrefix)
-	}
-	if !strings.HasPrefix(path, "/") {
-		path = "/" + path
-	}
-	c.Path, c.Query, _ = strings.Cut(path, "?")
+	c := larkCall{Method: method, Path: execpolicy.GateRelativePath(route, g.PathPrefix), Query: query}
 	queryFlagSeen, queryFragment, get, hasData := false, false, false, false
 	accountHeader := gateAgentAccountHeader(g)
 	accountHeaderValue := ""
@@ -1897,9 +1881,12 @@ func isLarkFilter(words []string) bool {
 	}
 	switch words[0] {
 	case "head":
-		return proveStdinHeadTailArgs(words[1:], false)
-	case "sed", "awk", "cat", "jq", "grep":
+		// Gate projections also accept a leading plus in a head count.
+		return shellread.StdinHeadTailArgs(words[1:])
+	case "sed", "awk", "cat", "jq", "grep", "fgrep":
 		return shellread.StreamFilter(words)
+	case "yq":
+		return shellread.YqQuery(words)
 	}
 	// rg can search the working tree without a file operand. Leave it to the
 	// local read policy, which also checks the command supplying its input.

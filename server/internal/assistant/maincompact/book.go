@@ -96,6 +96,8 @@ type state struct {
 	peakTokens               int
 	tokensValidSinceBaseline bool
 	seenCompactionAt         time.Time
+	auditSince               time.Time
+	auditPending             bool
 
 	sawWork              bool
 	pendingDelayedCheck  bool
@@ -672,6 +674,7 @@ func (b *Book) observeLocked(st *state, row proto.Session, now time.Time) {
 		// does not treat historical cumulative output tokens as fresh post-compaction growth.
 		st.baselineOutputTokens = int(row.OutputTokensValue())
 	}
+	wasObserved, wasInFlightForAudit := st.observed, st.inFlight
 	st.observed = true
 	if row.Status == proto.StatusWorking {
 		st.sawWork = true
@@ -697,6 +700,9 @@ func (b *Book) observeLocked(st *state, row proto.Session, now time.Time) {
 				st.seenCompactionAt = c.StartedAt
 				st.inFlight = false
 				st.startedAt = time.Time{}
+				if wasObserved || wasInFlightForAudit {
+					st.auditSince, st.auditPending = c.StartedAt, true
+				}
 				b.resetCompactionBaselineLocked(st, row, now, true)
 			}
 		case proto.CompactionFailed:
@@ -718,6 +724,9 @@ func (b *Book) observeLocked(st *state, row proto.Session, now time.Time) {
 	if plausible {
 		if st.peakTokens > 0 && tokens < st.peakTokens/2 && row.Status != proto.StatusWorking {
 			// Context shrank by over half outside an active turn: native or manual compaction occurred.
+			if !st.lastTokenChangeAt.IsZero() && (row.Compaction == nil || row.Compaction.State != proto.CompactionFailed) {
+				st.auditPending, st.auditSince = true, st.lastTokenChangeAt
+			}
 			b.resetCompactionBaselineLocked(st, row, now, false)
 		} else if tokens > st.peakTokens {
 			st.peakTokens = tokens
@@ -919,4 +928,17 @@ func evaluateLoad(policy Policy, st *state, sess proto.Session) (reason string, 
 	deltaOutput := max(int(sess.OutputTokensValue())-st.baselineOutputTokens, 0)
 	needProbe = revChanged || deltaOutput >= FallbackOutputTokens
 	return "", needProbe, tokensStale
+}
+
+// TakeAudit consumes a successful completion independently of the in-flight
+// latch, which also clears on failures and timeouts.
+func (b *Book) TakeAudit(ref Ref) (time.Time, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	st := b.stateLocked(ref)
+	if !st.auditPending {
+		return time.Time{}, false
+	}
+	st.auditPending = false
+	return st.auditSince, true
 }

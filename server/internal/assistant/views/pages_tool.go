@@ -806,11 +806,11 @@ func (c *Component) ShowView(ctx context.Context, st ViewStore, machine, convers
 	if err != nil {
 		return wire.AssistantView{}, err
 	}
-	feed := db.FeedRow{ID: "feed_" + randomHex(8), Conversation: conversation, At: at, Kind: FeedView, Ref: row.ID, Body: body}
+	feed := db.FeedRow{ID: "feed_" + randomHex(8), Conversation: conversation, At: at, Kind: assistantwire.FeedView, Ref: row.ID, Body: body}
 	if err := st.CreateAssistantView(ctx, row, feed); err != nil {
 		return wire.AssistantView{}, err
 	}
-	c.host.BroadcastFeedItem(ctx, conversation, assistantwire.FeedItem{ID: feed.ID, Conversation: conversation, At: at, Kind: FeedView, Ref: row.ID, Body: body})
+	c.host.BroadcastFeedItem(ctx, conversation, assistantwire.FeedItem{ID: feed.ID, Conversation: conversation, At: at, Kind: assistantwire.FeedView, Ref: row.ID, Body: body})
 	c.ViewChanged(out)
 	return out, nil
 }

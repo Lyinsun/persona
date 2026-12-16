@@ -255,7 +255,7 @@ func (n *Node) applyCodexTerminalSettings(ctx context.Context, id string, t code
 func (n *Node) typeCodexSettings(ctx context.Context, id string, t codexTerminal, cmd string, target codexTerminalSettings) error {
 	unlock := func() {}
 	if target.tier == "" {
-		unlock = n.typing.lock(id)
+		unlock = n.execution().Writes().Take(id)
 	}
 	var once sync.Once
 	release := func() { once.Do(unlock) }
@@ -277,7 +277,7 @@ func (n *Node) typeCodexSettings(ctx context.Context, id string, t codexTerminal
 	if err := n.codexSubmitted(ctx, t.pane); err != nil {
 		return err // the command may still be in the box: never typed again
 	}
-	n.typing.typed(t.pane, cmd)
+	n.execution().Input().Typed(t.pane, cmd)
 	release() // typed: a message may follow now
 	for deadline := time.Now().Add(codexSettingsWait); ; {
 		if codexSettingsRecorded(t.rollout, from, target) {

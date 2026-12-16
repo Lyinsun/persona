@@ -128,13 +128,16 @@ rl.on('line', (line) => {
 // The native prompt stays open for the entire test, including when a second input is steered into it.
 function holdPrompt({ msg, idx, send, ctx }) {
   const sessionId = msg.params.sessionId
-  const { chunk, ask, heartbeat } = ctx.scenario
+  const { chunk, thought, ask, heartbeat } = ctx.scenario
   if (idx !== 0) {
     if (heartbeat) send({ method: 'session/update', params: {
       sessionId, update: { sessionUpdate: 'session_info_update', title: 'Heartbeat received' },
     } })
     return
   }
+  if (thought) send({ method: 'session/update', params: {
+    sessionId, update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: thought } },
+  } })
   if (chunk) send({ method: 'session/update', params: {
     sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: chunk } },
   } })
@@ -174,10 +177,10 @@ function backgroundFromEarlierTurn({ msg, idx, send, ctx }) {
 const input = (step_index, content = 'check') => ({ step_index, type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE', content })
 const reply = (step_index, content = REPLY) => ({ step_index, type: 'PLANNER_RESPONSE', source: 'MODEL', status: 'DONE', content })
 
-async function startHeldPrompt(t, { chunk, ask, heartbeat, rewound, quietSettleMs = QUIET_MS, probe = 0, log, promptHandler = holdPrompt } = {}) {
+async function startHeldPrompt(t, { chunk, thought, ask, heartbeat, rewound, quietSettleMs = QUIET_MS, probe = 0, log, promptHandler = holdPrompt } = {}) {
   let elapsed = 0
   const fx = await setupRuntime(t, {
-    promptHandler, scenario: { chunk, ask, heartbeat }, rewound,
+    promptHandler, scenario: { chunk, thought, ask, heartbeat }, rewound,
     options: { bgWaitGraceMs: 5_000, quietSettleMs, promptInactivityMs: probe, workClock: () => elapsed, ...(log && { log }) },
   })
   const { node, row, calls, transcriptPath, completionPath } = fx
@@ -376,14 +379,18 @@ test('verified reply releases ordinary and supervision messages on the same ACP 
 })
 
 const truncated = `${REPLY.slice(0, 12)}<truncated ${Buffer.byteLength(REPLY.slice(12, -12))} bytes>${REPLY.slice(-12)}`
-for (const { name, chunk, exported = reply(5), quick = false } of [
+const section = 'x'.repeat(2048)
+for (const { name, chunk, thought, exported = reply(5), quick = false } of [
   { name: 'complete stream', chunk: REPLY, quick: true },
   { name: 'no stream' },
   { name: 'partial stream', chunk: PREFIX },
   { name: 'complete stream and truncated export', chunk: REPLY, quick: true,
     exported: { ...reply(5, truncated), truncated_fields: ['content'] } },
+  { name: 'thinking followed by a long reply and compact export', thought: 'Checking the build.', quick: true,
+    chunk: section + REPLY + section,
+    exported: { ...reply(5, `${section}\n<truncated ${Buffer.byteLength(REPLY)} bytes>\n${section}`), truncated_fields: ['content'] } },
 ]) test(`a held prompt with ${name} reaches done once`, { timeout: 15_000 }, async (t) => {
-  const fx = await startHeldPrompt(t, { chunk, quietSettleMs: quick ? 0 : QUIET_MS })
+  const fx = await startHeldPrompt(t, { chunk, thought, quietSettleMs: quick ? 0 : QUIET_MS })
   const beforeClose = fx.node.all('session.delta').length
   fx.exportReply(exported)
   fx.poll(quick ? 5_000 : QUIET_MS)

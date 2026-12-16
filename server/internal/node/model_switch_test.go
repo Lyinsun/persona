@@ -429,9 +429,8 @@ func TestSetModelHonorsContextCancel(t *testing.T) {
 		}()
 
 		waitFor(t, "prompt typed before poll wait", func() bool {
-			n.typing.mu.Lock()
-			defer n.typing.mu.Unlock()
-			return !n.typing.last["w1:p1"].at.IsZero()
+			_, ok := n.execution().Input().Recent("w1:p1")
+			return ok
 		})
 		readsBeforeCancel := len(f.trace("pane.read"))
 		cancel()

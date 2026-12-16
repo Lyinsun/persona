@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
+	usagemeterlocal "github.com/nwverse/persona/server/internal/usagemeter/local"
 )
 
 const (
@@ -60,12 +61,7 @@ type ompDiskState struct {
 
 // ompAgentDir is omp's agent directory, the one omp and its Persona extension use (integrations/omp/lib/compat.js):
 // PI_CODING_AGENT_DIR when it is set, whatever its name, else <home>/.omp/agent.
-func ompAgentDir(home string) string {
-	if d := strings.TrimSpace(os.Getenv("PI_CODING_AGENT_DIR")); d != "" {
-		return d
-	}
-	return filepath.Join(home, ".omp", "agent")
-}
+func ompAgentDir(home string) string { return usagemeterlocal.PiAgentDir(home, "omp") }
 
 // omps is this node's scan state, made on first use (tests build Nodes by hand).
 func (n *Node) omps() *ompDiskState {

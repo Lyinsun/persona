@@ -893,6 +893,12 @@ directory carry the assistant mark, real transcript/metadata mtimes and step tim
 (history never stamps read time as `now`), and the in-memory Persona session registry merges by id. A failed catalog
 scan falls back to the in-memory registry and answers `complete: false`.
 
+The live list holds the newest conversations of the last 14 days, up to 80 (`listDays` / `maxSessions`), plus those
+`rt.recent` always lists. Conversations in the assistant directory are always listed too, but on top of that window
+rather than inside it: however many accumulate, the other conversations still get all 80 places (#33405). Before,
+80 or more assistant conversations left no place for any other conversation, so a coding Agent the hub no longer kept
+(a finished task's) dropped out of the list and could not be opened.
+
 The companion lists the recent conversations in agy's data directory whoever ran them, also those an agy CLI in a
 terminal ran and has since left: its pane closed, agy quit, or another conversation started in it (#21257). A row for a
 conversation Persona neither started nor continued carries `agy_native: true`. Starting a conversation makes it
@@ -1500,6 +1506,12 @@ After a restart the queue is visible again. Send Now can resume plain inputs in 
 settings still match. For requests that need fresh context or authorization, including the main Assistant's write
 policy, use Edit to return each input to the composer and resend it with the current settings from the node.
 For several such inputs, take them back and resend them in order, then use Send Now once all are refreshed.
+
+A turn failure or interrupt notice the companion records for a prompt is also written to a bounded, atomic
+`.persona-prompt-notices` receipt in the conversation's brain directory (mode 0600). Each entry keys the notice to the
+explicit input ordinal, start time and prompt digest. The companion and the node's local transcript reader reload the
+receipt after a restart and emit the notice at the tail of that turn, after its tool work and before the next
+non-steered user input, so the client keeps it with the exchange instead of reporting an empty response.
 
 Before writing a queued prompt to ACP, including a steer into a running turn, the companion saves a dispatch
 marker. If delivery is uncertain, the input stays visible for review. Its zero-based index in `Session.queued`

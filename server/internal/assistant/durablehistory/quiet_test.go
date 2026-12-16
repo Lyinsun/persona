@@ -54,6 +54,14 @@ func (m *pageStore) PutConversationPage(_ context.Context, p db.ConversationPage
 	defer m.mu.Unlock()
 	k := searchKey{p.MachineID, p.SessionID}
 	h := m.history[k]
+	if h != nil && h.History == p.History && h.TailSeq != nil {
+		if p.ObservedTailSeq != nil && *h.TailSeq > *p.ObservedTailSeq {
+			return db.ErrConversationHistoryChanged
+		}
+		if p.Tail && p.ThroughSeq < *h.TailSeq {
+			return db.ErrConversationHistoryChanged
+		}
+	}
 	if h == nil || h.History != p.History {
 		h = &db.ConversationHistory{MachineID: p.MachineID, SessionID: p.SessionID, History: p.History}
 		m.history[k], m.items[k] = h, nil

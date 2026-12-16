@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/codexdesktop"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
@@ -32,8 +33,9 @@ type watch struct {
 	live    liveWatch
 	tools   toolWatch
 	// A TRAE or Codex transcript that may need a fresh database projection on a follow tick.
-	dbHistory bool
-	agy       *agyWatch
+	dbHistory    bool
+	historyReply codexdesktop.HistoryReply
+	agy          *agyWatch
 }
 
 // watchEvery is how often the pump reads the watched transcripts; every followEvery ticks it also follows the copy
@@ -112,6 +114,9 @@ func (n *Node) watchFor(parent context.Context, id string, since int) error {
 				}
 				f, err := n.file(id)
 				if err != nil {
+					if pw.dbHistory && (i%2 == 0 || delay >= 2*time.Second) {
+						n.pollCodexHistoryReply(pw, true)
+					}
 					continue
 				}
 				mu := n.pushLock(id)
@@ -446,13 +451,17 @@ func (n *Node) pumpWatch(w *watch, live int) {
 	w.reading.Store(true)
 	go func() {
 		defer w.reading.Store(false)
+		var historyErr error
 		if refreshHistory {
-			n.refreshCodexAppHistory(w.id)
+			historyErr = n.refreshCodexAppHistoryCtx(w.ctx, w.id)
 		}
 		if follow {
 			n.followCopy(w.id, w.f)
 		}
-		_ = n.refresh(w.id, w.f)
+		// Publish the final transcript before the live history preview is cleared.
+		if err := n.refresh(w.id, w.f); refreshHistory {
+			n.pollCodexHistoryReply(w, err == nil && historyErr == nil)
+		}
 	}()
 }
 

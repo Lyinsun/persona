@@ -12,6 +12,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/localpath"
 	"github.com/nwverse/persona/server/internal/orcart"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -330,16 +331,7 @@ func FindGitRoot(path string) (string, error) {
 }
 
 // IsInsideOrEqual returns true if sub is equal to base or is a descendant of base.
-func IsInsideOrEqual(sub, base string) bool {
-	if sub == base {
-		return true
-	}
-	rel, err := filepath.Rel(base, sub)
-	if err != nil {
-		return false
-	}
-	return rel != "." && !strings.HasPrefix(rel, "..") && !filepath.IsAbs(rel)
-}
+func IsInsideOrEqual(sub, base string) bool { return localpath.IsInsideOrEqual(sub, base) }
 
 func LaunchPath(path string) string {
 	if real, err := filepath.EvalSymlinks(path); err == nil {

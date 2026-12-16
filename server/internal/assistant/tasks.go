@@ -734,6 +734,9 @@ func (s *Service) movePlanVersion(ctx context.Context, p *TaskPlan, from string,
 		}()
 	}
 	p.UpdatedAt = time.Now().UTC()
+	if previous != nil && !p.UpdatedAt.Truncate(time.Microsecond).After(previous.Truncate(time.Microsecond)) {
+		p.UpdatedAt = previous.Truncate(time.Microsecond).Add(time.Microsecond)
+	}
 	st := s.store()
 	if st == nil {
 		s.tasks.mu.Lock()

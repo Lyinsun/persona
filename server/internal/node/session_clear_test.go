@@ -341,7 +341,7 @@ func checkClearRollback(t *testing.T, n *Node, f *fakeHerdr, id string) {
 
 func TestSessionClearAssistantRefused(t *testing.T) {
 	n, f, _, _, _ := switchNode(t, proto.StatusIdle, nil)
-	n.procs[sidA] = &assistantProc{}
+	n.processes.Register(sidA, "", &assistantProc{})
 	_, err := n.handle(t.Context(), nodeproto.MethodSessionClear, json.RawMessage(`{"session_id":"`+sidA+`"}`))
 	if refusalCode(err) != proto.CodeClearUnsupported || len(drove(f)) != 0 {
 		t.Fatalf("clear Assistant = %v, inputs %v", err, drove(f))

@@ -45702,6 +45702,28 @@
         }
       }
     },
+    "Conversation Rows": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conversation Rows"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "会話の行"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "对话行"
+          }
+        }
+      }
+    },
     "Conversation Header": {
       "localizations": {
         "en": {
@@ -83944,6 +83966,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "直连 · Tailscale · UDP"
+          }
+        }
+      }
+    },
+    "Direction Badge": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Direction Badge"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "方向バッジ"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "方向标识"
           }
         }
       }
@@ -139161,6 +139205,28 @@
         }
       }
     },
+    "Unavailable [Settings Preview]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unavailable"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "利用不可"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不可用"
+          }
+        }
+      }
+    },
     "Unsigned": {
       "localizations": {
         "en": {
@@ -139179,6 +139245,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "未签名"
+          }
+        }
+      }
+    },
+    "Update the Persona server to mix directions into Pinned and Recent chats. Until then, directions stay in their own section and this badge is unavailable. [Direction Badge Settings]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Update the Persona server to mix directions into Pinned and Recent chats. Until then, directions stay in their own section and this badge is unavailable."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ピン留めや最近のチャットに方向をまとめて表示するには、Personaサーバーを更新してください。それまでは方向が専用セクションに表示されるため、このバッジは利用できません。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更新 Persona 服务器后，方向可与置顶和最近对话混排；在此之前方向会保留在独立分组中，此标识暂不可用。"
           }
         }
       }
@@ -139490,6 +139578,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "等前置事项完成"
+          }
+        }
+      }
+    },
+    "Weekend Trip [Direction Badge Preview]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Weekend Trip"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "週末の旅行"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "周末出行"
           }
         }
       }

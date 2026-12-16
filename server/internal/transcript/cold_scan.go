@@ -65,8 +65,13 @@ type coldScan struct {
 	end  int
 	// withTree: the scan builds the branch tree of the lines it reads, to install the File's tree (the other
 	// projection had not installed it when this one started). kept is what the File's tree kept across a rebuild then.
-	withTree bool
-	kept     branchTree
+	withTree  bool
+	kept      branchTree
+	hotRecs   []treeRec       // hot-window tree recs captured at scan start for full-file items filtering
+	hotSize   int64           // f.offset at scan start; items persistence requires exact match on Claude files
+	ephemeral bool            // f.tree had ephemeral manual/told state at scan start; skip shared items write
+	hidden    map[string]bool // full-file f.tree.hidden snapshot when !withTree
+	withdrawn map[string]bool // full-file f.tree.withdrawn snapshot when !withTree
 
 	stop atomic.Bool   // set by the File that dropped the scan
 	done chan struct{} // closed when the scan ends: read through, stopped or failed
@@ -151,15 +156,23 @@ func (f *File) coldScanFor(highlights bool) *coldScan {
 	}
 	s := &coldScan{
 		highlights: highlights, path: f.Path, ino: f.ino, gen: f.gen, win: f.win, end: f.base,
-		withTree: !f.coldTreeInstalled(highlights),
-		meta:     Meta{Sidechain: f.meta.Sidechain, Codex: f.win.codex},
-		codex:    f.win.codex, sidechain: f.meta.Sidechain,
+		withTree:  !f.coldTreeInstalled(highlights),
+		hotSize:   f.offset,
+		ephemeral: f.tree.hasEphemeralState(),
+		meta:      Meta{Sidechain: f.meta.Sidechain, Codex: f.win.codex},
+		codex:     f.win.codex, sidechain: f.meta.Sidechain,
 		done: make(chan struct{}),
 	}
 	if s.withTree {
 		s.kept = f.tree.keptCopy()
 		tree := f.tree.keptCopy()
 		s.tree = &tree
+		if f.tree != nil && len(f.tree.recs) > 0 {
+			s.hotRecs = append([]treeRec(nil), f.tree.recs...)
+		}
+	} else if f.tree != nil {
+		s.hidden = cloneSet(f.tree.hidden)
+		s.withdrawn = cloneSet(f.tree.withdrawn)
 	}
 	*slot = s
 	go s.run()
@@ -221,6 +234,7 @@ func (f *File) installColdScan(s *coldScan) error {
 	} else {
 		f.coldInputs = &coldInputStructure{inputs: s.inputs}
 	}
+	f.syncIndexTreeLocked()
 	return nil
 }
 
@@ -424,20 +438,77 @@ func (s *coldScan) saveColdDirDisk(store *diskindex.Store, st os.FileInfo, sampl
 	if len(s.dir) == 0 && len(s.locs) == 0 {
 		return
 	}
+	var hidden, withdrawn map[string]bool
+	hasTree := !s.codex && !s.sidechain
+	if hasTree {
+		// Never persist ephemeral terminal-only state (manual/told) into the shared items
+		// record, and require exact file size match so hotRecs/snapshot cover all bytes.
+		if s.ephemeral || st.Size() != s.hotSize {
+			return
+		}
+		if s.tree != nil {
+			if len(s.hotRecs) > 0 {
+				full := &branchTree{}
+				for _, r := range s.tree.recs {
+					full.add(r)
+				}
+				for _, r := range s.hotRecs {
+					full.add(r)
+				}
+				hidden, withdrawn = full.hidden, full.withdrawn
+			} else {
+				hidden, withdrawn = s.tree.hidden, s.tree.withdrawn
+			}
+		} else {
+			hidden, withdrawn = s.hidden, s.withdrawn
+		}
+	}
 	idx := &itemIndex{locs: map[string]itemLocation{}, stems: map[string]itemStem{}}
 	if len(existing) > 0 {
 		if old, ok := decodeItemIndex(existing); ok {
 			idx = old
 		}
 	}
+	if hasTree {
+		for stem := range idx.stems {
+			if hidden[stem] || withdrawn[stem] {
+				delete(idx.stems, stem)
+			}
+		}
+		for id, loc := range idx.locs {
+			u := uuidOf(id)
+			if hidden[u] {
+				delete(idx.locs, id)
+				continue
+			}
+			want := withdrawn[u]
+			if loc.withdrawn != want {
+				loc.withdrawn = want
+				idx.locs[id] = loc
+			}
+		}
+	}
 	for stem, v := range s.dir {
+		if hasTree && (hidden[stem] || withdrawn[stem]) {
+			continue
+		}
 		if _, ok := idx.stems[stem]; !ok {
 			idx.stems[stem] = v
 		}
 	}
 	for id, loc := range s.locs {
-		if _, ok := idx.locs[id]; !ok {
+		u := uuidOf(id)
+		if hasTree {
+			if hidden[u] {
+				continue
+			}
+			loc.withdrawn = withdrawn[u]
+		}
+		if old, ok := idx.locs[id]; !ok {
 			idx.locs[id] = loc
+		} else if hasTree && old.withdrawn != loc.withdrawn {
+			old.withdrawn = loc.withdrawn
+			idx.locs[id] = old
 		}
 	}
 	meta := diskindex.NewMeta(s.ino, st.Size(), st.ModTime(), diskindex.FileChangeTime(st), sample, []byte{itemIndexRecordVersion})
@@ -457,6 +528,10 @@ func (f *File) loadColdDisk() bool {
 	if store == nil {
 		return false
 	}
+	payload, meta, ok := store.GetRecord("cold-projections", f.Path)
+	if !ok {
+		return false
+	}
 	fh, err := f.openNavigationFile()
 	if err != nil {
 		return false
@@ -469,10 +544,6 @@ func (f *File) loadColdDisk() bool {
 	sample, ok := diskindex.Sample(fh, st.Size())
 	ino := inode(st)
 	_ = fh.Close()
-	if !ok {
-		return false
-	}
-	payload, meta, ok := store.GetRecord("cold-projections", f.Path)
 	if !ok {
 		return false
 	}
@@ -515,6 +586,9 @@ func (f *File) loadColdDisk() bool {
 	}
 	if rec.hasHighlights {
 		f.coldHighlights = &coldHighlightStructure{events: rec.events}
+	}
+	if rec.hasInputs || rec.hasHighlights {
+		f.syncIndexTreeLocked()
 	}
 	return rec.hasInputs || rec.hasHighlights
 }

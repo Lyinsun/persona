@@ -11,7 +11,6 @@ import (
 	"errors"
 	"io"
 	"maps"
-	"math"
 	"net/http"
 	"os"
 	"os/exec"
@@ -27,6 +26,8 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/node/agyquota"
+	"github.com/nwverse/persona/server/internal/node/agyusagedir"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -40,7 +41,8 @@ const (
 	agyUsageCLITimeout     = 15 * time.Second
 	agyUsageCLIOutputLimit = 1 << 20
 	// agyUsageCLIRetry is how long a wrapper whose agy lacks `usage` is read through ACP alone before trying again, so
-	// an upgrade is noticed within a day.
+	// an upgrade is noticed within a day. A launcher whose usage-only read gave no quota while its source read did is
+	// read on its source for as long.
 	agyUsageCLIRetry = 24 * time.Hour
 	// agyWrapperIdentityTTL is how long a wrapper's account from GetUserStatus labels its `usage --json` readings.
 	agyWrapperIdentityTTL = 6 * time.Hour
@@ -53,11 +55,11 @@ const (
 
 var (
 	agyNativeHTTPPortRE = lazyre.New(`(?m)random port at (\d+) for HTTP(?:\r?\n|$)`)
-	agyQuotaDurationRE  = lazyre.New(`^(\d+(?:\.\d+)?)([smhdw])$`)
 	agyLocalUserStatus  = probeLocalAgyUserStatus
 	agyUsageProbeFunc   = probeAgyWrapperUsage
 	agyUsageCLIProbe    = probeAgyWrapperUsageCLI
 	agyUsageACPProbe    = probeAgyWrapperUsageACP
+	agyWrapperGeminiOf  = readAgyWrapperGemini
 	// agyUsageUnsupportedRE matches how an agy before 1.5.22 refuses the `usage` subcommand.
 	agyUsageUnsupportedRE = lazyre.New(`(?i)unexpected argument|unknown (?:sub)?command|unrecognized (?:sub)?command|no such (?:sub)?command`)
 	agyUsageNow           = time.Now
@@ -73,6 +75,11 @@ type agyUsageLauncher struct {
 	path       string
 	profileID  string
 	profileEnv map[string]string
+	// usageRoot is the folder of usage-only directories (agyusagedir.Folder in the node's data directory), "" for none.
+	usageRoot string
+	// gemini is the ~/.gemini this launcher's agy uses when it is known: a profile's, or the one a wrapper's agy
+	// process was seen with in its last ACP probe. "" reads the quota where the launcher's agy would anyway.
+	gemini string
 }
 
 func (l agyUsageLauncher) sourceKey() string {
@@ -136,13 +143,18 @@ func (n *Node) collectAgyWrapperUsage(
 
 	force := mode == usageRefreshManual
 	now := agyUsageNow()
+	usageRoot := ""
+	if n.dir != "" {
+		usageRoot = filepath.Join(n.dir, agyusagedir.Folder)
+		agyusagedir.Sweep(usageRoot, now)
+	}
 	allWrappers := make(map[string]agyUsageLauncher)
 	var due []agyUsageLauncher
 	for _, l := range launchers {
 		if !isAgyWrapperLauncher(l) && l.Source != agyProfileSource {
 			continue
 		}
-		target := agyUsageLauncher{name: l.Name}
+		target := agyUsageLauncher{name: l.Name, usageRoot: usageRoot}
 		if l.Source == agyProfileSource {
 			target.profileID = string(l.ProfileID)
 		} else if l.Source == "path" {
@@ -237,6 +249,7 @@ func (n *Node) probeAgyProfileUsage(ctx context.Context, launcher agyUsageLaunch
 		return empty
 	}
 	launcher.path, launcher.profileEnv = n.builtinAgyExecutable(), env
+	launcher.gemini = filepath.Join(env["HOME"], ".gemini")
 	if launcher.path == "" {
 		return empty
 	}
@@ -599,14 +612,18 @@ func agyUsageEmail(name string) string {
 // dedupeAgyUsage needs the account key to merge a wrapper with the companion or with another wrapper on the same
 // sign-in. The account therefore comes from the ACP worker's GetUserStatus, cached per wrapper for
 // agyWrapperIdentityTTL: a wrapper whose identity is unknown or due is read through ACP as before, which yields its
-// quota and its account in one start, and the rounds in between use the subcommand with the cached account. Nothing
-// reads agy's OAuth token or credential files. A wrapper is a per-account launcher, so a sign-in change inside it is
+// quota and its account in one start, and the rounds in between use the subcommand with the cached account. The account
+// is never read from agy's credential files; only the token's end time is (agyusagedir.TokenDue), to read on the
+// source when agy is about to renew it. A wrapper is a per-account launcher, so a sign-in change inside it is
 // rare; the cost of the TTL is that such a change keeps the old name and key for at most that long. An agy that does
 // not know the subcommand is remembered for agyUsageCLIRetry and read through ACP alone, so an old agy runs one
 // process per round, not two.
 func probeAgyWrapperUsage(ctx context.Context, launcher agyUsageLauncher) proto.UsageNodeAccount {
 	key := agyWrapperStateKey(launcher)
 	id, idFresh := agyWrapperState.identity(key, agyUsageNow())
+	if launcher.gemini == "" {
+		launcher.gemini = agyWrapperState.dirs.Gemini(key)
+	}
 	cli := agyWrapperState.cliSupported(key, agyUsageNow())
 	if cli && idFresh {
 		account, result := agyUsageCLIProbe(ctx, launcher)
@@ -697,6 +714,7 @@ type agyWrapperMemory struct {
 	mu                  sync.Mutex
 	ids                 map[string]agyWrapperIdentityEntry
 	cliUnsupportedUntil map[string]time.Time
+	dirs                agyusagedir.Memory // a wrapper's ~/.gemini goes with its identity
 }
 
 // identity returns the cached account and whether it is still fresh. A failed read is fresh for
@@ -732,6 +750,7 @@ func (m *agyWrapperMemory) invalidateIdentity(key string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	delete(m.ids, key)
+	m.dirs.Learn(key, "")
 }
 
 func (m *agyWrapperMemory) cliSupported(key string, now time.Time) bool {
@@ -753,11 +772,47 @@ func (m *agyWrapperMemory) reset() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.ids, m.cliUnsupportedUntil = nil, nil
+	m.dirs.Reset()
 }
 
 // probeAgyWrapperUsageCLI runs `<wrapper> usage --json` in a private directory with the same environment as the ACP
-// worker, in a session of its own whose whole group is killed on timeout or cancel.
-func probeAgyWrapperUsageCLI(ctx context.Context, launcher agyUsageLauncher) (proto.UsageNodeAccount, agyUsageCLIResult) {
+// worker, in a session of its own whose whole group is killed on timeout or cancel; where the launcher's ~/.gemini is
+// known, on its usage-only directory first (agyusagedir.Read).
+func probeAgyWrapperUsageCLI(ctx context.Context, launcher agyUsageLauncher) (account proto.UsageNodeAccount, result agyUsageCLIResult) {
+	key, source := agyWrapperStateKey(launcher), ""
+	if agyWrapperState.dirs.UsageOnly(key, agyUsageNow()) {
+		source = launcher.gemini
+	}
+	if agyusagedir.Read(launcher.usageRoot, source, agyUsageNow(), func(gemini string) (bool, bool) {
+		started := time.Now()
+		account, result = runAgyUsageCLI(ctx, launcher, gemini)
+		return result == agyUsageCLIRead && len(account.Windows) > 0, ctx.Err() != nil || time.Since(started) >= agyUsageCLITimeout
+	}) {
+		agyWrapperState.dirs.SourceOnly(key, agyUsageNow().Add(agyUsageCLIRetry))
+	}
+	return account, result
+}
+
+// readAgyWrapperGemini is the ~/.gemini the agy processes below pid (a wrapper's ACP probe) use
+// (agyusagedir.GeminiBelow); "" where it can't be told (Windows has no environment reader).
+func readAgyWrapperGemini(ctx context.Context, pid int) string {
+	procs, err := listProcs(ctx)
+	if err != nil {
+		return ""
+	}
+	parents, names := map[int]int{}, map[int]string{}
+	for p, info := range procs {
+		parents[p], names[p] = info.ppid, info.cmd
+	}
+	args := func(p int) []byte {
+		raw, _ := os.ReadFile(filepath.Join("/proc", strconv.Itoa(p), "cmdline")) // macOS: procEnvBytes starts with it
+		return raw
+	}
+	return agyusagedir.GeminiBelow(pid, parents, names, args, procEnvBytes, agyRootsMaxProcs)
+}
+
+// runAgyUsageCLI runs one `usage --json` read, with --gemini_dir gemini before the subcommand when gemini is set.
+func runAgyUsageCLI(ctx context.Context, launcher agyUsageLauncher, gemini string) (proto.UsageNodeAccount, agyUsageCLIResult) {
 	var empty proto.UsageNodeAccount
 	dir, err := os.MkdirTemp("", "persona-usage-agy-")
 	if err != nil {
@@ -770,7 +825,12 @@ func probeAgyWrapperUsageCLI(ctx context.Context, launcher agyUsageLauncher) (pr
 	}
 	ctx, cancel := context.WithTimeout(ctx, agyUsageCLITimeout)
 	defer cancel()
-	cmd := agyWrapperCommand(ctx, launcher, dir, []string{"usage", "--json"}, "usage --json")
+	args, shellArgs := []string{"usage", "--json"}, "usage --json"
+	if gemini != "" {
+		args = append([]string{"--gemini_dir", gemini}, args...)
+		shellArgs = "--gemini_dir " + scriptPath(gemini) + " " + shellArgs
+	}
+	cmd := agyWrapperCommand(ctx, launcher, dir, args, shellArgs)
 	killGroupOnCancel(cmd)
 	msysCmdLine(cmd)
 	stdout := &cappedBuffer{max: agyUsageCLIOutputLimit}
@@ -819,7 +879,7 @@ func parseAgyUsageCLI(stdout, stderr []byte, exited bool, now time.Time) ([]prot
 	}
 	var env cliUsageEnv
 	decoded := false
-	for line := range agyJSONCandidates(stdout) {
+	for line := range agyquota.Candidates(stdout) {
 		var cand cliUsageEnv
 		if json.Unmarshal(line, &cand) == nil && cand.Command != nil && cand.Command.Name == "usage" {
 			env = cand
@@ -841,50 +901,6 @@ func parseAgyUsageCLI(stdout, stderr []byte, exited bool, now time.Time) ([]prot
 		groups = append(groups, agyQuotaGroup{name: cmp.Or(g.Name, g.DisplayName), buckets: g.Buckets})
 	}
 	return agyQuotaWindows(groups, decodeAgyCLIBucket, now), agyUsageCLIRead
-}
-
-// agyJSONCandidates yields the whole output, each line that starts an object from the last one up,
-// and finally multi-line column-0 JSON objects (e.g. pretty-printed JSON preceded by shell startup output).
-func agyJSONCandidates(out []byte) func(func([]byte) bool) {
-	return func(yield func([]byte) bool) {
-		out = bytes.TrimSpace(out)
-		if len(out) == 0 || !yield(out) {
-			return
-		}
-		lines := bytes.Split(out, []byte("\n"))
-		for i := len(lines) - 1; i >= 0; i-- {
-			if line := bytes.TrimSpace(lines[i]); bytes.HasPrefix(line, []byte("{")) && !yield(line) {
-				return
-			}
-		}
-		lineStarts := make([]int, len(lines))
-		off := 0
-		for i, l := range lines {
-			lineStarts[i] = off
-			off += len(l) + 1
-		}
-		for i := len(lines) - 1; i >= 0; i-- {
-			if !bytes.HasPrefix(lines[i], []byte("{")) || bytes.HasSuffix(bytes.TrimSpace(lines[i]), []byte("}")) {
-				continue
-			}
-			start := lineStarts[i]
-			var obj json.RawMessage
-			dec := json.NewDecoder(bytes.NewReader(out[start:]))
-			if dec.Decode(&obj) != nil {
-				continue
-			}
-			end := start + int(dec.InputOffset())
-			if end > len(out) {
-				continue
-			}
-			rest := bytes.TrimLeft(out[end:], " \t\r")
-			if len(rest) == 0 || rest[0] == '\n' {
-				if !yield(obj) {
-					return
-				}
-			}
-		}
-	}
 }
 
 func decodeAgyCLIBucket(raw json.RawMessage) (agyQuotaBucket, bool) {
@@ -974,6 +990,10 @@ func probeAgyWrapperUsageACP(ctx context.Context, launcher agyUsageLauncher) (pr
 	if port == 0 {
 		return empty, none, false
 	}
+	gemini := ""
+	if launcher.profileEnv == nil {
+		gemini = agyWrapperGeminiOf(ctx, cmd.Process.Pid)
+	}
 	client := agyNativeHTTPClient()
 	quota, err := readAgyNativeJSON(ctx, client, port, "RetrieveUserQuotaSummary", `{"request":{"forceRefresh":false}}`, 1<<20)
 	if err != nil {
@@ -987,6 +1007,9 @@ func probeAgyWrapperUsageACP(ctx context.Context, launcher agyUsageLauncher) (pr
 	id, ok := queryAgyUserStatusPort(ctx, client, port)
 	if ctx.Err() != nil {
 		return empty, none, false
+	}
+	if launcher.profileEnv == nil {
+		agyWrapperState.dirs.Learn(agyWrapperStateKey(launcher), gemini)
 	}
 	return proto.UsageNodeAccount{
 		UsageAccount: proto.UsageAccount{
@@ -1173,7 +1196,7 @@ func agyQuotaWindows(groups []agyQuotaGroup, decode func(json.RawMessage) (agyQu
 				continue
 			}
 			window, _ := bucket.Window.(string)
-			minutes := agyQuotaMinutes(window, bucket.ID)
+			minutes := agyquota.Minutes(window, bucket.ID)
 			model := cleanAgyText(cmp.Or(bucket.ModelID, group.name), 256)
 			key := windowKey{minutes, model}
 			if minutes == 0 || seen[key] {
@@ -1197,35 +1220,6 @@ func agyQuotaWindows(groups []agyQuotaGroup, decode func(json.RawMessage) (agyQu
 		}
 	}
 	return liveWindows(windows, now)
-}
-
-func agyQuotaMinutes(window, bucketID string) int {
-	window = strings.ToLower(strings.TrimSpace(window))
-	switch window {
-	case "daily":
-		return 1440
-	case "weekly":
-		return 10080
-	}
-	if parts := agyQuotaDurationRE.FindStringSubmatch(window); parts != nil {
-		value, err := strconv.ParseFloat(parts[1], 64)
-		factors := map[string]float64{"s": 1.0 / 60, "m": 1, "h": 60, "d": 1440, "w": 10080}
-		minutes := value * factors[parts[2]]
-		if err == nil && minutes > 0 && minutes <= min(float64(math.MaxInt), 1<<53-1) && minutes == math.Trunc(minutes) {
-			return int(minutes)
-		}
-	}
-	id := strings.ReplaceAll(strings.ToLower(bucketID), "_", "-")
-	compact := strings.ReplaceAll(id, "-", "")
-	words := "-" + id + "-"
-	switch {
-	case strings.Contains(compact, "fivehour") || strings.Contains(words, "-5h-"):
-		return 300
-	case strings.Contains(compact, "weekly") || strings.Contains(words, "-week-") || strings.Contains(words, "-7d-"):
-		return 10080
-	default:
-		return 0
-	}
 }
 
 type agyUserIdentity struct {

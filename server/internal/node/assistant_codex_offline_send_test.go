@@ -111,8 +111,8 @@ func TestOfflineCodexAssistantColdOpaqueSend(t *testing.T) {
 	requireOfflineCodexFrame(t, trace, "thread-resume", map[string]string{"threadId": raw, "cwd": sessionScopePath(cwd)})
 	requireOfflineCodexFrame(t, trace, "turn-start", map[string]string{"threadId": raw})
 	n.mu.Lock()
-	proc := n.procs[id]
-	other := n.procs[raw]
+	proc := n.processes.Session(id)
+	other := n.processes.Session(raw)
 	n.mu.Unlock()
 	if proc == nil || other != nil {
 		t.Fatalf("the resumed process lost its public session ID")
@@ -330,7 +330,7 @@ func TestOfflineCodexAssistantLiveProcessChecksManager(t *testing.T) {
 			requireOfflineCodexFrame(t, trace, "thread-resume", map[string]string{"threadId": testThread})
 			requireOfflineCodexFrame(t, trace, "turn-start", map[string]string{"threadId": testThread})
 			n.mu.Lock()
-			p := n.procs[testThread]
+			p := n.processes.Session(testThread)
 			n.mu.Unlock()
 			if p == nil || !p.alive() || p.cwd != cwd {
 				t.Fatal("fixture did not establish a live process in the original manager's directory")

@@ -70,7 +70,7 @@ func TestCodexApprovalSurvivesReconnect(t *testing.T) {
 				k := newAssistantKeeper()
 				a.keeper = k
 				b.keeper = k
-				a.larkCfg, a.larkCfgAt = olCfg(), time.Now().Add(time.Hour)
+				a.setPolicy(olCfg(), time.Now().Add(time.Hour))
 				// Default mode: Full access would let the connector send through without a card (#25228).
 				a.noteModes(testThread, "default", "")
 				p := keptProc(t, a, testThread, "codex")
@@ -166,7 +166,7 @@ func TestCodexReportsToAdoptedNode(t *testing.T) {
 	oldHub, newHub := withFakeHub(t, a), withFakeHub(t, b)
 	p, c, _ := newFakeCodex(t, a, t.TempDir())
 	p.id = testThread
-	p.owner.Store(b)
+	p.owner.Bind(b)
 	c.notification("item/agentMessage/delta", json.RawMessage(`{"delta":"continued"}`))
 	waitFor(t, "delta on new connection", func() bool {
 		newHub.mu.Lock()

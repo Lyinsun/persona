@@ -15,6 +15,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistant/schedulebackoff"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
 
@@ -191,7 +192,12 @@ func TestARunOfADeletedTaskDoesNotBringItBack(t *testing.T) {
 		LastRun: time.Now(), MachineID: "server"},
 		schedule.Task{ID: "fu_2", Title: "看 CI", Prompt: "看看 CI", Repeat: schedule.RepeatOnce, At: time.Now().Add(time.Hour), Enabled: true, MachineID: "server"})
 	h.schedule().RecordRun(schedule.ScheduleRun{Kind: "followup", RefID: "fu_2", Title: "看 CI", At: time.Now().Add(-time.Hour), Status: schedule.RunOK, MachineID: "server", SessionID: "run-1"})
-	h.schedule().RecordRun(schedule.ScheduleRun{Kind: "followup", RefID: "fu_1", Title: "30 分钟巡检", At: time.Now(), Status: schedule.RunOK, MachineID: "server", SessionID: "run-1"})
+	startedAt := time.Now().Add(-55 * time.Minute)
+	h.schedule().RecordRun(schedule.ScheduleRun{Kind: "followup", RefID: "fu_1", Title: "30 分钟巡检", At: startedAt,
+		Status: schedule.RunOK, Phase: assistantwire.ScheduleRunning, MachineID: "server", SessionID: "run-1"})
+	h.schedule().NoteRound("server", "run-1", "fu_1", "", startedAt)
+	_, _ = h.schedule().SkipRunID(schedule.ScheduleRun{Kind: "followup", RefID: "fu_1", Title: "30 分钟巡检",
+		At: startedAt.Add(20 * time.Minute), MachineID: "server", SessionID: "run-1"}, schedule.ErrTaskBusy)
 	if ok, err := h.schedule().DeleteTask(context.Background(), "fu_1"); !ok || err != nil {
 		t.Fatalf("delete: %v %v", ok, err)
 	}

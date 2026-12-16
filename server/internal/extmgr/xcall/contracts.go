@@ -243,7 +243,7 @@ type compiledService struct {
 }
 
 func compileServiceDeclaration(decl ServiceDeclaration) (*compiledService, error) {
-	if !hostcontract.ExtensionID(decl.Extension).Valid() {
+	if !hostcontract.ModuleExtensionID(decl.Extension).Valid() {
 		return nil, newCallError(extwire.XCallErrInvalidRequest, ErrInvalidRequest, "invalid target extension ID", false, nil)
 	}
 	if _, err := extension.ParseVersion(decl.ExtensionVersion); err != nil {
@@ -277,7 +277,7 @@ func compileServiceDeclaration(decl ServiceDeclaration) (*compiledService, error
 		}
 		callers := make(map[wireids.ExtensionID]struct{}, len(m.AllowedCallers))
 		for _, callerID := range m.AllowedCallers {
-			if !hostcontract.ExtensionID(callerID).Valid() {
+			if !hostcontract.ModuleExtensionID(callerID).Valid() {
 				return nil, newCallError(extwire.XCallErrInvalidRequest, ErrInvalidRequest, "invalid allowed caller extension ID", false, nil)
 			}
 			if _, exists := callers[callerID]; exists {

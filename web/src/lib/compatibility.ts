@@ -123,10 +123,17 @@ export function removeStoredValue(key: string, store?: Storage) {
 }
 
 /** Credentials are written as one logical pair; changing the token cannot inherit an unrelated token id. */
-export function storeCredentials(token: string, tokenId?: string, store?: Storage) {
+export type SignOutReason = "http_401" | "ws_4001" | "user_logout" | "linked_token_auth_failed";
+
+export function storeCredentials(token: string, tokenId?: string, store?: Storage, reason: SignOutReason = "user_logout") {
   if (!token) {
     const s = store ?? browserStorage();
     if (!s) return;
+    try {
+      if (storedCredentials(s).token) s.setItem("persona.lastSignOut", JSON.stringify({ reason, timestamp: Date.now() }));
+    } catch {
+      // Diagnostics must never block removal.
+    }
     for (const key of ["persona.token", STORAGE_ALIASES["persona.token"], "persona.tokenId", STORAGE_ALIASES["persona.tokenId"]]) {
       try {
         s.removeItem(key);

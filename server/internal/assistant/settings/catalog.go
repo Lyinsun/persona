@@ -41,6 +41,9 @@ const (
 	// TerminalCooldownKey is the terminal-model-unavailable cooldown document (#32524); the resolved config and
 	// validation live in internal/assistant/models.
 	TerminalCooldownKey = "assistant.model_terminal_cooldown"
+	// VisualEvidenceAnyPathKey permits task_review screenshot paths anywhere on the manager host after the
+	// content/size/symlink/credential checks. Default off; the historical fixed roots stay the default.
+	VisualEvidenceAnyPathKey = "assistant.visual_evidence_any_path"
 	// Urgent-call oncall trigger & auto-tightening settings declared in the manager settings catalog and settingsmeta.
 	UrgentCallOncallEnabledKey        = "assistant.urgent_call.oncall.enabled"
 	UrgentCallOncallP0BreakQuietKey   = "assistant.urgent_call.oncall.p0_break_quiet"
@@ -178,6 +181,24 @@ var managerCatalog = sync.OnceValue(func() map[string]assistantwire.Setting {
 				"(.claude/skills/persona-ext-guides/references/ and .agents/skills/persona-ext-guides/references/), and leave compact index lines in CLAUDE.md and AGENTS.md. " +
 				"Older nodes and write/conflict errors fall back automatically to full inline instructions; switching back to inline removes the managed reference directory",
 			Value: `"inline" (default) or "indexed"`,
+		},
+		CompactInstructionsModeKey: {
+			Title: i18n.T(i18n.Default, "assistant-settings_tool.title_compact_instructions_mode"),
+			About: "default (the upstream template, unchanged): the additional instruction appended to /compact and the runtime compact prompts. " +
+				"custom: use assistant.compact_instructions_custom verbatim. none: send a bare /compact and use the runtime's built-in compact prompt. " +
+				"Applies to the main conversation and direction leaders alike on the next context load",
+			Value: `"default" (default), "custom" or "none"`,
+		},
+		CompactInstructionsCustomKey: {
+			Title: i18n.T(i18n.Default, "assistant-settings_tool.title_compact_instructions_custom"),
+			About: "The owner's own additional compact instruction text, used only when assistant.compact_instructions_mode is custom. " +
+				"Up to 16 KiB; it is appended to /compact and embedded in CLAUDE.md verbatim",
+			Value: "a string up to 16384 bytes",
+		},
+		CompactSummaryMaxBytesKey: {
+			Title: i18n.T(i18n.Default, "assistant-settings_tool.title_compact_summary_max_bytes"),
+			About: "Delivery limit in UTF-8 bytes. Zero removes the limit. Discussions use 10240. Ignored in custom and none modes",
+			Value: "0 for no limit, or 256–65536. Default 4096",
 		},
 		"assistant.conversation_topics_context": {
 			Title: i18n.T(i18n.Default, "assistant-settings_tool.title_conversation_topics_context"),
@@ -502,6 +523,15 @@ var managerCatalog = sync.OnceValue(func() map[string]assistantwire.Setting {
 				"and Local tabs with origin filters, inline derived work popovers, and session lineage links across connected clients. " +
 				"Display only: no conversations, to-dos, or sessions are altered",
 			Value: "true or false",
+		},
+		VisualEvidenceAnyPathKey: {
+			Title: i18n.T(i18n.Default, "assistant-settings_tool.title_visual_evidence_any_path"),
+			About: "off (the default): task_review screenshot paths are limited to the task agent workspace, the hub artifact root " +
+				"and the manager scratch directory. on: any absolute path on this computer is admitted after magic-byte image checks " +
+				"(PNG, JPEG, WebP, GIF, BMP), the 5 MiB cap, symlink/directory/empty-file refusal and credential-location denial " +
+				"(.ssh, .env, keys/certificates, the Persona data directory except its assistant scratch tree). Validated bytes are " +
+				"copied into the task's private evidence store",
+			Value: "true or false (default false)",
 		},
 		"assistant.meeting_attendance_default": {
 			Title: "Persona in recorded meetings",
@@ -1127,6 +1157,9 @@ var CardTitleKeys = map[string]string{
 	"assistant.notes":                               "title_notes",
 	PromptRuntimeSlimKey:                            "title_prompt_runtime_slim",
 	ExtensionInstructionsModeKey:                    "title_extension_instructions_mode",
+	CompactInstructionsModeKey:                      "title_compact_instructions_mode",
+	CompactInstructionsCustomKey:                    "title_compact_instructions_custom",
+	CompactSummaryMaxBytesKey:                       "title_compact_summary_max_bytes",
 	"assistant.conversation_topics_context":         "title_conversation_topics_context",
 	"assistant.conversation_topics_auto":            "title_conversation_topics_auto",
 	"assistant.main_tasks_quiet":                    "title_main_tasks_quiet",
@@ -1235,6 +1268,7 @@ var CardTitleKeys = map[string]string{
 	"assistant.memory_extension_standing_bytes":     "title_memory_extension_standing_bytes",
 	"assistant.recent_task_chats":                   "title_recent_task_chats",
 	"assistant.sidebar_derived_nav":                 "title_sidebar_derived_nav",
+	VisualEvidenceAnyPathKey:                        "title_visual_evidence_any_path",
 	"assistant.admission":                           "title_admission",
 	"tasks.trust":                                   "title_task_trust",
 	"assistant.dashboards":                          "title_dashboards",

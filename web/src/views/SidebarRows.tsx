@@ -7,9 +7,9 @@ import { awaitsReply, justFinished, sessionSource, sourceName } from "../lib/age
 import { arrangeSessions, isDefaultView, refreshAgentSessions, removeSection, togglePin, totalUnread, updateAgentPrefs, useAgentList, useAgentPrefs, type AgentSession } from "../lib/agents";
 import { stateCount, stateName } from "../lib/state-labels";
 import { useAgentRowStyle } from "../lib/agents-display";
+import { useAgentNaming } from "../lib/agent-naming";
 import { activityOf, backgroundWaiting, baseName, externalLink, sessionDisplayTab, sessionTitle, sessionTitleDetail, stateOf, tabLabel } from "../lib/format";
 import { useHerdrTabName } from "../lib/agents-display";
-import { useSidebarRowDisplay } from "../lib/sidebar-display";
 import { useSidebarConversationTreeEnabled } from "../lib/sidebar-conversation-tree";
 import { firstAndCurrent } from "../lib/persona-nav";
 import { executionMachineId, isSwitchedMachine, machineWithHub } from "../lib/mesh";
@@ -73,21 +73,15 @@ import { deliverySummary } from "../lib/undelivered";
 import { ListLoading } from "../ui/ListError";
 import { spaceLabel } from "../lib/space-name";
 import { directionHint, type LeaderCounts } from "../lib/direction-names";
+import { conversationMachineProps, renderConversationRowDecorations, useConversationRowDisplay } from "./ConversationRowDecorations";
 import {
-  DEFAULT_SIDEBAR_CONVERSATIONS,
   NAV_CONVERSATION_ROW_MACHINE,
   NAV_CONVERSATION_ROW_ORIGIN,
   NAV_CONVERSATION_ROW_SECONDARY_HINTS,
   NAV_CONVERSATION_ROW_TIMESTAMP,
-  NAV_CONVERSATION_ROW_TODO_TAG,
-  type ProjectedSidebarConversations,
 } from "./sidebar-placements";
 
-export const SidebarConversationsPlacementContext = createContext<ProjectedSidebarConversations>(DEFAULT_SIDEBAR_CONVERSATIONS);
-
-export function useSidebarConversationsPlacement(): ProjectedSidebarConversations {
-  return useContext(SidebarConversationsPlacementContext);
-}
+export { SidebarConversationsPlacementContext, useSidebarConversationsPlacement } from "./ConversationRowDecorations";
 
 function UnseenResultMark({ small = false }: { small?: boolean }) {
   const label = t("sidebar.unseen_result");
@@ -116,7 +110,7 @@ export const PersonaRow = memo(function PersonaRow({ active, go, main, chord, wa
   const execMachine = useStore((store) =>
     main && isSwitchedMachine(main, store.assistant?.machine_id) ? machineWithHub(executionMachineId(main), store.machines) : "",
   );
-  const rowDisplay = useSidebarRowDisplay(useSidebarConversationsPlacement().rowDisplay);
+  const rowDisplay = useConversationRowDisplay();
   const result = directPending > 0 && main?.unseen_result && heldSeen(main, seenMark, Date.now()).unseen_result;
   const description = [t("sidebar.persona_main"), treeEnabled && busy && stateName("working"), result && t("sidebar.unseen_result")].filter(Boolean).join(" · ");
   const onMenu = main && menuOf ? (anchor: HTMLElement, at?: MenuAt) => menuOf(main, anchor, at) : undefined;
@@ -171,11 +165,8 @@ export const PersonaRow = memo(function PersonaRow({ active, go, main, chord, wa
         <span className="min-w-(--row-title-min) flex-1 truncate text-meta font-medium text-ink">{label}</span>
         {rowDisplay.machineBadge && execMachine && main && (
           <span
-            data-execution-machine={main.execution_machine_id}
+            {...conversationMachineProps(main, execMachine, "@max-[320px]:hidden")}
             data-ui-placement={NAV_CONVERSATION_ROW_MACHINE}
-            title={t("chat-chatview.running_on_computer", { computer: execMachine })}
-            // the title keeps its room (--row-title-min); the capsule shrinks first, then leaves the line in a narrow column
-            className="max-w-24 shrink-0 truncate rounded-full bg-field px-1.5 py-0.5 text-label text-ink-3 @max-[320px]:hidden"
           >
             {execMachine}
           </span>
@@ -603,7 +594,9 @@ export const SessionRow = memo(function SessionRow({ s: row, spawned, k, reg, ho
   const s = !base.view && heldOnly && stateOf(base) === "needs_you" ? { ...base, state: "working" as const, pending_interactions: 0 } : base;
   const preferTab = useHerdrTabName();
   const title = sessionTitle(s, preferTab);
-  const displayTitle = label ?? title;
+  // Auto Rename asked (#32843): the row says so until the server's new name arrives
+  const naming = useAgentNaming(row.machine_id, row.session_id);
+  const displayTitle = naming ? t("chat-chatview.auto_renaming") : label ?? title;
   const st = activityOf(s);
   // The mark draws the activity, which tells Unread, Just finished and Awaiting reply apart within `done`; an `error`
   // phase (a refused start, a usage limit, an interrupted session) has no activity of its own, so it draws the phase.
@@ -716,7 +709,7 @@ export const SessionRow = memo(function SessionRow({ s: row, spawned, k, reg, ho
   // a Persona chat's row (the sidebar's chat mark, the same on every row): no mark before its title, its working arc or
   // unread dot at the end as an Agent row's state
   const chatRow = !showState && icon === "chat";
-  const rowDisplay = useSidebarRowDisplay(useSidebarConversationsPlacement().rowDisplay);
+  const rowDisplay = useConversationRowDisplay();
   const isConvRow = !showState;
   const execMachine = useStore((st) =>
     chatRow && isSwitchedMachine(s, st.assistant?.machine_id) ? machineWithHub(executionMachineId(s), st.machines) : "",
@@ -983,34 +976,14 @@ export const SessionRow = memo(function SessionRow({ s: row, spawned, k, reg, ho
         </span>
       )}
       {host && <span className={cx("shrink-0 rounded bg-hover px-1 text-[10px] leading-4 text-ink-3", aside, asideItemsGiveWay)}>{host}</span>}
-      {rowDisplay.todoTag && showTodoTag && !thin && s.todo && (
-        <span
-          data-ui-placement={NAV_CONVERSATION_ROW_TODO_TAG}
-          className={cx("flex shrink-0 items-center justify-center rounded bg-hover px-1 py-0.5 text-ink-3", aside, asideItemsGiveWay)}
-          title={t("sidebar.todo_tag", { title: s.todo.title })}
-          aria-label={t("sidebar.todo_tag", { title: s.todo.title })}
-        >
-          <Icon name="todo" size={10} stroke={2} />
-        </span>
-      )}
-      {isDirection && (
-        <span
-          data-direction-indicator=""
-          title={t("sidebar.direction_badge")}
-          aria-label={t("sidebar.direction_badge")}
-          className="inline-flex shrink-0 items-center text-ink-3"
-        >
-          <Icon name="target" size={12} stroke={1.9} />
-        </span>
-      )}
+      {renderConversationRowDecorations({
+        rowDisplay, isDirection, todo: showTodoTag && !thin ? s.todo : undefined, className: cx(aside, asideItemsGiveWay),
+      })}
       {(!isConvRow || rowDisplay.secondaryHints) && pinned && <Icon name="pin" size={10} stroke={2} className={cx("shrink-0 text-ink-3", aside, asideItemsGiveWay)} />}
       {(!isConvRow || rowDisplay.machineBadge) && execMachine && (
         <span
-          data-execution-machine={s.execution_machine_id}
+          {...conversationMachineProps(s, execMachine, cx(aside, capsuleGiveWay))}
           data-ui-placement={NAV_CONVERSATION_ROW_MACHINE}
-          title={t("chat-chatview.running_on_computer", { computer: execMachine })}
-          // the capsule is the first to give way (the title and the count stay)
-          className={cx("max-w-24 shrink-0 truncate rounded-full bg-field px-1.5 py-0.5 text-label text-ink-3", aside, capsuleGiveWay)}
         >
           {execMachine}
         </span>

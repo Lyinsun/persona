@@ -15,6 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/orcart"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/taskworkspace/local/managedworkspace"
 )
 
 func composerError(ctx context.Context, key string, args ...i18n.Args) error {
@@ -257,7 +258,7 @@ func (resolve Composer) Create(ctx context.Context, kind, id string, raw json.Ra
 		if err = o.local.CheckBranch(ctx, w.Path, branch); err != nil {
 			return res, err
 		}
-		if at, e := BranchCheckedOutAt(ctx, w.Path, branch, o.local.Git); e != nil {
+		if at, e := managedworkspace.BranchCheckedOutAt(ctx, w.Path, branch, o.local.Git); e != nil {
 			return res, e
 		} else if at != "" {
 			return res, composerError(ctx, "branch_taken", i18n.Args{"branch": branch, "path": at})

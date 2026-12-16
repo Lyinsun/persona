@@ -40,6 +40,7 @@ type config struct {
 	ownerNote        string
 	visitorRules     []visitorRule
 	readonlyTools    bool
+	fullSession      bool
 	review           string
 	reviewError      string
 	hourly           int

@@ -1,6 +1,10 @@
 package memrecall
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/nwverse/persona/server/internal/assistant/memorycontrols"
+)
 
 type projectAliasGate struct {
 	name      string
@@ -21,8 +25,8 @@ var projectAliasGates = []projectAliasGate{
 
 func setProjectAliasGate(t *testing.T, gate projectAliasGate) {
 	t.Helper()
-	t.Setenv(envMemoryLab, gate.memoryLab)
-	t.Setenv(envMemoryLabProjectAlias, gate.alias)
+	t.Setenv(EnvMemoryLab, gate.memoryLab)
+	t.Setenv(memorycontrols.EnvUniqueProjectAlias, gate.alias)
 }
 
 func TestProjectAliasEnabled(t *testing.T) {
@@ -33,9 +37,9 @@ func TestProjectAliasEnabled(t *testing.T) {
 		t.Run(gate.name, func(t *testing.T) {
 			got := projectAliasEnabled(func(key string) string {
 				switch key {
-				case envMemoryLab:
+				case EnvMemoryLab:
 					return gate.memoryLab
-				case envMemoryLabProjectAlias:
+				case memorycontrols.EnvUniqueProjectAlias:
 					return gate.alias
 				default:
 					return ""

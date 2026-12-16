@@ -50,10 +50,8 @@ func TestAssistantLarkInvalidateDropsOldAllowAndRefreshes(t *testing.T) {
 	if err := h.peer.Call(context.Background(), "assistant.lark.invalidate", struct{}{}, nil); err != nil {
 		t.Fatalf("invalidate: %v", err)
 	}
-	h.n.mu.Lock()
-	at := h.n.larkCfgAt
-	cached := h.n.larkCfg
-	h.n.mu.Unlock()
+	at := h.n.policy.Snapshot().FetchedAt()
+	cached := h.n.policyConfig()
 	if !at.IsZero() {
 		t.Fatalf("invalidated cache time = %v, want zero", at)
 	}
@@ -96,9 +94,7 @@ func TestAssistantLarkOrdinaryTTLFailureKeepsLastGood(t *testing.T) {
 	}, notifyOK)
 	setScriptLark(h, gateRefreshConfig("/old", "allow"), nil)
 	_ = h.n.assistantLark(context.Background())
-	h.n.mu.Lock()
-	h.n.larkCfgAt = time.Now().Add(-2 * time.Minute)
-	h.n.mu.Unlock()
+	h.n.setPolicy(h.n.policyConfig(), time.Now().Add(-2*time.Minute))
 	setScriptLark(h, proto.AssistantLark{}, func(context.Context, proto.AssistantLark) (proto.AssistantLark, error) {
 		return proto.AssistantLark{}, errors.New("ordinary refresh unavailable")
 	})
@@ -114,9 +110,7 @@ func TestAssistantLarkInvalidationDiscardsInFlightResponse(t *testing.T) {
 	}, notifyOK)
 	setScriptLark(h, gateRefreshConfig("/old", "allow"), nil)
 	_ = h.n.assistantLark(context.Background())
-	h.n.mu.Lock()
-	h.n.larkCfgAt = time.Now().Add(-2 * time.Minute)
-	h.n.mu.Unlock()
+	h.n.setPolicy(h.n.policyConfig(), time.Now().Add(-2*time.Minute))
 	started := make(chan struct{})
 	release := make(chan struct{})
 	var once sync.Once
@@ -203,7 +197,8 @@ func TestAssistantLarkResponseAcrossResumeCannotRestoreOldAllow(t *testing.T) {
 	}
 	waitFor(t, "both gate peers framed", func() bool { return nodePeer.Framed() && hubPeer.Framed() })
 
-	n := &Node{peer: nodePeer, logger: log.New(io.Discard, "", 0), larkCfg: stale, larkCfgAt: time.Now().Add(-2 * time.Minute)}
+	n := &Node{peer: nodePeer, logger: log.New(io.Discard, "", 0)}
+	n.setPolicy(stale, time.Now().Add(-2*time.Minute))
 	answered := make(chan proto.AssistantLark, 1)
 	go func() { answered <- n.assistantLark(context.Background()) }()
 	select {
@@ -287,27 +282,28 @@ func TestAssistantLarkReconnectFailsClosedUntilRefresh(t *testing.T) {
 }
 
 func TestAssistantLarkTransportChangesDiscardOldAllow(t *testing.T) {
-	n := &Node{larkCfg: gateRefreshConfig("/old", "allow")}
+	n := &Node{}
+	n.setPolicy(gateRefreshConfig("/old", "allow"), time.Time{})
 	n.observeAssistantLarkTransportState(0, true)
 	n.observeAssistantLarkTransportState(0, true)
 	if n.assistantLarkInvalid() {
 		t.Fatal("the first stable transport observation invalidated a cache")
 	}
 	n.observeAssistantLarkTransportState(0, false)
-	if !n.assistantLarkInvalid() || n.larkCfg.Gates[0].Rules[0].Action != "deny" {
-		t.Fatalf("transport loss retained an allow: %+v", n.larkCfg)
+	if !n.assistantLarkInvalid() || n.policyConfig().Gates[0].Rules[0].Action != "deny" {
+		t.Fatalf("transport loss retained an allow: %+v", n.policyConfig())
 	}
 	for _, state := range []struct {
 		epoch uint64
 		live  bool
 	}{{epoch: 1, live: true}, {epoch: 2, live: true}} {
 		n.mu.Lock()
-		n.larkCfg = gateRefreshConfig("/old", "allow")
-		n.larkCfgInvalid = false
+		n.setPolicy(gateRefreshConfig("/old", "allow"), n.policy.Snapshot().FetchedAt())
+
 		n.mu.Unlock()
 		n.observeAssistantLarkTransportState(state.epoch, state.live)
-		if !n.assistantLarkInvalid() || n.larkCfg.Gates[0].Rules[0].Action != "deny" {
-			t.Fatalf("transport change to %+v retained an allow: %+v", state, n.larkCfg)
+		if !n.assistantLarkInvalid() || n.policyConfig().Gates[0].Rules[0].Action != "deny" {
+			t.Fatalf("transport change to %+v retained an allow: %+v", state, n.policyConfig())
 		}
 	}
 }
@@ -373,8 +369,8 @@ func TestAssistantRulesKeepPermissionAndMixedCommandBoundaries(t *testing.T) {
 				n := codexTestNode(t)
 				fh := withFakeHub(t, n)
 				const sid = "22222222-2222-4222-8222-222222222222"
-				n.larkCfg, n.larkCfgAt = olCfg(proto.LarkRule{Method: "POST", Path: "/conversations/allowed/messages", Action: action}), time.Now().Add(time.Hour)
-				n.procs[sid] = &assistantProc{id: sid, agent: "claude", exited: make(chan struct{})}
+				n.setPolicy(olCfg(proto.LarkRule{Method: "POST", Path: "/conversations/allowed/messages", Action: action}), time.Now().Add(time.Hour))
+				n.processes.Register(sid, "", &assistantProc{id: sid, agent: "claude", exited: make(chan struct{})})
 				n.persistModes(sid, mode, "")
 				fh.answer = func(proto.Interaction) proto.Resolution { return proto.Resolution{Allow: boolp(false)} }
 				decision, _, err := n.larkCheck(context.Background(), sid, t.TempDir(), `ex POST /conversations/allowed/messages '{"text":"hi"}'`,
@@ -399,8 +395,8 @@ func TestAssistantRulesKeepPermissionAndMixedCommandBoundaries(t *testing.T) {
 			n := codexTestNode(t)
 			fh := withFakeHub(t, n)
 			const sid = "33333333-3333-4333-8333-333333333333"
-			n.larkCfg, n.larkCfgAt = olCfg(proto.LarkRule{Method: "POST", Path: "/conversations/allowed/messages", Action: "allow"}), time.Now().Add(time.Hour)
-			n.procs[sid] = &assistantProc{id: sid, agent: "claude", exited: make(chan struct{})}
+			n.setPolicy(olCfg(proto.LarkRule{Method: "POST", Path: "/conversations/allowed/messages", Action: "allow"}), time.Now().Add(time.Hour))
+			n.processes.Register(sid, "", &assistantProc{id: sid, agent: "claude", exited: make(chan struct{})})
 			n.persistModes(sid, proto.ModeBypass, "")
 			if boundary == "space" {
 				n.gates().markSpace(sid)
@@ -433,4 +429,17 @@ func TestAssistantRulesKeepPermissionAndMixedCommandBoundaries(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Fixtures publish detached configurations through the same store as a refresh.
+func (n *Node) setPolicy(cfg proto.AssistantLark, at time.Time) {
+	n.policy.Publish(n.policy.Snapshot(), cfg, at)
+}
+
+func (n *Node) policyConfig() proto.AssistantLark { return n.policy.Snapshot().Config() }
+func (n *Node) editPolicy(edit func(*proto.AssistantLark)) {
+	snapshot := n.policy.Snapshot()
+	cfg := snapshot.Config()
+	edit(&cfg)
+	n.policy.Publish(snapshot, cfg, snapshot.FetchedAt())
 }

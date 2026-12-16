@@ -29,9 +29,9 @@ func SendPieces(view channel.View, reply channel.SendParams, card proto.ToneCard
 	// Evaluate Layer 1 visible-write observation once on the full unsplit text before channel.Split
 	// so cross-piece tokens, code fences, and URLs are never broken across piece boundaries.
 	// KindMention replies are recorded and observed with connector metadata via extmgr.recordMentionSent.
-	var obsRes visiblewrite.Result
+	var obsPrep visiblewrite.PreparedWrite
 	if view.Kind != channel.KindMention && reply.Kind == channel.OutAnswer && text != "" {
-		obsRes = ObserveReplyText(text, nil, nil)
+		obsPrep = ObserveReplyEnvelope(text, nil, nil)
 	}
 	pieces := channel.Split(text, view.Capabilities.MaxText)
 	for index, piece := range pieces {
@@ -47,23 +47,35 @@ func SendPieces(view channel.View, reply channel.SendParams, card proto.ToneCard
 			return err
 		}
 	}
-	if obsRes.HasFindings() {
-		logChannelObservation(obsRes)
+	if obsPrep.Result().HasFindings() {
+		logChannelObservation(obsPrep)
 	}
 	return nil
 }
 
-func logChannelObservation(res visiblewrite.Result) {
+func logChannelObservation(prep visiblewrite.PreparedWrite) {
 	channelObserveMu.RLock()
 	logf := channelObserveLogf
 	channelObserveMu.RUnlock()
 	if logf == nil {
 		return
 	}
-	obs := res.Observations()
+	obs := prep.Observations()
 	codes := make([]string, 0, len(obs))
 	for _, o := range obs {
 		codes = append(codes, fmt.Sprintf("%s:%d", o.Code, o.Count))
+	}
+	summary := prep.TelemetrySummary("")
+	var extra []string
+	if h := summary.ShortDraftHash(); h != "" {
+		extra = append(extra, "draft_hash="+h)
+	}
+	if n := summary.UnresolvedEntities(); n > 0 {
+		extra = append(extra, fmt.Sprintf("unresolved_entities=%d", n))
+	}
+	if len(extra) > 0 {
+		logf("visiblewrite: surface=channel_reply tool=%s observations=%s %s", ReplyTool, strings.Join(codes, ","), strings.Join(extra, " "))
+		return
 	}
 	logf("visiblewrite: surface=channel_reply tool=%s observations=%s", ReplyTool, strings.Join(codes, ","))
 }

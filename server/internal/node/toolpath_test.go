@@ -1,6 +1,8 @@
 package node
 
 import (
+	localws "github.com/nwverse/persona/server/internal/taskworkspace/local"
+
 	"context"
 	"os"
 	"os/exec"
@@ -241,12 +243,12 @@ func TestWorktreeFilterFromVersionManagerShims(t *testing.T) {
 	if err == nil {
 		t.Fatal("the filter ran without the shims on PATH")
 	}
-	if got := gitFailure(err); !strings.Contains(got, "persona-test-lfs") {
+	if got := localws.GitFailure(err); !strings.Contains(got, "persona-test-lfs") {
 		t.Fatalf("the failure does not name the filter: %q (git said %q)", got, err)
 	}
 	t.Setenv("PATH", withDirsAfter(base, versionManagerShims(home, func(string) string { return "" })))
 	if err := add("with"); err != nil {
-		t.Fatalf("with the shims on PATH: %s", gitFailure(err))
+		t.Fatalf("with the shims on PATH: %s", localws.GitFailure(err))
 	}
 	if b, err := os.ReadFile(filepath.Join(home, "with", "a.bin")); err != nil || string(b) != "data\n" {
 		t.Fatalf("checked out %q, %v", b, err)

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -35,7 +36,10 @@ func TestCodexPermissionModesReachThreadAndTurn(t *testing.T) {
 				p.model.IsMain = true
 				f.results["config/read"] = map[string]any{"config": map[string]any{}}
 				c.memDir = filepath.Join(cwd, "memory")
-				f.results[method] = map[string]any{"thread": map[string]any{"id": testThread}}
+				f.results[method] = map[string]any{"thread": map[string]any{"id": testThread}, "approvalPolicy": tc.approval, "sandbox": map[string]any{"type": tc.turnSandbox}}
+				f.results["turn/start"] = map[string]any{"turn": map[string]any{"id": "active", "status": "inProgress"}}
+				p.cmd = &exec.Cmd{Process: &os.Process{Pid: os.Getpid()}}
+				p.pidStart = assistantPIDStart(p.cmd)
 				if err := c.start(context.Background(), testThread, cwd, method == "thread/resume"); err != nil {
 					t.Fatal(err)
 				}
@@ -51,6 +55,41 @@ func TestCodexPermissionModesReachThreadAndTurn(t *testing.T) {
 				}
 				if err := c.deliver(context.Background(), "", "policy check", nil); err != nil {
 					t.Fatal(err)
+				}
+				if p.pidStart != "" {
+					n.mu.Lock()
+					n.processes.Register(p.id, "", p)
+					n.mu.Unlock()
+					read := func() proto.SourcePermission {
+						return n.sourcePermissionIn([]int{os.Getpid()}, p.id, "task_spawn", json.RawMessage(`{}`))
+					}
+					proof := read()
+					if proof.Class != permissionClass(tc.mode) {
+						t.Fatalf("thread and turn proof: %+v", proof)
+					}
+					n.noteModes(p.id, proto.ModePlan, "")
+					if read().Valid() {
+						t.Fatal("stale turn proof survived a mode change")
+					}
+					n.noteModes(p.id, tc.mode, "")
+					c.mu.Lock()
+					confirmed := c.policy
+					c.mu.Unlock()
+					for name, settings := range map[string]string{
+						"approval":        `{"approvalPolicy":"unknown"}`,
+						"sandboxAlias":    `{"sandbox":{"type":"readOnly"}}`,
+						"sandboxConflict": `{"sandboxPolicy":{"type":"dangerFullAccess"},"sandbox":{"type":"readOnly"}}`,
+					} {
+						t.Run(name, func(t *testing.T) {
+							c.mu.Lock()
+							c.policy = confirmed
+							c.mu.Unlock()
+							c.notification("thread/settings/updated", json.RawMessage(`{"threadId":"`+testThread+`","threadSettings":`+settings+`}`))
+							if read().Valid() {
+								t.Fatalf("policy change was attested: %s", settings)
+							}
+						})
+					}
 				}
 				var turn struct {
 					ApprovalPolicy string
@@ -112,7 +151,7 @@ func TestCodexUnsetPermissionsDeferToLauncher(t *testing.T) {
 		}
 		n.paths[testThread] = rollout
 		n.state.put(testThread, sessionState{Launcher: "cx_test", Cwd: cwd})
-		n.procs[testThread] = p
+		n.processes.Register(testThread, "", p)
 		if mode, _ := n.modesOf(testThread); mode != "auto" {
 			t.Fatalf("effective configured policy was not read: %q", mode)
 		}
@@ -151,7 +190,7 @@ func TestCodexPersistedModeSurvivesRestartAndAppliesNextTurn(t *testing.T) {
 	untouched, _ := n.state.get(other)
 	p, c, f := newFakeCodex(t, n, cwd)
 	p.id, c.threadID, c.turnID = testThread, testThread, "active-turn"
-	n.procs[testThread] = p
+	n.processes.Register(testThread, "", p)
 	var saved []byte
 	n.state.persist = func(id string, st sessionState) {
 		if id != testThread {

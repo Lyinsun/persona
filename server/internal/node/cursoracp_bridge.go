@@ -136,8 +136,10 @@ func (rh *RuntimeHost) runCursorACPBridge(ctx context.Context) error {
 		cancel()
 	}()
 	home := userHome()
-	if n := rh.current(); n != nil && n.home != "" {
-		home = n.home
+	if n := rh.current(); n != nil {
+		if dir, _, _ := n.runtimePaths(); dir != "" {
+			home = dir
+		}
 	}
 	logf := func(string, ...any) {}
 	if rh.logger != nil {
@@ -146,7 +148,8 @@ func (rh *RuntimeHost) runCursorACPBridge(ctx context.Context) error {
 	b := newCursorACPBridge(home, bridgeEnd, logf)
 	b.nodeInfo = func() (bin, dir string) {
 		if n := rh.current(); n != nil {
-			return n.bin, n.dir
+			_, bin, dir := n.runtimePaths()
+			return bin, dir
 		}
 		return "", ""
 	}

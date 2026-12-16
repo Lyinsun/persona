@@ -72,13 +72,19 @@ func (s *Service) claudeMD(ctx context.Context, here string, larkCLI bool) strin
 	return prompts.RenderAssistantClaudeMD(s.assistantPrompt(ctx, here, larkCLI, s.settings(ctx)))
 }
 
+func (s *Service) automaticCompactPolicy(ctx context.Context, language string) prompts.AutoCompact {
+	c := assistantsettings.ReadCompact(ctx, s.store())
+	return prompts.AutoCompact{CompactMode: c.Mode, CompactCustom: c.Custom, CompactSizeClause: prompts.CompactSizeClause(language, c.MaxBytes)}
+}
+
 func (s *Service) assistantPrompt(ctx context.Context, here string, larkCLI bool, settings Settings) prompts.AssistantClaudeMD {
 	hello := s.hello(ctx)
+	compact := assistantsettings.ReadCompact(ctx, s.store())
 	d := prompts.AssistantClaudeMD{ModelLed: settings.modelLedOn(), Autonomous: settings.autonomousOn(), Owner: strings.TrimSpace(hello.Owner), Assistant: hello.AssistantName, Notes: s.notes(ctx), ExtraDirs: s.knowledge.ExtraDirs(ctx),
 		KnowledgeDir: s.knowledge.Dir(), LarkCLI: larkCLI, Language: answerLanguage(hello.Locale), VisualAnswersDensity: assistantsettings.VisualAnswersDensityMode(settings.VisualAnswersDensity),
 		BackgroundSupervisor: s.backgroundOn(settings), UrgentCall: s.urgentcall().Prompt(ctx),
 		CollaborationRoles: settings.collaborationRolesOn(), SOTAToolSurface: s.sotaToolSurfaceOn(ctx), WriteBoundary: !s.commandGate.Features().Boundary().IsZero(),
-		PromptRuntimeSlim: settings.promptRuntimeSlimOn(), Direct: settings.directPromptOn(), AutoMemoryOff: hello.Assistant.AutoMemoryOff}
+		PromptRuntimeSlim: settings.promptRuntimeSlimOn(), Direct: settings.directPromptOn(), AutoMemoryOff: hello.Assistant.AutoMemoryOff, CompactMode: compact.Mode, CompactCustom: compact.Custom, CompactSizeClause: prompts.CompactSizeClause(answerLanguage(hello.Locale), compact.MaxBytes)}
 	phoneTools := s.phoneTools(ctx)
 	phoneNames := make([]string, len(phoneTools))
 	for i, tool := range phoneTools {
@@ -556,10 +562,14 @@ func (s *Service) startOnResult(ctx context.Context, machine string, p StartPara
 			s.limitFallbackStartLauncher(ctx, machine, purpose, params)
 		}
 	}
-	// A guest's profile is its own: the main chat's setting is for the user's conversations only. So is the Inbox AI
-	// twin's: it acts on what strangers sent, and the user's own setup (allow rules, hooks, MCP servers) stays out of it
-	// in Persona's profile (#10859).
-	fromSetting := p.GuestTools == nil && purpose != models.PurposeAgent && s.models().WithNewConversationProfile(ctx, machine, params)
+	// Keep explicit profiles separate from the signed-in and settings defaults.
+	taskOrSupervisor := p.TaskExecution || p.Origin == OriginTask || ctx.Value(supervisionStartup{}) != nil
+	implicit := p.GuestTools == nil && purpose != models.PurposeAgent && p.ConfigDir == ""
+	if implicit && ctx.Value(signedInProfileKey{}) != nil {
+		params["config_dir"] = meetingProfile
+	} else {
+		implicit = implicit && s.models().WithNewConversationProfile(ctx, machine, params)
+	}
 	used, _ := params["launcher"].(string)
 	// Settle permission_mode after model resolution so Model Configuration's permission_mode applies before falling
 	// back to the assistant default / bypassPermissions, while preserving Inbox and guest safety boundaries.
@@ -586,12 +596,8 @@ func (s *Service) startOnResult(ctx context.Context, machine string, p StartPara
 			params[assistantwire.DefaultPermissionModeParam] = mode
 		}
 	}
-	// A profile is Claude Code's: the node refuses a config_dir for any other agent before starting it (#6467). Judged
-	// here, by the launcher the start finally runs on, not the one asked for: the model configuration and a fallback
-	// can both change it. One hidden from the pickers still runs what it runs (withUnhidden, as finishMainChatModel
-	// reads it); one whose agent is not known here keeps the profile, which the node refuses for another agent before
-	// starting anything, and the start goes again without it: startSignedIn's, and the main chat's below (#6884).
-	if _, asked := params["config_dir"]; asked && used != "" && used != "claude" {
+	// Only implicit profiles can be omitted for a known non-Claude launcher.
+	if (implicit || taskOrSupervisor) && params["config_dir"] != nil && used != "" && used != "claude" {
 		if agent := s.models().LauncherAgent(models.WithUnhidden(ctx, used), machine, used); agent != "" && agent != "claude" {
 			delete(params, "config_dir")
 		}
@@ -623,12 +629,18 @@ func (s *Service) startOnResult(ctx context.Context, machine string, p StartPara
 	}
 	runtimeStart := time.Now()
 	ctx, toneStart := s.tonecards().Starting(ctx, p.NewSessionID) // its first message's tone card, for the id it gets
-	err = s.call(ctx, machine, DeviceAssistantSend, params, &res)
-	if fromSetting && (nodeOutdated(err) || profileRefused(err)) {
-		// A node too old to be told a profile starts it where it always has; a launcher running another agent than
-		// Claude Code, which alone has profiles, starts without one.
-		delete(params, "config_dir")
-		err = s.call(ctx, machine, DeviceAssistantSend, params, &res)
+	send := func() error { return s.call(ctx, machine, DeviceAssistantSend, params, &res) }
+	if taskOrSupervisor {
+		err = send()
+		if implicit && (nodeOutdated(err) || profileRefused(err)) {
+			delete(params, "config_dir")
+			err = send()
+		}
+	} else {
+		err = startops.Dispatch(ctx, params, implicit, send)
+		if err == nil && res.SessionID == "" {
+			err = io.ErrUnexpectedEOF
+		}
 	}
 	s.tonecards().Started(toneStart, res.SessionID) // "" when it failed
 	if ctx.Value(appStartTimingKey{}) != nil {
@@ -754,7 +766,7 @@ func (s *Service) startConversationOn(ctx context.Context, p StartParams, main b
 	finishStart := s.beginAssistantStartSpace(machine, p.Space, p.NewSessionID)
 	defer finishStart()
 	if p.Origin == OriginAside { // a runtime side picks its id before originSet can hold it (aside_policy.go)
-		defer s.startingAssistants.BeginAside(s.canonicalMachine(machine), p.OriginRef)()
+		defer s.startingAssistants.BeginAside(s.canonical(machine), p.OriginRef)()
 	}
 	guestID := ""
 	guestAdopted := false
@@ -1379,6 +1391,7 @@ func (s *Service) launchAppConversation(ctx context.Context, app appConversation
 		// The node runs the first message with the start, and no owner message is seen for it (AvailOwnerSpoke): without
 		// this its round would be RoundOther, and a usage limit or gateway failure on it would wait instead of falling back.
 		s.availStartedBy(sess.MachineID, sess.SessionID, availability.RoundOwner, time.Now())
+		s.healthTell().KeepManualMainChat(ctx, p, sess)
 	}
 	if !app.Guest && app.Via == "" && (app.HumanStart || app.ReplyInput) && (p.Origin == "" || p.Origin == OriginUser) {
 		sharedelegation.RecordAssistantOwnerText(ctx, s.store(), sess.MachineID, sess.SessionID, p.ClientMsgID, ownerText)
@@ -1419,6 +1432,7 @@ func (s *Service) reconcileAppConversationStart(ctx context.Context, lang i18n.L
 			s.setConversationOriginDevice(sess.SessionID, string(app.Device))
 			if app.ownerStart() {
 				s.availStartedBy(sess.MachineID, sess.SessionID, availability.RoundOwner, time.Now())
+				s.healthTell().KeepManualMainChat(cctx, app.Start, sess)
 			}
 			if !app.Start.Untitled {
 				s.titleNew(sess.MachineID, sess.SessionID, time.Now())
@@ -1534,13 +1548,12 @@ func (s *Service) startRoutes() {
 		s.main.startOps.ServeStart(ctx, startops.StoreOf(s.store()), w, r, p, 110*time.Second, func(execCtx context.Context, lang i18n.Lang, opID proto.StartOpID) startops.Outcome {
 			launch := p
 			launch.Start.StartOpID = opID
+			execCtx, attempt := startops.Track(execCtx)
 			result, err := s.launchAppConversation(execCtx, launch)
-			var refused *models.PickError
-			refusedStatus := 0
-			if errors.As(err, &refused) {
-				refusedStatus, err = refused.Status, refused.Err
+			if refused, ok := errors.AsType[*models.PickError](err); ok {
+				return attempt.EncodeResult(lang, nil, refused.Status, refused.Err)
 			}
-			return startops.EncodeResult(lang, result, refusedStatus, err, err != nil && (startResultUnknown(err) || nodeMayHaveTaken(err) || relayInDoubt(err)))
+			return attempt.EncodeResult(lang, result, 0, err)
 		}, func(rctx context.Context, lang i18n.Lang, opID proto.StartOpID) (startops.Outcome, bool) {
 			return s.reconcileAppConversationStart(rctx, lang, p, opID)
 		})

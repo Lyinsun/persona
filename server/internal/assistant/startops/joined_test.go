@@ -12,6 +12,7 @@ import (
 	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 // A same-op retry that joins an attempt still in flight (#26662) gets the conversation that started when that
@@ -25,9 +26,9 @@ func TestJoinedRetryReconcilesAnAttemptThatEndedInDoubt(t *testing.T) {
 		wantBody   string
 		reconciles int32
 	}{
-		{"in doubt", ClassifyHTTP(http.StatusBadGateway, []byte(`{"code":"node_unreachable","delivered":"unknown"}`), true),
+		{"in doubt", dispatchError(t.Context(), rpc.ErrDropped),
 			http.StatusOK, `{"session":{"session_id":"sess-started"}}`, 1},
-		{"definite failure", ClassifyHTTP(http.StatusConflict, []byte(`{"code":"launcher_missing","delivered":"none"}`), false),
+		{"definite failure", Failed(http.StatusConflict, []byte(`{"code":"launcher_missing","delivered":"none"}`)),
 			http.StatusConflict, `{"code":"launcher_missing","delivered":"none"}`, 0},
 	} {
 		t.Run(c.name, func(t *testing.T) {

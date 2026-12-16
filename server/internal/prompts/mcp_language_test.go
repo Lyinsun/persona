@@ -432,3 +432,103 @@ func TestSuperviseBackgroundJobsGolden(t *testing.T) {
 		t.Fatalf("supervision golden: %q", got)
 	}
 }
+
+func TestListScopeSchemaAndBudget(t *testing.T) {
+	for name, limit := range map[string]int{"conversations_list": 902, "list_followups": 245} {
+		tool := Tool(name, "")
+		var schema struct {
+			Properties map[string]struct {
+				Type string
+				Enum []string
+			}
+			Required []string
+		}
+		if err := json.Unmarshal(tool.InputSchema, &schema); err != nil {
+			t.Fatal(err)
+		}
+		for _, variant := range []MCPTool{tool, SOTATool(name, "")} {
+			if !strings.Contains(variant.Description, "scope=space") && !strings.Contains(string(variant.InputSchema), "scope=space") {
+				t.Errorf("%s lacks space guidance", name)
+			}
+		}
+		scope := schema.Properties["scope"]
+		if scope.Type != "string" || !slices.Equal(scope.Enum, []string{"own", "space", "main", "all"}) || schema.Properties["space"].Type != "string" || slices.Contains(schema.Required, "scope") || slices.Contains(schema.Required, "space") {
+			t.Errorf("%s: invalid optional filters: %s", name, tool.InputSchema)
+		}
+		raw, err := json.Marshal(map[string]any{"name": name, "description": tool.Description, "input_schema": tool.InputSchema})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("%s: %d bytes", name, len(raw))
+		if len(raw) > limit {
+			t.Errorf("%s exceeds %d bytes", name, limit)
+		}
+	}
+}
+
+// Pin the contract including both watch bounds, independent of localized guidance.
+func TestTaskReviewSchemaContract(t *testing.T) {
+	const want = "3865ecee0bce5fa7a1b5b678a231b91776cbd0fb40ddecb83e5017ad1e7a7e81"
+	var strip func(any)
+	strip = func(v any) {
+		switch x := v.(type) {
+		case map[string]any:
+			delete(x, "description")
+			for _, item := range x {
+				strip(item)
+			}
+		case []any:
+			for _, item := range x {
+				strip(item)
+			}
+		}
+	}
+	for _, lang := range []string{"", "en", "zh-Hans", "ja"} {
+		var schema any
+		tool := Tool("task_review", lang)
+		if !strings.HasPrefix(tool.Description, "Review tasks.") || !strings.Contains(tool.Description, "Rules: persona-work references/task-review.md") {
+			t.Errorf("%s: missing review instructions", lang)
+		}
+		var fields struct {
+			Properties map[string]struct{ Description string }
+		}
+		if err := json.Unmarshal(tool.InputSchema, &fields); err != nil {
+			t.Fatal(err)
+		}
+		props := fields.Properties
+		fallback := "else note"
+		if lang == "ja" {
+			fallback = "他はメモ"
+		}
+		if !strings.Contains(props["note"].Description, fallback) || props["reason"].Description != "one sentence" || props["deadline"].Description != "needs reversible" {
+			t.Errorf("%s: note, reason or deadline guidance lost", lang)
+		}
+		for _, text := range []string{"watch: read-only check", "match_regex=Go RE2", "max_wait_s", "stall_after_s"} {
+			if !strings.Contains(props["evidence"].Description, text) {
+				t.Errorf("%s: missing %q", lang, text)
+			}
+		}
+		if lang == "" {
+			raw, err := json.Marshal(map[string]any{"name": tool.Name, "description": tool.Description, "input_schema": tool.InputSchema})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Logf("task_review: %d bytes", len(raw))
+			if len(raw) > 7120 {
+				t.Errorf("task_review exceeds 7120 bytes")
+			}
+		}
+		if err := json.Unmarshal(tool.InputSchema, &schema); err != nil {
+			t.Fatal(err)
+		}
+		strip(schema)
+		raw, err := json.Marshal(schema)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := sha256.Sum256(raw)
+		if hex.EncodeToString(got[:]) != want {
+			t.Errorf("task_review/%s: schema changed beyond descriptions: %x", lang, got)
+		}
+	}
+}

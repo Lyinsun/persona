@@ -652,7 +652,7 @@ func TestAssistantRuntimePIDReportsOnTheSocket(t *testing.T) {
 	}
 	t.Run("hub reconnect", func(t *testing.T) {
 		report(t, host, map[string]int{chat: pid})
-		rh.detach(n)
+		detachTestHub(rh, n)
 		if workers := rh.reg.assistantWorkers(); len(workers) != 0 {
 			t.Fatalf("hub detach kept assistant workers: %v", workers)
 		}
@@ -749,9 +749,7 @@ func TestGatedToolGoesThroughTheGate(t *testing.T) {
 	prepareAssistantForTest(t, n, ".persona/assistant", nil, nil)
 	g := exampleGate("")
 	g.Tool = &proto.GateTool{Name: "example_api", Description: "Run ex."}
-	n.mu.Lock()
-	n.larkCfg, n.larkCfgAt = proto.AssistantLark{Gates: []proto.CommandGate{g}}, time.Now().Add(time.Hour)
-	n.mu.Unlock()
+	n.setPolicy(proto.AssistantLark{Gates: []proto.CommandGate{g}}, time.Now().Add(time.Hour))
 	const gatedTool = "example_api"
 	host := dialRuntime(t, n, assistantRuntimeHello())
 	sid := startedAssistant(t, n, host)
@@ -1247,9 +1245,9 @@ func TestRemoteAgentGateWriteRequiresConfirmEvenInBypass(t *testing.T) {
 	assistantHub(hub)
 
 	n.mu.Lock()
-	n.larkCfg = olCfg()
-	n.larkCfgAt = time.Now().Add(time.Hour)
-	n.larkCfg.CLI = &proto.LarkCLI{Bin: "/nonexistent/lark-cli"}
+	n.setPolicy(olCfg(), n.policy.Snapshot().FetchedAt())
+	n.setPolicy(n.policyConfig(), time.Now().Add(time.Hour))
+	n.editPolicy(func(c *proto.AssistantLark) { c.CLI = &proto.LarkCLI{Bin: "/nonexistent/lark-cli"} })
 	n.larkRisks = map[string]string{"\x00docs +create": "write"}
 	n.mu.Unlock()
 
@@ -1332,10 +1330,12 @@ func TestRemoteAgentGateWriteRequiresConfirmEvenInBypass(t *testing.T) {
 
 	// Configured allow rules still allow reads for remote sessions, but non-read writes must still confirm.
 	n.mu.Lock()
-	n.larkCfg.Gates[0].Rules = []proto.LarkRule{
-		{Method: "GET", Path: "/me", Action: "allow"},
-		{Method: "POST", Path: "/events", Action: "allow"},
-	}
+	n.editPolicy(func(c *proto.AssistantLark) {
+		c.Gates[0].Rules = []proto.LarkRule{
+			{Method: "GET", Path: "/me", Action: "allow"},
+			{Method: "POST", Path: "/events", Action: "allow"},
+		}
+	})
 	n.mu.Unlock()
 
 	decRead, _, err := n.larkCheck(context.Background(), "pac-bypass-1", cwd, `ex GET /me`,
@@ -1567,9 +1567,9 @@ func TestRemoteAgentConfirmWritesPersistsAcrossDisconnectOwnershipChangeAndResta
 		n.dir = filepath.Join(n.home, ".persona")
 		allowWrite := proto.LarkRule{Method: "POST", Path: "/events", Action: "allow"}
 		n.mu.Lock()
-		n.larkCfg = proto.AssistantLark{Gates: []proto.CommandGate{proxiedGate(api.URL, allowWrite)}}
-		n.larkCfgAt = time.Now().Add(time.Hour)
-		n.larkCfg.CLI = &proto.LarkCLI{Bin: "/nonexistent/lark-cli"}
+		n.setPolicy(proto.AssistantLark{Gates: []proto.CommandGate{proxiedGate(api.URL, allowWrite)}}, n.policy.Snapshot().FetchedAt())
+		n.setPolicy(n.policyConfig(), time.Now().Add(time.Hour))
+		n.editPolicy(func(c *proto.AssistantLark) { c.CLI = &proto.LarkCLI{Bin: "/nonexistent/lark-cli"} })
 		n.larkRisks = map[string]string{"\x00docs +create": "write"}
 		n.mu.Unlock()
 		hub.mu.Lock()

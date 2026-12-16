@@ -92,6 +92,7 @@ const (
 	LaunchNoticeCapabilityClamped      LaunchNoticeKind = "capability_clamped"
 	LaunchNoticeBridgedExperimental    LaunchNoticeKind = "bridged_experimental"
 	LaunchNoticePairSwitchedReadonly   LaunchNoticeKind = "pair_switched_readonly"
+	LaunchNoticePairSwitchedSignedOut  LaunchNoticeKind = "pair_switched_signed_out"
 	LaunchNoticePairSwitchedUnhealthy  LaunchNoticeKind = "pair_switched_unhealthy"
 	LaunchNoticeLauncherSwapped        LaunchNoticeKind = "launcher_swapped"
 	LaunchNoticeNote                   LaunchNoticeKind = "note"
@@ -174,7 +175,7 @@ func (r ResolvedLaunchWire) TaskCardBody() TaskCardBody {
 func (r ResolvedLaunchWire) SwappedLauncher() bool {
 	return slices.ContainsFunc(r.Notices, func(n LaunchNoticeWire) bool {
 		return n.Kind == LaunchNoticeLauncherSwapped || n.Kind == LaunchNoticeNote ||
-			n.Kind == LaunchNoticePairSwitchedReadonly || n.Kind == LaunchNoticePairSwitchedUnhealthy
+			n.Kind == LaunchNoticePairSwitchedReadonly || n.Kind == LaunchNoticePairSwitchedUnhealthy || n.Kind == LaunchNoticePairSwitchedSignedOut
 	})
 }
 
@@ -436,6 +437,7 @@ type LaunchMachineFlagInput struct {
 
 // LaunchFactsSnapshot carries all hub-gathered execution declarations and health facts into launchadapt.
 type LaunchFactsSnapshot struct {
+	SignedInStandIn           *LaunchMachineFlagInput   `json:"-"`
 	Runtimes                  []proto.RuntimeCapability `json:"runtimes,omitempty"`
 	Channels                  []proto.ChannelSupply     `json:"channels,omitempty"`
 	Aliases                   []proto.LauncherAlias     `json:"aliases,omitempty"`

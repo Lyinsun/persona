@@ -30,10 +30,10 @@ func TestMatterRecovery(t *testing.T) {
 	ctx := t.Context()
 	for _, raw := range []string{"ok", "violation", "escalated", ""} {
 		h := fixture{state: raw}
-		if err := gate.Accept(ctx, h, "root", true, false); err != nil {
+		if err := gate.Accept(ctx, h, "root", true, false, "step"); err != nil {
 			t.Fatal(err)
 		}
-		err := gate.Accept(ctx, h, "root", false, false)
+		err := gate.Accept(ctx, h, "root", false, false, "step")
 		var body struct {
 			Status       int
 			Code         string
@@ -56,11 +56,11 @@ func TestMatterRecovery(t *testing.T) {
 			}
 		}
 	}
-	if err := gate.Accept(ctx, nil, "root", false, true); err == nil || strings.Contains(err.Error(), "parked") || strings.Contains(err.Error(), "follow_up_todo_id") {
+	if err := gate.Accept(ctx, nil, "root", false, true, "step"); err == nil || strings.Contains(err.Error(), "parked") || strings.Contains(err.Error(), "follow_up_todo_id") {
 		t.Fatalf("restricted leader recovery: %v", err)
 	}
 	outage := errors.New("offline")
-	if !errors.Is(gate.Accept(ctx, fixture{err: outage}, "root", true, false), outage) {
+	if !errors.Is(gate.Accept(ctx, fixture{err: outage}, "root", true, false, "step"), outage) {
 		t.Fatal("lost database error")
 	}
 	if !gate.Linked("step", "root", "root", nil) || !gate.Linked("step", "root", "step", nil) || !gate.Linked("step", "root", "other", []string{"step"}) || gate.Linked("step", "", "", nil) || gate.Linked("step", "root", "other", nil) {
@@ -118,6 +118,23 @@ func TestMatterParkRefusalOnlyShowsCurrentStreak(t *testing.T) {
 	for _, part := range []string{"park_streak_exceeded", "first", "second", "third", "needs_user"} {
 		if !strings.Contains(err.Error(), part) {
 			t.Fatalf("missing %q in %v", part, err)
+		}
+	}
+}
+
+type jobHost struct {
+	fixture
+	live bool
+}
+
+func (h jobHost) MatterJobContinues(_ context.Context, root, closing string) (bool, error) {
+	return h.live && root == "root" && closing == "step", nil
+}
+func TestMatterJobContinuation(t *testing.T) {
+	for _, live := range []bool{false, true} {
+		h := jobHost{fixture{state: "violation"}, live}
+		if err := gate.Accept(t.Context(), h, "root", false, false, "step"); (err == nil) != live {
+			t.Fatalf("live=%v: %v", live, err)
 		}
 	}
 }

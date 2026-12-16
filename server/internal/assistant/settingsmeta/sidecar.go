@@ -98,6 +98,9 @@ var catalog = sync.OnceValue(func() assistantwire.SettingsMetadataCatalog {
 	assistant(advanced, high, "empty:list", "standing_authorizations", "factbooks", "machine_fallbacks")
 	assistant(basic, medium, "empty:text", "notes", "todos_v2_quiet_hours")
 	add(account, experimental, medium, "choice:inline", settings.ExtensionInstructionsModeKey)
+	add(account, advanced, medium, "choice:default", settings.CompactInstructionsModeKey)
+	add(account, advanced, medium, "empty:text", settings.CompactInstructionsCustomKey)
+	assistant(advanced, medium, "int:4096", "compact_summary_max_bytes")
 	assistant(basic, medium, on, "main_tasks_quiet", "approval_mirror_main")
 	assistant(advanced, medium, on,
 		"promise_check", "idle_auto_compact", "agy_idle_auto_compact", "kb_topics", "tool_folding",

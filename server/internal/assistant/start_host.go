@@ -39,7 +39,10 @@ func (s *Service) startResolved(ctx context.Context, r assistantwire.ResolvedLau
 		s.logf("startResolved: Antigravity companion offline on %s; retrying on default host", mid)
 		err = s.call(ctx, mid, DeviceSessionStart, params, &res)
 	}
-	if err == nil && res.Session.SessionID != "" {
+	if err != nil {
+		launcher, _ := params["launcher"].(string)
+		s.models().RecordStartFailure(ctx, mid, cmp.Or(launcher, r.LegacyLauncher, r.Runtime), err)
+	} else if res.Session.SessionID != "" {
 		s.recordCustodyResolvedLaunch(ctx, mid, res.Session.SessionID, r, custody)
 	}
 	return res.Session, err

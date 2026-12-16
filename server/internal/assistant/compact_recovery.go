@@ -3,20 +3,19 @@ package assistant
 import (
 	"context"
 	"fmt"
-	"io"
-	"os"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/askround"
+	"github.com/nwverse/persona/server/internal/assistant/autocompact"
 	"github.com/nwverse/persona/server/internal/assistant/matter/truth"
+	"github.com/nwverse/persona/server/internal/assistant/promisecheck"
 	"github.com/nwverse/persona/server/internal/assistant/segmentrotate"
+	"github.com/nwverse/persona/server/internal/compaction"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/prompts"
-	"github.com/nwverse/persona/server/internal/proto"
 )
 
 const compactRecoveryBytes = 6 * 1024
@@ -24,7 +23,7 @@ const compactRecoveryBytes = 6 * 1024
 type compactRecoveryData = prompts.CompactRecovery
 
 func recoveryTodoInScope(t Todo, session string, main bool) bool {
-	return main || t.Origin == session || t.Supervision != nil && t.Supervision.Supervisor == session
+	return main || truth.InScope(session, "", t.Origin, t.DirectionID, t.ConversationID) || t.Supervision != nil && t.Supervision.Supervisor == session
 }
 
 // compactRecoverySource reads only records in this managed conversation's scope. Agent outcomes are deliberately
@@ -43,25 +42,18 @@ func (s *Service) compactRecoverySource(ctx context.Context, p ContextParams) co
 	if !main && !leader && !isWorker && s.compactRecoveryBudget(ctx, p) == 0 {
 		return out
 	}
-	var todos []Todo
-	s.todos.mu.RLock()
-	for _, t := range s.todos.todos {
-		if isWorker && t.ID == worker.ID || !isWorker && recoveryTodoInScope(*t, p.SessionID, main) {
-			todos = append(todos, copyTodoLocked(t))
-		}
+	todos, hidden := s.recoveryTodos(ctx, p.SessionID, main, worker, isWorker)
+	if hidden == nil {
+		out.Unknown = "visibility"
+		return out
 	}
-	s.todos.mu.RUnlock()
-	hidden := s.privateSeats(ctx, p.SessionID)
-	todos = slices.DeleteFunc(todos, func(t Todo) bool {
-		return hidden[t.Origin] || hidden[t.DirectionID] || hidden[t.ConversationID] || t.Supervision != nil && hidden[t.Supervision.Supervisor]
-	})
 	slices.SortFunc(todos, func(a, b Todo) int {
 		if c := b.UpdatedAt.Compare(a.UpdatedAt); c != 0 {
 			return c
 		}
 		return strings.Compare(a.ID, b.ID)
 	})
-	waits := truth.Read(ctx, waitHost{s, todos, p.MachineID, p.SessionID, loadErr, hidden})
+	waits := truth.Read(ctx, waitHost{s, todos, p.MachineID, p.SessionID, loadErr, hidden, nil})
 	waits.Apply(&out)
 	slugs := []string{}
 	lead := p.SessionID
@@ -166,22 +158,13 @@ func (s *Service) compactRecoverySource(ctx context.Context, p ContextParams) co
 			}
 			state := e.Store.ProjectSummary(project.Slug, 2000)
 			source := "project/" + project.Slug + "/summary.md"
-			// STATE is optional in existing projects; never follow arbitrary paths supplied by a session.
-			if f, err := os.Open(e.Store.Path(kb.KindProject, project.Slug, "STATE.md")); err == nil {
-				info, statErr := f.Stat()
-				raw, readErr := io.ReadAll(io.LimitReader(f, 8192))
-				_ = f.Close()
-				if readErr == nil && statErr == nil {
-					out.Legacy = append(out.Legacy, prompts.RecoveryEntry{Source: "project/" + project.Slug + "/STATE.md mtime=" + info.ModTime().UTC().Format(time.RFC3339), Text: strings.ToValidUTF8(string(raw), "")})
-				}
-			}
+			autocompact.AppendLegacy(&out, project.Slug, e.Store.Path(kb.KindProject, project.Slug, "STATE.md"))
 			if state == "" {
 				state = project.OneLine
 			}
 			out.State = append(out.State, prompts.RecoveryEntry{Source: source, Text: state})
 		}
 	}
-	out.Pins = s.compactRecoveryPins(ctx, p)
 	if ctx.Err() != nil {
 		out.Unknown = "timeout"
 	}
@@ -214,17 +197,7 @@ func (s *Service) compactRecoveryBudget(ctx context.Context, p ContextParams) in
 	return 0
 }
 
-// Cache source records ahead of a native mid-turn hook. Cached data carries no checkpoint or authorization.
-type compactRecoveryCache struct {
-	mu      sync.Mutex
-	entries map[[2]string]compactRecoveryCached
-	busy    map[[2]string]bool
-}
-type compactRecoveryCached struct {
-	data  compactRecoveryData
-	at    time.Time
-	epoch int64
-}
+type compactRecoveryCache = autocompact.Cache
 
 func (s *Service) prepareCompactRecovery(ctx context.Context, p ContextParams) {
 	if s.isGuest(ctx, p.MachineID, p.SessionID) || s.compactRecoveryBudget(ctx, p) == 0 {
@@ -232,32 +205,7 @@ func (s *Service) prepareCompactRecovery(ctx context.Context, p ContextParams) {
 	}
 	key := [2]string{p.MachineID, p.SessionID}
 	caller, _ := ctx.Value(logicalAuthenticatedKey{}).(logicalAuthenticated)
-	c := &s.compactRecovery
-	c.mu.Lock()
-	if c.busy[key] {
-		c.mu.Unlock()
-		return
-	}
-	if c.busy == nil {
-		c.busy = map[[2]string]bool{}
-	}
-	c.busy[key] = true
-	c.mu.Unlock()
-	go func() {
-		readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
-		defer cancel()
-		data := s.compactRecoverySource(readCtx, p)
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		delete(c.busy, key)
-		if readCtx.Err() != nil {
-			return
-		}
-		if c.entries == nil || len(c.entries) >= 512 {
-			c.entries = map[[2]string]compactRecoveryCached{}
-		}
-		c.entries[key] = compactRecoveryCached{data: data, at: time.Now(), epoch: caller.Epoch}
-	}()
+	s.compactRecovery.Prepare(ctx, key, caller.Epoch, func(ctx context.Context) compactRecoveryData { return s.compactRecoverySource(ctx, p) })
 }
 
 func (s *Service) compactRecoveryContext(ctx context.Context, p ContextParams) ContextResult {
@@ -271,20 +219,11 @@ func (s *Service) compactRecoveryContext(ctx context.Context, p ContextParams) C
 	var data compactRecoveryData
 	cached := false
 	if p.RecoveryOnly {
-		c := &s.compactRecovery
-		c.mu.Lock()
-		entry, ok := c.entries[[2]string{p.MachineID, p.SessionID}]
-		c.mu.Unlock()
 		caller, _ := ctx.Value(logicalAuthenticatedKey{}).(logicalAuthenticated)
-		if ok && entry.epoch == caller.Epoch && time.Since(entry.at) < 2*time.Minute {
-			data = entry.data
-			cached = true
-		}
+		data, cached = s.compactRecovery.Load([2]string{p.MachineID, p.SessionID}, caller.Epoch)
 	}
 	if !cached {
 		data = s.compactRecoverySource(ctx, p)
-	} else if pins := s.compactRecoveryPins(ctx, p); len(pins) > 0 {
-		data.Pins = pins
 	}
 	if p.RecoveryOnly {
 		if entry, ok := s.topics().RecoveryEntry(ctx, p); ok {
@@ -294,27 +233,11 @@ func (s *Service) compactRecoveryContext(ctx context.Context, p ContextParams) C
 			data.State = state
 		}
 	}
+	if s.promiseCheckEligible(ctx, p.MachineID, p.SessionID) {
+		data.Promises = promisecheck.Recovery(ctx, s.store(), p.MachineID, p.SessionID, string(s.lang(ctx)))
+	}
+	data.Evidence = compaction.Restore(p.Checkpoint, s.compactionProfile(ctx, p))
 	return ContextResult{RecoveryID: p.RecoveryID, Recovery: truth.Assemble(answerLanguage(s.hello(ctx).Locale), p.RecoveryID, data, budget, s.promptContextDedupOn(ctx))}
-}
-
-func (s *Service) compactRecoveryPins(ctx context.Context, p ContextParams) []prompts.RecoveryEntry {
-	var pins []prompts.RecoveryEntry
-	// Recent user inputs are pins, not inferred decisions. Exclude native senders as well as injected provenance.
-	var recent struct {
-		Items []proto.Item `json:"items"`
-	}
-	readCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
-	defer cancel()
-	if s.call(readCtx, p.MachineID, DeviceSessionItems, map[string]any{"session_id": p.SessionID, "turns": 4}, &recent) == nil {
-		for i := len(recent.Items) - 1; i >= 0 && len(pins) < 3; i-- {
-			it := recent.Items[i]
-			if it.Role != "user" || it.Kind != proto.KindText || it.From != "" || it.FullSize > 0 || it.Stored != nil || prompts.ItemSource(it) != nil || contextTagRe.MatchString(it.Text) || slashCommandRe.MatchString(strings.TrimSpace(it.Text)) {
-				continue
-			}
-			pins = append(pins, prompts.RecoveryEntry{Source: fmt.Sprintf("session/%s/%s/item/%s seq=%d", p.MachineID, p.SessionID, it.ID, it.Seq), Text: it.Text})
-		}
-	}
-	return pins
 }
 
 type waitHost struct {
@@ -323,6 +246,7 @@ type waitHost struct {
 	machine, sid string
 	loadErr      error
 	hidden       map[string]bool
+	lists        machineSessions
 }
 
 func (h waitHost) ReadWaits(ctx context.Context, p *truth.Projection) {
@@ -336,8 +260,14 @@ func (h waitHost) ReadWaits(ctx context.Context, p *truth.Projection) {
 	}
 	questions := slices.Clone(s.askTodos.List())
 	s.askTodos.Unlock()
-	lists := machineSessions{}
-	refs := map[a2aRef][]string{{h.machine, h.sid}: {h.sid}}
+	lists := h.lists
+	if lists == nil {
+		lists = machineSessions{}
+	}
+	refs := map[a2aRef][]string{}
+	if h.machine != "" && h.sid != "" {
+		refs[a2aRef{h.machine, h.sid}] = []string{h.sid}
+	}
 	cfg := s.settings(ctx)
 	s.accept.mu.Lock()
 	if !s.loadAcceptLocked(ctx) {
@@ -355,7 +285,7 @@ func (h waitHost) ReadWaits(ctx context.Context, p *truth.Projection) {
 		}
 		if a, readable, ok := s.askCopyReadable(t.ID); !readable {
 			p.Missing("acceptance")
-		} else if cardlessPendingAsk(t, a, ok) && a.RecheckAt.IsZero() && !ownerDecisionReturned(t.Supervision) && !acceptAskEndedForPolicy(&a, t, cfg.OrchestrationPolicy) {
+		} else if ok && a.AcceptedAt.IsZero() && acceptRoundWaits(&a, t, false, cfg.OrchestrationPolicy) {
 			p.Acceptance(t.ID, decideAsk(&a), heldForBriefing(&a))
 		}
 		if t.DoneAt != nil {
@@ -366,7 +296,7 @@ func (h waitHost) ReadWaits(ctx context.Context, p *truth.Projection) {
 		}
 		agents := s.taskAgentsIn(ctx, t, lists)
 		if !cardlessAgentsReachable(t, lists) {
-			p.Missing("agents")
+			p.Unreachable(t.ID)
 		}
 		for _, a := range t.Agents {
 			if a.ReleasedAt == nil && a.DismissedAt == nil {
@@ -410,6 +340,15 @@ func (h waitHost) ReadWaits(ctx context.Context, p *truth.Projection) {
 			p.Plan(plan.ID, related...)
 		}
 	}
+	if len(refs) == 0 {
+		return
+	}
+	if batch, ok := s.store().(truth.ParticipantReader); ok {
+		truth.ReadParticipants(ctx, p, batch, refs, func(r a2aRef) db.A2AParticipant {
+			return db.A2AParticipant{Owner: a2aSessionCaller(r).Owner, Machine: r.Machine, Session: r.Session}
+		})
+		return
+	}
 	st, err := s.a2aStore()
 	if err != nil {
 		p.Missing("a2a")
@@ -418,4 +357,20 @@ func (h waitHost) ReadWaits(ctx context.Context, p *truth.Projection) {
 	for ref, ids := range refs {
 		p.ReadA2A(ctx, st, a2aSessionCaller(ref).Owner, ref.Machine, ref.Session, ids)
 	}
+}
+
+func (s *Service) recoveryTodos(ctx context.Context, sid string, main bool, worker Todo, isWorker bool) ([]Todo, map[string]bool) {
+	var todos []Todo
+	s.todos.mu.RLock()
+	for _, t := range s.todos.todos {
+		if isWorker && t.ID == worker.ID || !isWorker && recoveryTodoInScope(*t, sid, main) {
+			todos = append(todos, copyTodoLocked(t))
+		}
+	}
+	s.todos.mu.RUnlock()
+	hidden := s.privateSeats(ctx, sid)
+	todos = slices.DeleteFunc(todos, func(t Todo) bool {
+		return hidden[t.Origin] || hidden[t.DirectionID] || hidden[t.ConversationID] || t.Supervision != nil && hidden[t.Supervision.Supervisor]
+	})
+	return todos, hidden
 }

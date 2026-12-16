@@ -20,11 +20,12 @@ type Host interface {
 
 // A zero projection is unknown. Only Read can certify a completed scan.
 type Projection struct {
-	cards   []prompts.RecoveryEntry
-	seen    map[prompts.RecoveryEntry]bool
-	ids     map[string]bool
-	missing []string
-	scanned bool
+	cards       []prompts.RecoveryEntry
+	seen        map[prompts.RecoveryEntry]bool
+	ids         map[string]bool
+	missing     []string
+	scanned     bool
+	unreachable map[string]bool
 }
 
 func Read(ctx context.Context, h Host) Projection {
@@ -54,6 +55,7 @@ func (p *Projection) Missing(source string) {
 func (p Projection) Complete() bool { return p.scanned && len(p.missing) == 0 }
 func (p Projection) Apply(d *prompts.CompactRecovery) {
 	d.Waits = p.cards
+	d.TimedOut = slices.Contains(p.missing, "timeout")
 	d.Unknown = strings.Join(p.missing, ", ")
 	if !p.scanned {
 		d.Unknown = "snapshot"
@@ -121,6 +123,48 @@ func (p *Projection) ReadA2A(ctx context.Context, store interface {
 			for _, id := range ids {
 				p.A2A(id, r.State)
 			}
+		}
+	}
+}
+
+// Unreachable retains the global recovery warning and records which
+// task cannot support a negative liveness decision.
+func (p *Projection) Unreachable(id string) {
+	p.Missing("agents")
+	if p.unreachable == nil {
+		p.unreachable = map[string]bool{}
+	}
+	p.unreachable[id] = true
+}
+
+type ParticipantReader interface {
+	A2AWaitingParticipants(context.Context, []db.A2AParticipant) ([]db.A2AParticipant, error)
+}
+
+// ReadParticipants takes one consistent cut across every linked session.
+func ReadParticipants[T comparable](ctx context.Context, p *Projection, st ParticipantReader, refs map[T][]string, participant func(T) db.A2AParticipant) {
+	if len(refs) == 0 {
+		return
+	}
+	ids := make(map[db.A2AParticipant][]string, len(refs))
+	keys := make([]db.A2AParticipant, 0, len(refs))
+	for ref, list := range refs {
+		key := participant(ref)
+		if key.Machine == "" || key.Session == "" || key.Owner == "" {
+			p.Missing("a2a")
+			continue
+		}
+		ids[key] = list
+		keys = append(keys, key)
+	}
+	rows, err := st.A2AWaitingParticipants(ctx, keys)
+	if err != nil {
+		p.Missing("a2a")
+		return
+	}
+	for _, row := range rows {
+		for _, id := range ids[row] {
+			p.add(id, "a2a_input")
 		}
 	}
 }

@@ -16,6 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/noderunner"
 	"github.com/nwverse/persona/server/internal/noderunner/runnerproto"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/sessionexec"
 	"github.com/nwverse/persona/server/internal/sessionhost"
 )
 
@@ -231,7 +232,7 @@ func readCompanionRecords(dataDir string, logf func(string, ...any)) map[string]
 // returns waits for that and makes each one a companion entry, with its adapter state, of the runner it runs in
 // (onDisk, the runners as the host lists them). It also returns the companions it could not hand over whose runner
 // still exists: the exit reclaims them, or the next node would find a runner its snapshot does not list.
-func handOffCompanions() func(onDisk map[sessionhost.ConvID]sessionhost.Hosted) (entries []sessionhost.Hosted, release []string) {
+func handOffCompanions() sessionexec.CompanionSnapshot {
 	var companions []*hostedCompanion
 	liveCompanions.Range(func(_, v any) bool {
 		companions = append(companions, v.(*hostedCompanion))
@@ -613,7 +614,7 @@ func decodeExternalAdapterState(blob []byte) (externalAdapterTarget, []byte, err
 // wrapped in the adapter's protocol version, target and revision.
 type externalRunner struct{}
 
-func (externalRunner) handOff(dataDir string, p *assistantProc, cursor uint64, gp *gateProxy) ([]byte, error) {
+func (externalRunner) handOff(dataDir string, p *assistantProc, cursor uint64, gp runnerLeases) ([]byte, error) {
 	v, ok := externalTargets.Load(p.id)
 	if !ok {
 		return nil, errors.New("no external adapter target recorded")

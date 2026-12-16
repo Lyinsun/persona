@@ -35,7 +35,7 @@ func (d *DB) BindMatterSteps(ctx context.Context, root string) error {
  AND NOT starts_with(t.id,'todo_ask_') AND NOT starts_with(t.id,'todo_od_')
  AND t.item_type IS DISTINCT FROM 'personal'
  AND EXISTS (SELECT 1 FROM todos c WHERE c.part_of=t.id AND c.done_at IS NULL)
- ON CONFLICT (todo_id) DO UPDATE SET self_contained=false,updated_at=now()
+ ON CONFLICT (todo_id) DO UPDATE SET self_contained=false,updated_at=CASE WHEN matter_contracts.invariant_state IN ('violation','escalated') THEN matter_contracts.updated_at ELSE now() END
  WHERE matter_contracts.invariant_state<>'closed'`, root)
 		if err == nil && tag.RowsAffected() == 0 {
 			return ErrTodoStateConflict
@@ -87,7 +87,7 @@ func projectMatterTx(ctx context.Context, tx pgx.Tx, t TodoRow, creating bool) e
 		return err
 	}
 	if t.PartOf != "" {
-		if _, err := tx.Exec(ctx, `UPDATE matter_contracts SET self_contained=false,updated_at=now() WHERE todo_id=$1 AND self_contained`, t.PartOf); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE matter_contracts SET self_contained=false,updated_at=CASE WHEN matter_contracts.invariant_state IN ('violation','escalated') THEN matter_contracts.updated_at ELSE now() END WHERE todo_id=$1 AND self_contained`, t.PartOf); err != nil {
 			return err
 		}
 		if creating {
@@ -137,7 +137,7 @@ func projectMatterReviewTx(ctx context.Context, tx pgx.Tx, id string, closed boo
 		}
 	}
 	_, err := tx.Exec(ctx, `UPDATE matter_contracts SET invariant_state=CASE WHEN invariant_state='closed' THEN 'ok' ELSE invariant_state END,
- park_streak=$2,updated_at=now() WHERE todo_id=$1 AND (invariant_state='closed' OR park_streak<>$2)
+ park_streak=$2,updated_at=CASE WHEN invariant_state IN ('violation','escalated') THEN updated_at ELSE now() END WHERE todo_id=$1 AND (invariant_state='closed' OR park_streak<>$2)
  AND EXISTS (SELECT 1 FROM todos WHERE id=$1 AND part_of='' AND item_type IS DISTINCT FROM 'personal')`, id, streak)
 	return err
 }

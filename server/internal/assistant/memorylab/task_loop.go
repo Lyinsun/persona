@@ -11,7 +11,7 @@ import (
 
 const (
 	// EnvMemoryLabTaskLoop is the switch for live task outcome correlation.
-	EnvMemoryLabTaskLoop = "PERSONA_MEMORYLAB_TASK_LOOP"
+	EnvMemoryLabTaskLoop = memorycontrols.EnvTaskOutcomeEvidence
 
 	// Task outcomes describe acceptance history, not the effect of any memory.
 	OutcomeSmooth    = "smooth"
@@ -22,7 +22,7 @@ const (
 // TaskLoopEnabled reports whether live outcome correlation may write state. A saved owner control decides directly;
 // otherwise both legacy switches must be exactly "1" and a nil reader disables the experiment.
 func TaskLoopEnabled(getenv func(string) string) bool {
-	legacy := getenv != nil && ConfigFromEnv(getenv).memoryLab && getenv(EnvMemoryLabTaskLoop) == "1"
+	legacy := memorycontrols.ParseLegacyEnv(getenv).TaskOutcomeEvidence()
 	return memorycontrols.TaskOutcomeEvidenceEnabled(legacy)
 }
 

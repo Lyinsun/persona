@@ -187,13 +187,13 @@ func readTaskReviewArgs(ctx context.Context, args json.RawMessage, modelLed bool
 		return taskReviewCall{}, fmt.Errorf("arguments: %v", err)
 	}
 	if len(a.Links) > 0 {
-		strictLinks, linkErr := cardreport.Strict(a.Links)
+		// Keep a distinct legacy link via normalizedCardLinks' dedup policy (#33237).
+		strictLinks, linkErr := cardreport.StrictWithLegacy(a.Link, a.Links)
 		if linkErr != nil {
 			return taskReviewCall{}, linkErr
 		}
 		a.Links = strictLinks
-	}
-	if linkErr := cardreport.ValidateLegacy(a.Link); linkErr != nil {
+	} else if linkErr := cardreport.ValidateLegacy(a.Link); linkErr != nil {
 		return taskReviewCall{}, linkErr
 	}
 	if a.Link == "" && len(a.Links) > 0 {
@@ -1198,7 +1198,7 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 			}
 			return fmt.Sprintf("Task %s is accepted by you and remains open awaiting the owner's verification (user_check). "+
 				"Its Agent stays available. The owner's \"Pass\" completes it; change feedback returns it to ongoing work. "+
-				"They can find it in the main conversation's Pending acceptance filter (also labeled To verify). Do not direct them to Needs you, the Inbox or Overview for this acceptance. Don't ask them again. Terminal cleanup: skipped.", t.ID) + result.words() + deferredScopeAdvisory + uncheckedDeliveryNotice(s.lang(ctx), reviewEvidence), nil
+				"They can find it in the main conversation's Pending acceptance filter (also labeled To verify). Do not direct them to Needs you, the Inbox or Overview for this acceptance. Don't ask them again. Terminal cleanup: skipped.", t.ID) + result.words() + deferredScopeAdvisory + uncheckedDeliveryNotice(s.lang(ctx), reviewEvidence) + s.visualHandoffHint(ctx, t, nil, true), nil
 		}
 		reason, closed := closing.reason, closing.closed
 		carded := false
@@ -1317,7 +1317,8 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 		}
 		carded := s.askConclusion(ctx, t, conclusion)
 		// #28548: name dropped screenshots in the tool result; empty when nothing was rejected.
-		visualNotice := s.taskReviewVisualRejectionNotice(ctx, t, decision.VisualEvidence)
+		visualNotice := s.taskReviewVisualRejectionNotice(ctx, t, decision.VisualEvidence) +
+			s.visualHandoffHint(ctx, t, decision.VisualEvidence, false)
 		if parkDelayConsent {
 			return fmt.Sprintf("Task %s: the requested internal postponement until %s was NOT parked. The owner was asked whether to "+
 				"postpone it, with options to agree or do it now. Only explicit agreement parks it; no answer and no deadline never "+
@@ -1622,7 +1623,7 @@ func (s *Service) acceptMatterStep(ctx context.Context, cur Todo, disposition ac
 		carried = carried || slices.ContainsFunc(s.realPartOfChildren(Todo{ID: id}), active)
 	}
 	host, _ := s.store().(gate.Host)
-	return gate.Accept(ctx, host, root.ID, carried, leader)
+	return gate.Accept(ctx, host, root.ID, carried, leader, cur.ID)
 }
 
 // validateFollowUpDisposition checks follow-up linkage and explicit follow_up_mode readiness inside the write lock.

@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/orcart"
+	"github.com/nwverse/persona/server/internal/taskworkspace/local/managedworkspace"
 )
 
 // Only Orca's own shape counts: "::workspace:" after the returned path but without a UUID after it is no
@@ -37,8 +38,8 @@ func TestBranchCheckedOutAtAnswersNativePath(t *testing.T) {
 		"worktree " + filepath.ToSlash(at) + "\nHEAD 2222222\nbranch refs/heads/fix/reuse\n"
 	git := func(context.Context, string, ...string) (string, error) { return listing, nil }
 	for branch, want := range map[string]string{"fix/reuse": at, "main": main, "other": ""} {
-		if got, err := BranchCheckedOutAt(t.Context(), main, branch, git); err != nil || got != want {
-			t.Errorf("BranchCheckedOutAt(%q) = %q, %v; want %q", branch, got, err, want)
+		if got, err := managedworkspace.BranchCheckedOutAt(t.Context(), main, branch, git); err != nil || got != want {
+			t.Errorf("managedworkspace.BranchCheckedOutAt(%q) = %q, %v; want %q", branch, got, err, want)
 		}
 	}
 }

@@ -23,7 +23,7 @@ func (n *Node) answerAgainCurrent(ctx context.Context, id string) error {
 		return refusal(assistantwire.CodeAnswerAgainChanged, "the conversation moved on", nil)
 	}
 	n.mu.Lock()
-	p := n.procs[id]
+	p := n.processes.Session(id)
 	n.mu.Unlock()
 	if cause := n.stopCause(id); cause == proto.StopUser || cause == proto.StopExit {
 		return changed()

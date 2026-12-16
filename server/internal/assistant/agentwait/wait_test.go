@@ -461,3 +461,14 @@ func TestWaitReconcilesTerminalSnapshotWithDelayedTranscript(t *testing.T) {
 		})
 	}
 }
+
+func TestWaitReturnsCompletedNotTimeoutDone(t *testing.T) {
+	r := newWaitRig(t)
+	items := inlineItems("wait_input", time.Now())
+	r.items = func() ([]proto.Item, error) { return items, nil }
+	r.base.SetSessions("box", proto.Session{SessionID: "s1", Status: proto.StatusDone, UpdatedAt: items[2].TS})
+	_, res := Wait(context.Background(), r.base, sentReceipt, "wait_input", time.Second, time.Millisecond, fixedTarget("box", "s1"), noSummary(t))
+	if res == nil || res.State != "completed" || res.Reply != items[2].Text || len(r.recorded()) != 1 {
+		t.Fatalf("first read = %+v, calls %v", res, r.recorded())
+	}
+}

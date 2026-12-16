@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/nwverse/persona/server/internal/ai"
 	"github.com/nwverse/persona/server/internal/assistant/convproject"
 	"github.com/nwverse/persona/server/internal/assistant/convtags"
+	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -25,6 +27,16 @@ func (s *Service) tagEditor() convtags.Editor[storedSettings] {
 	return convtags.NewEditor[storedSettings](tagsHost{s, s}, &s.prefs.change, &s.tags)
 }
 
+// Organize chats (convorganize, #32854) reads the assistant as the apps get it, leaves the registry's supervisors
+// out and runs on Sorting's model.
+func (h tagsHost) Snapshot(ctx context.Context) ([]byte, []string, error) {
+	raw, err := json.Marshal(h.s.view(ctx, false))
+	return raw, h.s.supervisors(ctx).ActiveIDs(ctx), err
+}
+func (h tagsHost) Model(ctx context.Context) (*ai.Client, error) {
+	_, err := h.s.models().ResolveModel(ctx, models.PurposeOrganize)
+	return h.s.models().PurposeModel(models.PurposeOrganize), err
+}
 func (tagsHost) ValidConversationID(id string) bool { return validSessionID(id) }
 func (tagsHost) GroupFields(record storedSettings) ([]assistantwire.ConversationGroup, []string) {
 	v := record.Value()
@@ -191,23 +203,7 @@ func (s *Service) toolConversationTagsSet(ctx context.Context, self string, args
 	if err != nil {
 		return "", err
 	}
-	switch {
-	case len(kept) == 0:
-		if changed {
-			// i18n-ignore: MCP tool output for the model; 「」 quotes conversation names like the neighboring conversation tools
-			return fmt.Sprintf("Cleared every tag of 「%s」.", name), nil
-		}
-		// i18n-ignore: MCP tool output for the model; 「」 quotes conversation names like the neighboring conversation tools
-		return fmt.Sprintf("「%s」 has no tags already.", name), nil
-	case !changed:
-		// i18n-ignore: MCP tool output for the model; 「」 quotes conversation names like the neighboring conversation tools
-		return fmt.Sprintf("「%s」 already carries exactly these tags: %s.%s", name, strings.Join(kept, ", "), oneGroup), nil
-	case c.SessionID == self:
-		return fmt.Sprintf("Tagged this conversation with: %s.%s", strings.Join(kept, ", "), oneGroup), nil
-	default:
-		// i18n-ignore: MCP tool output for the model; 「」 quotes conversation names like the neighboring conversation tools
-		return fmt.Sprintf("Set the tags of 「%s」 (%s) to: %s.%s", name, c.SessionID, strings.Join(kept, ", "), oneGroup), nil
-	}
+	return convtags.SetReply(name, c.SessionID, kept, changed, c.SessionID == self, oneGroup), nil
 }
 
 type convProjectHost struct{ s *Service } // convproject's Host

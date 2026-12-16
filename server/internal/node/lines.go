@@ -1,19 +1,17 @@
 package node
 
 import (
-	"bufio"
 	"bytes"
 	"errors"
 	"io"
 	"sync"
+
+	usagemeterlocal "github.com/nwverse/persona/server/internal/usagemeter/local"
 )
 
 // Reading transcripts line by line, forward (what a file gained since the last read) and backward (its latest lines
 // first, stopping once the caller has what it looks for). The session list does this every few seconds for many
 // files, so the buffers are reused.
-
-// lineReaders are eachLine's 1 MiB buffers.
-var lineReaders = sync.Pool{New: func() any { return bufio.NewReaderSize(nil, 1<<20) }}
 
 // eachLine calls fn for every complete line and returns the bytes those lines take (a partial last line is left
 // for the next scan).
@@ -25,7 +23,7 @@ func eachLine(r io.Reader, fn func([]byte)) int64 {
 // after the line fn returns false for (the bytes returned include that line). Lines longer than usageMaxLine are
 // skipped, but counted.
 func eachLineAt(r io.Reader, fn func(line []byte, at, size int64) bool) int64 {
-	return scanLines(r, fn)
+	return usagemeterlocal.ScanLines(r, fn)
 }
 
 // withLineAt calls fn with the line of size bytes at off in r (one eachLineAt gave).
@@ -33,46 +31,6 @@ func withLineAt(r io.ReaderAt, off, size int64, fn func([]byte)) {
 	buf := make([]byte, size)
 	if n, err := r.ReadAt(buf, off); int64(n) == size || err == nil {
 		fn(bytes.TrimSpace(buf[:n]))
-	}
-}
-
-func scanLines(r io.Reader, fn func(line []byte, at, size int64) bool) int64 {
-	br := lineReaders.Get().(*bufio.Reader)
-	br.Reset(r)
-	defer func() {
-		br.Reset(nil)
-		lineReaders.Put(br)
-	}()
-	var done, pending int64 // pending: the start of a line longer than the buffer
-	var long []byte
-	skipping := false
-	for {
-		chunk, err := br.ReadSlice('\n')
-		if errors.Is(err, bufio.ErrBufferFull) {
-			if !skipping && len(long)+len(chunk) <= usageMaxLine {
-				long = append(long, chunk...)
-			} else {
-				skipping, long = true, long[:0]
-			}
-			pending += int64(len(chunk))
-			continue
-		}
-		if err != nil { // EOF: whatever is left is an unfinished line
-			return done
-		}
-		at := done
-		done += pending + int64(len(chunk))
-		if len(long)+len(chunk) > usageMaxLine {
-			skipping = true
-		}
-		line := chunk
-		if len(long) > 0 && !skipping {
-			line = append(long, chunk...)
-		}
-		if !skipping && !fn(bytes.TrimSpace(line), at, done-at) {
-			return done
-		}
-		long, skipping, pending = long[:0], false, 0
 	}
 }
 

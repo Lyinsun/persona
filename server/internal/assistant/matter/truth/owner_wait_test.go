@@ -119,3 +119,31 @@ func TestPlanLinksAndDeduplication(t *testing.T) {
 	emptyProjection := Read(t.Context(), scan(func(*Projection) {}))
 	emptyProjection.AuditSummary("waiting for user approval", nil)
 }
+
+func TestWaitClaims(t *testing.T) {
+	for _, s := range []string{"Waiting for the user: none", "Not waiting on user approval", "Waiting on owner:\n- None", "等用户：待核实", "等用户确认：无", "Waiting for user input: none", "~~~\nWaiting for the user: approval\n~~~", "ユーザー待ち：なし", "用户待确认：无", "等用户", "We were waiting for user approval."} {
+		if ClaimsWait(s) {
+			t.Error(s)
+		}
+	}
+	for _, s := range []string{"Waiting for the user: approval", "## 等用户\n- todo_one", "ユーザー待ち：承認"} {
+		if !ClaimsWait(s) {
+			t.Error(s)
+		}
+	}
+}
+
+func TestFullPromiseRecovery(t *testing.T) {
+	var rows []prompts.RecoveryEntry
+	for i := range 50 {
+		rows = append(rows, prompts.RecoveryEntry{Source: fmt.Sprint(i), Text: strings.Repeat("abc", 100)})
+	}
+	for _, lang := range []string{"en", "ja", "zh-Hans"} {
+		promises := prompts.RenderPromiseRecovery(lang, 10, []string{"abc123"}, []string{"daily check"})
+		d := prompts.CompactRecovery{Waits: rows, Active: rows, Promises: promises, Legacy: rows, Decisions: rows, State: rows, Rules: rows, Pins: rows}
+		got := Assemble(lang, "id", d, 6144, false)
+		if len(got) > 6144 || !utf8.ValidString(got) || !strings.Contains(got, promises) || !strings.Contains(got, "[wait |") || !strings.Contains(got, "[active |") {
+			t.Fatal(got)
+		}
+	}
+}

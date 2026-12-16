@@ -63,8 +63,7 @@ func residentFixture(t *testing.T, dataDir, version string) *cliFixture {
 func exitHot(t *testing.T, f *cliFixture, updateID string) {
 	t.Helper()
 	f.n.mu.Lock()
-	stop := f.n.keeper.keep(f.n, f.n.procs)
-	f.n.procs = map[string]*assistantProc{}
+	stop := f.n.keeper.keep(f.n, f.n.processes.Drain())
 	f.n.mu.Unlock()
 	if len(stop) > 0 {
 		t.Fatalf("keeper refused %d conversations", len(stop))
@@ -109,7 +108,7 @@ func TestRunnerHandoverAcrossNodeProcesses(t *testing.T) {
 		t.Fatal("not runner-hosted")
 	}
 	a.n.mu.Lock()
-	a.n.procs[id] = p
+	a.n.processes.Register(id, "", p)
 	a.n.mu.Unlock()
 	if err := p.control(ctx, map[string]any{"subtype": "set_permission_mode", "mode": "default"}); err != nil {
 		t.Fatal(err)
@@ -323,7 +322,7 @@ func killNodeOf(f *cliFixture, q *assistantProc) {
 	q.runner.streams.halt()
 	liveAssistants.Delete(q)
 	f.n.mu.Lock()
-	delete(f.n.procs, q.id)
+	f.n.processes.Forget(q.id, "", f.n.processes.Session(q.id))
 	f.n.mu.Unlock()
 	runnerRecords.Lock()
 	clear(runnerRecords.written)
@@ -559,7 +558,7 @@ func TestRunnerHandoverNodeProcessA(t *testing.T) {
 		t.Fatalf("spawn: %v", err)
 	}
 	a.n.mu.Lock()
-	a.n.procs[id] = p
+	a.n.processes.Register(id, "", p)
 	a.n.mu.Unlock()
 	if err := p.control(ctx, map[string]any{"subtype": "set_permission_mode", "mode": "default"}); err != nil {
 		t.Fatal(err)
@@ -706,7 +705,7 @@ func runnerHandoverGatedOff(t *testing.T) {
 		t.Fatal("expected the conversation to run in a runner with unconditional session hosting")
 	}
 	a.n.mu.Lock()
-	a.n.procs[id] = p
+	a.n.processes.Register(id, "", p)
 	a.n.mu.Unlock()
 	if err := p.control(ctx, map[string]any{"subtype": "set_permission_mode", "mode": "default"}); err != nil {
 		t.Fatal(err)
@@ -766,7 +765,7 @@ func runnerHandoverGatedOff(t *testing.T) {
 		t.Fatal(err)
 	}
 	b.n.mu.Lock()
-	b.n.procs[id2] = q
+	b.n.processes.Register(id2, "", q)
 	b.n.mu.Unlock()
 	if err := q.control(ctx, map[string]any{"subtype": "set_permission_mode", "mode": "default"}); err != nil {
 		t.Fatal(err)
@@ -853,5 +852,32 @@ func TestSessionHostReportsAnEmptyHandover(t *testing.T) {
 	}
 	if err := runnerHandoverConfirmable("v2"); err != nil {
 		t.Fatalf("an idle update is not confirmable: %v", err)
+	}
+}
+
+type failedAdoption struct {
+	sessionhost.Host
+	closed, released int
+}
+
+func (f *failedAdoption) Release(context.Context, sessionhost.Ref, string) error {
+	f.released++
+	return nil
+}
+
+type failedStream struct {
+	sessionhost.Stream
+	owner *failedAdoption
+}
+
+func (s failedStream) Close() error { s.owner.closed++; return nil }
+
+func TestRunnerHandoverFailedRestoreReleasesExactlyOnce(t *testing.T) {
+	n, _ := testNode(t)
+	n.keeper = newAssistantKeeper()
+	h := &failedAdoption{}
+	e := sessionhost.Hosted{Conv: "missing", Runtime: "unsupported", HostImpl: sessionhost.ImplNodeRunner}
+	if n.restoreRunner(t.Context(), h, e, failedStream{owner: h}) || h.closed != 1 || h.released != 1 || len(n.keeper.procs) != 0 {
+		t.Fatalf("closed %d, released %d, kept %d", h.closed, h.released, len(n.keeper.procs))
 	}
 }

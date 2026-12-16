@@ -23,6 +23,7 @@ import { AgentOpenRow } from "../settings/AgentOpenSetting";
 import { AgentsDisplayRow } from "../settings/AgentsDisplayRow";
 import { AgentDetailsPreview } from "../settings/AgentSettingPreviews";
 import { AgentSettings } from "../settings/AgentSettings";
+import { DefaultLauncherHealthBanner } from "../DefaultLauncherHealthBanner";
 import { HerdrSessions } from "../settings/HerdrSessions";
 import { HiddenAgentDirs } from "../settings/HiddenAgentDirs";
 import { AGENT_KINDS, type AgentTab, type SettingsSection } from "../settings/nav";
@@ -42,6 +43,7 @@ export function AgentsPage({ section }: AgentsPageProps) {
 
   return (
     <div className="sv2-agents-page" data-sv2-agents-page="">
+      <DefaultLauncherHealthBanner />
       <AgentPreferencesCard />
 
       <Group title={t("settings-v2.section_list_display")} anchor="agents-display">
@@ -182,7 +184,7 @@ function AgentEnginesCard({ section }: { section: SettingsSection | null }) {
         data-sv2-flat-groups=""
         data-agent-engine-panel={activeAgent}
       >
-        <AgentSettings key={activeAgent} agent={activeAgent} />
+        <AgentSettings key={activeAgent} agent={activeAgent} hideDefaultLauncherHealth />
       </div>
     </Group>
   );

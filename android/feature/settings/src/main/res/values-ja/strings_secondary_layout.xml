@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="settings_layout_conversation_list">会話リスト</string>
+    <string name="settings_layout_direction_badge">方向アイコン</string>
     <string name="settings_layout_page_inbox">受信トレイ</string>
     <string name="settings_layout_area_inbox_list">受信トレイの一覧</string>
     <string name="settings_layout_area_inbox_detail">受信トレイの詳細</string>

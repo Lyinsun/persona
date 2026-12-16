@@ -85,4 +85,18 @@ func TestReparentSessionsPrecedenceBetweenHerdrPaneAndClaims(t *testing.T) {
 	if sessionsWithCompanion[2].ParentSessionID != agyID {
 		t.Fatalf("reparented when companion row was still present: got %q, want %q", sessionsWithCompanion[2].ParentSessionID, agyID)
 	}
+
+	// Absent pane in agyRuntimeIDs must not block fallback to a present offline runtime claim.
+	sessionsAbsentPane := []proto.Session{
+		{SessionID: "paseo-1", Status: proto.StatusOffline},
+		{SessionID: "agy-sub", Status: proto.StatusWorking, IsSubagent: true, ParentSessionID: agyID},
+	}
+	agysubagent.ReparentSessions(
+		sessionsAbsentPane,
+		map[string]agysubagent.Claim{conv: agysubagent.NewClaim("paseo-1", false)},
+		map[string]string{"agy-w2-gone": agyID},
+	)
+	if sessionsAbsentPane[1].ParentSessionID != "paseo-1" {
+		t.Fatalf("absent pane blocked offline runtime claim: got %q, want paseo-1", sessionsAbsentPane[1].ParentSessionID)
+	}
 }

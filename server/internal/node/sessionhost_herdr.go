@@ -347,9 +347,8 @@ var handoverTargetPTY atomic.Bool
 // node-update-check's pty_handover). The resident's reload sets it from the replacement's check before it arms the exit.
 func SetHandoverTargetPTY(ok bool) { handoverTargetPTY.Store(ok) }
 
-// handoverNode is the resident Node whose terminal hosts a hot exit lists its panes from; installRunnerAdoptions
-// records it when the resident starts serving.
-var handoverNode atomic.Pointer[Node]
+// Only the terminal host must survive until a resident hot exit.
+var handoverHerdr atomic.Pointer[herdrHost]
 
 // handoverHerdr is n's herdr host, nil when n drives no herdr.
 func (n *Node) handoverHerdr() *herdrHost {
@@ -360,15 +359,13 @@ func (n *Node) handoverHerdr() *herdrHost {
 	return h
 }
 
-// exitHandoverNode is the Node a hot exit lists panes for: the owner of a conversation it hands over, else the
-// resident Node recorded at startup.
-func exitHandoverNode(procs []*assistantProc) *Node {
+func exitHerdr(procs []*assistantProc) *herdrHost {
 	for _, p := range procs {
-		if o := p.owner.Load(); o != nil {
-			return o
+		if owner := p.owner.Load(); owner != nil {
+			return owner.handoverHerdr()
 		}
 	}
-	return handoverNode.Load()
+	return handoverHerdr.Load()
 }
 
 // handoverSessionHosts is the one registration point of the session hosts a handover coordinator lists: the stdio
@@ -394,21 +391,21 @@ func ptyHostOver(herdrs *herdrHost, optional bool) *herdrSessionHost {
 // handoverWriteHosts are the hosts of a coordinator that writes a snapshot (a hot exit's Run): the pty host only
 // when the image it hands over to takes herdr panes over (handoverTargetPTY), so it never writes an entry that image
 // has no host for.
-func handoverWriteHosts(stdio sessionhost.Host, n *Node) []sessionhost.Host {
+func handoverWriteHosts(stdio sessionhost.Host, herdr *herdrHost) []sessionhost.Host {
 	target := handoverTargetPTY.Load()
 	if !target {
 		return writeSessionHosts(stdio, nil, false)
 	}
-	return writeSessionHosts(stdio, ptyHostOver(n.handoverHerdr(), true), target)
+	return writeSessionHosts(stdio, ptyHostOver(herdr, true), target)
 }
 
 // handoverReadHosts are the hosts of a coordinator that takes a written snapshot over (Resume, TakeBack):
 // readSessionHosts over n's herdr.
-func handoverReadHosts(stdio sessionhost.Host, snap sessionhost.Snapshot, n *Node) []sessionhost.Host {
+func handoverReadHosts(stdio sessionhost.Host, snap sessionhost.Snapshot, herdr *herdrHost) []sessionhost.Host {
 	if !snapshotListsHerdr(snap) {
 		return handoverSessionHosts(stdio, nil)
 	}
-	return readSessionHosts(stdio, ptyHostOver(n.handoverHerdr(), false), snap)
+	return readSessionHosts(stdio, ptyHostOver(herdr, false), snap)
 }
 
 // readSessionHosts lists pty only when snap lists herdr panes. A snapshot an image without the pty host wrote lists

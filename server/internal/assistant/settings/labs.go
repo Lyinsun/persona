@@ -48,16 +48,31 @@ func (c LabCatalog[P, C]) UI(field func(*P) *assistantwire.UILabs) []Lab[P, C] {
 	for _, lab := range uiLabFields {
 		entries = append(entries, labEntry(c, "labs."+lab.id,
 			func(v *P) *assistantwire.LabChoice { return lab.field(field(v)) },
-			func(choice assistantwire.LabChoice) bool { return choice == assistantwire.LabOn },
-			false, "true, false or null", nil))
+			lab.effective, lab.effective(assistantwire.LabUnset), "true, false or null", nil, lab.menuIntent))
 	}
 	return entries
+}
+
+// Unlike a profile patch, an MCP set always supplies a value. A null
+// restores the unset choice, including when the saved value is explicit off.
+func (lab *uiLabField) menuIntent(before, next assistantwire.LabChoice) *MenuIntent {
+	if lab != mainContextMenu {
+		return nil
+	}
+	return new(menuPatchIntent(next, true, &before))
+}
+
+func (lab *uiLabField) effective(choice assistantwire.LabChoice) bool {
+	if lab == mainContextMenu {
+		return ResolveMenu(choice).Effective()
+	}
+	return choice == assistantwire.LabOn
 }
 
 // Density builds the visual answers density entry, including its unset restore value.
 func (c LabCatalog[P, C]) Density(field func(*P) *string) Lab[P, C] {
 	return labEntry(c, "labs.visual_answers_density", field, VisualAnswersDensityMode, VisualAnswersDensityAuto,
-		`"auto", "compact" or "text_only"`, validateDensityLab)
+		`"auto", "compact" or "text_only"`, validateDensityLab, nil)
 }
 
 // SettingJSON returns the JSON for an allowlisted setting's raw or effective value.
@@ -78,7 +93,7 @@ func (c LabCatalog[P, C]) Bool(id string, field func(*P) **bool, fallback bool) 
 			return fallback
 		}
 		return *v
-	}, fallback, input, nil)
+	}, fallback, input, nil, nil)
 }
 
 func validateDensityLab(raw json.RawMessage, density string) error {
@@ -89,7 +104,7 @@ func validateDensityLab(raw json.RawMessage, density string) error {
 }
 
 func labEntry[P, C, T any, V comparable](c LabCatalog[P, C], key string, field func(*P) *T, effective func(T) V, defaultValue V,
-	input string, validate func(json.RawMessage, T) error) Lab[P, C] {
+	input string, validate func(json.RawMessage, T) error, menu func(T, T) *MenuIntent) Lab[P, C] {
 	reversible := ReversibleSettingAutoApproved(key)
 	tier := 2
 	if reversible {
@@ -132,8 +147,13 @@ func labEntry[P, C, T any, V comparable](c LabCatalog[P, C], key string, field f
 				var zero C
 				return zero, c.unread
 			}
-			return c.prepare(newLabChange(key, fieldValue(field), v, next, func(v *P) { *field(v) = next },
-				effective(*field(&v)), effective(next), reversible, title))
+			before := *field(&v)
+			change := newLabChange(key, fieldValue(field), v, next, func(v *P) { *field(v) = next },
+				effective(before), effective(next), reversible, title)
+			if menu != nil {
+				change.menu = menu(before, next)
+			}
+			return c.prepare(change)
 		},
 	}
 }
@@ -201,6 +221,7 @@ type LabChange[P any] struct {
 	title                           func(i18n.Lang) string
 	current                         func(P) json.RawMessage
 	assign                          func(*P)
+	menu                            *MenuIntent
 }
 
 func newLabChange[P any](key string, current func(P) json.RawMessage, profile P, next any, assign func(*P),
@@ -242,8 +263,29 @@ func (c LabChange[P]) Check(profile P) error {
 	return nil
 }
 
-// Assign applies the selected value inside the owner's settings transaction.
-func (c LabChange[P]) Assign(profile *P) { c.assign(profile) }
+// Apply binds the approved values without taking the profile lock while the
+// card is pending. Only ordinary Labs rely on the caller for notification.
+func (c LabChange[P]) Apply(update ApprovedUpdate[P], broadcast, changed func(context.Context)) func(context.Context) (string, error) {
+	return func(ctx context.Context) (string, error) {
+		if err := update(ctx, c.Assign, c.Check, c.menu); err != nil {
+			return "", err
+		}
+		if c.menu == nil {
+			broadcast(ctx)
+			changed(ctx)
+		}
+		return c.Applied(), nil
+	}
+}
+
+// Menu selects the conditional menu writer in place of the general assignment.
+func (c LabChange[P]) Menu() *MenuIntent { return c.menu }
+
+// Assign applies a non-menu choice inside the owner's settings transaction.
+func (c LabChange[P]) Assign(profile *P) error {
+	c.assign(profile)
+	return nil
+}
 
 // Reversible provides the exact restore values and a fresh read for the audited path.
 func (c LabChange[P]) Reversible() (before, after json.RawMessage, current func(P) json.RawMessage, allowed bool) {

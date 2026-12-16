@@ -53,7 +53,7 @@ func newIdleHubOnCall() *fakeOnCallProcess {
 	}
 }
 
-func (p *fakeOnCallProcess) IsHubOnCall(_ contract.ExtensionID, _ string) bool {
+func (p *fakeOnCallProcess) IsHubOnCall(_ contract.ModuleExtensionID, _ string) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.eligible
@@ -99,11 +99,11 @@ type interceptStore struct {
 	afterClaim func(claimed jobrunner.ClaimedJob)
 }
 
-func (s *interceptStore) NextPendingDue(ctx context.Context, ext contract.ExtensionID, key string) (time.Time, bool, error) {
+func (s *interceptStore) NextPendingDue(ctx context.Context, ext contract.ModuleExtensionID, key string) (time.Time, bool, error) {
 	return s.inner.NextPendingDue(ctx, ext, key)
 }
 
-func (s *interceptStore) ClaimDue(ctx context.Context, ext contract.ExtensionID, key, ownerRun string, leaseSeconds int, now time.Time) (jobrunner.ClaimedJob, bool, error) {
+func (s *interceptStore) ClaimDue(ctx context.Context, ext contract.ModuleExtensionID, key, ownerRun string, leaseSeconds int, now time.Time) (jobrunner.ClaimedJob, bool, error) {
 	claimed, ok, err := s.inner.ClaimDue(ctx, ext, key, ownerRun, leaseSeconds, now)
 	if err == nil && ok && s.afterClaim != nil {
 		s.afterClaim(claimed)
@@ -119,11 +119,11 @@ func (s *interceptStore) ReleaseUnstarted(ctx context.Context, claimed jobrunner
 	return s.inner.ReleaseUnstarted(ctx, claimed, now)
 }
 
-func (s *interceptStore) FenceRun(ctx context.Context, ext contract.ExtensionID, activeRun string) error {
+func (s *interceptStore) FenceRun(ctx context.Context, ext contract.ModuleExtensionID, activeRun string) error {
 	return s.inner.FenceRun(ctx, ext, activeRun)
 }
 
-func mustDeclareQueue(t *testing.T, r *jobrunner.Runner, ext contract.ExtensionID, key string, dispatch bool, leaseSeconds int) {
+func mustDeclareQueue(t *testing.T, r *jobrunner.Runner, ext contract.ModuleExtensionID, key string, dispatch bool, leaseSeconds int) {
 	t.Helper()
 	decl, err := jobrunner.NewQueueDeclaration(ext, key, dispatch, leaseSeconds, 1, jobrunner.TargetHubOnCall)
 	if err != nil {
@@ -139,7 +139,7 @@ func TestDueJobStartsIdleOnCallProcess(t *testing.T) {
 	clock := newFakeClock(t0)
 	store := jobrunner.NewStateStore()
 	proc := newIdleHubOnCall()
-	ext := contract.ExtensionID("worker-ext")
+	ext := contract.ModuleExtensionID("worker-ext")
 
 	runner := jobrunner.NewRunner(store, proc, jobrunner.WithClock(clock.Now), jobrunner.WithOwner("mgr-1"))
 	// Runner starts disabled by default even if a queue is declared.
@@ -219,7 +219,7 @@ func TestUndeclaredQueueRemainsPullOnly(t *testing.T) {
 	clock := newFakeClock(t0)
 	store := jobrunner.NewStateStore()
 	proc := newIdleHubOnCall()
-	ext := contract.ExtensionID("pull-ext")
+	ext := contract.ModuleExtensionID("pull-ext")
 
 	runner := jobrunner.NewRunner(store, proc, jobrunner.WithClock(clock.Now), jobrunner.WithOwner("mgr-pull"))
 	runner.SetEnabled(true)
@@ -271,7 +271,7 @@ func TestUndeclaredQueueRemainsPullOnly(t *testing.T) {
 func TestDedupAcrossManagerRestart(t *testing.T) {
 	t0 := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
 	clock := newFakeClock(t0)
-	ext := contract.ExtensionID("restart-ext")
+	ext := contract.ModuleExtensionID("restart-ext")
 
 	store1 := jobrunner.NewStateStore()
 	proc := newIdleHubOnCall()
@@ -387,7 +387,7 @@ func TestTwoManagersDispatchOneJobOnce(t *testing.T) {
 	t0 := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
 	clock := newFakeClock(t0)
 	store := jobrunner.NewStateStore()
-	ext := contract.ExtensionID("shared-ext")
+	ext := contract.ModuleExtensionID("shared-ext")
 
 	var totalCalls atomic.Int64
 	var seenMu sync.Mutex
@@ -479,7 +479,7 @@ func TestUnknownLeaseNeverAutoReplays(t *testing.T) {
 	clock := newFakeClock(t0)
 	store := jobrunner.NewStateStore()
 	proc := newIdleHubOnCall()
-	ext := contract.ExtensionID("safe-ext")
+	ext := contract.ModuleExtensionID("safe-ext")
 
 	runner := jobrunner.NewRunner(store, proc, jobrunner.WithClock(clock.Now), jobrunner.WithOwner("mgr-safe"))
 	runner.SetEnabled(true)
@@ -583,7 +583,7 @@ func TestDisableFencesPendingDispatch(t *testing.T) {
 	clock := newFakeClock(t0)
 	baseStore := jobrunner.NewStateStore()
 	proc := newIdleHubOnCall()
-	ext := contract.ExtensionID("fence-ext")
+	ext := contract.ModuleExtensionID("fence-ext")
 
 	var runner *jobrunner.Runner
 	var disableAfterClaim atomic.Bool
@@ -715,7 +715,7 @@ func TestExplicitBoundedRetryPreservesIdentityAndWaitsUntilNotBefore(t *testing.
 	clock := newFakeClock(t0)
 	store := jobrunner.NewStateStore()
 	proc := newIdleHubOnCall()
-	ext := contract.ExtensionID("retry-ext")
+	ext := contract.ModuleExtensionID("retry-ext")
 
 	runner := jobrunner.NewRunner(store, proc, jobrunner.WithClock(clock.Now), jobrunner.WithOwner("mgr-retry"))
 	runner.SetEnabled(true)

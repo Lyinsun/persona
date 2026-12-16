@@ -85,7 +85,7 @@ func TestBackendWorkspaceProviderIdentityIsRechecked(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			s := valid
 			tc.change(&s)
-			if got := (&Node{}).repositorySourceAllowed(s.Identity, s.CloneURL); got != tc.want {
+			if got := (&Node{}).localWorkspace().RepositorySourceAllowed(s.Identity, s.CloneURL); got != tc.want {
 				t.Fatalf("source allowed=%v, want %v", got, tc.want)
 			}
 		})

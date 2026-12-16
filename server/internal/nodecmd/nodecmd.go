@@ -255,7 +255,7 @@ func runNode(ctx context.Context, args []string, b Build) error {
 	// Serving itself, it starts children: whatever a parent that exec'd into it left is reaped first, as the resident
 	// node does above. A relay starts none, so it skips the scan.
 	osproc.ReapInherited()
-	n, err := node.New(b.Version)
+	n, err := node.New(b.Version, bindMachineProbes)
 	if err != nil {
 		return err
 	}

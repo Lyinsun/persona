@@ -7,6 +7,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/modelretry"
+	"github.com/nwverse/persona/server/internal/node/agypromptnotice"
 	"github.com/nwverse/persona/server/internal/nodeclient"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
@@ -89,7 +90,7 @@ func classifyAgyTurnErrorKind(text string) string {
 // summarizeAgyTurn uses the same explicit inputs, visible assistant text, and trailing error steps as the pane history.
 // It also keeps the newest landed tool call the row shows as its activity, in transcript.Activity's wording.
 func summarizeAgyTurn(steps []agyStep) agyTurnEvidence {
-	var input, reply, final, turnErrStep *agyStep
+	var input, reply, final, turnErrStep, promptErrStep *agyStep
 	var afterWork, turnErrAfterWork, inCompactTurn bool
 	var cancelledSeq int
 	var out agyTurnEvidence
@@ -109,20 +110,32 @@ func summarizeAgyTurn(steps []agyStep) agyTurnEvidence {
 			// post-checkpoint PLANNER_RESPONSE inside the /compact turn.
 			if (step.Source == "" || step.Source == "USER_EXPLICIT") && isAgyCompactCommand(agyUserText(step.Content)) {
 				inCompactTurn = true
-				input, final, turnErrStep, cancelledSeq = step, nil, nil, 0
+				input, final, turnErrStep, promptErrStep, cancelledSeq = step, nil, nil, nil, 0
 				afterWork, turnErrAfterWork = false, false
 				clearActivity()
 				continue
 			}
 			inCompactTurn = false
-			input, reply, final, turnErrStep, cancelledSeq = nil, nil, nil, nil, 0
+			input, reply, final, turnErrStep, promptErrStep, cancelledSeq = nil, nil, nil, nil, nil, 0
 			afterWork, turnErrAfterWork = false, false
 			clearActivity()
 			if step.Source == "" || step.Source == "USER_EXPLICIT" {
 				input = step
+				if step.PromptNotice != nil && step.PromptNotice.Err() != nil && strings.TrimSpace(step.PromptNotice.Err().TurnError()) != "" {
+					promptErrStep = step
+				}
 			}
 		case "PLANNER_RESPONSE":
 			final, turnErrStep, turnErrAfterWork, cancelledSeq = nil, nil, false, 0
+			if failure := agypromptnotice.PlannerFailure(step.Status, step.Error, step.Content); failure.Kind() != "" {
+				clearActivity()
+				if failure.Kind() == agypromptnotice.FailureError {
+					turnErrStep, turnErrAfterWork = step, afterWork
+				} else {
+					cancelledSeq = step.seq
+				}
+				continue
+			}
 			if strings.TrimSpace(step.Content) != "" {
 				if !inCompactTurn {
 					reply = step
@@ -174,6 +187,13 @@ func summarizeAgyTurn(steps []agyStep) agyTurnEvidence {
 		if edited, err := time.Parse(time.RFC3339Nano, reply.UpdatedAt); err == nil && edited.After(out.lastTextAt) {
 			out.lastTextAt = edited
 		}
+	}
+	if turnErrStep == nil && promptErrStep != nil {
+		e := promptErrStep.PromptNotice.Err()
+		turnErrStep = &agyStep{Error: e.TurnError(), TurnError: &agyStepTurnError{TurnError: e.TurnError(),
+			TurnErrorKind: e.TurnErrorKind(), TurnErrorCode: e.TurnErrorCode(), TurnErrorResetsAt: e.TurnErrorResetsAt(),
+			TurnErrorAfterWork: e.TurnErrorAfterWork(), TurnErrorResumes: e.TurnErrorResumes()}}
+		turnErrAfterWork = afterWork
 	}
 	if turnErrStep != nil {
 		out.noteTurnError(turnErrStep, turnErrAfterWork)

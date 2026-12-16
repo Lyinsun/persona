@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strconv"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -162,21 +162,29 @@ type messageSendInput struct {
 }
 
 type messageSendDurableMeta struct {
-	SendID               string                              `json:"send_id"`
-	Identity             string                              `json:"identity"`
-	Scenario             string                              `json:"scenario"`
-	PlainBotGroupRequest bool                                `json:"plain_bot_group_request,omitempty"`
-	NeedsPrivacyReview   bool                                `json:"needs_privacy_review,omitempty"`
-	PrepHasCapOutbound   bool                                `json:"prep_has_cap_outbound,omitempty"`
-	PrepErr              bool                                `json:"prep_err,omitempty"`
-	DefaultSender        proto.SenderKey                     `json:"default_sender,omitempty"`
-	PrepOptions          []assistantwire.InboxOutboundOption `json:"prep_options,omitempty"`
-	PrepCanonicalTargets []string                            `json:"prep_canonical_targets,omitempty"`
-	LintReport           *proto.VoiceLintReport              `json:"lint_report,omitempty"`
-	TelemetryLintReport  *proto.VoiceLintReport              `json:"telemetry_lint_report,omitempty"`
-	DraftSHA256          string                              `json:"draft_sha256,omitempty"`
-	SourceFacts          string                              `json:"source_facts,omitempty"`
-	ToneCard             proto.ToneCardRef                   `json:"tone_card,omitzero"` // the card the text was written with (tonecards.Spoken, #28985)
+	SendID                string                              `json:"send_id"`
+	Identity              string                              `json:"identity"`
+	Scenario              string                              `json:"scenario"`
+	PlainBotGroupRequest  bool                                `json:"plain_bot_group_request,omitempty"`
+	NeedsPrivacyReview    bool                                `json:"needs_privacy_review,omitempty"`
+	PrepHasCapOutbound    bool                                `json:"prep_has_cap_outbound,omitempty"`
+	PrepErr               bool                                `json:"prep_err,omitempty"`
+	DefaultSender         proto.SenderKey                     `json:"default_sender,omitempty"`
+	PrepOptions           []assistantwire.InboxOutboundOption `json:"prep_options,omitempty"`
+	PrepCanonicalTargets  []string                            `json:"prep_canonical_targets,omitempty"`
+	LintReport            *proto.VoiceLintReport              `json:"lint_report,omitempty"`
+	TelemetryLintReport   *proto.VoiceLintReport              `json:"telemetry_lint_report,omitempty"`
+	DraftSHA256           string                              `json:"draft_sha256,omitempty"`
+	PayloadHashVersion    int                                 `json:"payload_hash_version,omitempty"`
+	DraftRendererVersion  string                              `json:"draft_renderer_version,omitempty"`
+	FrozenEditableText    string                              `json:"frozen_editable_text,omitempty"`
+	FrozenDraftMentions   []connectorwire.OutboundMention     `json:"frozen_draft_mentions,omitempty"`
+	DraftPayloadHash      string                              `json:"draft_payload_hash,omitempty"`
+	ApprovedPayloadHash   string                              `json:"approved_payload_hash,omitempty"`
+	ApprovedOptions       []outboundvoice.FrozenOptionPayload `json:"approved_options,omitempty"`
+	UnresolvedEntityCount int                                 `json:"unresolved_entity_count,omitempty"`
+	SourceFacts           string                              `json:"source_facts,omitempty"`
+	ToneCard              proto.ToneCardRef                   `json:"tone_card,omitzero"` // the card the text was written with (tonecards.Spoken, #28985)
 }
 
 func buildMessageSendDurable(
@@ -222,7 +230,7 @@ func (s *Service) executeDurableMessageSend(ctx context.Context, d approvalops.D
 	if err != nil {
 		return "", fmt.Errorf("%w: %v", approvalops.ErrNotApplied, err)
 	}
-	return s.applyPreparedMessageSend(ctx, d.MachineID(), d.SessionID(), d.InteractionID(), in, meta, prepared, r, nil)
+	return s.applyPreparedMessageSend(ctx, d.MachineID(), d.SessionID(), d.InteractionID(), in, meta, prepared, r, false, nil)
 }
 
 func (s *Service) discardDurableMessageSend(ctx context.Context, d approvalops.Durable, status string) {
@@ -259,6 +267,7 @@ func (s *Service) applyPreparedMessageSend(
 	meta messageSendDurableMeta,
 	prepared outboundtext.Message,
 	res proto.Resolution,
+	liveCard bool,
 	recordFailure func(error),
 ) (string, error) {
 	fail := func(err error) {
@@ -277,10 +286,21 @@ func (s *Service) applyPreparedMessageSend(
 		fail(err)
 		return "", fmt.Errorf("%w: %w", approvalops.ErrNotApplied, err)
 	}
+	legacyNoHash := !liveCard && meta.PayloadHashVersion == 0 && meta.DraftRendererVersion == "" && meta.FrozenEditableText == "" && meta.DraftPayloadHash == "" && meta.ApprovedPayloadHash == "" && len(meta.ApprovedOptions) == 0 && meta.UnresolvedEntityCount == 0
+	baselineEditable := prepared.EditableText
+	if legacyNoHash {
+		s.logf("outbound: legacy durable message_send %s has no payload hash commitment", cardID)
+	} else {
+		if err := outboundvoice.VerifyMessageSendDurableSnapshot(in.Channel, in.Target, in.ReplyTo, in.ReplyInThread, string(meta.DefaultSender), in.SourceAccount, meta.DraftSHA256, prepared.EditableText, meta.DraftRendererVersion, meta.FrozenEditableText, meta.FrozenDraftMentions, meta.ApprovedPayloadHash); err != nil {
+			fail(err)
+			return "", fmt.Errorf("%w: %w", approvalops.ErrNotApplied, err)
+		}
+		baselineEditable = meta.FrozenEditableText
+	}
 	if err := outboundvoice.ValidateVoiceGateResolution(proto.Interaction{
 		Kind:         proto.IxPermission,
 		ToolName:     "message_send",
-		EditableText: prepared.EditableText,
+		EditableText: baselineEditable,
 		LintReport:   meta.LintReport,
 		DraftSHA256:  meta.DraftSHA256,
 	}, res, meta.SourceFacts); err != nil {
@@ -331,8 +351,11 @@ func (s *Service) applyPreparedMessageSend(
 	}
 
 	finalWireText := prepared.WireText
-	finalEditableText := prepared.EditableText
+	finalEditableText := baselineEditable
 	survivingMentions := outboundtext.PreparedMentions(prepared.Bindings)
+	if !legacyNoHash {
+		survivingMentions = slices.Clone(meta.FrozenDraftMentions)
+	}
 	edited := false
 	if res.EditedText != "" {
 		if res.Remembered || !res.PlainAllowWithEditedText() {
@@ -353,7 +376,7 @@ func (s *Service) applyPreparedMessageSend(
 				return "", fmt.Errorf("%w: %w", approvalops.ErrNotApplied, outboundtext.ErrEditedLimit)
 			}
 			finalEditableText = res.EditedText
-			edited = finalEditableText != prepared.EditableText
+			edited = finalEditableText != baselineEditable
 			if edited {
 				survivingMentions = outboundtext.SurvivingMentions(res.EditedText, prepared.Bindings)
 			}
@@ -365,10 +388,10 @@ func (s *Service) applyPreparedMessageSend(
 			}
 			finalWireText = wire
 			finalEditableText = res.EditedText
-			if res.EditedText != prepared.EditableText {
+			if res.EditedText != baselineEditable {
 				survivingMentions = outboundtext.SurvivingMentions(res.EditedText, prepared.Bindings)
 			}
-			edited = changed
+			edited = changed || finalEditableText != baselineEditable
 		}
 	}
 
@@ -398,12 +421,31 @@ func (s *Service) applyPreparedMessageSend(
 	)
 	if len(meta.PrepOptions) == 0 {
 		sendApproval := a
+		sendApproval.AccountScope = in.SourceAccount
+		sendApproval.DraftPayloadHash = meta.DraftPayloadHash
+		sendApproval.UnresolvedEntityCount = meta.UnresolvedEntityCount
+		sendApproval.LegacyNoPayloadHash = legacyNoHash
 		if edited {
 			sendApproval.EditedFrom = prepared.WireText
 		}
+		sendText := finalWireText
+		if !legacyNoHash {
+			resolvedText, _, rendererVer, approvedHash, editedUnresolved, hErr := outboundvoice.ResolveMessageSendApproval(in.Channel, in.Target, "", false, meta.Identity, in.SourceAccount, nil, finalEditableText, finalWireText, survivingMentions, edited, meta.ApprovedOptions)
+			if hErr != nil {
+				fail(hErr)
+				return "", fmt.Errorf("%w: %w", approvalops.ErrNotApplied, hErr)
+			}
+			sendText = resolvedText
+			sendApproval.RendererVersion = rendererVer
+			sendApproval.ApprovedPayloadHash = approvedHash
+			if edited {
+				sendApproval.UnresolvedEntityCount = editedUnresolved
+			}
+		}
+		msg := connectorMessage(in.Target, sendText)
 		s.standingMu.Lock()
 		sendCtx := context.WithValue(applyCtx, outboundApprovalKey{}, sendApproval)
-		already, sendErr = s.connectorReply(sendCtx, in.Channel, connectorMessage(in.Target, finalWireText), meta.SendID)
+		already, sendErr = s.connectorReply(sendCtx, in.Channel, msg, meta.SendID)
 		s.standingMu.Unlock()
 	} else {
 		if res.SelectedSender == "" {
@@ -440,7 +482,7 @@ func (s *Service) applyPreparedMessageSend(
 		}
 		sendText := finalEditableText
 		auditText := finalEditableText
-		editedFrom := prepared.EditableText
+		editedFrom := baselineEditable
 		sendMentions := survivingMentions
 		if chosen.Connector == "larkcli" {
 			sendText = finalWireText
@@ -458,6 +500,23 @@ func (s *Service) applyPreparedMessageSend(
 		dispatchTarget := chosen.DispatchTarget
 		if dispatchTarget == "" {
 			dispatchTarget = in.Target
+		}
+		sendApproval.AccountScope = in.SourceAccount
+		sendApproval.DraftPayloadHash = meta.DraftPayloadHash
+		sendApproval.UnresolvedEntityCount = meta.UnresolvedEntityCount
+		sendApproval.LegacyNoPayloadHash = legacyNoHash
+		if !legacyNoHash {
+			resolvedText, resolvedMentions, rendererVer, approvedHash, editedUnresolved, hErr := outboundvoice.ResolveMessageSendApproval(in.Channel, in.Target, sendReplyTo, sendReplyInThread, meta.Identity, in.SourceAccount, chosen, finalEditableText, finalWireText, survivingMentions, edited, meta.ApprovedOptions)
+			if hErr != nil {
+				fail(hErr)
+				return "", fmt.Errorf("%w: %w", approvalops.ErrNotApplied, hErr)
+			}
+			sendText, auditText, sendMentions = resolvedText, resolvedText, resolvedMentions
+			sendApproval.RendererVersion = rendererVer
+			sendApproval.ApprovedPayloadHash = approvedHash
+			if edited {
+				sendApproval.UnresolvedEntityCount = editedUnresolved
+			}
 		}
 		actualChannel = chosen.Connector
 		actualTarget = dispatchTarget
@@ -496,14 +555,6 @@ func (s *Service) applyPreparedMessageSend(
 		return string(out), nil
 	}
 	return `{"sent":true}`, nil
-}
-
-func messageSendReplacementScope(machine, session string, in messageSendInput) string {
-	replacement := machine + "\x00" + session + "\x00message_send\x00" + in.Channel + "\x00" + in.Target + "\x00" + in.Key
-	if in.ReplyTo != "" || in.ReplyInThread || in.SourceAccount != "" {
-		replacement += "\x00" + in.ReplyTo + "\x00" + strconv.FormatBool(in.ReplyInThread) + "\x00" + in.SourceAccount
-	}
-	return replacement
 }
 
 // approvaldurableHost is the durable approvals' Host: the Service it forwards to, held in a field (platform_host.go
