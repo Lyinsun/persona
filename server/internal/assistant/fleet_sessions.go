@@ -274,7 +274,7 @@ func (s *Service) reconnectedTaskEnd(machine string, conn time.Time, todoID stri
 	}
 	prev := s.fleetPrevious(machine)
 	for _, sess := range group {
-		if taskapp.SessionSettleVeto(sess, time.Now()) {
+		if taskapp.SessionSettleVeto(sess, time.Now()) || taskapp.SessionPendingWorkVeto(sess) {
 			return
 		}
 		items, read := s.lastTurnItems(ctx, machine, sess.SessionID)

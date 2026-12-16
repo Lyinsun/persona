@@ -299,10 +299,10 @@ func TestTurnEndInterruptedAndSettleVeto(t *testing.T) {
 	}) {
 		t.Fatal("turn_duration must not be classified as interrupted")
 	}
-	if !SessionSettleVeto(proto.Session{Status: proto.StatusIdle, Starting: true}, now) {
+	if !SessionPendingWorkVeto(proto.Session{Status: proto.StatusIdle, Starting: true}) {
 		t.Fatal("Starting session must be vetoed")
 	}
-	if !SessionSettleVeto(proto.Session{Status: proto.StatusDone, Queued: []string{"next"}}, now) {
+	if !SessionPendingWorkVeto(proto.Session{Status: proto.StatusDone, Queued: []string{"next"}}) {
 		t.Fatal("queued input must be vetoed")
 	}
 	if !SessionSettleVeto(proto.Session{Status: proto.StatusDone, Work: &proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitAgent, WakeAt: now.Add(time.Hour)}}, now) {

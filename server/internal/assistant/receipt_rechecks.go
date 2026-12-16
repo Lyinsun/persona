@@ -40,7 +40,7 @@ func (s *Service) runReconnectEndRecheck(ctx context.Context, machine, sid strin
 		return false
 	}
 	row, ok := s.session(ctx, machine, sid)
-	if !ok || row.Status == proto.StatusWorking || taskapp.SessionSettleVeto(row, time.Now()) {
+	if !ok || row.Status == proto.StatusWorking || taskapp.SessionSettleVeto(row, time.Now()) || taskapp.SessionPendingWorkVeto(row) {
 		return false
 	}
 	if rowRev != 0 && row.Rev != rowRev || rowRev == 0 && !rowUpdatedAt.IsZero() && !row.UpdatedAt.Equal(rowUpdatedAt) {

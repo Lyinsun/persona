@@ -98,7 +98,7 @@ func taskAgentSettled(c proto.Session) bool {
 // or stalled do not hold it (backgroundLeftOver). A turn that stopped on a person also settles with its background
 // work left running (#14899). A structured wait on a single-worker task serves the same purpose.
 func taskAgentSettledReported(c proto.Session, reportedDone bool, reportAt time.Time, reportedWait bool) bool {
-	if taskapp.SessionSettleVeto(c, time.Now()) || c.Status != proto.StatusDone && c.Status != proto.StatusIdle {
+	if taskapp.SessionSettleVeto(c, time.Now()) || (!reportedDone && taskapp.SessionPendingWorkVeto(c)) || c.Status != proto.StatusDone && c.Status != proto.StatusIdle {
 		return false
 	}
 	if (c.State == proto.StateWorking || backgroundRunning(c)) &&

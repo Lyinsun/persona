@@ -276,9 +276,10 @@ const (
 )
 
 func proofLookOf(c proto.Session, conn time.Time, gen uint64) proofLook {
+	l := lookOf(c)
 	return proofLook{
-		Machine: c.MachineID, Session: c.SessionID, Status: c.Status,
-		Rev: c.Rev, UpdatedAt: c.UpdatedAt, Conn: conn, Gen: gen,
+		Machine: l.Machine, Session: l.Session, Status: l.Status,
+		Rev: l.Rev, UpdatedAt: l.UpdatedAt, Conn: conn, Gen: gen,
 	}
 }
 
@@ -1699,7 +1700,7 @@ func (s *Service) recoverTurn(ctx context.Context, t Todo, last proto.Session) (
 	ref := SessionRef{MachineID: last.MachineID, SessionID: last.SessionID}
 	b := &s.tasks.turns
 	b.mu.Lock()
-	if !closed || interrupted {
+	if !closed || interrupted && taskapp.ProvenStoppedRow(last) {
 		delete(b.closed, ref)
 		if t.Supervision != nil && t.Supervision.ResumedAt != nil {
 			if b.resumedLooked == nil {
@@ -1716,15 +1717,19 @@ func (s *Service) recoverTurn(ctx context.Context, t Todo, last proto.Session) (
 			// even when an older runtime never writes a native end; taskCompletionCurrent still rejects any newer work.
 			return s.resumeTurn(ctx, t, e)
 		}
-		return true // open, interrupted, or nothing to go by: looked at again when its row moves
+		return true // open, interrupted stopped row, or nothing to go by: looked at again when its row moves
 	}
-	curGen, curConn := s.machineProofEpochLocked(last.MachineID)
-	if curGen == gen && curConn.Equal(conn) {
-		if b.closed == nil {
-			b.closed = map[SessionRef]proofLook{}
+	if !interrupted {
+		curGen, curConn := s.machineProofEpochLocked(last.MachineID)
+		if curGen == gen && curConn.Equal(conn) {
+			if b.closed == nil {
+				b.closed = map[SessionRef]proofLook{}
+			}
+			b.closed[ref] = proofLookOf(last, conn, gen)
+			delete(b.openRow, ref)
 		}
-		b.closed[ref] = proofLookOf(last, conn, gen)
-		delete(b.openRow, ref)
+	} else {
+		delete(b.closed, ref)
 	}
 	e, known := b.doc.Turns[t.ID]
 	if known && e.sameUnnamed(last, items, end) {

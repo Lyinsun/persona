@@ -985,12 +985,12 @@ func (s *Service) settleTurnReporting(ctx context.Context, machine, sid, unheard
 		if _, closed := turnEndForSession(last, items); !closed {
 			return settleLater // it went on since the sweep read it
 		}
-		if taskapp.TurnEndInterrupted(items) {
-			return settleRefused
-		}
 		_, stopped := s.stopFor(last.MachineID, last.SessionID, s.taskStretch(t))
 		if cut.SessionID == "" && taskTurnAwaitingAnswer(items) && quietTurnKind(items, stopped) == "" {
 			return settleHeld // stopped between its tools and its answer: held as below, with no start taken for it
+		}
+		if taskapp.TurnEndInterrupted(items) {
+			return settleRefused
 		}
 		if !heard {
 			s.logf("task %s: its agent %s/%s ended a turn with no start heard: taken up", t.ID, last.MachineID, short(last.SessionID))

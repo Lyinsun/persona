@@ -39,15 +39,15 @@ func RecoverableStopCause(cause proto.StopCause) bool {
 	return false
 }
 
-// SessionSettleVeto reports whether c has an active start, queued input, pending interaction,
-// compaction, future scheduled wake, transient wait, or recoverable stop cause that must veto
-// task settlement and stopped-session promotion.
+// SessionPendingWorkVeto reports whether c is starting or has queued input waiting to run.
+func SessionPendingWorkVeto(c proto.Session) bool {
+	return c.Starting || len(c.Queued) > 0 || c.QueuedRelayed > 0
+}
+
+// SessionSettleVeto reports whether c has an active compaction, pending interaction, future
+// scheduled wake, or transient wait that must veto task settlement regardless of done reports.
 func SessionSettleVeto(c proto.Session, now time.Time) bool {
-	if c.Starting || c.Compaction.Running() || c.PendingInteractions > 0 || c.State == proto.StateNeedsYou ||
-		len(c.Queued) > 0 || c.QueuedRelayed > 0 || c.TurnErrorResumes {
-		return true
-	}
-	if c.Capabilities != nil && RecoverableStopCause(c.Capabilities.StopCause) {
+	if c.Compaction.Running() || c.PendingInteractions > 0 || c.State == proto.StateNeedsYou {
 		return true
 	}
 	if w := c.Work; w != nil {
@@ -94,7 +94,8 @@ func TurnEndInterrupted(items []proto.Item) bool {
 // Bare offline, unknown, working, blocked, pane-attached, compacting, queued, or background-active
 // rows return false. Callers still verify that its last transcript turn closed cleanly.
 func ProvenStoppedRow(c proto.Session) bool {
-	if c.Status != proto.StatusOffline || SessionSettleVeto(c, time.Time{}) ||
+	if c.Status != proto.StatusOffline || SessionSettleVeto(c, time.Time{}) || SessionPendingWorkVeto(c) ||
+		c.TurnErrorResumes || (c.Capabilities != nil && RecoverableStopCause(c.Capabilities.StopCause)) ||
 		c.AwaitsReply || c.Loop != nil || c.PaneID != "" ||
 		c.BackgroundWorking || c.BackgroundWaiting || todoruntime.BackgroundRunning(c) {
 		return false
