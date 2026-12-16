@@ -15,7 +15,7 @@ type ExtensionProbes interface {
 	ProbeJob(context.Context, string, w.ProbeSpec) (w.JobSnapshot, error)
 	ProbeJobs(context.Context, string) (w.JobsStatusResult, error)
 	JobHints() <-chan w.JobHint
-	JobHintConsumed(w.ExtensionID)
+	JobHintConsumed(w.JobExtensionID)
 }
 
 // Binding publishes the current provider independently of Service startup.

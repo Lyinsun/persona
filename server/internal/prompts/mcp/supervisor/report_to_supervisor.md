@@ -1,10 +1,10 @@
-Report to the supervisor that assigned and reviews it, not the user: `question` (a decision needed), `blocked` (stuck), `done` (finished with evidence per acceptance criterion), or `progress` (a long task). It replies or redirects you within minutes. Only Persona-supervised tasks reach it; otherwise nobody does. Do not report every small step; ask the user what only they can decide. A non-blocking question may set `urgent: false`: no wake, shown in the next briefing under "Can wait" (urgent if none), answered in chat.
+Report to the assigning supervisor (not the user): `question` (decision needed), `blocked` (stuck), `done` (finished with per-criterion evidence), or `progress` (long task). Only Persona-supervised tasks reach it; skip small steps and ask the user what only they can decide. Non-blocking questions may set `urgent: false` (no wake; shown under "Can wait" in next briefing).
 
-Omitted criteria keep their state; `pending` resets one. Updates persist immediately and reach the supervisor for review.{{template "shared/mcp_language" .}}
+Omitted criteria keep state; `pending` resets one. Updates persist and reach the supervisor immediately.{{template "shared/mcp_language" .}}
 
-For a to-do handoff, copy `handoff_receipt` and report the checked `head`/`artifact_ref`: `done` with result and evidence, or `blocked` on failure; the report goes to the originating to-do's supervisor.
+For a to-do handoff, copy `handoff_receipt` and report checked `head`/`artifact_ref`: `done` with evidence, or `blocked` on failure (routes to the originating to-do's supervisor).
 
-Use `phase: waiting` with `wait_state` only for unmet criteria awaiting an actor, PR, issue, CI, deployment or a time window. Unobserved external waits default to a 2h recheck; prefer an approved blocked watch. If only manual checks or an unobserved page remain, use `kind: done`, `phase: done`, omit `wait_state`, and put follow-ups in `text`/`evidence`; any non-waiting phase clears the wait. Set `delivery_pr` to the real delivery PR; verify merge and deployment independently.
+Use `phase: waiting` with `wait_state` only for unmet criteria awaiting an actor, PR, issue, CI, deployment or time window (unobserved waits default to 2h recheck; prefer an approved blocked watch). If only manual checks or an unobserved page remain, use `kind: done`, `phase: done`, omit `wait_state`, and list follow-ups in `text`/`evidence`; any non-waiting phase clears the wait. Set `delivery_pr` to the real PR and verify merge/deploy independently.
 
 ```json
 {
@@ -38,8 +38,8 @@ Use `phase: waiting` with `wait_state` only for unmet criteria awaiting an actor
           "machine": {"type": "string"}, "command": {"type": "string", "maxLength": 4096},
           "interval_s": {"type": "integer", "minimum": 60, "default": 300},
           "timeout_s": {"type": "integer", "minimum": 1, "maximum": 120, "default": 30},
-          "max_wait_s": {"type": "integer", "minimum": -1, "maximum": 2592000, "description": "Independent stall bound shorter than until; wake your supervisor if the wait lasts this long without a hit. 0 uses the hub default (4h); -1 disables."},
-          "stall_after_s": {"type": "integer", "minimum": -1, "maximum": 2592000, "description": "Wake early when successive readings have the same output hash for this long. 0 uses the hub default (90m); -1 disables."},
+          "max_wait_s": {"type": "integer", "minimum": -1, "maximum": 2592000, "description": "<until (0=4h,-1=off)"},
+          "stall_after_s": {"type": "integer", "minimum": -1, "maximum": 2592000, "description": "unchanged wake (0=90m,-1=off)"},
           "trigger": {"type": "string", "enum": ["exit_code", "changed", "match", "match_any", "match_regex"]},
           "exit_code": {"type": "integer", "enum": [0, 1]}, "match": {"type": "string", "maxLength": 2048, "description": "{{template "shared/watch_match" .}}"},
           "match_any": {"type":"array","items":{"type":"string"}},
@@ -94,7 +94,7 @@ Use `phase: waiting` with `wait_state` only for unmet criteria awaiting an actor
     },
     "findings": {
       "type":"array",
-      "description":"Required on done for read-only or multi-issue tasks. Use [] for no findings. Keep stable IDs on updates.",
+      "description":"Required on done for read-only/multi-issue tasks ([] if clean); stable IDs.",
       "maxItems":30,
       "items":{
         "type":"object",

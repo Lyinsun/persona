@@ -369,8 +369,8 @@ func (f *fixture) ProbeJobs(context.Context, string) (w.JobsStatusResult, error)
 	f.reads++
 	return w.JobsStatusResult{Jobs: f.snapshots}, f.readErr
 }
-func (f *fixture) JobHintConsumed(w.ExtensionID) {}
-func (f *fixture) JobHints() <-chan w.JobHint    { return nil }
+func (f *fixture) JobHintConsumed(w.JobExtensionID) {}
+func (f *fixture) JobHints() <-chan w.JobHint       { return nil }
 func (f *fixture) ProbeJob(context.Context, string, w.ProbeSpec) (w.JobSnapshot, error) {
 	f.reads++
 	return f.snapshots[0], f.readErr

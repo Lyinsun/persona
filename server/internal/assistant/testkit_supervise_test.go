@@ -1552,6 +1552,22 @@ func startReviewPlanTask(t *testing.T, s *Service, self string, task PlanTask) T
 	return todo
 }
 
+func reportCleanFindings(t *testing.T, s *Service, todo Todo, text ...string) {
+	t.Helper()
+	if len(todo.Agents) == 0 {
+		t.Fatalf("reportCleanFindings(%s): no linked agent", todo.ID)
+	}
+	body := "Verified clean."
+	if len(text) > 0 && text[0] != "" {
+		body = text[0]
+	}
+	raw, _ := json.Marshal(map[string]any{"kind": "done", "text": body, "findings": []any{}})
+	a := todo.Agents[len(todo.Agents)-1]
+	if _, err := s.reportToSupervisor(t.Context(), a.MachineID, a.SessionID, raw, time.Now()); err != nil {
+		t.Fatalf("reportCleanFindings(%s): %v", todo.ID, err)
+	}
+}
+
 func ownerDeliveryAgentTurn(t *testing.T, s *Service, f *fakeHub, id string) time.Time {
 	t.Helper()
 	agent := todoNow(s, id).Agents[0]
@@ -1573,6 +1589,7 @@ func ownerDeliveryAgentTurn(t *testing.T, s *Service, f *fakeHub, id string) tim
 	setStatus(proto.StatusWorking, proto.StateWorking, "")
 	s.taskWorking(ctx, agent.MachineID, agent.SessionID, startRow{})
 	now := time.Now().UTC()
+	reportCleanFindings(t, s, todoNow(s, id))
 	items := ownerDeliveryReply(ownerDeliveryInput(now, false), now)
 	items[2].ID = now.Format(time.RFC3339Nano)
 	ownerDeliveryHistory(f, agent.SessionID, items...)

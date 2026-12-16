@@ -44,7 +44,7 @@ func (h *Manager) JobHints() <-chan w.JobHint { return h.jobProbes.channel() }
 
 // Return a queue slot when a hint leaves the channel, even if the job
 // was removed or the manager cannot write. Cooldowns remain in force.
-func (h *Manager) JobHintConsumed(id w.ExtensionID) {
+func (h *Manager) JobHintConsumed(id w.JobExtensionID) {
 	p := &h.jobProbes
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -58,7 +58,7 @@ func (p *jobProbes) changed(id string, data json.RawMessage) {
 	if len(data) > 4096 || json.Unmarshal(data, &a) != nil || a.JobKey == "" || len(a.JobKey) > 128 || strings.TrimSpace(a.JobKey) != a.JobKey || strings.ContainsAny(a.JobKey, "|\r\n\x00") {
 		return
 	}
-	hint := w.JobHint{ExtensionID: w.ExtensionID(id), JobKey: a.JobKey}
+	hint := w.JobHint{ExtensionID: w.JobExtensionID(id), JobKey: a.JobKey}
 	ch := p.channel()
 	p.mu.Lock()
 	defer p.mu.Unlock()

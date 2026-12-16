@@ -380,6 +380,7 @@ func TestTaskPlanAndTransferSupervisionTaskReviewAuth(t *testing.T) {
 			t.Fatalf("after task_plan(todo_id): origin=%q sup=%+v", got.Origin, got.Supervision)
 		}
 		f.setSessions("box", proto.Session{MachineID: "box", SessionID: got.Agents[0].SessionID, Status: proto.StatusIdle})
+		reportCleanFindings(t, s, got)
 		assertReviewAuth(t, s, todo.ID, "lead0001", "conv1", "lead0002", "side0001")
 	})
 	t.Run("transfer_supervision unblocks legacy empty-origin and new supervisor review", func(t *testing.T) {

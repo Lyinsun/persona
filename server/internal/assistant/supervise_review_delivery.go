@@ -117,7 +117,9 @@ func (s *Service) qualifyDelivery(ctx context.Context, t Todo) (*reviewDelivery,
 	if gate == deliveryGateOff && !taskapp.RequiresDeliveryPR(mode) {
 		return proof, nil
 	}
-	legacy := !t.hasStructuredDelivery(brief) && len(issues) == 0 && !slices.ContainsFunc(links, func(link repository.TaskLink) bool {
+	readonly, _ := s.readonlyStage(ctx, t.ID)
+	legacy := (!t.hasStructuredDelivery(brief) || (readonly && !brief.workModeDeclared() && !brief.CompletionModeNow.Valid() && t.WaitState == nil)) &&
+		len(issues) == 0 && !slices.ContainsFunc(links, func(link repository.TaskLink) bool {
 		return !stageMirrorsLink(t.PRURL, t.PRs, link)
 	})
 	if legacy {

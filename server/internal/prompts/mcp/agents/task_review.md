@@ -20,7 +20,7 @@ Review tasks. Use evidence.wake_on for replies. Rules: persona-work references/t
           },
           "url": {
             "type": "string",
-            "description": "A public http(s) URL, or an absolute .md/.markdown/.txt report path (or file:// URL) strictly inside the manager scratch directory, the configured artifact root or the owner .scratch directory. The hub copies such a report into task-private storage and turns it into a rendered report page; out-of-root, missing or unsupported paths are rejected instead of dropped."
+            "description": "http(s) URL or scratch/artifact .md/.txt path"
           }
         }
       }
@@ -64,7 +64,7 @@ Review tasks. Use evidence.wake_on for replies. Rules: persona-work references/t
     },
     "quality_defect": {
       "type": "boolean",
-      "description": "For substantive_new: unmet existing criterion or worker-caused defect."
+      "description": "unmet criterion/worker defect"
     },
     "checks": {
       "type": "array",
@@ -72,8 +72,8 @@ Review tasks. Use evidence.wake_on for replies. Rules: persona-work references/t
         "type": "object",
         "required": ["met"],
         "properties": {
-          "criterion": {"type": "string", "description": "exact text or unique prefix…"},
-          "index": {"type": "integer", "minimum": 1, "description": "done_when, 1-based"},
+          "criterion": {"type": "string", "description": "prefix"},
+          "index": {"type": "integer", "minimum": 1, "description": "1-based"},
           "met": {"type": "boolean"},
           "evidence": {"type": "string"},
           "artifacts": {"type":"array","maxItems":8,"items":{"type":"object","required":["kind"],"properties":{"kind":{"type":"string","enum":["pr","file","image","url","deploy"]},"url":{"type":"string"},"machine_id":{"type":"string"},"path":{"type":"string"},"label":{"type":"string"},"head_oid":{"type":"string"},"build":{"type":"string"}}}}
@@ -82,7 +82,7 @@ Review tasks. Use evidence.wake_on for replies. Rules: persona-work references/t
     },
     "note": {
       "type": "string",
-      "description": "{{if eq .Lang "en"}}Rework instructions in English; else note{{else if eq .Lang `ja`}}rework は日本語の指示、他はメモ{{else}}Rework instructions in Chinese; else note{{end}}"
+      "description": "{{if eq .Lang "en"}}rework msg (EN); else note{{else if eq .Lang `ja`}}rework は日本語指示、他はメモ{{else}}rework msg (ZH); else note{{end}}"
     },
     "outcome": {
       "type": "string",
@@ -94,7 +94,7 @@ Review tasks. Use evidence.wake_on for replies. Rules: persona-work references/t
     },
     "reason": {
       "type": "string",
-      "description": "one sentence"
+      "description": "1 sentence"
     },
     "evidence_detail": {
       "type": "string",
@@ -111,15 +111,15 @@ Review tasks. Use evidence.wake_on for replies. Rules: persona-work references/t
     "waiting_on": {
       "type": "string",
       "enum": ["someone_else", "external_event", "date"],
-      "description": "parked (req); someone_else: prefer wake_on"
+      "description": "parked; prefer wake_on"
     },
     "until": {
       "type": "string",
-      "description": "Up to 14 days. For a later date use waiting_on=date and evidence.target with the owner decision ID matching the RFC3339 date."
+      "description": "<=14d; >14d: date+decision ID"
     },
     "recheck_url_if_approval_required": {
       "type": "string",
-      "description": "job URL; set until"
+      "description": "job URL+until"
     },
     "link": {
       "type": "string"
@@ -129,11 +129,11 @@ Review tasks. Use evidence.wake_on for replies. Rules: persona-work references/t
     },
     "prior_decision": {
       "type": "string",
-      "description": "prior owner decision/date or none"
+      "description": "prior decision/date|none"
     },
     "new_context": {
       "type": "string",
-      "description": "what changed since prior decision"
+      "description": "since prior"
     },
     "why_owner": {
       "type": "string",
@@ -149,7 +149,7 @@ Review tasks. Use evidence.wake_on for replies. Rules: persona-work references/t
         "properties": {
           "label": {"type": "string"},
           "leads_to": {"type": "string", "maxLength": 80},
-          "grants_execute": {"type": "boolean", "description": "choice allows default writes."},
+          "grants_execute": {"type": "boolean", "description": "writes"},
           "follow_up_message": {
             "type": "object",
             "required": ["channel", "identity", "target", "text"],
@@ -162,7 +162,7 @@ Review tasks. Use evidence.wake_on for replies. Rules: persona-work references/t
           }
         }
       },
-      "description": "recommended first"
+      "description": "rec first"
     },
     "cost_of_waiting": {
       "type": "string",
@@ -173,11 +173,11 @@ Review tasks. Use evidence.wake_on for replies. Rules: persona-work references/t
     },
     "can_wait": {
       "type": "boolean",
-      "description": "defer to briefing"
+      "description": "briefing"
     },
     "deadline": {
       "type": "string",
-      "description": "needs reversible"
+      "description": "w/ reversible"
     },
     "also_done": {
       "type": "array",
@@ -186,17 +186,17 @@ Review tasks. Use evidence.wake_on for replies. Rules: persona-work references/t
     },
     "withdraw_needs_user": {
       "type": "boolean",
-      "description": "close silently"
+      "description": "silent"
     },
-    "delivery_review_key": { "type":"string", "description":"changed-delivery key" },
+    "delivery_review_key": { "type":"string", "description":"key" },
     "user_check": {
       "type": "boolean",
-      "description": "owner Pass"
+      "description": "Pass"
     },
     "deferred_scope": {
       "type": "string",
       "maxLength": 600,
-      "description": "accepted only"
+      "description": "accepted"
     },
     "follow_up_todo_id": { "type": "string" },
     "follow_up_mode": {
@@ -205,7 +205,7 @@ Review tasks. Use evidence.wake_on for replies. Rules: persona-work references/t
     },
     {{if .CoveredByTask}}"covered_by_todo_id": {
       "type": "string",
-      "description": "Optional: the id of another open task that is already actively carrying the remaining work. Use with accepted (name the target in note) or parked. The source is recorded as covered by that task, no postponement card is sent, and you are woken for a look-back when the covering task closes or is cancelled. The target must exist, be open and differ from this task."
+      "description": "Open task carrying remaining work (accepted w/ note or parked); skips card, wakes on close/cancel"
     },{{end}}
     "reversible": {
       "type": "boolean"
@@ -220,7 +220,7 @@ Review tasks. Use evidence.wake_on for replies. Rules: persona-work references/t
         },
         "target": {"type": "string", "maxLength": 200},
         "wake": {"type": "string", "maxLength": 600},
-        "next_actor": {"type": "string", "enum": ["external", "internal", "owner"], "description": "owner: card ID or needs_user"},
+        "next_actor": {"type": "string", "enum": ["external", "internal", "owner"], "description": "owner: card/needs_user"},
         "url": {"type": "string", "maxLength": 2000},
         "interaction_id": {"type": "string", "maxLength": 200},
         "pr_event": {
@@ -235,15 +235,15 @@ Review tasks. Use evidence.wake_on for replies. Rules: persona-work references/t
             "command": {"type": "string", "maxLength": 4096},
             "interval_s": {"type": "integer", "minimum": 60, "default": 300},
             "timeout_s": {"type": "integer", "minimum": 1, "maximum": 120, "default": 30},
-            "max_wait_s": {"type": "integer", "minimum": -1, "maximum": 2592000, "description": "Independent stall bound shorter than until: wake the supervisor if the wait lasts this long even without a hit. 0 uses the hub default (4h); -1 disables. Use it when a job may stay running for hours with unchanged output."},
-            "stall_after_s": {"type": "integer", "minimum": -1, "maximum": 2592000, "description": "Wake early when successive readings have the same output hash for this long. 0 uses the hub default (90m); -1 disables."},
+            "max_wait_s": {"type": "integer", "minimum": -1, "maximum": 2592000, "description": "0=4h,-1=off"},
+            "stall_after_s": {"type": "integer", "minimum": -1, "maximum": 2592000, "description": "0=90m,-1=off"},
             "trigger": {"type": "string", "enum": ["exit_code", "changed", "match", "match_any", "match_regex"]},
             "exit_code": {"type": "integer", "enum": [0, 1]},
             "match": {"type": "string", "maxLength": 2048, "description": "{{template "shared/watch_match" .}}"},
             "match_any": {"type":"array","items":{"type":"string"}},
             "match_regex": {"type":"string","description":"Go RE2"}
           },
-          "description": "read-only check"
+          "description": "read-only"
         },
         "deploy_contains": {
           "type": "object",
@@ -266,7 +266,7 @@ Review tasks. Use evidence.wake_on for replies. Rules: persona-work references/t
             "status": {"type": "string", "enum": ["sent"]}
           }
         },
-        "ready": {"type": "boolean", "enum": [true], "description": "PR ready"},
+        "ready": {"type": "boolean", "enum": [true], "description": "ready"},
         "wake_on": {
           "type": "object",
           "required": ["source", "chat"],
@@ -276,7 +276,7 @@ Review tasks. Use evidence.wake_on for replies. Rules: persona-work references/t
             "thread": {"type": "string"},
             "from": {"type": "array", "items": {"type": "string"}}
           },
-          "description": "reply wake; from req in groups"
+          "description": "reply (from req in groups)"
         },
         "reply": {
           "type": "object",
@@ -291,10 +291,10 @@ Review tasks. Use evidence.wake_on for replies. Rules: persona-work references/t
             "thread_id": {"type": "string"},
             "request_message_id": {"type": "string"}
           },
-          "description": "exact lark-cli ids"
+          "description": "lark ids"
         }
       },
-      "description": "watch, wake_on"
+      "description": "watch/wake_on"
     }
   }
 }

@@ -55,9 +55,9 @@ type JobsStatusResult struct {
 	Jobs []JobSnapshot `json:"jobs"`
 }
 
-type ExtensionID string
+type JobExtensionID string
 type JobHint struct {
-	ExtensionID ExtensionID
+	ExtensionID JobExtensionID
 	JobKey      string
 }
 type ProbeSpec struct {
