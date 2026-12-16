@@ -955,7 +955,37 @@ def build_sandbox_env(base_env, temp_dir, gocache_dir, go_paths, *, allow_proxy=
         env["npm_config_cache"] = npm_cache
     if test_db_url:
         env["PERSONA_TEST_DATABASE_URL"] = test_db_url
+    _turn_go_telemetry_off(sandbox_home, env)
     return env
+
+
+def go_user_config_dir(home, env, platform=None):
+    """os.UserConfigDir() as go sees it with this sandbox env (XDG_* is never set there): $HOME/.config, macOS
+    $HOME/Library/Application Support, Windows %AppData%; None when it cannot be determined."""
+    platform = platform or sys.platform
+    if platform.startswith("win"):
+        appdata = env.get("APPDATA")
+        return Path(appdata) if appdata else None
+    if platform == "darwin":
+        return Path(home) / "Library" / "Application Support"
+    return Path(home) / ".config"
+
+
+def _turn_go_telemetry_off(home, env):
+    """Write Go's telemetry mode "off" into a sandbox HOME before any go command uses it.
+
+    In its default local mode every go command writes counters under os.UserConfigDir()/go/telemetry and starts a
+    detached telemetry child that nothing waits for (its output goes to /dev/null, so it does not hold the gate's
+    pipe). A child that runs late creates those directories again with os.MkdirAll after the gate removed its
+    temporary directory, which leaves a merge-verify-* directory behind. With mode "off" go starts no child and
+    writes no counters, so nothing outlives the go command.
+    """
+    config_dir = go_user_config_dir(home, env)
+    if config_dir is None:
+        return
+    mode_file = config_dir / "go" / "telemetry" / "mode"
+    mode_file.parent.mkdir(parents=True, exist_ok=True)
+    mode_file.write_text("off\n", encoding="utf-8")
 
 
 def fresh_test_env(env, temp_dir):
@@ -984,6 +1014,7 @@ def fresh_test_env(env, temp_dir):
         fresh["USERPROFILE"] = str(home)
         fresh["APPDATA"] = str(home / "AppData/Roaming")
         fresh["LOCALAPPDATA"] = str(home / "AppData/Local")
+    _turn_go_telemetry_off(home, fresh)
     return fresh
 
 

@@ -31,6 +31,41 @@ def _json_event(package, test, action, output):
     return json.dumps(event) + "\n"
 
 
+def _wait_for_processes_with_home_under(path, timeout):
+    """Wait until no live process has HOME inside path (Linux pidfds, no sleeps); return the pids still running."""
+    import select
+    deadline = time.monotonic() + timeout
+    prefix = f"HOME={path}".encode()
+    while True:
+        pids = []
+        for entry in os.listdir("/proc"):
+            if entry.isdigit():
+                try:
+                    environ = Path(f"/proc/{entry}/environ").read_bytes().split(b"\0")
+                except OSError:
+                    continue
+                if any(item.startswith(prefix) for item in environ):
+                    pids.append(int(entry))
+        remaining = deadline - time.monotonic()
+        if not pids or remaining <= 0:
+            return pids
+        poller = select.poll()
+        fds = []
+        for pid in pids:
+            try:
+                fd = os.pidfd_open(pid)
+            except OSError:
+                continue
+            fds.append(fd)
+            poller.register(fd, select.POLLIN)
+        try:
+            if fds:
+                poller.poll(remaining * 1000)
+        finally:
+            for fd in fds:
+                os.close(fd)
+
+
 def _json_run_of_text(text, package="example.com/m/pkg"):
     """GoTestJSONRun of standard non-verbose output with one `--- FAIL: Top` block per failed top-level test."""
     lines = []
@@ -427,6 +462,30 @@ class SelectionRuleTests(unittest.TestCase):
         self.assertIsNone(gfc.package_summary("FAIL\t" + sb))
         self.assertIsNone(gfc.package_summary("FAIL\tfoo"))
 
+    @unittest.skipUnless(shutil.which("go"), "requires go on PATH")
+    def test_sandbox_homes_turn_go_telemetry_off(self):
+        """Every sandbox HOME the gate gives go (the shared one and each `go test` run's own) has Go telemetry off,
+        where os.UserConfigDir() puts it on each platform, so go starts no detached telemetry child and writes no
+        counters there."""
+        with tempfile.TemporaryDirectory() as tmp:
+            env = mv.build_sandbox_env({"PATH": os.environ["PATH"], "HOME": str(Path(tmp) / "host")}, tmp,
+                                       str(Path(tmp) / "gocache"), {})
+            fresh = mv.fresh_test_env(env, tmp)
+            for sandbox in (env, fresh):
+                home = Path(sandbox["HOME"])
+                self.assertTrue(home.is_relative_to(Path(tmp)))
+                mode = mv.go_user_config_dir(home, sandbox) / "go" / "telemetry" / "mode"
+                self.assertEqual(mode.read_text(encoding="utf-8").strip(), "off")
+                result = subprocess.run(["go", "env", "GOTELEMETRY"], env=sandbox, capture_output=True, text=True,
+                                        timeout=60)
+                self.assertEqual(result.stdout.strip(), "off", result.stderr)
+                self.assertEqual([p.name for p in (home / ".config/go/telemetry").iterdir()], ["mode"])
+        home = Path("/sandbox/home")
+        self.assertEqual(mv.go_user_config_dir(home, {}, platform="linux"), home / ".config")
+        self.assertEqual(mv.go_user_config_dir(home, {}, platform="darwin"), home / "Library" / "Application Support")
+        self.assertEqual(mv.go_user_config_dir(home, {"APPDATA": "C:/sandbox/home/AppData/Roaming"}, platform="win32"),
+                         Path("C:/sandbox/home/AppData/Roaming"))
+
     def test_base_failure_cache_v4_round_trip_and_ignores_v3(self):
         """P3-a (F2c): cache entries keep the signature, base subtests and failure-line counts. Version 4 entries come
         from `go test -json` events (#33612); v3 files, computed from text output, are ignored."""
@@ -694,6 +753,64 @@ class MergeVerifyRepoTests(unittest.TestCase):
         self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
         self.assertIn("app_test.go", res.stderr)
         self.assert_cleaned_up()
+
+    @unittest.skipUnless(shutil.which("go") and sys.platform.startswith("linux"), "requires go on Linux (pidfds)")
+    def test_go_telemetry_child_cannot_recreate_the_gate_temp_dir(self):
+        """With Go telemetry on (its default local mode) every go command starts a detached telemetry child that
+        nothing waits for; when it ran after the gate's cleanup it created HOME/.config/go/telemetry again inside the
+        removed merge-verify-* directory (the leak this test guards). Every go command the gate runs in a sandbox HOME
+        must see telemetry off, and once every process using a sandbox HOME has exited, nothing is left behind."""
+        real_go = shutil.which("go", path=self.env["PATH"])
+        log = self.root_tmp / "go-telemetry-modes.txt"
+        wrapper = fake_exe.write(
+            self.bin_dir / "go",
+            fake_exe.PYTHON + (
+                "import os, subprocess, sys\n"
+                f"real = {real_go!r}\n"
+                "mode = subprocess.run([real, 'env', 'GOTELEMETRY'], capture_output=True, text=True).stdout.strip()\n"
+                f"with open({str(log)!r}, 'a', encoding='utf-8') as f:\n"
+                "    f.write(os.environ.get('HOME', '') + '\\t' + mode + '\\n')\n"
+                "os.execv(real, [real] + sys.argv[1:])\n"
+            ),
+        )
+        self.addCleanup(lambda: wrapper.unlink(missing_ok=True))
+        extra_env = {"PATH": str(self.bin_dir) + os.pathsep + self.env["PATH"]}
+
+        self.git("checkout", "-q", "main")
+        self.write_files({
+            "lib/go.mod": "module example.com/lib\n\ngo 1.22\n",
+            "lib/lib.go": "package lib\n\nfunc V() int { return 1 }\n",
+            "app/go.mod": (
+                "module example.com/app\n\ngo 1.22\n\n"
+                "require example.com/lib v0.0.0\n\nreplace example.com/lib => ../lib\n"
+            ),
+            "app/app.go": "package app\n\nimport \"example.com/lib\"\n\nfunc Use() int { return lib.V() }\n",
+        })
+        base = self.commit("Telemetry base: lib and app")
+        self.git("checkout", "-q", "-b", "pr-telemetry-build", base)
+        (self.repo / "libs").mkdir()
+        self.git("mv", "lib", "libs/lib")
+        head_build = self.commit("go build fails at once (stale replace)")
+        self.git("checkout", "-q", "-b", "pr-telemetry-test", base)
+        self.write_files({
+            "server/pkg/api/new_test.go": (
+                "package api\n\nimport \"testing\"\n\nfunc TestNewFails(t *testing.T) { t.Fatal(\"new failure\") }\n"
+            ),
+        })
+        head_test = self.commit("go test runs and fails")
+        for head, expected in ((head_build, "go build ./... failed in app"), (head_test, "TestNewFails")):
+            res = self.run_verify(base, head, extra_env=extra_env)
+            self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+            self.assertIn(expected, res.stderr)
+            self.assertEqual(_wait_for_processes_with_home_under(self.work_tmp, timeout=60), [])
+            self.assert_cleaned_up()
+
+        sandbox = [line.split("\t") for line in log.read_text(encoding="utf-8").splitlines()
+                   if line.startswith(str(self.work_tmp))]
+        homes = {Path(home).name for home, _ in sandbox}
+        self.assertIn("home", homes)
+        self.assertTrue(any(name.startswith("h") and name[1:].isdigit() for name in homes), homes)
+        self.assertEqual({mode for _, mode in sandbox}, {"off"}, sandbox)
 
     @unittest.skipUnless(shutil.which("go"), "requires go on PATH")
     def test_moved_module_leaving_stale_replace_is_refused(self):

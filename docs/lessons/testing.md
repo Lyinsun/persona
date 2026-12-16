@@ -1770,6 +1770,12 @@ that comparison lie:
   `run` without `pass`/`fail`/`skip`, and a goroutine leaked by an earlier test panics inside the next test. Check
   unfinished tests (and a `panic:` printed outside any test, as by `TestMain`) as well as failed ones; a `-skip` of
   the base-red test that started it hides all of these.
+- **A `go` command can leave a process behind that recreates its `HOME`.** With telemetry in its default local mode,
+  every `go` command starts a detached telemetry child (output to `/dev/null`, so it does not hold the caller's pipe)
+  that nothing waits for; if it runs after the caller removed a temporary `HOME`, its `os.MkdirAll` creates
+  `.config/go/telemetry/...` again. A fast-failing `go build` plus quick cleanup leaked the directory most often. Write
+  `off` to `os.UserConfigDir()/go/telemetry/mode` in a throwaway `HOME` before running `go`; the `GOTELEMETRY`
+  environment variable is ignored.
 
 ## Display-only conversation marks (#33332)
 
