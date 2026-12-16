@@ -23,5 +23,6 @@
   "media_budget_exceeded_hint": "Persona は大きすぎる履歴メディアを除いたテキスト要約で新しいコンテキストに引き継ぎ、元の履歴を保ったまま続けられます。",
   "media_budget_exceeded_new_chat_hint": "大きすぎる履歴メディアを除いて続けるには、新しい会話を始めてください。",
   "context_too_long": "この会話はモデルのコンテキスト上限を超えています。",
-  "context_too_long_hint": "Persona が以前のメッセージを圧縮し、最後のメッセージを送り直します。"
+  "context_too_long_hint": "Persona が以前のメッセージを圧縮し、最後のメッセージを送り直します。",
+  "runtime_step_desync": "エージェントのランタイムが実行途中でツール手順を取り消しました"
 }

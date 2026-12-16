@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"testing"
 	"time"
 )
@@ -146,5 +147,16 @@ func TestA2AParkedAnswerQueuesBehindRunningTask(t *testing.T) {
 			}
 			a2aWaitingTestTransition(t, d, storedHead, "completed", "completed")
 		})
+	}
+}
+
+func TestA2AWaitingParticipants(t *testing.T) {
+	d := open(t)
+	row := a2aWaitingTestCreate(t, d, "sample", "request", "worker", "submitted")
+	a2aWaitingTestTransition(t, d, row, "input_required", "input_required")
+	refs := []A2AParticipant{{"session:machine/source", "machine", "source"}, {"session:machine/worker", "machine", "worker"}, {"session:other/worker", "other", "worker"}}
+	got, err := d.A2AWaitingParticipants(t.Context(), refs)
+	if err != nil || len(got) != 2 || !slices.Contains(got, refs[0]) || !slices.Contains(got, refs[1]) {
+		t.Fatal(got, err)
 	}
 }

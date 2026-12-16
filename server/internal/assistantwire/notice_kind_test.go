@@ -80,7 +80,7 @@ func TestResolvedLaunchWireSwappedLauncher(t *testing.T) {
 		LaunchNoticeLauncherSwapped,
 		LaunchNoticeNote,
 		LaunchNoticePairSwitchedReadonly,
-		LaunchNoticePairSwitchedUnhealthy,
+		LaunchNoticePairSwitchedUnhealthy, LaunchNoticePairSwitchedSignedOut,
 	} {
 		r := ResolvedLaunchWire{Notices: []LaunchNoticeWire{{Kind: kind}}}
 		if !r.SwappedLauncher() {

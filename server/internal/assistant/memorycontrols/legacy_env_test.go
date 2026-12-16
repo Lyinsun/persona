@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -14,13 +13,13 @@ import (
 )
 
 var legacyEnvKeys = []string{
-	envMemoryLab,
-	envQualityReport,
-	envTaskOutcomeEvidence,
+	EnvMemoryLab,
+	EnvQualityReport,
+	EnvTaskOutcomeEvidence,
 	envPreferenceSourceEvidence,
-	envWeightedLexicalRanking,
-	envUniqueProjectAlias,
-	envRepeatMemoryCooldown,
+	EnvWeightedLexicalRanking,
+	EnvUniqueProjectAlias,
+	EnvRepeatMemoryCooldown,
 	envStyleRegressionGate,
 	envBudgetFairness,
 }
@@ -35,7 +34,7 @@ func setLegacyEnv(t *testing.T, values map[string]string) {
 	}
 }
 
-func TestLegacySettingsFromEnvMirrorsEveryGate(t *testing.T) {
+func TestLegacyEnvSettings(t *testing.T) {
 	tests := []struct {
 		name string
 		env  map[string]string
@@ -43,28 +42,28 @@ func TestLegacySettingsFromEnvMirrorsEveryGate(t *testing.T) {
 	}{
 		{"nil getenv", nil, assistantwire.MemoryQualitySettings{}},
 		{"no environment", map[string]string{}, assistantwire.MemoryQualitySettings{}},
-		{"master alone", map[string]string{envMemoryLab: "1"}, assistantwire.MemoryQualitySettings{}},
-		{"quality report", map[string]string{envMemoryLab: "1", envQualityReport: "1"},
+		{"master alone", map[string]string{EnvMemoryLab: "1"}, assistantwire.MemoryQualitySettings{}},
+		{"quality report", map[string]string{EnvMemoryLab: "1", EnvQualityReport: "1"},
 			assistantwire.MemoryQualitySettings{QualityReport: true}},
-		{"task outcome evidence", map[string]string{envMemoryLab: "1", envTaskOutcomeEvidence: "1"},
+		{"task outcome evidence", map[string]string{EnvMemoryLab: "1", EnvTaskOutcomeEvidence: "1"},
 			assistantwire.MemoryQualitySettings{TaskOutcomeEvidence: true}},
-		{"preference source evidence", map[string]string{envMemoryLab: "1", envPreferenceSourceEvidence: "1"},
+		{"preference source evidence", map[string]string{EnvMemoryLab: "1", envPreferenceSourceEvidence: "1"},
 			assistantwire.MemoryQualitySettings{PreferenceSourceEvidence: true}},
-		{"weighted lexical ranking", map[string]string{envMemoryLab: "1", envWeightedLexicalRanking: "1"},
+		{"weighted lexical ranking", map[string]string{EnvMemoryLab: "1", EnvWeightedLexicalRanking: "1"},
 			assistantwire.MemoryQualitySettings{WeightedLexicalRanking: true}},
-		{"weighted lexical ranking accepts loose spellings", map[string]string{envMemoryLab: " True ", envWeightedLexicalRanking: "ON"},
+		{"weighted lexical ranking accepts loose spellings", map[string]string{EnvMemoryLab: " True ", EnvWeightedLexicalRanking: "ON"},
 			assistantwire.MemoryQualitySettings{WeightedLexicalRanking: true}},
-		{"unique project alias", map[string]string{envMemoryLab: "1", envUniqueProjectAlias: "1"},
+		{"unique project alias", map[string]string{EnvMemoryLab: "1", EnvUniqueProjectAlias: "1"},
 			assistantwire.MemoryQualitySettings{UniqueProjectAlias: true}},
-		{"repeat memory cooldown trims", map[string]string{envMemoryLab: " 1 ", envRepeatMemoryCooldown: "1 "},
+		{"repeat memory cooldown trims", map[string]string{EnvMemoryLab: " 1 ", EnvRepeatMemoryCooldown: "1 "},
 			assistantwire.MemoryQualitySettings{RepeatMemoryCooldown: true}},
-		{"style regression gate", map[string]string{envMemoryLab: "1", envStyleRegressionGate: "1"},
+		{"style regression gate", map[string]string{EnvMemoryLab: "1", envStyleRegressionGate: "1"},
 			assistantwire.MemoryQualitySettings{StyleRegressionGate: true}},
-		{"budget fairness", map[string]string{envMemoryLab: "1", envBudgetFairness: "1"},
+		{"budget fairness", map[string]string{EnvMemoryLab: "1", envBudgetFairness: "1"},
 			assistantwire.MemoryQualitySettings{BudgetFairness: true}},
 		{"every gate on", map[string]string{
-			envMemoryLab: "1", envQualityReport: "1", envTaskOutcomeEvidence: "1", envPreferenceSourceEvidence: "1",
-			envWeightedLexicalRanking: "1", envUniqueProjectAlias: "1", envRepeatMemoryCooldown: "1",
+			EnvMemoryLab: "1", EnvQualityReport: "1", EnvTaskOutcomeEvidence: "1", envPreferenceSourceEvidence: "1",
+			EnvWeightedLexicalRanking: "1", EnvUniqueProjectAlias: "1", EnvRepeatMemoryCooldown: "1",
 			envStyleRegressionGate: "1", envBudgetFairness: "1",
 		}, assistantwire.MemoryQualitySettings{
 			QualityReport: true, TaskOutcomeEvidence: true, PreferenceSourceEvidence: true,
@@ -72,26 +71,52 @@ func TestLegacySettingsFromEnvMirrorsEveryGate(t *testing.T) {
 			StyleRegressionGate: true, BudgetFairness: true,
 		}},
 		{"a loose master value only satisfies the recall gate", map[string]string{
-			envMemoryLab: "true", envQualityReport: "1", envTaskOutcomeEvidence: "1", envPreferenceSourceEvidence: "1",
-			envWeightedLexicalRanking: "1", envUniqueProjectAlias: "1", envRepeatMemoryCooldown: "1",
+			EnvMemoryLab: "true", EnvQualityReport: "1", EnvTaskOutcomeEvidence: "1", envPreferenceSourceEvidence: "1",
+			EnvWeightedLexicalRanking: "1", EnvUniqueProjectAlias: "1", EnvRepeatMemoryCooldown: "1",
 			envStyleRegressionGate: "1", envBudgetFairness: "1",
 		}, assistantwire.MemoryQualitySettings{WeightedLexicalRanking: true}},
-		{"inner switch alone stays off", map[string]string{envQualityReport: "1", envBudgetFairness: "1"},
+		{"only cooldown and ranking accept padded digits", map[string]string{
+			EnvMemoryLab: "1", EnvQualityReport: " 1 ", EnvTaskOutcomeEvidence: " 1 ", envPreferenceSourceEvidence: " 1 ",
+			EnvWeightedLexicalRanking: " 1 ", EnvUniqueProjectAlias: " 1 ", EnvRepeatMemoryCooldown: " 1 ",
+			envStyleRegressionGate: " 1 ", envBudgetFairness: " 1 ",
+		}, assistantwire.MemoryQualitySettings{WeightedLexicalRanking: true, RepeatMemoryCooldown: true}},
+		{"only ranking accepts words", map[string]string{
+			EnvMemoryLab: "1", EnvWeightedLexicalRanking: " YeS ", EnvRepeatMemoryCooldown: "true",
+		}, assistantwire.MemoryQualitySettings{WeightedLexicalRanking: true}},
+		{"inner switch alone stays off", map[string]string{EnvQualityReport: "1", envBudgetFairness: "1"},
 			assistantwire.MemoryQualitySettings{}},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			if test.env == nil {
-				if got := legacySettingsFromEnv(nil); got != test.want {
-					t.Fatalf("settings=%+v, want %+v", got, test.want)
-				}
-				return
+			var getenv func(string) string
+			if test.env != nil {
+				getenv = func(key string) string { return test.env[key] }
 			}
-			setLegacyEnv(t, test.env)
-			if got := legacySettingsFromEnv(os.Getenv); got != test.want {
+			if got := ParseLegacyEnv(getenv).Settings(); got != test.want {
 				t.Fatalf("settings=%+v, want %+v", got, test.want)
 			}
 		})
+	}
+}
+
+func TestLegacyEnvironmentOnlyValues(t *testing.T) {
+	values := map[string]string{
+		EnvMemoryLab: "1", envCacheGuard: "1",
+		envRegressionPromptVersion: " prompt-v1 ", envRegressionModelVersion: "\tmodel-v2\n",
+	}
+	getenv := func(key string) string { return values[key] }
+	env := ParseLegacyEnv(getenv)
+	if !env.CacheGuard() || env.Settings() != (assistantwire.MemoryQualitySettings{}) {
+		t.Fatal("cache guard should be independent of the settings document")
+	}
+	values[envCacheGuard] = " 1 "
+	if ParseLegacyEnv(getenv).CacheGuard() {
+		t.Fatal("cache guard accepted a padded digit")
+	}
+	delete(values, EnvMemoryLab)
+	prompt, model := ParseLegacyEnv(getenv).RegressionVersions()
+	if prompt != "prompt-v1" || model != "model-v2" {
+		t.Fatalf("regression versions without the master switch = %q, %q", prompt, model)
 	}
 }
 
@@ -133,10 +158,18 @@ func TestSettingsHTTPWithoutDocumentReportsLegacyAndPutPreservesOtherSwitches(t 
 		return got
 	}
 
-	setLegacyEnv(t, map[string]string{envMemoryLab: "1", envQualityReport: "1", envUniqueProjectAlias: "1"})
-	want := assistantwire.MemoryQualitySettings{QualityReport: true, UniqueProjectAlias: true}
+	setLegacyEnv(t, map[string]string{
+		EnvMemoryLab: " 1 ", EnvQualityReport: "1", EnvUniqueProjectAlias: "1",
+		EnvWeightedLexicalRanking: " On ", EnvRepeatMemoryCooldown: " 1 ",
+	})
+	want := assistantwire.MemoryQualitySettings{WeightedLexicalRanking: true, RepeatMemoryCooldown: true}
 	if got := get(); got != want {
-		t.Fatalf("first GET without a document=%+v, want the effective legacy snapshot %+v", got, want)
+		t.Fatalf("GET with a padded master switch=%+v, want %+v", got, want)
+	}
+	t.Setenv(EnvMemoryLab, "1")
+	want.QualityReport, want.UniqueProjectAlias = true, true
+	if got := get(); got != want {
+		t.Fatalf("GET after changing the environment=%+v, want the effective legacy snapshot %+v", got, want)
 	}
 	if _, found := store.Raw(SettingsKey); found {
 		t.Fatal("GET without a document persisted a settings document")
@@ -196,7 +229,7 @@ func TestConcurrentSettingsHTTPAndControlReads(t *testing.T) {
 	store := platformtest.NewBase(t).MemStore()
 	mux := http.NewServeMux()
 	serveHTTP(func(pattern string, handler http.HandlerFunc) { mux.HandleFunc(pattern, handler) }, func() Store { return store })
-	setLegacyEnv(t, map[string]string{envMemoryLab: "1", envQualityReport: "1", envBudgetFairness: "1"})
+	setLegacyEnv(t, map[string]string{EnvMemoryLab: "1", EnvQualityReport: "1", envBudgetFairness: "1"})
 	t.Cleanup(func() {
 		setLegacyEnv(t, map[string]string{})
 		_ = Load(t.Context(), nil)

@@ -101,3 +101,14 @@ func (d *DB) DeleteTodoRolePipeline(ctx context.Context, todoID string) error {
 	_, err := d.pool.Exec(ctx, `DELETE FROM todo_role_pipelines WHERE todo_id = $1`, todoID)
 	return err
 }
+
+// PersonalRolePipelineIDs restores only the connector turns that still need
+// polling. A manager never replays a send after losing its result.
+func (d *DB) PersonalRolePipelineIDs(ctx context.Context) ([]string, error) {
+	rows, err := d.pool.Query(ctx, `SELECT todo_id FROM todo_role_pipelines
+  WHERE pipeline->'personal_turn'->>'id' <> '' AND pipeline->>'state' IN ('running','rework')`)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}

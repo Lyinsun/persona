@@ -24,6 +24,7 @@ import (
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	usagemeterlocal "github.com/nwverse/persona/server/internal/usagemeter/local"
 )
 
 // The T3 Code engine (docs/integrations/engines.md "T3 Code"). T3 Code (github.com/pingdotgg/t3code) runs coding agents
@@ -105,15 +106,7 @@ type t3codeServerState struct {
 }
 
 // t3codeHome is the T3 home: $T3CODE_HOME, else ~/.t3 (T3 Code's resolveBaseDir).
-func t3codeHome() string {
-	if v := strings.TrimSpace(os.Getenv("T3CODE_HOME")); v != "" {
-		return proto.ExpandHome(v, userHome())
-	}
-	if home := userHome(); home != "" {
-		return filepath.Join(home, ".t3")
-	}
-	return ""
-}
+func t3codeHome() string { return usagemeterlocal.T3Home(userHome()) }
 
 // t3codeServerOf reads the running server's state under home: the packaged server's (userdata) first, then a
 // development server's (dev). ok only for a state that names a loopback http origin and a process that is alive.

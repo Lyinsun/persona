@@ -23,5 +23,6 @@
   "media_budget_exceeded_hint": "Persona 可以用纯文本摘要开启干净上下文继续对话，跳过超大历史媒体，且保留原对话记录。",
   "media_budget_exceeded_new_chat_hint": "请新开一段对话以跳过超大历史媒体继续沟通，原对话记录会保留。",
   "context_too_long": "这个对话已经超出模型的上下文长度上限。",
-  "context_too_long_hint": "Persona 可以压缩较早的消息，然后重新发送你刚才的消息。"
+  "context_too_long_hint": "Persona 可以压缩较早的消息，然后重新发送你刚才的消息。",
+  "runtime_step_desync": "Agent 运行时在执行途中取消了工具步骤"
 }

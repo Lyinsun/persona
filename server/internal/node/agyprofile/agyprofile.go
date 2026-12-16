@@ -8,6 +8,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"io"
 	"slices"
 	"strings"
 
@@ -19,7 +20,27 @@ import (
 // ErrDrainAfterCommit marks a drain error that occurred after Enabled=false was
 // already written to profiles.json, so RPC callers still notify clients of the
 // committed launcher change while surfacing the drain error.
-var ErrDrainAfterCommit = errors.New("agy-profile: drain failed after committing disable")
+var (
+	ErrDrainAfterCommit = errors.New("agy-profile: drain failed after committing disable")
+	ErrExists           = errors.New("agy-profile: profile already exists")
+	ErrNotFound         = errors.New("agy-profile: unknown profile")
+)
+
+// MapError translates profile domain sentinels into structured RPC refusals.
+// Post-commit drain failures pass through unchanged so callers still observe
+// ErrDrainAfterCommit and emit launcher-change notifications.
+func MapError(err error) error {
+	switch {
+	case errors.Is(err, ErrDrainAfterCommit):
+		return err
+	case errors.Is(err, ErrExists):
+		return Refusal("already_exists", "Antigravity profile already exists.")
+	case errors.Is(err, ErrNotFound):
+		return Refusal("not_found", "Antigravity profile not found.")
+	default:
+		return err
+	}
+}
 
 // WrapDrainAfterCommit marks err with ErrDrainAfterCommit while preserving err
 // for errors.Is / errors.As callers.
@@ -87,6 +108,73 @@ func ApplyPatch[T any](
 	}
 	if change.Enabled == proto.BoolFalse && drain != nil {
 		return WrapDrainAfterCommit(drain(string(change.ID)))
+	}
+	return nil
+}
+
+// ApplyRemove validates existence of id, acquires the per-profile login lock,
+// disables and drains active workers, runs cleanup, and removes id from profiles.
+// When allowUnregistered is true and id is not registered, cleanup still runs
+// if exists reports an entry on disk; otherwise ErrNotFound is returned without
+// acquiring lockLogin.
+func ApplyRemove[T any](
+	profiles []T,
+	id string,
+	allowUnregistered bool,
+	exists func() (bool, error),
+	lockLogin func() (io.Closer, error),
+	idOf func(T) string,
+	isEnabled func(T) bool,
+	disable func(*T),
+	write func([]T) error,
+	drain func(string) error,
+	cleanup func() error,
+) error {
+	index := slices.IndexFunc(profiles, func(p T) bool { return idOf(p) == id })
+	if index < 0 {
+		if !allowUnregistered || exists == nil {
+			return ErrNotFound
+		}
+		ok, err := exists()
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return ErrNotFound
+		}
+	}
+	if lockLogin != nil {
+		login, err := lockLogin()
+		if err != nil {
+			return err
+		}
+		if login != nil {
+			defer login.Close()
+		}
+	}
+	disabled := false
+	if index >= 0 && isEnabled(profiles[index]) {
+		disable(&profiles[index])
+		if err := write(profiles); err != nil {
+			return err
+		}
+		disabled = true
+	}
+	if drain != nil {
+		if err := drain(id); err != nil {
+			if disabled {
+				return WrapDrainAfterCommit(err)
+			}
+			return err
+		}
+	}
+	if cleanup != nil {
+		if err := cleanup(); err != nil {
+			return err
+		}
+	}
+	if index >= 0 {
+		return write(slices.Delete(profiles, index, index+1))
 	}
 	return nil
 }

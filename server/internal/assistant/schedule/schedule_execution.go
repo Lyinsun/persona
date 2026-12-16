@@ -104,6 +104,10 @@ func checkTaskExecutionSpace(t Task) error {
 // Before continuing a space's assistant, verify its actual cwd against the node's canonical directory of the space
 // (a space without one fails: prepareSpace refuses it).
 func (s *Component) TaskSourceCwd(ctx context.Context, t Task) (string, bool) {
+	return s.taskSourceCwd(ctx, t, false)
+}
+
+func (s *Component) taskSourceCwd(ctx context.Context, t Task, ongoing bool) (string, bool) {
 	if t.Space == "" {
 		return "", true
 	}
@@ -111,7 +115,11 @@ func (s *Component) TaskSourceCwd(ctx context.Context, t Task) (string, bool) {
 	if !known || !c.Assistant || c.Space != t.Space {
 		return "", false
 	}
-	cwd, err := s.host.PrepareSpace(ctx, t.MachineID, t.Space)
+	machine := t.MachineID
+	if ongoing && c.ExecutionMachineID() != "" {
+		machine = string(c.ExecutionMachineID())
+	}
+	cwd, err := s.host.PrepareSpace(ctx, machine, t.Space)
 	return cwd, err == nil && cwd != "" && c.Cwd == cwd
 }
 

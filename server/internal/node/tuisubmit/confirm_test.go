@@ -286,3 +286,123 @@ func TestReasonErrorStable(t *testing.T) {
 		t.Fatal("reason error mapping wrong")
 	}
 }
+
+// /compact (bare or with instructions) is recognized from the pasted text by
+// its first word only, so a same-prefix command such as /compact-other is not
+// treated as the local compaction command.
+func TestIsCompactCommandText(t *testing.T) {
+	for _, c := range []struct {
+		text string
+		want bool
+	}{
+		{"/compact", true},
+		{"/compact   ", true},
+		{"/compact focus on auth tests", true},
+		{"  /compact", true}, // Fields skips leading whitespace, matching node.isCompactSend
+		{"\n/compact", true},
+		{"/compact-other", false},
+		{"/compactx", false},
+		{"compact", false},
+		{"fix the flaky test", false},
+		{"", false},
+	} {
+		if got := isCompactCommandText(c.text); got != c.want {
+			t.Errorf("isCompactCommandText(%q) = %v, want %v", c.text, got, c.want)
+		}
+	}
+}
+
+// The /compact user row is persisted only after compaction finishes (measured
+// ~34 s, past the default 12 s grace). For that command a deterministically
+// empty box must confirm delivery even when the transcript is known but never
+// proves the row: one Enter, success, no alert. Using the production default
+// config (12 s grace) proves the success does not depend on the grace length.
+func TestRunCompactCommandEmptyBoxSucceedsWithoutTranscriptRow(t *testing.T) {
+	d := &lateTranscriptDriver{landAfter: 1 << 30} // the row never lands
+	cfg := defaultConfig()
+	cfg.compactCommand = true
+	var alerted Reason
+	alertCalls := 0
+	res := run(context.Background(), d, cfg, func(r Reason, _ int) {
+		alerted, alertCalls = r, alertCalls+1
+	})
+	if !res.delivered {
+		t.Fatalf("/compact with an empty box must be delivered without the transcript row: %+v", res)
+	}
+	if res.reason != ReasonNone {
+		t.Fatalf("reason = %v, want None", res.reason)
+	}
+	if d.enters != 1 || d.pastes != 1 {
+		t.Fatalf("want exactly one paste and one Enter, got paste=%d enter=%d", d.pastes, d.enters)
+	}
+	if alertCalls != 0 {
+		t.Fatalf("no failure alert expected on success, got %d (%v)", alertCalls, alerted)
+	}
+}
+
+// The same late/absent transcript row must still be a Mismatch for an ordinary
+// prompt: the compact exception must not weaken the normal dual-evidence check.
+func TestRunOrdinaryMessageEmptyBoxStillMismatchesWithoutTranscriptRow(t *testing.T) {
+	d := &lateTranscriptDriver{landAfter: 1 << 30}
+	res := run(context.Background(), d, fastConfig(), nil)
+	if res.delivered || res.reason != ReasonMismatch {
+		t.Fatalf("ordinary prompt without the transcript row must stay Mismatch, got %+v", res)
+	}
+	if d.enters != 1 {
+		t.Fatalf("an empty box must not trigger another Enter, got %d", d.enters)
+	}
+}
+
+// delayedTranscriptDriver models a row whose persistence starts after a real
+// delay longer than the configured grace, matching /compact's observed ~34 s
+// row delay against the 12 s grace (time is compressed in the test).
+type delayedTranscriptDriver struct {
+	enters    int
+	landedAt  time.Time
+	landAfter time.Duration
+}
+
+func (d *delayedTranscriptDriver) Paste(context.Context) error { return nil }
+func (d *delayedTranscriptDriver) Enter(context.Context) error {
+	d.enters++
+	if d.landedAt.IsZero() {
+		d.landedAt = time.Now().Add(d.landAfter)
+	}
+	return nil
+}
+func (d *delayedTranscriptDriver) Sleep(context.Context, time.Duration) error { return nil }
+func (d *delayedTranscriptDriver) Observe(context.Context) (obs, error) {
+	if d.enters == 0 {
+		return obs{box: BoxMine, transcriptKnown: true}, nil
+	}
+	return obs{box: BoxEmpty, transcriptKnown: true, transcript: time.Now().After(d.landedAt)}, nil
+}
+
+// The /compact row lands after the grace window would have expired: the
+// compact path must accept the empty box immediately and never wait for the
+// row. The ordinary path with the same timing must spend the grace and fail.
+func TestRunCompactCommandIgnoresRowLandingAfterGrace(t *testing.T) {
+	cfg := fastConfig()
+	cfg.transcriptGrace = 40 * time.Millisecond
+	cfg.compactCommand = true
+	d := &delayedTranscriptDriver{landAfter: 160 * time.Millisecond}
+	start := time.Now()
+	res := run(context.Background(), d, cfg, nil)
+	if !res.delivered {
+		t.Fatalf("compact with a row landing after grace must succeed: %+v", res)
+	}
+	if elapsed := time.Since(start); elapsed > 100*time.Millisecond {
+		t.Fatalf("compact must not wait for the late row/grace, took %v", elapsed)
+	}
+	if d.enters != 1 {
+		t.Fatalf("compact needs exactly one Enter, got %d", d.enters)
+	}
+
+	ordinary := fastConfig()
+	ordinary.transcriptGrace = 40 * time.Millisecond
+	d2 := &delayedTranscriptDriver{landAfter: 160 * time.Millisecond}
+	res2 := run(context.Background(), d2, ordinary, nil)
+	if res2.delivered || res2.reason != ReasonMismatch {
+		t.Fatalf("ordinary prompt with a post-grace row must stay Mismatch, got %+v", res2)
+	}
+}

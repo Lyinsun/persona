@@ -1,6 +1,7 @@
 {
   "row_header": "会話行に表示する項目",
   "todo_tag": "行 To-Do タグ",
+  "direction_badge": "行方向バッジ",
   "directions_max_visible": "方向の表示数",
   "directions_order": "方向の並び順",
   "time_sort": "時間順の安定化",

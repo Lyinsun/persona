@@ -14,6 +14,8 @@ Compaction is complete. Tools are available again. Drop any text-only, no-tools,
 {{.Text}}
 {{end}}{{with index .More 0}}
 {{if or (eq $.Language "English") (eq $.Language "en")}}{{.}} more. Check todo_list.{{else if or (eq $.Language "日本語") (eq $.Language "ja")}}残り {{.}} 件は todo_list で確認してください。{{else}}另有 {{.}} 条，用 todo_list 查看。{{end}}
+{{end}}{{with .Promises}}
+{{.}}
 {{end}}{{if .Active}}
 {{if or (eq .Language "English") (eq .Language "en")}}Active tasks{{else if or (eq .Language "日本語") (eq .Language "ja")}}進行中のタスク{{else}}活跃事项{{end}}{{end}}{{range .Active}}
 [active | {{.Source}}]

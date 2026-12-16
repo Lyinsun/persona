@@ -263,8 +263,10 @@ func (h *transientTestHost) ScheduleFailureTarget(context.Context, Task) (string
 }
 func (h *transientTestHost) GateRun(context.Context, Task) error                         { return nil }
 func (h *transientTestHost) RetargetFormerMainTask(context.Context, *Task, *ScheduleRun) {}
-func (h *transientTestHost) PrepareWorkoutRun(_ context.Context, t Task) (Task, string)  { return t, "" }
-func (h *transientTestHost) SettingsMachineID(context.Context) string                    { return "mac" }
+func (h *transientTestHost) PrepareWorkoutRun(_ context.Context, t Task) (Task, WorkoutRouting) {
+	return t, WorkoutRouting{}
+}
+func (h *transientTestHost) SettingsMachineID(context.Context) string { return "mac" }
 func (h *transientTestHost) WorkEntry([2]string) (db.SessionWork, bool) {
 	return db.SessionWork{}, false
 }

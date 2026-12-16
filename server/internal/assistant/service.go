@@ -25,6 +25,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/autopull"
 	"github.com/nwverse/persona/server/internal/assistant/bgjob"
 	"github.com/nwverse/persona/server/internal/assistant/briefingadapt"
+	"github.com/nwverse/persona/server/internal/assistant/cardburst"
 	"github.com/nwverse/persona/server/internal/assistant/clubagentread"
 	"github.com/nwverse/persona/server/internal/assistant/commandgate"
 	"github.com/nwverse/persona/server/internal/assistant/convproject"
@@ -510,8 +511,7 @@ type Service struct {
 	approvals          approvalBook                 // approval_clarify.go: clarified prepared approvals and their result delivery
 	cards              cardLedger                   // card_layers.go: the cards pushed to the owner, counted by day, source and which of the six kinds
 	cardAsks           sync.Map                     // card_layers.go: the source of each card ask has up (interaction id → source)
-	ownerQuestionMu    sync.Mutex                   // fleet_ix.go: ownerQuestionRings
-	ownerQuestionRings map[string]ownerQuestionRing // machine+"\x00"+session → the owner question already pushed
+	ownerQuestions     *cardburst.OwnerQuestionGate // fleet_ix.go: one push per owner question
 	live               contextState                 // context.go
 	rulebooksComponent rulebooksRef                 // rulebooks_wire.go: the managed rulebooks (internal/assistant/rulebooks)
 	todos              todoBook                     // todos.go
@@ -632,6 +632,14 @@ func New(o Options) *Service {
 		decisionScratchRoot: o.DecisionScratchRoot,
 		machineHandoffWake:  make(chan struct{}, 1), a2aWake: make(chan struct{}, 1), a2aLogicalWrites: make(chan struct{}, 4),
 		devicesList: devicelist.New[devicesListReply](time.Now)}
+	s.ownerQuestions = cardburst.NewOwnerQuestionGate(time.Now, func(ix proto.Interaction) bool {
+		return s.inputCardSource(ix, false) == cardOwnerTurnQuestion
+	}, func(id string) bool {
+		s.fleet.mu.Lock()
+		defer s.fleet.mu.Unlock()
+		_, pending := s.fleet.interactions[id]
+		return pending
+	})
 	s.knowledge = newKnowledge(s, o.KB) // the knowledge base (knowledge_wire.go); it opens when first needed
 	s.relays.now = o.RelayNow
 	if o.SpeakerTurnsImport {

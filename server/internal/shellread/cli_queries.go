@@ -9,7 +9,7 @@ import (
 
 var (
 	gwCmdNameRe = lazyre.New(`^[A-Za-z0-9._-]+$`)
-	gwPsColsRe  = lazyre.New(`^[A-Za-z0-9_,=%:-]+$`)
+	gwPsColsRe  = lazyre.New(`^[A-Za-z0-9_,=%: -]+$`)
 	gwPsPIDsRe  = lazyre.New(`^[0-9]+(?:,[0-9]+)*$`)
 )
 
@@ -80,32 +80,96 @@ func proveCommandVArgs(args []string) bool {
 	return true
 }
 
+func validPsCols(v string) bool {
+	trimmed := strings.TrimSpace(v)
+	return trimmed != "" && !strings.HasPrefix(trimmed, "-") && gwPsColsRe.MatchString(v)
+}
+
 func provePsArgs(args []string) bool {
 	if len(args) == 0 {
 		return true
 	}
 	for i := 0; i < len(args); i++ {
 		a := args[i]
-		switch a {
-		case "aux", "ax", "-ef", "-e", "-f", "-A", "--no-headers":
-			continue
-		case "-o":
-			if i+1 >= len(args) || !gwPsColsRe.MatchString(args[i+1]) {
+		if strings.HasPrefix(a, "--") {
+			flag, val, inline := strings.Cut(a, "=")
+			switch flag {
+			case "--no-headers":
+				if inline {
+					return false
+				}
+			case "--format":
+				if !inline {
+					if i+1 >= len(args) {
+						return false
+					}
+					i++
+					val = args[i]
+				}
+				if !validPsCols(val) {
+					return false
+				}
+			case "--pid":
+				if !inline {
+					if i+1 >= len(args) {
+						return false
+					}
+					i++
+					val = args[i]
+				}
+				if !gwPsPIDsRe.MatchString(val) {
+					return false
+				}
+			default:
 				return false
 			}
-			i++
-		case "-p":
-			if i+1 >= len(args) || !gwPsPIDsRe.MatchString(args[i+1]) {
+			continue
+		}
+		if strings.HasPrefix(a, "-") && len(a) > 1 {
+			// POSIX dashed flags only: reject macOS/BSD -E (environment dump) and unknown flags.
+			for j := 1; j < len(a); j++ {
+				switch a[j] {
+				case 'e', 'f', 'A', 'a', 'x', 'w':
+				case 'o':
+					val := a[j+1:]
+					if val == "" {
+						if i+1 >= len(args) {
+							return false
+						}
+						i++
+						val = args[i]
+					}
+					if !validPsCols(val) {
+						return false
+					}
+					j = len(a)
+				case 'p':
+					val := a[j+1:]
+					if val == "" {
+						if i+1 >= len(args) {
+							return false
+						}
+						i++
+						val = args[i]
+					}
+					if !gwPsPIDsRe.MatchString(val) {
+						return false
+					}
+					j = len(a)
+				default:
+					return false
+				}
+			}
+			continue
+		}
+		switch a {
+		case "aux", "auxw", "auxww", "ax", "axw", "axww":
+		case "axo", "axwo", "axwwo":
+			if i+1 >= len(args) || !validPsCols(args[i+1]) {
 				return false
 			}
 			i++
 		default:
-			if val, ok := strings.CutPrefix(a, "-o"); ok && val != "" && gwPsColsRe.MatchString(val) {
-				continue
-			}
-			if val, ok := strings.CutPrefix(a, "-p"); ok && val != "" && gwPsPIDsRe.MatchString(val) {
-				continue
-			}
 			// Reject BSD `e` (environment dump, e.g., `ps auxe`, `ps eww`, `ps e`) and all other unknown flags.
 			return false
 		}
@@ -339,7 +403,17 @@ func ContainerQuery(w []string) bool {
 	case "network", "volume":
 		return len(w) == 3 && w[2] == "ls"
 	case "compose":
-		return len(w) == 3 && w[2] == "ps"
+		if len(w) < 3 || w[2] != "ps" {
+			return false
+		}
+		for _, arg := range w[3:] {
+			switch arg {
+			case "-a", "--all", "-q", "--quiet", "-aq", "-qa":
+			default:
+				return false
+			}
+		}
+		return true
 	case "ps", "images", "logs", "inspect", "version", "info", "stats":
 	default:
 		return false
@@ -353,8 +427,12 @@ func ContainerQuery(w []string) bool {
 				return false
 			}
 			noStream = true
-		case "-a", "--all", "-q", "--quiet", "--no-trunc":
+		case "-a", "--all", "-q", "--quiet", "-aq", "-qa", "--no-trunc":
 			if cmd != "ps" && cmd != "images" && cmd != "stats" {
+				return false
+			}
+		case "-t", "--timestamps":
+			if cmd != "logs" {
 				return false
 			}
 		default:
@@ -365,12 +443,20 @@ func ContainerQuery(w []string) bool {
 				operands++
 				continue
 			}
+			if cmd == "logs" {
+				if v, ok := strings.CutPrefix(w[i], "-n"); ok && v != "" && !strings.HasPrefix(v, "=") {
+					if !digits(v) {
+						return false
+					}
+					continue
+				}
+			}
 			k, v, ok := optionValue(w, &i)
 			if !ok {
 				return false
 			}
 			switch k {
-			case "--tail":
+			case "--tail", "-n":
 				if cmd != "logs" || !digits(v) {
 					return false
 				}
@@ -472,19 +558,120 @@ func KubeQuery(w []string) bool {
 	return true
 }
 
-var lsofFlag = lazyre.New("^(-[nPiU]+|-i(TCP|UDP)?(:[0-9]+)?|-sTCP:LISTEN|-p[0-9]+)$")
+func validLsofPortRange(s string) bool {
+	if s == "" {
+		return false
+	}
+	lo, hi, hasRange := strings.Cut(s, "-")
+	if !hasRange {
+		return digits(lo)
+	}
+	return digits(lo) && digits(hi)
+}
+
+func validLsofInternetSpec(s string) bool {
+	if s == "" {
+		return false
+	}
+	if s[0] == '4' || s[0] == '6' {
+		s = s[1:]
+	}
+	if len(s) >= 3 && (strings.EqualFold(s[:3], "TCP") || strings.EqualFold(s[:3], "UDP")) {
+		s = s[3:]
+	}
+	if s == "" {
+		return true
+	}
+	if s[0] != ':' {
+		return false
+	}
+	return validLsofPortRange(s[1:])
+}
+
+func validLsofStateSpec(s string) bool {
+	proto, state, ok := strings.Cut(s, ":")
+	if !ok || !strings.EqualFold(proto, "TCP") {
+		return false
+	}
+	switch strings.ToUpper(state) {
+	case "LISTEN", "ESTABLISHED", "SYN_SENT", "SYN_RECV",
+		"FIN_WAIT_1", "FIN_WAIT_2", "TIME_WAIT", "CLOSE",
+		"CLOSE_WAIT", "LAST_ACK", "CLOSING", "CLOSED", "BOUND", "IDLE":
+		return true
+	default:
+		return false
+	}
+}
+
+func validLsofPIDList(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, part := range strings.Split(s, ",") {
+		if !digits(part) {
+			return false
+		}
+	}
+	return true
+}
 
 func LsofQuery(w []string) bool {
 	if len(w) < 1 || w[0] != "lsof" {
 		return false
 	}
 	for i := 1; i < len(w); i++ {
-		if w[i] == "-p" && i+1 < len(w) && digits(w[i+1]) {
-			i++
-			continue
-		}
-		if !lsofFlag.MatchString(w[i]) {
+		arg := w[i]
+		if len(arg) < 2 || arg[0] != '-' {
 			return false
+		}
+		flags := arg[1:]
+		for j := 0; j < len(flags); j++ {
+			switch flags[j] {
+			case 'n', 'P', 'U', 't', 'a':
+				continue
+			case 'i':
+				rest := flags[j+1:]
+				if rest == "" {
+					if i+1 < len(w) && validLsofInternetSpec(w[i+1]) {
+						i++
+					}
+					j = len(flags)
+					continue
+				}
+				if validLsofInternetSpec(rest) {
+					j = len(flags)
+					continue
+				}
+				// Otherwise `-i` has no inline spec and is followed by more short flags (e.g. `-nPiU`).
+			case 's':
+				val := flags[j+1:]
+				if val == "" {
+					if i+1 >= len(w) {
+						return false
+					}
+					i++
+					val = w[i]
+				}
+				if !validLsofStateSpec(val) {
+					return false
+				}
+				j = len(flags)
+			case 'p':
+				val := flags[j+1:]
+				if val == "" {
+					if i+1 >= len(w) {
+						return false
+					}
+					i++
+					val = w[i]
+				}
+				if !validLsofPIDList(val) {
+					return false
+				}
+				j = len(flags)
+			default:
+				return false
+			}
 		}
 	}
 	return true

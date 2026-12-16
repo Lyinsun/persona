@@ -29,6 +29,7 @@ package tuisubmit
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 )
 
@@ -98,6 +99,12 @@ type config struct {
 	// seconds after the box clears (scheduled/direction turns), so a prefix
 	// mismatch or a late write must not be reported as undelivered.
 	transcriptGrace time.Duration
+	// compactCommand marks a /compact-style local slash command. Claude Code
+	// clears the box as soon as Enter is accepted but writes the command's
+	// user row only after the compaction finishes (measured at ~34 s), far
+	// beyond transcriptGrace. For these commands a deterministically empty box
+	// is itself proof of delivery; ordinary prompts keep the transcript check.
+	compactCommand bool
 	// maxFollowups is the number of Enter-only follow-ups while our draft is
 	// still held.
 	maxFollowups int
@@ -124,6 +131,17 @@ func legacyConfig() config {
 	c.transcriptGrace = 3 * time.Second
 	c.maxFollowups = 2 // the legacy loop sends three Enters total
 	return c
+}
+
+// isCompactCommandText reports whether the pasted prompt is Claude Code's
+// /compact local command, bare or with compaction instructions. Only the first
+// whitespace-separated word counts, so a prefix-sharing command such as
+// /compact-other is excluded. It mirrors the node root's isCompactSend
+// classification; the confirmer receives the raw pasted text, which for a
+// slash command starts with the command at byte zero.
+func isCompactCommandText(s string) bool {
+	f := strings.Fields(s)
+	return len(f) > 0 && f[0] == "/compact"
 }
 
 func (c config) withDefaults() config {
@@ -222,9 +240,14 @@ func runStrict(ctx context.Context, d driver, cfg config, alertFn alert) result 
 		}
 		switch o.box {
 		case BoxEmpty:
-			if !o.transcriptKnown {
+			if !o.transcriptKnown || cfg.compactCommand {
+				// Slash command / no transcript: empty box is enough. A
+				// /compact command is handled locally by Claude Code: the box
+				// clears on acceptance while its user row is persisted only
+				// after compaction completes, so waiting for the row would
+				// report a successful compaction as undelivered.
 				r.delivered = true
-				return r // slash command / no transcript: empty box is enough
+				return r
 			}
 			// The box is already empty, so Enter did submit; the transcript row
 			// may simply land late (scheduled/direction turns persist after the
@@ -368,7 +391,7 @@ func confirmWindow(ctx context.Context, d driver, cfg config) (obs, error) {
 			if o.box == BoxMine {
 				return o, nil
 			}
-			if o.box == BoxEmpty && !o.transcriptKnown {
+			if o.box == BoxEmpty && (!o.transcriptKnown || cfg.compactCommand) {
 				return o, nil
 			}
 		}

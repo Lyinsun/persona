@@ -242,18 +242,20 @@ func HostnameReads(args []string) bool {
 
 var (
 	fdLongBool = map[string]bool{
-		"--hidden": true, "--no-ignore": true, "--no-ignore-vcs": true, "--no-ignore-parent": true,
-		"--unrestricted": true, "--case-sensitive": true, "--ignore-case": true, "--glob": true,
-		"--fixed-strings": true, "--absolute-path": true, "--list-details": true, "--follow": true,
-		"--full-path": true, "--print0": true, "--quiet": true, "--prune": true,
-		"--strip-cwd-prefix": true, "--one-file-system": true, "--show-errors": true,
+		"--hidden": true, "--no-hidden": true, "--no-ignore": true, "--no-ignore-vcs": true,
+		"--no-ignore-parent": true, "--no-ignore-dot": true, "--no-ignore-global": true,
+		"--no-require-git": true, "--unrestricted": true, "--case-sensitive": true,
+		"--ignore-case": true, "--glob": true, "--fixed-strings": true, "--absolute-path": true,
+		"--list-details": true, "--follow": true, "--no-follow": true, "--full-path": true,
+		"--print0": true, "--quiet": true, "--prune": true, "--strip-cwd-prefix": true,
+		"--one-file-system": true, "--show-errors": true,
 	}
 	fdLongValued = map[string]bool{
 		"--max-depth": true, "--min-depth": true, "--exact-depth": true, "--type": true,
 		"--extension": true, "--exclude": true, "--size": true, "--changed-within": true,
-		"--changed-before": true, "--color": true, "--threads": true, "--max-results": true,
-		"--format": true, "--path-separator": true, "--ignore-file": true, "--search-path": true,
-		"--base-directory": true,
+		"--changed-after": true, "--changed-before": true, "--color": true, "--threads": true,
+		"--max-results": true, "--format": true, "--path-separator": true, "--ignore-file": true,
+		"--search-path": true, "--base-directory": true, "--and": true,
 	}
 )
 

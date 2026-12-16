@@ -95,12 +95,6 @@ func directionPromptEdit(before string, raw json.RawMessage) (string, error) {
 	return settings.ApplyDirectionPromptEdit(before, raw, cleanDirectionNotes)
 }
 
-// directionPromptChanged returns the changed text with nearby context, so a late edit remains visible after the
-// card's display clip instead of showing the same unchanged prefix on both sides. Inputs are valid UTF-8.
-func directionPromptChanged(before, after string) (string, string) {
-	return changedExcerpt(before, after)
-}
-
 // setDirectionPromptSetting prepares a card against the exact notes_at read. Approval applies that same computed edit,
 // not a fresh edit against newer text, and setCurrentDirectionNotes serializes Leaders changes and checks the baseline
 // under the direction lock.
@@ -125,7 +119,7 @@ func (s *Service) setDirectionPromptSetting(ctx context.Context, id, name string
 	if name == settings.ShortApprovalID(id) {
 		name = s.directionApprovalNames(ctx, cfg, []string{id}, nil)[id]
 	}
-	shownBefore, shownAfter := directionPromptChanged(before, after)
+	shownBefore, shownAfter := settings.ChangedExcerpt(before, after)
 	applyFn := func(ctx context.Context) (string, error) {
 		_, _, err := s.setCurrentDirectionNotes(ctx, id, after, &notesFrom{At: beforeAt})
 		var changed *notesChanged

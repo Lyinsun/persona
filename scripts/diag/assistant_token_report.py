@@ -139,6 +139,11 @@ def token_count(value):
     return value if type(value) is int and value >= 0 else None
 
 
+def text_bytes(text):
+    # Count unpaired surrogates by their JSON escape, as request_breakdown.size does.
+    return len(text.encode("utf-8", errors="backslashreplace"))
+
+
 def message_text(entry):
     """The typed text of a user line, or None when the line is a tool result, meta or a compaction summary."""
     if entry.get("type") != "user" or entry.get("isMeta") or entry.get("isCompactSummary"):
@@ -236,12 +241,12 @@ class Report:
         if not counted:
             return
         self.kinds[kind]["rounds"] += 1
-        self.kinds[kind]["typed_bytes"] += len(text.encode())
+        typed = text_bytes(text)
+        self.kinds[kind]["typed_bytes"] += typed
         if kind == "supervision":
-            body = rest.encode()
             m = MANUAL_START.search(rest)
-            manual = len(rest[m.start():].encode()) if m else 0
-            self.events.append((len(text.encode()), len(body), manual))
+            manual = text_bytes(rest[m.start():]) if m else 0
+            self.events.append((typed, text_bytes(rest), manual))
 
     def add_file(self, path):
         if self.breakdown is not None:

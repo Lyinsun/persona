@@ -1,5 +1,6 @@
 {
   "reason_runtime_unknown": "ランタイム「{runtime}」は不明です。",
+  "reason_channel_unhealthy": "{machine} では現在、チャネル「{channel}」を利用できません。",
   "reason_channel_unknown": "チャネル「{channel}」は不明です。",
   "reason_no_common_protocol": "「{runtime}」は {needs} で通信しますが、チャネル「{channel}」は {offers} しか提供しないため接続できません。",
   "reason_model_not_offered": "チャネル「{channel}」はモデル {model} を提供していません。",
@@ -78,6 +79,7 @@
   "refusal_launcher_unknown": "このコンピュータにランチャー「{launcher}」はありません。",
   "refusal_machine_no_candidate": "この起動を実行できるオンラインのコンピュータがありません。",
   "notice_pair_switched_readonly": "読み取り専用を強制できない {skipped} をスキップし、{runtime} / {channel} に切り替えました。",
+  "notice_pair_switched_signed_out": "{skipped} にサインインしていないため、{runtime} / {channel} に切り替えました。",
   "notice_pair_switched_unhealthy": "不健全な {skipped} をスキップし、{runtime} / {channel} に切り替えました。",
   "notice_default_model_replaced": "既定モデル {original} はここでは利用できないため、{replacement} を使用します。",
   "notice_default_effort_dropped": "「{runtime}」で未対応の既定思考レベル {effort} を省略しました。",

@@ -275,7 +275,7 @@ func (n *Node) claudeDirActiveSince(dir, real string, since time.Time) bool {
 			}
 		}
 	}
-	if _, ok := n.dirReadable(dir, time.Now().Add(n.dirProbes.listBudget())); !ok {
+	if _, ok := n.dirReadable(dir, time.Now().Add(n.dirProbes.ListBudget())); !ok {
 		return false
 	}
 	if st, err := os.Stat(filepath.Join(dir, "history.jsonl")); err == nil && st.ModTime().After(since) {

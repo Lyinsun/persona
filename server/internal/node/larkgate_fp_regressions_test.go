@@ -285,7 +285,7 @@ func TestLarkCommandLookupFlags(t *testing.T) {
 		{"command -- -v lark-cli stays non-lookup", `command -- -v lark-cli`, true, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			v := classifyLark(tc.command, gates, t.TempDir(), testGatewayRisk)
+			v := classifyLark(tc.command, gates, t.TempDir(), fakeRisk)
 			if v.unknown != tc.wantUnknown || len(v.calls) != tc.wantCalls {
 				t.Fatalf("classifyLark(%q): unknown=%v calls=%d (nonCall=%v), want unknown=%v calls=%d",
 					tc.command, v.unknown, len(v.calls), v.nonCallMentionsGateOrCLI, tc.wantUnknown, tc.wantCalls)

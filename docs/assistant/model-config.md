@@ -616,7 +616,12 @@ The assistant can read and change the four independently stored background API c
 
 To choose a provider, set `value` to an ID from `purpose.provider_ids`, as in
 `{"action":"set","key":"model_config.kb","value":"launcher.example"}`. A different provider clears the old model, effort,
-and permission mode, as in Model Settings. For `model_config.inbox.triage`, `model_config.agent.delegate`, and
+and permission mode, as in Model Settings. The same four groups also accept a sparse object
+`{"provider"?, "model"?, "effort"?}` with only the fields to change (#33251), for example
+`{"action":"set","key":"model_config.kb","value":{"provider":"launcher.example","model":"model-id","effort":"low"}}`;
+the provider may be omitted to tune model/effort on the current provider, and a named model must be in that provider's
+advertised model list while a named effort must be one the model advertises. The refusal lists the valid choices and
+creates no card. For `model_config.inbox.triage`, `model_config.agent.delegate`, and
 `model_config.translate`, `value: null` clears that row's model override and follows its default again. The phone card
 shows the effective model before and after the change. On approval, the manager rechecks the row revision,
 compatibility and the effective model the card showed.

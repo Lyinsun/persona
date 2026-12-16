@@ -16,6 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/dispatchworkspace/dispatchworkspaceadapt"
 	"github.com/nwverse/persona/server/internal/assistant/managedworkspace"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
+	"github.com/nwverse/persona/server/internal/assistant/spaceprofile"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/herdr"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -134,9 +135,7 @@ func (s *Service) prepareScratchWorkspace(ctx context.Context, t *PlanTask, dryR
 	return res, nil
 }
 
-// normalizeDispatchWorkspace is the one entry shared by task_plan, task start admission and agent_start. A Space
-// caller's default cwd, Space root and Space subdirectories become a managed space selection; main-assistant and
-// foreign-Space paths are refused before the older directory guards run.
+// Only managed requests and omitted directories use space placement.
 func (s *Service) normalizeDispatchWorkspace(ctx context.Context, hintMachine, session string, t *PlanTask) error {
 	if t == nil {
 		return nil
@@ -197,21 +196,23 @@ func (s *Service) normalizeDispatchWorkspace(ctx context.Context, hintMachine, s
 		}
 		return bindSpace(t.Workspace)
 	}
-	if caller != "" && spaceDir == "" {
-		if t.Cwd == "" || identity.SpaceAt(cwd) == caller || hasHost && s.spaceSlugAt(ctx, hostMachine, cwd) == caller {
-			return i18n.Err("assistant-tasks_workspace.space_dir_unknown")
+	cat := workdirCatalog(m, s.tracks(ctx))
+	owner, verdict := cat.JudgeWorkdirForCaller(identity.NodePath(cwd), caller)
+	if caller != "" && spaceDir == "" && (t.Cwd == "" || owner.Slug == caller) {
+		return i18n.Err("assistant-tasks_workspace.space_dir_unknown")
+	}
+	if verdict.Rejected() {
+		if caller == "" || verdict == spaceprofile.WorkdirVerdictRejectAssistant() {
+			return i18n.Err("rpc-errors.agent_assistant_workspace")
 		}
+		if verdict == spaceprofile.WorkdirVerdictRejectCrossSpace() {
+			return i18n.Err("assistant-tasks_workspace.space_cross")
+		}
+		return i18n.Err("assistant-tasks_workspace.space_workdir_required")
 	}
-	foreignSpace := ""
-	if hasMachine {
-		foreignSpace = s.spaceSlugAt(ctx, m, cwd)
-	} else {
-		foreignSpace = identity.SpaceAt(cwd)
-	}
-	mainAssistant := identity.IsMainAssistantDir(cwd) || hasMachine && mainAssistantWorkspace(m, cwd)
 	result := dispatchworkspaceadapt.Resolve(dispatchworkspaceadapt.Record{
 		CallerSpace: caller, SpaceDir: spaceDir, Cwd: cwd, Workspace: workspace,
-		ForeignSpace: foreignSpace, MainAssistant: mainAssistant,
+		ForeignSpace: owner.Slug,
 	})
 	switch result.Failure {
 	case "":
@@ -232,6 +233,12 @@ func (s *Service) normalizeDispatchWorkspace(ctx context.Context, hintMachine, s
 		return i18n.Err("assistant-tasks_workspace.space_dir_unknown")
 	default:
 		return i18n.Err("assistant-tasks_workspace.space_system_path")
+	}
+	if owner.Slug != "" {
+		if requested != "" && (!hasMachine || !s.sameMachine(m.ID, hostMachine.ID)) {
+			return i18n.Err("assistant-tasks_workspace.space_host_required")
+		}
+		s.pinSpaceTaskToHost(ctx, hostMachine, t)
 	}
 	switch result.Mode {
 	case "space":

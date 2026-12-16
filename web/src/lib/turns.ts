@@ -12,7 +12,7 @@ import { engineSwitchOf, type EngineSwitch } from "./engine-switch";
 import { IMAGE_EXTS, isImagePath } from "./files";
 import { injectedOf } from "./injected";
 import { markModelChanges, markReplyModels, type ModelChange, type ReplyModel } from "./model-change";
-import { backgroundFoldCategory, backgroundNewsNotice, foldsLeaderChatBackground, foldsMainChatBackground, ownerVisibleBackgroundRound, receiptOf, type BackgroundFoldCategory } from "./main-chat-fold";
+import { backgroundFoldCategory, backgroundNewsNotice, foldsLeaderChatBackground, foldsMainChatBackground, ownerVisibleBackgroundRound, receiptOf, type BackgroundFoldCategory, type LeaderTimelineMode } from "./main-chat-fold";
 import { sourceKey, sourceOf, userSourceSentinel } from "./message-source";
 import { canonicalMcpToolName, isPersonaMcpServer, readPersonaToolCall } from "./persona-tool-call";
 import { attachedAgentNotices, taskCalls } from "./task-association";
@@ -1292,10 +1292,8 @@ export interface ChatLinesOptions {
   background?: boolean;
   /** This is the main conversation: unpromoted supervision belongs in Background activity. */
   main?: boolean;
-  /** This is a direction leader conversation: automated inputs render compactly and routine automated rounds fold inline in Focused view. */
-  leader?: boolean;
-  /** When `leader` is true, expand all automated rounds chronologically instead of folding routine ones. */
-  leaderFullLog?: boolean;
+  /** Leader timeline mode (`"legacy"` keeps pre-#33055 rules; `"focused"` / `"full"` enable compact automated strips and Focused/Full log filtering). */
+  leaderTimelineMode?: LeaderTimelineMode;
   /** The main conversation opted in to folding ordinary nonempty relay replies. Explicit promotions stay visible. */
   foldRoutineRelayReplies?: boolean;
   /** The hub's push grading switch. With `main` and `background` on, the main chat folds every background category
@@ -1395,12 +1393,14 @@ export function chatLines(items: Item[], opts: ChatLinesOptions = {}): ChatLine[
   const attached = attachedAgentNotices(items);
   const feed = withoutReplayedInputs(items).filter((i) => !attached.has(i.id));
   const background = opts.background === true;
-  const leader = opts.leader === true && !opts.main;
-  const leaderFullLog = leader && opts.leaderFullLog === true;
+  const leaderMode: LeaderTimelineMode = !opts.main && (opts.leaderTimelineMode === "focused" || opts.leaderTimelineMode === "full")
+    ? opts.leaderTimelineMode
+    : "legacy";
+  const leaderFullLog = leaderMode === "full";
   // Full-caliber background folding (lib/main-chat-fold.ts, #7711): the main chat with both switches on, or a
   // direction leader conversation in Focused view, folds every category that module names.
   const mainFullFold = foldsMainChatBackground({ isMain: opts.main, foldBackground: background, pushGrading: opts.pushGrading });
-  const leaderFold = foldsLeaderChatBackground({ isLeader: leader, foldBackground: background, fullLog: leaderFullLog });
+  const leaderFold = foldsLeaderChatBackground({ mode: leaderMode, foldBackground: background });
   const fullFold = mainFullFold || leaderFold;
   const blocks = buildBlocks(foldCompactions(feed), background, fullFold || leaderFullLog);
   const source = feed.at(-1);
@@ -1512,7 +1512,7 @@ export function chatLines(items: Item[], opts: ChatLinesOptions = {}): ChatLine[
   lineUsage(out, items);
   const lines = markReplyModels(markModelChanges(foldRecaps(foldAPIErrors(out)), opts.collaborationRoles), opts);
   if (background) hideScheduledPrompts(lines);
-  if (leader) compactAutomatedInputs(lines);
+  if (leaderMode !== "legacy") compactAutomatedInputs(lines);
   let previous: string | undefined;
   for (const line of lines) {
     if (line.kind === "supervision") {

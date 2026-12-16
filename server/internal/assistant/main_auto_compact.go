@@ -7,6 +7,8 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/autocompact"
 	"github.com/nwverse/persona/server/internal/assistant/maincompact"
+	"github.com/nwverse/persona/server/internal/assistant/matter/truth"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -169,4 +171,32 @@ func mainAutoCompactTurnEndOf(v Settings) bool {
 
 func (s *Service) mainAutoCompactTurnEnd(ctx context.Context) bool {
 	return mainAutoCompactTurnEndOf(s.settings(ctx))
+}
+
+func (h *autoCompactHost) AuditWaits(ctx context.Context, machine, sid, summary string) {
+	s := h.s
+	cfg := s.settings(ctx)
+	if !autoSupervisionOf(cfg) || s.compactRole(ctx, cfg, machine, sid) == "" || s.ensureTodosLoaded(ctx) != nil {
+		return
+	}
+	todos, hidden := s.recoveryTodos(ctx, sid, cfg.Main == sid, Todo{}, false)
+	if hidden == nil {
+		return
+	}
+	waits := truth.Read(ctx, waitHost{s, todos, machine, sid, nil, hidden, nil})
+	autocompact.Correct(ctx, s.store(), waits, machine, sid, summary, string(s.lang(ctx)), func(key, text string) error {
+		_, err := s.queueRelayDurable(sid, relayMsg{OnceID: key, From: "compact_audit", FromTitle: "Persona", Tool: "compact_audit", Text: text, At: time.Now().UTC()})
+		return err
+	})
+}
+
+func (h *autoCompactHost) AuditConversation(ctx context.Context, machine, sid string) (*db.LogicalConversation, error) {
+	st, ok := h.s.store().(logicalConversationStore)
+	if !ok {
+		return nil, db.ErrConversationDeleted
+	}
+	return h.s.physicalLogicalConversation(ctx, st, machine, sid)
+}
+func (h *autoCompactHost) AuditRead(ctx context.Context, machine, method string, params, out any) error {
+	return h.s.physicalHistoryCall(withLiveHistoryRead(ctx), machine, method, params, out)
 }

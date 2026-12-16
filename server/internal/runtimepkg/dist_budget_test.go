@@ -630,7 +630,10 @@ func TestDistBudget(t *testing.T) {
 	// while keeping live owner/child turns protected (`integrations/antigravity/src/work-progress.ts`,
 	// `integrations/antigravity/lib/{work-progress,runtime}.js`) add 1,039 B packed over origin/main
 	// (500,563 B -> 501,602 B, exact measured size).
-	const budget = 501_602
+	// Listing pinned assistant conversations on top of the agy companion's 14-day / 80-session window instead of
+	// inside it, so they cannot leave ordinary coding sessions no place (`integrations/antigravity/lib/runtime.js`,
+	// #33405), adds 28 B packed (501,602 B -> 501,630 B, exact measured size).
+	const budget = 501_630
 	_, out := generateIntegrations(t)
 	entries, err := os.ReadDir(out)
 	if err != nil {

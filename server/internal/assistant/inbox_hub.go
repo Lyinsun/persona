@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/ai"
+	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -168,6 +169,13 @@ func (s *Service) connectorReply(ctx context.Context, source string, r connector
 		// Composite one-shot approvals require verified group ChatScope through
 		// InboxOutboundSend and must never travel over legacy connectorReply.
 		return false, i18n.Err("assistant-outbound.scope_changed")
+	}
+	if automatic && (((approval.Kind == "card" || approval.Kind == "autonomous") && !approval.LegacyNoPayloadHash) || approval.ApprovedPayloadHash != "") {
+		sentHash := outboundvoice.ComputeConnectorReplyPayloadHash(source, r.Thread, approval.Identity, r.Text, approval.RendererVersion)
+		if err := outboundvoice.VerifyApprovedPayloadHash(approval.ApprovedPayloadHash, sentHash); err != nil {
+			return false, err
+		}
+		approval.SentPayloadHash = sentHash
 	}
 	if automatic || params["sender_identity"] == "user" {
 		var policy struct {

@@ -77,6 +77,16 @@ func TestOpBashVerdict(t *testing.T) {
 	t.Setenv(opServiceAccountEnv, "")
 
 	denied := []string{
+		`env FOO=1 op read op://vault/item`,
+		`command op read op://vault/item`,
+		`sudo op read op://vault/item`,
+		`timeout -s KILL 5 op read op://vault/item`,
+		"bash <<'EOF'\nop read op://vault/item\nEOF",
+		`ol --help "unclosed; op read op://vault/item`,
+		`env -S 'op read' op://v/i`,
+		`env -S op read op://v/i`,
+		`env --split-string='op read' op://v/i`,
+		`env -S 'bash -c' 'op read op://v/i'`,
 		"op vault list",
 		"/opt/homebrew/bin/op vault list",
 		"op",

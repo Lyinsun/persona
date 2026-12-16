@@ -236,6 +236,18 @@
                   "maximum": 120,
                   "default": 30
                 },
+                "max_wait_s": {
+                  "type": "integer",
+                  "minimum": -1,
+                  "maximum": 2592000,
+                  "description": "Independent stall bound shorter than until; wake your supervisor if the wait lasts this long without a hit. 0 uses the hub default (4h); -1 disables."
+                },
+                "stall_after_s": {
+                  "type": "integer",
+                  "minimum": -1,
+                  "maximum": 2592000,
+                  "description": "Wake early when successive readings have the same output hash for this long. 0 uses the hub default (90m); -1 disables."
+                },
                 "trigger": {
                   "type": "string",
                   "enum": [

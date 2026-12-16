@@ -44,6 +44,7 @@ const memoryExtensionIDPrefix = "memory-extension:"
 type RecallEntry struct {
 	id         string
 	rawID      string
+	origin     string
 	text       string
 	matchText  string
 	facet      string
@@ -383,7 +384,7 @@ func selectRecallLegacy(
 			})
 			continue
 		}
-		matched, subjectHits, exactSubjectHits := ScoreEntry(e.MatchText(), e.facet, e.tags, e.categories, terms)
+		matched, subjectHits, exactSubjectHits, _ := e.score(terms)
 		if matched == 0 {
 			continue
 		}
@@ -511,7 +512,7 @@ func selectRecall(
 			})
 			continue
 		}
-		matched, subjectHits, exactSubjectHits, discriminativeHit := ScoreEntryDetail(e.MatchText(), e.facet, e.tags, e.categories, terms)
+		matched, subjectHits, exactSubjectHits, discriminativeHit := e.score(terms)
 		if matched == 0 {
 			continue
 		}

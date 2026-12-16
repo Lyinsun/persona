@@ -334,6 +334,8 @@ POSITIONAL_ACTIONS = {'hoverDeckPill': (2, 3), 'shortcut': (1, 4), 'setOnClickPe
                       'CapsuleControl': (1, 2)}
 HOST_CONTROLS = {'MenuRow', 'SidebarPageEntry', 'SidebarPageRow', 'SidebarMoreToggleRow', 'JMenu',
                  'selectable', 'AssistPickerChip', 'startActivityAndCollapse', 'setContentIntent', 'addAction'}
+# Count icon mounts only in registered conversation rows. Artwork and tint are presentation details.
+ROW_ICONS = {'ConversationRow': 'JIcon', 'AssistantChatTitle': 'SymbolGlyph', 'SidebarConversationLabel': 'SymbolGlyph'}
 
 
 def actions(path, source, start, end, scope, binding=''):
@@ -427,6 +429,8 @@ def actions(path, source, start, end, scope, binding=''):
             key, target = POSITIONAL_ACTIONS[word]
             if len(args) > max(key, target):
                 yield scope, word, identity(args[key]), operation(args[target])
+        elif word == ROW_ICONS.get(scope):
+            yield scope, word, '', binding
         elif word in CONTROLS:
             index, name = control(source, index)
             if name is not None:
@@ -608,7 +612,8 @@ def projections(path, source):
             if w[i - 2:i + 2] == ['ordered', '.', 'filter', '(']:
                 predicate = w[i + 2:source.ends[i + 1]]
                 yield 'filter', 'ordered switch' if 'switch' in predicate else 'ordered'
-        if word in ('shows', 'headerVisibility', 'deviceVisibility', 'messageMore', 'choice', 'nativeActionOrder',
+        if word in ('showDirectionBadges', 'showDirectionMark', 'showsDirectionBadge',
+                    'shows', 'headerVisibility', 'deviceVisibility', 'messageMore', 'choice', 'nativeActionOrder',
                     'pinnedDeviceEntries', 'placedChatMenuActions', 'guardConversationLayoutActions') or (
                 word in ('order', 'menu', 'visibility', 'pinned', 'more') and i >= 2 and
                 w[i - 1] in ('.', '::') and re.search('placement|layout', w[i - 2], re.I)):

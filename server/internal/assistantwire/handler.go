@@ -266,9 +266,11 @@ type ContextParams struct {
 // Receipts also carry what else the hub wants confirmed as delivered with the message (the background supervisor's
 // announcement, item_id "background_supervisor"): the node sends them all back as they are.
 type ContextResult struct {
-	RecoveryID          string             `json:"recovery_id,omitempty"`
-	Recovery            string             `json:"recovery,omitempty"`
-	CompactInstructions string             `json:"compact_instructions,omitempty"`
+	RecoveryID string `json:"recovery_id,omitempty"`
+	Recovery   string `json:"recovery,omitempty"`
+	// CompactInstructions is non-nil whenever the hub intentionally supplies an instruction, including the empty
+	// string of "none" mode. Recovery-only answers leave it nil so an older node keeps its cached instruction (#32648).
+	CompactInstructions *string            `json:"compact_instructions,omitempty"`
 	Text                string             `json:"text"`
 	Revision            int64              `json:"revision,omitempty"` // orders one conversation's snapshots: the node asks again rather than send an older one that came late
 	ViewErrors          string             `json:"view_errors,omitempty"`

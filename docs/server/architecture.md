@@ -2044,16 +2044,17 @@ packages of their own (#22545); meanwhile the root package only shrinks.
   for, kept all together or not at all. `entity_links.go` moved with the codemod
   (`server/scripts/assistant_extract/entitylinks.map` has the replay command and the hand edits). It holds no state, so
   the `Service` gains no field: the root makes it at each use through `s.entityLinks()` (`entitylinks_wire.go`, with
-  its `Host` over `platform.Base` and `platform.Routes`). The graph is read and written under the models'
-  configuration lock, as before, so the `Host` hands over the models component; the rest are narrow questions in its
-  own words (the reading extension's request, whether a request may write, and whether a session is hidden from the
-  reader), so no root type is in its signatures. Whether a session is hidden is the session lists' own rule, which
-  stays in the root behind the `Host`'s `HidesSession`: an assistant conversation by its categories, another session
-  by its space. `New` binds the component's routes itself (`s.entityLinks().Routes()`), and `bus.go` compiles unchanged
-  through one-line forwarders in the wire file. The root's integration tests (the extension trust's rule through a whole
-  `Service`, and the bus's `entities.session_links`) stay in the root and read the graph through its routes, so the
-  component has no test hooks; the tests that need only the store and the sessions are the component's, on a
-  `platformtest.FakeBase`.
+  its `Host` over `platform.Base` and `platform.Routes`). One query reads `entities.graph`, `entities.graph.state`
+  and both row revisions. Resource visibility uses the links from that same snapshot. Every edit checks both row
+  revisions in `CompareSettingsRevisions` and advances the public graph revision once in the same transaction.
+  On conflict the component reloads the graph and rechecks the edit, including missing resources and parent cycles.
+  The database coordinates writers across component instances. The `Host` supplies the reading extension's request,
+  whether a request may write, and whether a session is hidden from the reader.
+  The session lists' visibility rule stays in the root behind `HidesSession`. It checks an assistant conversation's
+  categories and any other session's space. `New` binds the component's routes through `s.entityLinks().Routes()`.
+  The bus uses the wire adapter. The root's integration tests drive the real `Service` and `entities.session_links`.
+  The `entitylinks/entitylinkstest` test kit checks the same visible resources, links and revision through the
+  service and the component's routes on a `platformtest.FakeBase`. It needs no production test hook.
 - **The Task Workspace board's projection** is `assistant/task/workspace` (#7891; step 2 of the move plan on #19908):
   the To-dos board's status groups with goal folding, its direction groups, sidebar tree and counts, its project groups,
   a to-do's effective direction, and the projected-view predicates they share. `todo_board_projection.go` moved with the

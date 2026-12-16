@@ -120,6 +120,13 @@ func (r *echoRecord) clip() {
 	}
 }
 
+func (r echoRecord) recordStart(n *Node, id, text string) {
+	r.SessionID, r.Text = id, text
+	if n.echoes.expect(r) {
+		n.notifyEcho(r)
+	}
+}
+
 // expect records a send to tie; false when it was known already (a record handed back by the hub).
 func (l *echoLog) expect(r echoRecord) bool {
 	if r.SessionID == "" || r.ClientMsgID == "" {

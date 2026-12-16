@@ -27,6 +27,7 @@ import (
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/visiblewrite"
 )
 
 // Connectors: each source of the user's information plugs in as a connector, and the hub's pipes pick up what it
@@ -119,9 +120,7 @@ func (h *Manager) callConnector(ctx context.Context, by asker, name string, args
 	origin := snapshotConnectorCallOrigin(ctx)
 	// The pending write must own its inputs across detachment. Neither the
 	// caller's buffer nor the displayed card can change the approved targets.
-	if isMailAction(name) {
-		args = slices.Clone(args)
-	}
+	args = slices.Clone(args)
 	// A standing send rule never releases files. Ask about this send first,
 	// then confirm the exact files and recipients in the mail connector.
 	files := mailHasAttachments(name, args)
@@ -174,9 +173,6 @@ func (h *Manager) callConnector(ctx context.Context, by asker, name string, args
 		DecisionClass: class, OutwardWrite: class == proto.DecisionOutward, Private: privacyReview || files,
 		CreatedAt: now, ExpiresAt: now.Add(15 * time.Minute),
 	}
-	if isMailAction(name) {
-		ix.ToolInput = slices.Clone(ix.ToolInput)
-	}
 	var (
 		followRule connector.UserRule
 		canFollow  bool
@@ -196,6 +192,7 @@ func (h *Manager) callConnector(ctx context.Context, by asker, name string, args
 	if moveCall != nil {
 		moveSummary = moveCall.summary
 	}
+	approvedPayloadHash := prep.ApprovedPayloadHash()
 	deniedText := "The user declined " + name + "."
 	unansweredText := prompts.RenderOutboundUnanswered(prompts.OutboundUnanswered{Outcome: proto.OutcomeUnanswered, Nothing: name + " did not run"})
 	durable := buildConnectorDurable(by, name, prep, origin, class, confirmEach, privacyReview, canFollow, summary, moveSummary, ix, deniedText, unansweredText)
@@ -230,6 +227,12 @@ func (h *Manager) callConnector(ctx context.Context, by asker, name string, args
 			if confirmEach {
 				applyCtx = connector.ConfirmEach(applyCtx)
 			}
+			applyInput := prep.Input()
+			sentPayloadHash := connector.PayloadHash(prep.ConnectorID(), name, applyInput)
+			if err := visiblewrite.VerifyPayloadHash(approvedPayloadHash, sentPayloadHash); err != nil {
+				prep.Discard()
+				return "", fmt.Errorf("%w: %w", approval.ErrNotApplied, err)
+			}
 			applyTrace := &sentTrace{by: by, card: ix.ID, answeredBy: r.AnsweredBy}
 			applyCtx = context.WithValue(applyCtx, sentTraceKey{}, applyTrace)
 			if moveCall != nil {
@@ -243,12 +246,12 @@ func (h *Manager) callConnector(ctx context.Context, by asker, name string, args
 				handled  bool
 			)
 			if picked {
-				if res, handled, applyErr = h.applyDelegatedPick(applyCtx, prep.ConnectorID(), name, prep.Input(), pick); handled {
+				if res, handled, applyErr = h.applyDelegatedPick(applyCtx, prep.ConnectorID(), name, applyInput, approvedPayloadHash, true, pick); handled {
 					prep.Discard() // the write ran with always_allow instead of the prepared arguments
 				}
 			}
 			if !handled {
-				res, applyErr = h.applyConnector(applyCtx, by, name, prep.Input(), ix.ExpiresAt, r, func(checked context.Context) (proto.ToolResult, error) {
+				res, applyErr = h.applyConnector(applyCtx, by, name, applyInput, ix.ExpiresAt, r, func(checked context.Context) (proto.ToolResult, error) {
 					return prep.Apply(checked, ix.ID)
 				})
 			}

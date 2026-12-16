@@ -194,6 +194,15 @@ func TestListPersistentRoles(t *testing.T) {
 				b.SetSessions("box", proto.Session{MachineID: "box", SessionID: id, Assistant: true, Status: proto.StatusDone})
 				m := NewModule(b, h, original.ids)
 				m.Check(ctx, "box", id)
+				n, _, labels, err := store.PromiseReceipts(ctx, digest("box/"+id))
+				if err != nil || n != i+1 || len(labels) != n {
+					t.Fatal(n, labels, err)
+				}
+				for _, label := range labels {
+					if (role == "space") != (label == "") {
+						t.Fatal(role, label)
+					}
+				}
 				logs := b.Logs()
 				if len(logs) != 1 || !strings.Contains(logs[0], "session_role="+role+" K=2 M=1 untracked_count=1 ") || h.count() != 0 {
 					t.Fatalf("unexpected role or count %v", logs)

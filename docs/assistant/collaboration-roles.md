@@ -70,8 +70,32 @@ task's word and tone, as the task's row and header do, and mark that stage stopp
 
 Upgrading an open single-Agent task by hand is a low-frequency secondary action: with the Labs switch on, its `⋯`
 menu offers **Run as a role pipeline…**, which opens a dialog with the stage composer. If the task already has a
-running Agent, the dialog says that starting sends Stage 1's instructions to that same Agent; the Start button is the
-confirmation. There is no permanent button in the chat header.
+running Agent, the dialog explains that Stage 1 goes to that same Agent by default unless an Ensemble Agent is
+selected. There is no permanent button in the chat header.
+
+### Personal Agents in a pipeline
+
+In the Web stage composer, choose a role, then reopen its menu and pick a new or existing writable
+conversation under **Ensemble**. A paired owner can search longer lists by name. Choosing the same role
+again restores its configured runtime without resetting the contract. The optional
+`personal_agent` field identifies the account by `account_id` and optionally a `session_key`. It changes the
+executor, not the role or its evidence requirements. Stages requiring an isolated local worktree, including
+implementation, stay on terminal Agents. A read-only instruction in a personal conversation is not a local
+filesystem sandbox. Only share material the chosen service should see.
+
+The composer reads `GET /api/v1/assistant/collaboration-roles?personal_agents=1` separately so discovery cannot
+hold up ordinary role selection. The manager checks availability against the live connector again before sending.
+A paired owner's direct start can initiate the first turn. Later stages and plan starts wait for **Send to Agent**
+unless the existing session has a background follow lease. This action posts the displayed `expected_revision`
+to `POST /api/v1/todos/{id}/pipeline/dispatch`. The connector still makes the final authorization and confirmation
+decision. Neither a saved device ID nor a fallback terminal can authorize a later turn.
+
+Each turn hands over the task title, bounded notes, stage instructions and relevant previous evidence. The manager
+stores the dispatch before sending, polls the chosen session and accepts only a complete assistant JSON receipt
+with the matching turn ID. A normal chat reply, a stale turn or an idle status cannot pass a stage. The same
+contract, commit check, rework budget and supervisor review apply. A role switch keeps the conversation but retires
+the old turn; a cancellation stops tracking without deleting the conversation. If delivery is uncertain, check the
+conversation before retrying. No receipt within 24 hours moves the pipeline to Needs you.
 
 ### Receipts and progression
 

@@ -4,7 +4,9 @@ package assistant
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"html"
 	"os"
 	"slices"
@@ -14,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/assistant/matter/truth"
+	"github.com/nwverse/persona/server/internal/assistant/repositorystore"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -24,15 +27,11 @@ func TestCompactRecoveryTodoNotes(t *testing.T) {
 	ctx := context.Background()
 	s := newKBService(t, newFakeHub().withMachine())
 	setSettings(t, s, func(v *Settings) { v.Main = "main" })
-	if err := s.ensureTodosLoaded(ctx); err != nil {
-		t.Fatal(err)
-	}
+	mustDo(t, s.ensureTodosLoaded(ctx))
 
 	project := &kb.Project{Slug: "recovery", Name: "Recovery"}
 	store := kbEng(t, s).Store
-	if err := store.PutProject(project); err != nil {
-		t.Fatal(err)
-	}
+	mustDo(t, store.PutProject(project))
 	projectState := strings.Repeat("Project state. ", 28) + "Project checkpoint."
 	if err := os.WriteFile(store.Path(kb.KindProject, project.Slug, "STATE.md"), []byte(projectState), 0600); err != nil {
 		t.Fatal(err)
@@ -113,13 +112,13 @@ func TestGoldenCompactRecoveryConfiguredSummaryLanguage(t *testing.T) {
 	for _, tc := range []struct{ locale, want string }{{"zh-Hans", "压缩摘要必须使用简体中文"}, {"en", "Write every compaction summary in English"}, {"ja", "圧縮要約は必ず日本語"}} {
 		f.hello.Locale = tc.locale
 		got := s.Context(context.Background(), ContextParams{SessionID: "ordinary", MachineID: "server"})
-		if !strings.Contains(got.CompactInstructions, tc.want) || got.Recovery != "" {
+		if got.CompactInstructions == nil || !strings.Contains(*got.CompactInstructions, tc.want) || got.Recovery != "" {
 			t.Fatalf("locale %s: %+v", tc.locale, got)
 		}
-		if !strings.Contains(s.claudeMD(context.Background(), "server", false), got.CompactInstructions) {
+		if !strings.Contains(s.claudeMD(context.Background(), "server", false), *got.CompactInstructions) {
 			t.Fatal("automatic Claude compaction lost the configured instructions")
 		}
-		golden(t, "compact_instructions."+tc.locale, got.CompactInstructions)
+		golden(t, "compact_instructions."+tc.locale, *got.CompactInstructions)
 	}
 }
 
@@ -221,11 +220,7 @@ func TestPromptContextDedupCompactRecovery(t *testing.T) {
 	prepared.State = append(prepared.State, prompts.RecoveryEntry{Source: "todo/active", Text: "Current task status"})
 	decision := "Verbatim owner decision. " + strings.Repeat("Details. ", 300)
 	prepared.Decisions = append(prepared.Decisions, prompts.RecoveryEntry{Source: "todo/active/decision/one", Text: decision})
-	s.compactRecovery.mu.Lock()
-	s.compactRecovery.entries = map[[2]string]compactRecoveryCached{
-		{p.MachineID, p.SessionID}: {data: prepared, at: time.Now()},
-	}
-	s.compactRecovery.mu.Unlock()
+	prepareRecovery(t, s, p.MachineID, p.SessionID, prepared)
 	setSettings(t, s, func(v *Settings) { v.PromptContextDedup = ptr(true) })
 	p.RecoveryOnly = true
 	got := s.compactRecoveryContext(ctx, p).Recovery
@@ -322,10 +317,8 @@ func TestCompactRecoveryNativeHookUsesPreparedScopedRecords(t *testing.T) {
 			f.hello.Locale = tc.locale
 			s := newTestService(t, f)
 			setSettings(t, s, func(v *Settings) { v.Main = "main" })
-			s.compactRecovery.entries = map[[2]string]compactRecoveryCached{
-				{"server", "main"}: {data: compactRecoveryData{State: []prompts.RecoveryEntry{{Source: "todo/prepared", Text: "PREPARED_STATE"}}}, at: time.Now()},
-				{"other", "main"}:  {data: compactRecoveryData{State: []prompts.RecoveryEntry{{Source: "todo/other", Text: "OTHER_MACHINE"}}}, at: time.Now()},
-			}
+			prepareRecovery(t, s, "server", "main", compactRecoveryData{State: []prompts.RecoveryEntry{{Source: "todo/prepared", Text: "PREPARED_STATE"}}})
+			prepareRecovery(t, s, "other", "main", compactRecoveryData{State: []prompts.RecoveryEntry{{Source: "todo/other", Text: "OTHER_MACHINE"}}})
 			f.setItems(proto.Item{ID: "latest", Seq: 9, Role: "user", Kind: proto.KindText, Text: "LATEST_QUOTE"})
 			got := s.Context(t.Context(), ContextParams{MachineID: "server", SessionID: "main", RecoveryID: "native-checkpoint", RecoveryOnly: true})
 			if got.Text != "" || got.RecoveryID != "native-checkpoint" || !strings.Contains(got.Recovery, "PREPARED_STATE") || !strings.Contains(got.Recovery, "LATEST_QUOTE") || strings.Contains(got.Recovery, "OTHER_MACHINE") {
@@ -444,11 +437,45 @@ func TestCompactRecoveryExpiredPrewarm(t *testing.T) {
 	e.s.prepareCompactRecovery(context.WithValue(t.Context(), st, true), ContextParams{MachineID: "server", SessionID: "main"})
 	c := &e.s.compactRecovery
 	waitFor(t, "expired recovery prewarm", func() bool {
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		return c.busy != nil && !c.busy[[2]string{"server", "main"}]
+		return !c.Preparing([2]string{"server", "main"})
 	})
-	if len(c.entries) != 0 {
+	if _, ok := c.Load([2]string{"server", "main"}, 0); ok {
 		t.Fatal("cached an expired recovery")
+	}
+}
+
+func prepareRecovery(t *testing.T, s *Service, machine, sid string, data compactRecoveryData) {
+	key := [2]string{machine, sid}
+	s.compactRecovery.Prepare(t.Context(), key, 0, func(context.Context) compactRecoveryData { return data })
+	waitFor(t, "prepared recovery", func() bool { return !s.compactRecovery.Preparing(key) })
+}
+
+func TestCompactRecoveryRetiresHistoricalCardlessReview(t *testing.T) {
+	old := time.Now().AddDate(0, 0, -9)
+	todo := Todo{DoneAt: &old, DoneBy: db.DoneByReview, Supervision: &Supervision{State: reviewAccepted}}
+	ask := acceptAsk{AskedAt: old, NoCard: true, Conclusion: true}
+	for _, policy := range []string{"", "guided", "autonomous"} {
+		if acceptRoundWaits(&ask, todo, false, policy) || !ask.AcceptedAt.IsZero() {
+			t.Fatal(policy)
+		}
+	}
+	ask.MessageID = "card"
+	if !acceptRoundWaits(&ask, todo, false, "guided") {
+		t.Fatal("live card lost")
+	}
+}
+
+func TestCompactRecoveryLiveReceipts(t *testing.T) {
+	ctx, st := t.Context(), repositorystore.New(todoTestDB(t))
+	s := newTodoEnv(t, st).s
+	setSettings(t, s, func(v *Settings) { v.Main, v.MachineID = "main", "server" })
+	prepareRecovery(t, s, "server", "main", compactRecoveryData{})
+	scope := fmt.Sprintf("%x", sha256.Sum256([]byte("server/main")))
+	mustDo(t, st.ApplyPromiseReceipts(ctx, scope, "main", map[string]string{strings.Repeat("a", 64): "weekly check"}, nil))
+	p := ContextParams{MachineID: "server", SessionID: "main", RecoveryID: "latest", RecoveryOnly: true}
+	for _, got := range []string{s.compactRecoveryContext(ctx, p).Recovery, s.handoffOpenTodos(ctx, "main")} {
+		if !strings.Contains(got, "aaaaaaaaaaaa") {
+			t.Fatalf("missing live receipt: %s", got)
+		}
 	}
 }

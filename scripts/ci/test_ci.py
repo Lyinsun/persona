@@ -304,11 +304,40 @@ class PullRequestBaseTests(unittest.TestCase):
             env["PR_HEAD"] = head
             subprocess.run([host_bash.bash(), "-c", select], cwd=self.repo, env=env, check=True, capture_output=True)
             self.assertEqual(["base=" + base, *expected], self.output_file.read_text().splitlines())
-            for labels, body, valid in (([], None, False), ([{"name": "core-change"}], "TBD", False),
-                                        ([{"name": "core-change"}], "## Why this must change the core\nShared rules", True)):
+            for labels, body, has_meta in (([], None, False), ([{"name": "core-change"}], "TBD", False),
+                                           ([{"name": "core-change"}], "## Why this must change the core\nShared rules", True)):
                 self.event_file.write_text(json.dumps({"pull_request": {"labels": labels, "body": body}}))
-                result = subprocess.run([host_bash.bash(), "-e", "-c", metadata], cwd=self.repo, env=env, capture_output=True)
-                self.assertEqual(result.returncode, 0 if valid or not core else 1, (path, result.stderr))
+                result = subprocess.run([host_bash.bash(), "-e", "-c", metadata], cwd=self.repo, env=env,
+                                        capture_output=True, text=True, encoding="utf-8")
+                # Advisory only (#17195 / #33297): the workflow delegates to core-change-check.py's evaluate()
+                # and never fails on missing core-change label or rationale.
+                self.assertEqual(result.returncode, 0, (path, result.stdout, result.stderr))
+                if not core:
+                    self.assertIn("no tier-core path changed", result.stdout)
+                    self.assertNotIn("::notice::", result.stdout)
+                elif has_meta:
+                    self.assertIn("::notice::core-change-check: core change with label and reason.", result.stdout)
+                    self.assertIn(path, result.stdout)
+                else:
+                    self.assertIn("::notice::core-change-check: this PR changes Persona Core", result.stdout)
+                    self.assertIn("does not need a label to merge", result.stdout)
+                    self.assertIn(path, result.stdout)
+
+        # Single source of truth (#33297): if the base core-change-check.py evaluate() returns ok=False,
+        # the workflow step honors that policy decision and exits 1 with ::error::.
+        blocker = runner / "scripts/hooks/core-change-check.py"
+        blocker.write_text(
+            "from pathlib import Path\n"
+            "def read_files(p): return [n for n in Path(p).read_bytes().decode('utf-8').split('\\0') if n]\n"
+            "def evaluate(files, labels, body): return False, 'core-change-check: blocked by policy\\n  ' + ','.join(files)\n",
+            encoding="utf-8",
+        )
+        self.event_file.write_text(json.dumps({"pull_request": {"labels": [], "body": None}}))
+        blocked = subprocess.run([host_bash.bash(), "-e", "-c", metadata], cwd=self.repo, env=env,
+                                 capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(blocked.returncode, 1, (blocked.stdout, blocked.stderr))
+        self.assertIn("::error::core-change-check: blocked by policy", blocked.stdout)
+        self.assertIn("core-change-check: blocked by policy", blocked.stderr)
 
     def test_android_release_compile_runs_only_for_android_changes_and_otherwise_fails_closed(self):
         # #27133: the selection step of .github/workflows/android-release-compile.yml, run on synthetic merges.

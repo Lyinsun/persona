@@ -209,7 +209,7 @@ func (n *Node) serveHookConn(ctx context.Context, c net.Conn, binding *socketBin
 		} else {
 			resp = out
 		}
-	case nodeclient.DirectionFileKind: // personad file-session
+	case nodeclient.DirectionFileKind, nodeclient.DirectionFilingKind: // personad file-session (and its --get read)
 		if err := n.awaitStateLoaded(ctx); err != nil || n.guestCaller(c) || n.closedRuntimeWorkerCaller(c) {
 			resp = map[string]any{"status": "unavailable", "error": asideScriptRefusal}
 			break
@@ -1191,23 +1191,22 @@ func (n *Node) dispatchReadonlyDecision(ctx context.Context, in hookInput) (any,
 	if !ok || !st.DispatchReadonly {
 		return nil, false
 	}
-	var req gatewayRequest
+	var cfg proto.AssistantLark
 	loaded, known := false, false
 	classify := func(cmd string, args []string, cwd string) (bool, bool) {
 		if !loaded {
-			req.config, known = n.assistantLarkKnown(ctx)
-			req.cwd = cwd
+			cfg, known = n.assistantLarkKnown(ctx)
 			loaded = true
 		}
 		valid := known && !n.assistantLarkInvalid()
 		literal := func(int) bool { return true }
-		if i := gateOf(req.config.Gates, cmd); i >= 0 {
-			gate := req.config.Gates[i]
+		if i := gateOf(cfg.Gates, cmd); i >= 0 {
+			gate := cfg.Gates[i]
 			if gateUsageRequested(args) {
 				_, launch := n.assistantOriginCwd(in.SessionID)
 				return true, readonlyguard.GateUsageAllowed(valid, larkgateport.LocalQuery(gate.Command, args, nil, literal), launch, st.Cwd, func(dir string) bool { return n.hasGateUsageWrapper(dir, gate) })
 			}
-			return true, valid && proveGateReadOnlyArgs(gate, i, args, req, literal)
+			return true, valid && proveGateReadOnlyArgs(cfg, i, args, cwd, literal)
 		}
 		if cmd != "lark-cli" {
 			return false, false
@@ -1215,9 +1214,9 @@ func (n *Node) dispatchReadonlyDecision(ctx context.Context, in hookInput) (any,
 		if !valid {
 			return true, false
 		}
-		req.remote = n.isRemoteRuntimeSession(in.SessionID)
-		req.risk = n.larkCLIRiskIn(ctx, req.config, true)
-		return true, proveLarkCLIReadOnlyArgs(args, req, false) == ""
+		remote := n.isRemoteRuntimeSession(in.SessionID)
+		risk := n.larkCLIRiskIn(ctx, cfg, true)
+		return true, proveLarkCLIReadOnlyArgs(cfg, args, risk, remote, false) == ""
 	}
 	v := readonlyguard.Evaluate(in.ToolName, in.ToolInput, cmp.Or(in.Cwd, st.Cwd), classify, n.dir, identity.DataDir(n.home))
 	if v.Allowed {

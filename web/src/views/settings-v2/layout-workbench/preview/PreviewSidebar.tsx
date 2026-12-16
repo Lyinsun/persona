@@ -248,6 +248,7 @@ export function PreviewSidebar({
   const convRowOriginEntry = entryOf(sidebarConvRegion, "core/navigation.conversation-row-origin");
   const convRowTimestampEntry = entryOf(sidebarConvRegion, "core/navigation.conversation-row-timestamp");
   const convRowSecondaryHintsEntry = entryOf(sidebarConvRegion, "core/navigation.conversation-row-secondary-hints");
+  const convRowDirectionBadgeEntry = entryOf(sidebarConvRegion, "core/navigation.conversation-row-direction-badge");
   const convSectionEntries = sidebarConvRegion.items.filter(
     (entry) => CONVERSATION_SECTION_IDS.some((id) => id === entry.item.id) && shown(entry),
   );
@@ -733,7 +734,20 @@ export function PreviewSidebar({
                             <div className={cx("flex items-center gap-2 py-1 text-label text-ink-2", showDirTodos ? "pl-1" : "pl-0")}>
                               {previewDotSlot("uil-preview-dot-working")}
                               <span className="min-w-0 flex-1 truncate">{t("settings-ui-layout.sample_pinned_chat")}</span>
-                              {orthogonalPins && <Icon name="target" size={11} stroke={1.9} className="shrink-0 text-ink-3" />}
+                              {shown(convRowDirectionBadgeEntry) && (
+                                <button
+                                  type="button"
+                                  className="uil-preview-meta-pill"
+                                  data-ui-placement="core/navigation.conversation-row-direction-badge"
+                                  data-ui-focused={focusedItemId === "core/navigation.conversation-row-direction-badge" ? "true" : undefined}
+                                  data-ui-ghost={showHidden && convRowDirectionBadgeEntry?.visibility === "hidden" ? "true" : undefined}
+                                  aria-label={t("settings-ui-layout.item_sidebar_conv_row_direction_badge")}
+                                  title={t("settings-ui-layout.item_sidebar_conv_row_direction_badge")}
+                                  onClick={pickItem("core/navigation.sidebar-conversations", "core/navigation.conversation-row-direction-badge")}
+                                >
+                                  <Icon name="target" size={10} stroke={1.9} />
+                                </button>
+                              )}
                               {shownRowMeta(convRowSecondaryHintsEntry, localRowDisplay.secondaryHints) && (
                                 <button
                                   type="button"

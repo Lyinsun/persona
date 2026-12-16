@@ -357,7 +357,12 @@ func (s *Service) replyInboxSelectedSender(ctx context.Context, r inboxReplyReq,
 		machine, session = live.Agent.MachineID, live.Agent.SessionID
 	}
 	confirmed, _ := ctx.Value(suggestionReplyOnly{}).(*InboxSuggestionAttempt) // a confirmation sends its suggestion as its attempt froze it:
-	frozen := cmp.Or(confirmed, &InboxSuggestionAttempt{}).Proposal            // a later one of the same text may carry another card
+	confirmedOrEmpty := cmp.Or(confirmed, &InboxSuggestionAttempt{})
+	frozen := confirmedOrEmpty.Proposal // a later one of the same text may carry another card
+	approvedPayloadHash, approvedTransportHash := confirmedOrEmpty.approvedPayloadHash, confirmedOrEmpty.approvedTransportHash
+	draftPayloadHash, unresolvedEntityCount := confirmedOrEmpty.draftPayloadHash, confirmedOrEmpty.unresolvedEntityCount
+	frozenSendText, frozenAuditText, frozenWireMentions := confirmedOrEmpty.frozenSendText, confirmedOrEmpty.frozenAuditText, slices.Clone(confirmedOrEmpty.frozenWireMentions)
+	frozenRendererVersion, hasFrozenTransport := confirmedOrEmpty.frozenRendererVersion, confirmedOrEmpty.hasFrozenTransport
 	switch sent, _ := ctx.Value(sentDraftKey{}).(*outboundvoice.SentDraft); sel.surface {
 	case inboxSurfaceSuggestion, inboxSurfaceHandoff: // a handoff card's is its conversation's suggestion
 		if g := cmp.Or(frozen, currentSuggestion(live)); g != nil {
@@ -426,9 +431,21 @@ func (s *Service) replyInboxSelectedSender(ctx context.Context, r inboxReplyReq,
 		}
 	}
 
-	sendText, auditText, wireMentions, err := prepareInboxOutboundPayload(r.text, r.mentions, chosen.Connector)
-	if err != nil {
-		return false, errInboxInvalidSender
+	var (
+		sendText        string
+		auditText       string
+		wireMentions    []connectorwire.OutboundMention
+		rendererVersion string
+	)
+	if hasFrozenTransport {
+		// Send the exact bytes frozen at confirmation time verbatim — NEVER re-render at send time.
+		sendText, auditText, wireMentions, rendererVersion = frozenSendText, frozenAuditText, frozenWireMentions, frozenRendererVersion
+	} else {
+		var err error
+		sendText, auditText, wireMentions, err = prepareInboxOutboundPayload(r.text, r.mentions, chosen.Connector)
+		if err != nil {
+			return false, errInboxInvalidSender
+		}
 	}
 
 	dispatchTarget := chosen.DispatchTarget
@@ -440,26 +457,45 @@ func (s *Service) replyInboxSelectedSender(ctx context.Context, r inboxReplyReq,
 		surface = inboxSurfaceReply
 	}
 	approval := outboundApproval{
-		Kind:           "user_direct",
-		Surface:        surface,
-		Scenario:       "inbox_reply",
-		Identity:       string(chosen.Identity),
-		Machine:        machine,
-		Session:        session,
-		Thread:         spec.thread,
-		SelectedSender: string(chosen.Key),
-		LintReport:     lintReport,
-		EditedFrom:     outboundvoice.EditedDraft(draft, r.text),
-		Draft:          outboundvoice.HandedDraftSent(handed, r.text, auditText),
-		ToneCard:       s.ownerstyle().ToneCardFor(r.text, card), // a tone adaptation's text names its card
+		Kind:                  "user_direct",
+		Surface:               surface,
+		Scenario:              "inbox_reply",
+		Identity:              string(chosen.Identity),
+		Machine:               machine,
+		Session:               session,
+		Thread:                spec.thread,
+		SelectedSender:        string(chosen.Key),
+		LintReport:            lintReport,
+		EditedFrom:            outboundvoice.EditedDraft(draft, r.text),
+		Draft:                 outboundvoice.HandedDraftSent(handed, r.text, auditText),
+		ToneCard:              s.ownerstyle().ToneCardFor(r.text, card), // a tone adaptation's text names its card
+		DraftPayloadHash:      draftPayloadHash,
+		ApprovedPayloadHash:   approvedPayloadHash,
+		UnresolvedEntityCount: unresolvedEntityCount,
 	}
-
 	sendReplyTo := spec.replyTo
 	if chosen.Connector != spec.channel {
 		// Never forward a connector-private reply_to reference across
 		// connectors. Plain quote-replies send as a new chat message;
 		// reply_in_thread=true fails closed in extmgr if ever reached.
 		sendReplyTo = ""
+	}
+	if confirmed != nil {
+		sentHash := inboxDispatchPayloadHash(&liveCopy, sel.key, r.text, r.mentions, r.changes)
+		if err := outboundvoice.VerifyApprovedPayloadHash(approvedPayloadHash, sentHash); err != nil {
+			return false, err
+		}
+		if sel.resolved != nil || hasFrozenTransport || approvedTransportHash != "" {
+			sentTransportHash := outboundvoice.ComputeInboxTransportPayloadHash(chosen.Connector, chosen.OptionKey, spec.channel, dispatchTarget, chosen.ResolvedTarget, sendReplyTo, spec.replyInThread, sendText, wireMentions, rendererVersion)
+			if err := outboundvoice.VerifyApprovedPayloadHash(approvedTransportHash, sentTransportHash); err != nil {
+				return false, err
+			}
+			approval.RendererVersion = rendererVersion
+			approval.ApprovedPayloadHash = approvedTransportHash
+			approval.SentPayloadHash = sentTransportHash
+		} else {
+			approval.SentPayloadHash = sentHash
+		}
 	}
 	if err := s.deliverInboxReply(ctx, r, func(dctx context.Context) error {
 		already, sendErr := s.auditedOutboundMessage(dctx, chosen.Connector, dispatchTarget, auditText, r.sendID, approval, func() (outboundSendSettlement, error) {

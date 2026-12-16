@@ -164,6 +164,25 @@ var managerCatalog = sync.OnceValue(func() map[string]assistantwire.Setting {
 				"Older nodes and write/conflict errors fall back automatically to full inline instructions; switching back to inline removes the managed reference directory",
 			Value: `"inline" (default) or "indexed"`,
 		},
+		CompactInstructionsModeKey: {
+			Title: i18n.T(i18n.Default, "assistant-settings_tool.title_compact_instructions_mode"),
+			About: "default (the upstream template, unchanged): the additional instruction appended to /compact and the runtime compact prompts. " +
+				"custom: use assistant.compact_instructions_custom verbatim. none: send a bare /compact and use the runtime's built-in compact prompt. " +
+				"Applies to the main conversation and direction leaders alike on the next context load",
+			Value: `"default" (default), "custom" or "none"`,
+		},
+		CompactInstructionsCustomKey: {
+			Title: i18n.T(i18n.Default, "assistant-settings_tool.title_compact_instructions_custom"),
+			About: "The owner's own additional compact instruction text, used only when assistant.compact_instructions_mode is custom. " +
+				"Up to 16 KiB; it is appended to /compact and embedded in CLAUDE.md verbatim",
+			Value: "a string up to 16384 bytes",
+		},
+		CompactSummaryMaxBytesKey: {
+			Title: i18n.T(i18n.Default, "assistant-settings_tool.title_compact_summary_max_bytes"),
+			About: "Size ceiling rendered into the default compact template. 4096 (the default) keeps the historical 4 KB wording; " +
+				"0 removes the ceiling; any other non-zero value must be 256–65536 bytes. Ignored in custom and none modes",
+			Value: "an integer: 0 (no cap), or 256–65536; default 4096",
+		},
 		"assistant.conversation_topics_context": {
 			Title: i18n.T(i18n.Default, "assistant-settings_tool.title_conversation_topics_context"),
 			About: "off by default; when on, each turn's context and compaction recovery list the conversation's open topics. " +
@@ -1112,6 +1131,9 @@ var CardTitleKeys = map[string]string{
 	"assistant.notes":                               "title_notes",
 	PromptRuntimeSlimKey:                            "title_prompt_runtime_slim",
 	ExtensionInstructionsModeKey:                    "title_extension_instructions_mode",
+	CompactInstructionsModeKey:                      "title_compact_instructions_mode",
+	CompactInstructionsCustomKey:                    "title_compact_instructions_custom",
+	CompactSummaryMaxBytesKey:                       "title_compact_summary_max_bytes",
 	"assistant.conversation_topics_context":         "title_conversation_topics_context",
 	"assistant.conversation_topics_auto":            "title_conversation_topics_auto",
 	"assistant.main_tasks_quiet":                    "title_main_tasks_quiet",

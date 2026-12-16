@@ -762,13 +762,12 @@ func ownerQuestionScreenCard(id, session, question string) proto.Interaction {
 	}
 }
 
-func (e *routeEnv) ownerRingID(session string) string {
-	e.s.ownerQuestionMu.Lock()
-	defer e.s.ownerQuestionMu.Unlock()
-	if e.s.ownerQuestionRings == nil {
-		return ""
-	}
-	return e.s.ownerQuestionRings["mac\x00"+session].id
+// tellUser announces the card to channels after deciding whether to push it.
+func (e *routeEnv) announcedQuestion(ix proto.Interaction) bool {
+	c := &e.s.chans
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.announcedOccurrence[ix.ID].Equal(ix.CreatedAt)
 }
 
 // An Agent question in a turn the owner started, with no task supervising the session, stays with the owner.
@@ -812,12 +811,12 @@ func TestOwnerTurnQuestionStaysClassifiedAndPushesOnce(t *testing.T) {
 	q := ownerTurnAsk("ix_owner_q", session, "toolu_1", ask)
 	done := e.raise(q)
 	waitFor(t, "the hook took the open ask", func() bool {
-		return e.ownerRingID(session) == q.ID && e.pushesOf(screenCard.ID, q.ID) == 1
+		return e.announcedQuestion(q) && e.pushesOf(screenCard.ID, q.ID) == 1
 	})
 	again := ownerTurnAsk("ix_owner_q_again", session, "toolu_1", "A different wording of the same call")
 	e.raise(again)
 	waitFor(t, "the duplicate hook did not ring", func() bool {
-		return e.ownerRingID(session) == again.ID && e.pushesOf(screenCard.ID, q.ID, again.ID) == 1
+		return e.announcedQuestion(again) && e.pushesOf(screenCard.ID, q.ID, again.ID) == 1
 	})
 	if c := cardsToday(t, e.s)[cardOwnerTurnQuestion]; c.N != 1 || c.Category != cardCatOwnerKnows {
 		t.Fatalf("owner_turn_question ledger = %+v, want kind 2 once", c)

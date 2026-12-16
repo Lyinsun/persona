@@ -379,3 +379,23 @@ func (d *DB) A2ADispatches(ctx context.Context, owner, machine, session string, 
 	}
 	return out, rows.Err()
 }
+
+// A2AParticipant preserves the owner and target halves of the participant
+// filter used by A2AList. No message body crosses this lookup.
+type A2AParticipant struct{ Owner, Machine, Session string }
+
+func (d *DB) A2AWaitingParticipants(ctx context.Context, refs []A2AParticipant) ([]A2AParticipant, error) {
+	owners, machines, sessions := make([]string, len(refs)), make([]string, len(refs)), make([]string, len(refs))
+	for i, r := range refs {
+		owners[i], machines[i], sessions[i] = r.Owner, r.Machine, r.Session
+	}
+	rows, err := d.pool.Query(ctx, `WITH waiting AS (
+ SELECT owner_key,target_machine,target_session FROM a2a_tasks WHERE state IN ('input_required','auth_required'))
+ SELECT r.* FROM unnest($1::text[],$2::text[],$3::text[]) AS r(owner,machine,session_id)
+ WHERE EXISTS (SELECT FROM waiting WHERE owner_key=r.owner)
+ OR EXISTS (SELECT FROM waiting WHERE (target_machine,target_session)=(r.machine,r.session_id))`, owners, machines, sessions)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[A2AParticipant])
+}

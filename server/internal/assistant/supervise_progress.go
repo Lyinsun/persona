@@ -1,9 +1,6 @@
 package assistant
 
 import (
-	"cmp"
-	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -41,48 +38,22 @@ var (
 	superviseSpinIdle = 6 * time.Hour
 )
 
-// spinLines bounds the activity lines a stretch remembers; a line past it counts as a new one.
-const spinLines = 64
-
-// spinWatch is what the hub saw of one agent since its last progress.
-type spinWatch struct {
-	since      time.Time // the stretch began: when the agent was first seen, or its last progress
-	progressAt time.Time // the last real progress or message, unlike since, never merely the first observation
-	lastCall   time.Time // the latest tool call's ActivityAt
-	seen       time.Time // when the agent was last observed
-	calls      int       // tool calls seen in the stretch
-	waits      int       // of them, waits or repeats
-	lines      map[string]int
-	plan       bool // a plan was seen: planDone and planCur hold
-	planDone   int
-	planCur    string
-	postPR     bool   // an open delivery PR was created or is associated with the task
-	postPRTask string // the task whose open PR postPR describes; empty until a task binds it
-	bgSeen     bool   // background work was observed at least once
-	bg         supervisepure.BgProgressSnap
-	step       int // the latest step its reports named
-}
-
-func (w *spinWatch) restart(now time.Time) {
-	w.since, w.progressAt, w.calls, w.waits, w.lines = now, now, 0, 0, nil
-}
-
 type progressBook struct {
 	mu sync.Mutex
-	m  map[[2]string]*spinWatch
+	m  map[[2]string]*supervisepure.SpinWatch
 }
 
 // watchLocked is k's watch, made on first sight (b.mu held).
-func (b *progressBook) watchLocked(k [2]string, now time.Time) *spinWatch {
+func (b *progressBook) watchLocked(k [2]string, now time.Time) *supervisepure.SpinWatch {
 	if b.m == nil {
-		b.m = map[[2]string]*spinWatch{}
+		b.m = map[[2]string]*supervisepure.SpinWatch{}
 	}
 	w := b.m[k]
 	if w == nil {
-		w = &spinWatch{since: now}
+		w = supervisepure.NewSpinWatch(now)
 		b.m[k] = w
 	}
-	w.seen = now
+	w.MarkSeen(now)
 	return w
 }
 
@@ -96,7 +67,7 @@ func (s *Service) observeProgress(c proto.Session, now time.Time) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	w := b.watchLocked([2]string{c.MachineID, c.SessionID}, now)
-	w.observe(c, now)
+	w.Observe(c, now, taskprojection.WorkflowRunning)
 }
 
 // observeProgressForTask binds the task's post-PR context before observing its session's new activity. The
@@ -110,55 +81,8 @@ func (s *Service) observeProgressForTask(t Todo, c proto.Session, now time.Time)
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	w := b.watchLocked([2]string{c.MachineID, c.SessionID}, now)
-	bindPostPR(w, t)
-	w.observe(c, now)
-}
-
-// observe is observeProgress for a watch whose caller already holds progressBook.mu.
-func (w *spinWatch) observe(c proto.Session, now time.Time) {
-	if p := c.Plan; p != nil {
-		if w.plan && (p.Done > w.planDone || p.Current != w.planCur) {
-			w.restart(now)
-		}
-		w.plan, w.planDone, w.planCur = true, p.Done, p.Current
-	}
-	curBG := supervisepure.BackgroundProgressSnapshot(c, taskprojection.WorkflowRunning)
-	if w.bgSeen && supervisepure.BackgroundProgressed(w.bg, curBG) {
-		w.restart(now)
-	}
-	w.bgSeen, w.bg = true, curBG
-	if c.ActivityAt == nil || c.Activity == "" || !c.ActivityAt.After(w.lastCall) {
-		return
-	}
-	w.lastCall = *c.ActivityAt
-	line := strings.TrimSpace(c.Activity)
-	switch kind := supervisepure.ActivityCall(line); {
-	case kind == supervisepure.CallProgress:
-		w.restart(now)
-	default:
-		key := supervisepure.ActivityKey(line)
-		if key == "act_github_read" && (w.postPR || w.lines[line] > 0) || kind == supervisepure.CallNeutral && w.postPR {
-			kind = supervisepure.CallWait
-		}
-		if kind == supervisepure.CallNeutral && w.lines[line] == 0 {
-			w.noteLine(line)
-			return
-		}
-		w.calls++
-		if kind == supervisepure.CallWait || w.lines[line] > 0 {
-			w.waits++
-		}
-		w.noteLine(line)
-	}
-}
-
-func (w *spinWatch) noteLine(line string) {
-	if w.lines == nil {
-		w.lines = map[string]int{}
-	}
-	if _, ok := w.lines[line]; ok || len(w.lines) < spinLines {
-		w.lines[line]++
-	}
+	w.BindDelivery(openDeliveryPR(t))
+	w.Observe(c, now, taskprojection.WorkflowRunning)
 }
 
 func (s *Service) lastProgressAt(machine, session string) time.Time {
@@ -169,7 +93,7 @@ func (s *Service) lastProgressAt(machine, session string) time.Time {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if w := b.m[[2]string{machine, session}]; w != nil {
-		return w.progressAt
+		return w.Latest(time.Time{}, false)
 	}
 	return time.Time{}
 }
@@ -181,7 +105,7 @@ func (s *Service) progressMade(machine, session string, now time.Time) {
 	}
 	b := &s.supervise.progress
 	b.mu.Lock()
-	b.watchLocked([2]string{machine, session}, now).restart(now)
+	b.watchLocked([2]string{machine, session}, now).Restart(now)
 	b.mu.Unlock()
 }
 
@@ -194,10 +118,7 @@ func (s *Service) progressReported(machine, session string, evidence, step int, 
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	w := b.watchLocked([2]string{machine, session}, now)
-	if evidence > 0 || step > w.step {
-		w.restart(now)
-	}
-	w.step = max(w.step, step)
+	w.Report(now, evidence, step)
 }
 
 // progressSessions forgets the watches of machine's sessions the list no longer has, and of any not seen for long.
@@ -211,13 +132,13 @@ func (s *Service) progressSessions(d DeviceSessions, now time.Time) {
 	b := &s.supervise.progress
 	b.mu.Lock()
 	for k, w := range b.m {
-		if k[0] == d.MachineID && !listed[k[1]] || now.Sub(w.seen) > superviseSpinIdle {
+		if k[0] == d.MachineID && !listed[k[1]] || w.Expired(now, superviseSpinIdle) {
 			delete(b.m, k)
 		}
 	}
 	for _, c := range d.Sessions {
 		if w := b.m[[2]string{d.MachineID, c.SessionID}]; w != nil {
-			w.seen = now
+			w.MarkSeen(now)
 		}
 	}
 	b.mu.Unlock()
@@ -225,7 +146,7 @@ func (s *Service) progressSessions(d DeviceSessions, now time.Time) {
 
 // noProgressKey names a stretch: the session and when it began.
 func noProgressKey(session string, since time.Time) string {
-	return session + "@" + since.UTC().Format(time.RFC3339Nano)
+	return supervisepure.SpinKey(session, since)
 }
 
 // noProgressSignal: c, an agent of supervised task t, works but has only waited since its last progress.
@@ -237,33 +158,19 @@ func (s *Service) noProgressSignal(t Todo, c proto.Session, now time.Time) (supe
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	w := b.watchLocked([2]string{c.MachineID, c.SessionID}, now)
-	bindPostPR(w, t)
-	w.observe(c, now)
+	w.BindDelivery(openDeliveryPR(t))
+	w.Observe(c, now, taskprojection.WorkflowRunning)
 	if taskprojection.AliveBackgroundWork(c, now) {
 		return superviseSignal{}, false
 	}
 	expect := t.Supervision.ExpectMinutes
-	after := supervisepure.SpinAfter(expect)
-	if w.postPR {
-		after = supervisePostPRSpin
-	}
-	if w.calls < superviseSpinCalls || w.waits*5 < w.calls*4 || now.Sub(w.since) < after ||
-		now.Sub(w.lastCall) > stallAfter(expect) {
+	since, calls, waits, ok := w.Check(now, superviseSpinCalls, supervisepure.SpinAfter(expect), supervisePostPRSpin, stallAfter(expect))
+	if !ok {
 		return superviseSignal{}, false
 	}
-	g := superviseSignal{Todo: t.ID, Kind: sigNoProgress, Key: noProgressKey(c.SessionID, w.since), Machine: c.MachineID,
-		Session: c.SessionID, Minutes: int(now.Sub(w.since).Minutes()), Calls: w.calls, Waits: w.waits, Detail: w.topLines(3)}
+	g := superviseSignal{Todo: t.ID, Kind: sigNoProgress, Key: noProgressKey(c.SessionID, since), Machine: c.MachineID,
+		Session: c.SessionID, Minutes: int(now.Sub(since).Minutes()), Calls: calls, Waits: waits, Detail: w.TopLines(3)}
 	return g, true
-}
-
-// bindPostPR makes the watch describe this task before observing its new activity. A watch is per session, so a task
-// with no recorded PR must clear any post-PR state left by another task sharing the session.
-func bindPostPR(w *spinWatch, t Todo) {
-	if openDeliveryPR(t) {
-		w.postPR, w.postPRTask = true, t.ID
-		return
-	}
-	w.postPR, w.postPRTask = false, ""
 }
 
 // openDeliveryPR reports whether t has a delivery PR whose current state is open or not yet known.
@@ -287,23 +194,5 @@ func (s *Service) noProgressHolds(g superviseSignal) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	w := b.m[[2]string{g.Machine, g.Session}]
-	return w != nil && noProgressKey(g.Session, w.since) == g.Key
-}
-
-// topLines are the n activity lines seen most in the stretch, the most first: what it keeps doing.
-func (w *spinWatch) topLines(n int) string {
-	type seen struct {
-		line  string
-		count int
-	}
-	list := make([]seen, 0, len(w.lines))
-	for l, c := range w.lines {
-		list = append(list, seen{l, c})
-	}
-	slices.SortFunc(list, func(a, b seen) int { return cmp.Or(b.count-a.count, strings.Compare(a.line, b.line)) })
-	out := make([]string, 0, n)
-	for i := 0; i < len(list) && i < n; i++ {
-		out = append(out, list[i].line)
-	}
-	return strings.Join(out, "; ")
+	return w != nil && w.Matches(g.Key, g.Session)
 }

@@ -256,6 +256,9 @@ func (n *Node) writeQueuedAgain(p *assistantProc, w assistantInput) error {
 	p.mu.Lock()
 	wasBusy := p.busy
 	p.busy = true
+	if !wasBusy {
+		p.printed() // The rewrite starts a new turn when the conversation is idle.
+	}
 	p.lastActive = time.Now()
 	p.mu.Unlock()
 	if err := p.writeInput(w); err != nil {

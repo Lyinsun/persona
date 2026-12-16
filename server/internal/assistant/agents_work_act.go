@@ -56,16 +56,19 @@ func (s *Service) stopTransientRetry(ctx context.Context, machine string, c prot
 		reason = "local network or DNS failure"
 	case !accountExhaustionRetryAllowed(c, e.Retries, cfg.AccountExhaustionMaxRetries):
 		reason = fmt.Sprintf("account pool exhausted (budget %d, sent %d)", cfg.AccountExhaustionMaxRetries, e.Retries)
-	case !desyncRetryAllowed(c, e.Retries):
+	case !turnrecovery.DesyncRetryAllowed(c, e.Retries):
 		e.WakeAt, w.WakeAt, e.Retries = nil, time.Time{}, 0
-		w.Line = desyncStoppedLine(s.lang(ctx), errText)
+		w.Line = turnrecovery.StoppedLine(s.lang(ctx), "runtime_step_desync_stopped", errText)
 		s.logf("work %s/%s: not continued: the runtime cancelled its own tool steps again", machine, short(c.SessionID))
 		return true, false
-	case upstreamInvalidArgument(c) && !s.invalidArgumentGoesOn(ctx, machine, c, e.Retries):
-		e.WakeAt, w.WakeAt, e.Retries = nil, time.Time{}, 0
-		w.Line = turnrecovery.StoppedLine(s.lang(ctx), "upstream_invalid_argument_stopped", errText)
-		s.logf("work %s/%s: not continued: the service refused the turn with a bare 400 (sent %d)", machine, short(c.SessionID), w.Attempts)
-		return true, false
+	case upstreamInvalidArgument(c):
+		auto := s.autonomousOrchestration(ctx) && s.triageSwitches(ctx).transientOn()
+		if goOn, _ := turnrecovery.InvalidArgumentContinue(auto, e.Retries, auto && e.Retries == 1 && s.invalidArgumentModel(ctx, machine, c) != ""); !goOn {
+			e.WakeAt, w.WakeAt, e.Retries = nil, time.Time{}, 0
+			w.Line = turnrecovery.StoppedLine(s.lang(ctx), "upstream_invalid_argument_stopped", errText)
+			s.logf("work %s/%s: not continued: the service refused the turn with a bare 400 (sent %d)", machine, short(c.SessionID), w.Attempts)
+			return true, false
+		}
 	case limited && e.RateLimitRetries >= w.Max:
 		reason = fmt.Sprintf("rate-limit retry budget exhausted (sent %d, budget %d)", e.RateLimitRetries, w.Max)
 	case e.Retries >= maxRetries:
@@ -150,7 +153,7 @@ func (s *Service) actOn(ctx context.Context, v *workView, machine string, c prot
 		}
 		if stopped, backup := s.stopTransientRetry(ctx, machine, c, e, cfg); stopped {
 			if upstreamInvalidArgument(c) && !c.Assistant {
-				*w = invalidArgumentStoppedWork(l, cmp.Or(w.Wait, c.TurnError), w.TurnAt, w.At)
+				*w = turnrecovery.InvalidArgumentStoppedWork(l, cmp.Or(w.Wait, c.TurnError), answerLabel(l, answerHandled), answerLabel(l, answerSkip), w.TurnAt, w.At)
 				break
 			}
 			return backup

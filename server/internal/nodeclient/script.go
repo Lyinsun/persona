@@ -154,6 +154,7 @@ const (
 	DirectionCreateKind   = "direction.create"
 	DirectionProgressKind = "direction.progress"
 	DirectionFileKind     = assistantwire.MethodDirectionFile
+	DirectionFilingKind   = assistantwire.MethodDirectionFiling // the read of a session's filing; writes nothing
 
 	DirectionOK          = "ok"
 	DirectionInvalid     = "invalid"
@@ -226,6 +227,39 @@ func FileDirectionSessionNode(ctx context.Context, dial Dialer, req assistantwir
 	case assistantwire.DirectionFileInvalid, assistantwire.DirectionFileFailed, assistantwire.DirectionFileUnavailable:
 	default:
 		return assistantwire.DirectionFileReply{}, fmt.Errorf("bad answer from the Persona node: unknown status %q", rep.Status)
+	}
+	return rep, nil
+}
+
+// ReadDirectionFilingNode makes one direction.filing request: a read, so nothing is written whatever the outcome.
+// An ok reply must carry the direction field (a string or null); an old node's or manager's "unknown kind" comes back as
+// unavailable.
+func ReadDirectionFilingNode(ctx context.Context, dial Dialer, req assistantwire.DirectionFilingRequest) (assistantwire.DirectionFilingReply, error) {
+	in, _ := json.Marshal(req)
+	line, err := dial(ctx, Request{Kind: DirectionFilingKind, Input: in})
+	if err != nil {
+		return assistantwire.DirectionFilingReply{}, err
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(line, &fields); err != nil || fields == nil {
+		return assistantwire.DirectionFilingReply{}, fmt.Errorf("bad answer from the Persona node: %w", errors.New("expected JSON object"))
+	}
+	var rep assistantwire.DirectionFilingReply
+	if err := json.Unmarshal(line, &rep); err != nil {
+		return assistantwire.DirectionFilingReply{}, fmt.Errorf("bad answer from the Persona node: %w", err)
+	}
+	if rep.Status == "" && rep.Message != "" {
+		// An old node answers an unknown kind with only {"error":"unknown kind"}.
+		rep.Status = assistantwire.DirectionFileUnavailable
+	}
+	switch rep.Status {
+	case assistantwire.DirectionFileOK:
+		if _, ok := fields["direction"]; !ok {
+			return assistantwire.DirectionFilingReply{}, errors.New("bad answer from the Persona node: an ok reply has no direction field")
+		}
+	case assistantwire.DirectionFileInvalid, assistantwire.DirectionFileFailed, assistantwire.DirectionFileUnavailable:
+	default:
+		return assistantwire.DirectionFilingReply{}, fmt.Errorf("bad answer from the Persona node: unknown status %q", rep.Status)
 	}
 	return rep, nil
 }

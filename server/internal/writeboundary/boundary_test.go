@@ -964,3 +964,53 @@ func TestShellReadOnlyAwkYqLsofHostname(t *testing.T) {
 		})
 	}
 }
+
+func TestShellReadOnlyGHApiRunListLsofFdTree(t *testing.T) {
+	f := setup(t)
+	b := f.boundary(ModeEnforce)
+
+	allowed := []string{
+		"gh api repos/nwverse/persona/pulls/123",
+		"gh api -X GET repos/nwverse/persona/issues --jq '.[] | .number'",
+		"gh api --paginate repos/nwverse/persona/releases",
+		"gh run list -w ci.yml",
+		"gh run list -w ci.yml -L 5",
+		"gh run list -w=ci.yml",
+		"lsof -i :8080",
+		"lsof -ti:8080",
+		"lsof -ti :8080",
+		"lsof -nP -i TCP:8080 -s TCP:LISTEN",
+		"lsof -a -p 1234,5678 -i4TCP:8080",
+		"fd --no-hidden --no-ignore-dot --no-require-git --changed-after 1d --and test .",
+		"fdfind --no-follow --no-ignore-global .",
+		"tree --filesfirst --ignore-case --matchdirs -L 2",
+	}
+	for _, cmd := range allowed {
+		t.Run("allow/"+cmd, func(t *testing.T) {
+			if got := b.CheckCommand(f.repo, cmd); got.Action() != Pass {
+				t.Errorf("%q should pass, got %+v", cmd, got)
+			}
+		})
+	}
+
+	refused := []string{
+		"gh api -X POST repos/nwverse/persona/issues",
+		"gh api repos/nwverse/persona/issues -f title=hi",
+		"gh api https://example.com/foo",
+		"gh run list --web",
+		"gh pr view -w 123",
+		"gh issue list -w",
+		"lsof -i /etc/passwd",
+		"lsof -r",
+		"fd --and",
+		"fd -x rm {}",
+		"tree --unknown",
+	}
+	for _, cmd := range refused {
+		t.Run("refuse/"+cmd, func(t *testing.T) {
+			if got := b.CheckCommand(f.repo, cmd); got.Action() != Deny {
+				t.Errorf("%q should be denied, got %+v", cmd, got)
+			}
+		})
+	}
+}

@@ -94,7 +94,7 @@ func (r Resolution) Accept(v ResolutionVisitor) {
 // Resolve applies the dispatch workspace truth table.
 //
 // Explicit "none" requires a cwd. A Space caller can omit both to use the default output directory.
-// Paths inside the caller's Space always use a safe delivery subpath, even for "none". Another Space and
+// Explicit directories keep their location after caller admission. Another Space and
 // main-assistant directories are refused. Scratch cannot take a cwd. External directories stay projects.
 func Resolve(caller opt.Option[Space], cwd Cwd, selection Selection) (out outcome.Of[Resolution, Fail]) {
 	if cwd.protection.IsMain() {
@@ -128,26 +128,24 @@ func Resolve(caller opt.Option[Space], cwd Cwd, selection Selection) (out outcom
 		if selection.selection != ModeAuto() {
 			return out.Ok(Resolution{mode: ModeProject()})
 		}
-		return spaceResolution(space, "")
+		return spaceResolution(space)
 	}
-	rel, inside := relativeWithin(raw, space.root.directory)
 	if climbsFrom(raw, space.root.directory) {
 		return out.Err(reject("dispatchworkspace.subpath.parent", "cwd"))
 	}
-	if inside {
-		return spaceResolution(space, rel)
-	}
-	if cwd.slug != (Slug{}) {
-		return out.Err(reject("dispatchworkspace.cwd.cross_space", "cwd"))
+	// Retain control-file protection for direct callers. The profile owns
+	// admission, including custom working roots and state directory aliases.
+	if rel, inside := relativeWithin(raw, space.root.directory); inside {
+		if rel == "" {
+			return out.Err(reject("dispatchworkspace.subpath.control", "cwd"))
+		}
+		return outcome.Map(ParseSubpath(rel), func(Subpath) Resolution { return Resolution{mode: ModeProject()} })
 	}
 	return out.Ok(Resolution{mode: ModeProject()})
 }
 
-func spaceResolution(space Space, rel string) (out outcome.Of[Resolution, Fail]) {
-	if rel == "" || rel == "." {
-		rel = defaultSpaceOutput
-	}
-	target, f := outcome.Unpack(ParseSubpath(rel))
+func spaceResolution(space Space) (out outcome.Of[Resolution, Fail]) {
+	target, f := outcome.Unpack(ParseSubpath(defaultSpaceOutput))
 	if f != nil {
 		return out.Err(f)
 	}
