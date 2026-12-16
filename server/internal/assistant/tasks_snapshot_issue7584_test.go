@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/prompts"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 func TestLiveContextSnapshotIncludesOpenTodoRoster(t *testing.T) {
@@ -233,11 +234,11 @@ func TestSnapshotListsAQuestionTodoOnceItsAskRecordIsPruned(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := s.keepAskTodo(ctx, askTodo{TodoID: live, Questions: []string{"Which one?"}, AskedAt: time.Now()}); err != nil {
+	if err := s.keepAskTodo(ctx, askTodo{TodoID: wireids.TodoID(live), Questions: []string{"Which one?"}, AskedAt: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
 	// Asked longer ago than askTodoKeep: saving the records drops it at once, as pruning would.
-	if err := s.keepAskTodo(ctx, askTodo{TodoID: pruned, Questions: []string{"Old one?"}, AskedAt: time.Now().Add(-askTodoKeep - time.Hour)}); err != nil {
+	if err := s.keepAskTodo(ctx, askTodo{TodoID: wireids.TodoID(pruned), Questions: []string{"Old one?"}, AskedAt: time.Now().Add(-askTodoKeep - time.Hour)}); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := s.askTodoOf(ctx, pruned); ok {

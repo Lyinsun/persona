@@ -260,7 +260,7 @@ func (s *Service) sweepAskDeadlines(now time.Time) {
 	for _, a := range b.list {
 		// A sweep's period after the deadline: until then ask_user, if it still waits, answers it itself (askExpiredResult).
 		if askTodoDeadlineDue(a, now) && !now.Before(a.Deadline.Add(decisionSweepEvery)) {
-			due = append(due, a.TodoID)
+			due = append(due, string(a.TodoID))
 		}
 	}
 	b.mu.Unlock()
@@ -287,7 +287,7 @@ func (s *Service) askTodoDue(ctx context.Context, id string, inline bool, now ti
 		b.mu.Unlock()
 		return nil
 	}
-	i := slices.IndexFunc(b.list, func(a askTodo) bool { return a.TodoID == id })
+	i := slices.IndexFunc(b.list, func(a askTodo) bool { return string(a.TodoID) == id })
 	if i < 0 || !askTodoDeadlineDue(b.list[i], now) {
 		b.mu.Unlock()
 		return nil
@@ -297,7 +297,7 @@ func (s *Service) askTodoDue(ctx context.Context, id string, inline bool, now ti
 		b.list[i].DueAt = now.UTC()
 	}
 	if prev.Reversible {
-		b.list[i].ClaimedAt, b.list[i].ByDefault, b.list[i].ClaimedRun = now.UTC(), true, run // claimed: an answer of the owner's now is not sent too
+		b.list[i].ClaimedAt, b.list[i].ByDefault, b.list[i].ClaimedRun = now.UTC(), true, askround.TodoRunFromDB(run) // claimed: an answer of the owner's now is not sent too
 	}
 	if err := s.saveAskTodosLocked(ctx); err != nil {
 		b.list[i] = prev
@@ -403,7 +403,7 @@ func askDeadlineCardSource(a askTodo) string {
 func (s *Service) askDefaultFailed(ctx context.Context, id string) {
 	b := &s.askTodos
 	b.mu.Lock()
-	if i := slices.IndexFunc(b.list, func(a askTodo) bool { return a.TodoID == id }); i >= 0 {
+	if i := slices.IndexFunc(b.list, func(a askTodo) bool { return string(a.TodoID) == id }); i >= 0 {
 		b.list[i].ByDefault = false
 	}
 	b.mu.Unlock()

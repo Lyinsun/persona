@@ -276,7 +276,7 @@ func (s *Service) raiseOutsideDecision(ctx context.Context, caller *outsideCalle
 	stored := *b.outside[id]
 	stored.Ask = copyAcceptAsk(&b.outside[id].Ask)
 	b.mu.Unlock()
-	s.sweepAskLifecycle(ctx, now, askround.Trigger{NewID: askTodoID, Merge: askround.Merge{RootKey: in.RootKey, DedupKey: in.DedupKey, SupersedesTodoIDs: in.SupersedesTodoIDs}, OwnerVerified: caller.kind == assistantwire.OutsideDecisionSourceKindApp})
+	s.sweepAskLifecycle(ctx, now, askround.Trigger{NewID: wireids.TodoID(askTodoID), Merge: askround.Merge{RootKey: in.RootKey, DedupKey: in.DedupKey, SupersedesTodoIDs: in.SupersedesTodoIDs}, OwnerVerified: caller.kind == assistantwire.OutsideDecisionSourceKindApp})
 	s.askChanged(ctx)
 	if _, err := s.pushDecisionErr(ctx, askTodoID); err != nil {
 		// The durable card is already raised. A push transport failure must not
@@ -426,7 +426,7 @@ func (s *Service) answerOutside(ctx context.Context, id, asked string, answer ou
 			// Caller classified raw text before decisionText() 4000-rune clipping.
 			questionPreserved = true
 			questionReason = "preclassified_question"
-		} else if cls := ClassifyCardReply(answer.Text, cur.Options, cur.Recommend); cls.IsQuestion {
+		} else if cls := askround.ClassifyCardReply(answer.Text, cur.Options, cur.Recommend); cls.IsQuestion {
 			answer.Response = respondExplainFirst
 			questionPreserved = true
 			questionReason = cls.Reason

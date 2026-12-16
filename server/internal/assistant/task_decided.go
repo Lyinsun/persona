@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/nwverse/persona/server/internal/assistant/askround"
+	"github.com/nwverse/persona/server/internal/wireids"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"slices"
 	"strings"
@@ -104,7 +105,7 @@ func (s *Service) toolTaskDecided(ctx context.Context, machine, self string, arg
 			defer s.reviewDismissals.actions.release(t.ID)
 			r, err := s.answerOutside(ctx, t.ID, askedKey, answer, false)
 			if r.taken {
-				s.sweepAskLifecycle(ctx, time.Now(), askround.Trigger{MachineID: machine, SessionID: self, NewID: t.ID, Merge: a.Merge, OwnerVerified: proof.VerifiedOwner && proof.DirectOwner})
+				s.sweepAskLifecycle(ctx, time.Now(), askround.Trigger{MachineID: wireids.MachineID(machine), SessionID: wireids.SessionID(self), NewID: wireids.TodoID(t.ID), Merge: a.Merge, OwnerVerified: proof.VerifiedOwner && proof.DirectOwner})
 			}
 			return r.taken, err
 		})
@@ -134,7 +135,7 @@ func (s *Service) toolTaskDecided(ctx context.Context, machine, self string, arg
 		return "", err
 	}
 	if result.taken && s.isMain(ctx, self) {
-		s.sweepAskLifecycle(ctx, time.Now(), askround.Trigger{MachineID: machine, SessionID: self, NewID: t.ID, Merge: a.Merge, OwnerVerified: directOwner})
+		s.sweepAskLifecycle(ctx, time.Now(), askround.Trigger{MachineID: wireids.MachineID(machine), SessionID: wireids.SessionID(self), NewID: wireids.TodoID(t.ID), Merge: a.Merge, OwnerVerified: directOwner})
 	}
 	if !result.taken {
 		return "", fmt.Errorf("task %s has no decision waiting for the owner (answered, re-asked or closed meanwhile): nothing recorded", t.ID)

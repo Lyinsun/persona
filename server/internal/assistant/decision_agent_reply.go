@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
-	"unicode"
 
+	"github.com/nwverse/persona/server/internal/assistant/askround"
 	"github.com/nwverse/persona/server/internal/closeout"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -401,47 +401,12 @@ func (s *Service) agentDecisionSpoke(ctx context.Context, r SessionRef, at time.
 	}()
 }
 
-// Letters refer to displayed order; labels match in full, ignoring only whitespace and punctuation.
-// A letter and a normalized label pointing at different options are ambiguous, not a choice.
 func exactDecisionOption(text string, options []DecisionOption) string {
-	return matchDecisionOption(text, options, true)
+	return askround.ExactDecisionOption(text, options)
 }
 
 func matchDecisionOption(text string, options []DecisionOption, allowLetters bool) string {
-	normalize := func(s string) string {
-		return strings.Map(func(r rune) rune {
-			if unicode.IsSpace(r) || unicode.IsPunct(r) {
-				return -1
-			}
-			return r
-		}, s)
-	}
-	answer := normalize(text)
-	if answer == "" {
-		return ""
-	}
-	chosen := -1
-	if allowLetters && len(answer) == 1 {
-		c := answer[0]
-		if c >= 'a' && c <= 'z' {
-			c -= 'a' - 'A'
-		}
-		if c >= 'A' && int(c-'A') < len(options) {
-			chosen = int(c - 'A')
-		}
-	}
-	for i, option := range options {
-		if normalize(option.Label) == answer {
-			if chosen >= 0 && chosen != i {
-				return ""
-			}
-			chosen = i
-		}
-	}
-	if chosen < 0 {
-		return ""
-	}
-	return options[chosen].Label
+	return askround.MatchDecisionOption(text, options, allowLetters)
 }
 
 func agentDecisionReplyKey(a acceptAsk) string {

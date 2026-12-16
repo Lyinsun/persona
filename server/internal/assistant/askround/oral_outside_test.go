@@ -29,11 +29,11 @@ func TestOralOutsideRequiresOptInMainOwnerWordsAndExactOption(t *testing.T) {
 		}
 	}
 	for _, tc := range []struct {
-		name, option, said     string
+		name, option, said      string
 		enabled, main, accepted bool
-		proof                  askround.OralProof
-		storeErr               error
-		want                   bool
+		proof                   askround.OralProof
+		storeErr                error
+		want                    bool
 	}{
 		{name: "default rejection", option: "Approve", said: "Please approve", main: true, proof: goodProof("Please approve")},
 		{name: "non main rejection", option: "Approve", said: "Please approve", enabled: true, proof: goodProof("Please approve")},

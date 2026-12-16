@@ -35,18 +35,19 @@ func (s *Service) addExpiredQuestionAsks(ctx context.Context, ids map[string]boo
 	}
 	var records []askTodo
 	for _, a := range b.list {
-		if ids == nil || ids[a.TodoID] {
+		if ids == nil || ids[string(a.TodoID)] {
 			records = append(records, a)
 		}
 	}
 	b.mu.Unlock()
 	for _, a := range records {
-		t, exists := s.todoNow(a.TodoID)
+		todoID := string(a.TodoID)
+		t, exists := s.todoNow(todoID)
 		// A default reserves the answer even after its sending claim expires; DueAt alone may only mean a reminder.
 		if !exists || t.DoneAt != nil || a.ByDefault || !a.AnsweredAt.IsZero() || !a.DroppedAt.IsZero() || a.Held(time.Now(), askClaimHold) || len(a.Questions) == 0 {
 			continue
 		}
-		if _, has := out[a.TodoID]; has {
+		if _, has := out[todoID]; has {
 			continue
 		}
 		questions := s.askTodoQuestions(ctx, a)
@@ -67,7 +68,7 @@ func (s *Service) addExpiredQuestionAsks(ctx context.Context, ids map[string]boo
 				}
 			}
 		}
-		out[a.TodoID] = ask
+		out[todoID] = ask
 	}
 }
 
@@ -217,17 +218,18 @@ func (s *Service) commitExpiredQuestionAnswer(ctx context.Context, st todoStore,
 		return err
 	}
 	now := decisionNow()
+	todoID := string(a.TodoID)
 	var decisions []db.TodoDecisionRow
 	for i, c := range choices {
 		// The database dedupes on nonempty source_message, not the primary key. Include the choice so an identical
 		// retry is idempotent, including retries of records written by older versions.
-		key := sha256.Sum256([]byte(a.TodoID + "\x00" + c.Question + "\x00" + c.Choice))
+		key := sha256.Sum256([]byte(todoID + "\x00" + c.Question + "\x00" + c.Choice))
 		source := hex.EncodeToString(key[:16])
-		decisions = append(decisions, db.TodoDecisionRow{ID: "dec_ask_" + source, TodoID: a.TodoID,
+		decisions = append(decisions, db.TodoDecisionRow{ID: "dec_ask_" + source, TodoID: todoID,
 			SourceMessage: "inline-answer:" + source, Question: decisionText(c.Question), Choice: c.Choice,
 			Source: db.DecisionManual, CreatedAt: now.Add(time.Duration(i) * time.Microsecond)})
 	}
-	msg := relayMsg{From: a.TodoID, FromTitle: "待办「" + title + "」", Tool: askAnswerTool, // i18n-ignore: existing relay label
+	msg := relayMsg{From: todoID, FromTitle: "待办「" + title + "」", Tool: askAnswerTool, // i18n-ignore: existing relay label
 		Text: renderAskAnswer(a, s.location(ctx), choices, false, false), At: now, QueuedAt: now}
 	var inserted []db.TodoDecisionRow
 	var doneKeys [][2]string
@@ -257,7 +259,7 @@ func (s *Service) commitExpiredQuestionAnswer(ctx context.Context, st todoStore,
 		relay.Queue = maps.Clone(relay.Queue)
 		msg.Depth = len(relay.Queue[to]) + 1
 		relay.Queue[to] = append(slices.Clone(relay.Queue[to]), msg)
-		row, added, err := st.CommitTodoAnswer(ctx, a.TodoID, decisions,
+		row, added, err := st.CommitTodoAnswer(ctx, todoID, decisions,
 			map[string]any{askTodosKey: records, relayKey: relay}, now)
 		if err != nil {
 			s.observeStoreWriteErr(err)
@@ -274,7 +276,7 @@ func (s *Service) commitExpiredQuestionAnswer(ctx context.Context, st todoStore,
 		s.relays.rev++
 		inserted = added
 		if row != nil {
-			_, doneKeys, _ = s.setTodoRow(a.TodoID, *row, nil)
+			_, doneKeys, _ = s.setTodoRow(todoID, *row, nil)
 		}
 		return nil
 	}()

@@ -151,7 +151,7 @@ func (h larkHost) ThreadRouteCandidates(ctx context.Context, todoID string) []bo
 	if t.Origin != "" {
 		candidates = append(candidates, botTarget{Kind: targetPersona, SessionID: t.Origin})
 	} else if a, ok := s.askTodoOf(ctx, t.ID); ok {
-		candidates = append(candidates, botTarget{Kind: targetPersona, SessionID: a.SessionID})
+		candidates = append(candidates, botTarget{Kind: targetPersona, SessionID: string(a.SessionID)})
 	}
 	return candidates
 }

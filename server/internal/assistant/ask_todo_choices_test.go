@@ -482,7 +482,7 @@ func TestExpiredQuestionAskCarriesItsDeadline(t *testing.T) {
 				// handled (DueAt) and reserved for its default, as askTodoDue leaves it; then the default could not be sent
 				e.s.askTodos.mu.Lock()
 				for i := range e.s.askTodos.list {
-					if e.s.askTodos.list[i].TodoID == todo.ID {
+					if string(e.s.askTodos.list[i].TodoID) == todo.ID {
 						e.s.askTodos.list[i].DueAt, e.s.askTodos.list[i].ByDefault = time.Now().UTC(), true
 					}
 				}

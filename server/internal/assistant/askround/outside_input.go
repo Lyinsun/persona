@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/nwverse/persona/server/internal/assistant/askround/askroundwire"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/textfmt"
 	"github.com/nwverse/persona/server/internal/wireids"
@@ -16,10 +17,7 @@ import (
 )
 
 // OutsideNormalized carries the existing rich validator's normalized wire values.
-type OutsideNormalized struct {
-	Options                                                                       []assistantwire.OutsideDecisionOption
-	Reason, WhyOwner, Recommend, CostOfWaiting, CostOfWaitingFull, EvidenceDetail string
-}
+type OutsideNormalized = askroundwire.OutsideNormalized
 
 func NormalizeOutside[D any](in assistantwire.OutsideDecisionRequest, read func(assistantwire.OutsideDecisionRequest) (D, OutsideNormalized, error)) (D, string, bool, string, error) {
 	if in.Reversible == nil {

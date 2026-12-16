@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/nwverse/persona/server/internal/assistant/askround"
+	"github.com/nwverse/persona/server/internal/wireids"
 	"slices"
 	"strings"
 	"sync"
@@ -219,12 +220,12 @@ func (s *Service) askLaterEnded(ctx context.Context, q *question, r proto.Resolu
 	if !ok {
 		return errors.New("the question's record can't be read or written")
 	}
-	a := askTodo{TodoID: ix.ID, MachineID: ix.MachineID, SessionID: ix.SessionID}
+	a := askTodo{TodoID: wireids.TodoID(ix.ID), MachineID: wireids.MachineID(ix.MachineID), SessionID: wireids.SessionID(ix.SessionID)}
 	title := "提问「" + clip(oneLine(questionLine(ix)), 40) + "」" // i18n-ignore: a label of the relay queue, as a task notice's
 	// The owner's answer goes in though they are talking in the conversation (relayMsg.Owner); a card that closed or
 	// ran out is the system's to tell and waits for them as any late answer does (relay_presence.go).
 	answered := len(r.Answers) > 0 && r.Outcome() == proto.OutcomeAnswered
-	msg := relayMsg{From: a.TodoID, FromTitle: title, Tool: askAnswerTool, Text: text, At: time.Now().UTC(), Owner: answered}
+	msg := relayMsg{From: string(a.TodoID), FromTitle: title, Tool: askAnswerTool, Text: text, At: time.Now().UTC(), Owner: answered}
 	if answered {
 		msg.CardQuestion, msg.CardAnswer = askAnswerSummary(ix, r)
 	}

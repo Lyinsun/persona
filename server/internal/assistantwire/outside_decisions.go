@@ -84,7 +84,7 @@ type OutsideDecisionOption struct {
 type OutsideDecisionRequest struct {
 	RootKey           string                  `json:"root_key,omitempty"`
 	DedupKey          string                  `json:"dedup_key,omitempty"`
-	SupersedesTodoIDs []string                `json:"supersedes_todo_ids,omitempty"`
+	SupersedesTodoIDs []wireids.TodoID        `json:"supersedes_todo_ids,omitempty"`
 	TodoID            wireids.TodoID          `json:"todo_id,omitempty"`
 	Ref               string                  `json:"ref,omitempty"`
 	Title             string                  `json:"title"`

@@ -1,6 +1,7 @@
 package node
 
 import (
+	"context"
 	"errors"
 	"io"
 	"io/fs"
@@ -19,6 +20,16 @@ import (
 // ~/.claude/projects/<encoded cwd>/memory, indexed by MEMORY.md. The app lists, edits and deletes the files. On a
 // Codex launcher the assistant reads and writes the same directory (codexMemoryPrompt), and a Claude conversation in
 // any profile is told to (autoMemoryDirectory, memory_merge.go), so it is one memory either way.
+
+type memoryAuditParams struct {
+	Cwd string `json:"cwd"`
+}
+
+func init() { nodeRPC("assistant.memory.audit", (*Node).assistantMemoryAuditRPC) }
+
+func (n *Node) assistantMemoryAuditRPC(_ context.Context, a memoryAuditParams) (map[string]any, error) {
+	return n.auditMemoryDir(a.Cwd)
+}
 
 type memoryOp struct {
 	Op            string                   `json:"op"` // list | write | edit | delete | dream-read | dream-write | dream-apply | dream-undo | merges

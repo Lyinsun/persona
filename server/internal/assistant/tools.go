@@ -1870,25 +1870,12 @@ func (s *Service) toolAskUser(ctx context.Context, machine, sessionID string, ar
 	return b.String(), nil
 }
 
-const branchAskUserTool = "branch_ask_user"
+const branchAskUserTool = askround.BranchAskUserTool
 
-// isBranchAskSession reports whether sessionID is a non-main conversation.
-// When branch_ask_user_mode == "route_to_main", any non-empty session other than cfg.Main
-// (including when cfg.Main is not yet configured) is treated as a branch session so it never
-// silently falls back to pushing blocking phone cards.
 func isBranchAskSession(cfg Settings, sessionID string) bool {
-	sid := strings.TrimSpace(sessionID)
-	if sid == "" {
-		return false
-	}
-	main := strings.TrimSpace(cfg.Main)
-	return main == "" || sid != main
+	return askround.IsBranchAskSession(cfg.Main, sessionID)
 }
 
-// routeBranchAskUserToMain intercepts owner-facing ask_user calls from non-main sessions when
-// branch_ask_user_mode == "route_to_main". Instead of pushing a blocking card to the owner's phone or
-// spawning a todo_ask_* row on timeout, it queues a non-blocking summary to the main conversation and
-// returns concise non-authorizing guidance to the branch session.
 func (s *Service) routeBranchAskUserToMain(ctx context.Context, cfg Settings, ix proto.Interaction, a askUserCall) (string, error) {
 	customGuidance := ""
 	if cfg.BranchAskUserGuidance != nil {
@@ -1897,28 +1884,14 @@ func (s *Service) routeBranchAskUserToMain(ctx context.Context, cfg Settings, ix
 	mainID := strings.TrimSpace(cfg.Main)
 	if mainID == "" {
 		s.logf("ask_user %s: branch session %s blocked from direct card (no main conversation configured, branch_ask_user_mode=route_to_main)", ix.ID, short(ix.SessionID))
-		msg := "Failed to route this non-main session's ask_user request: no main conversation is configured (nothing was delivered, no phone card was pushed, and nothing was authorized; do not proceed with unauthorized or irreversible actions)."
-		if customGuidance != "" {
-			return msg + "\n" + customGuidance, nil
-		}
-		return msg, nil
+		return askround.BranchAskNoMainMessage(customGuidance), nil
 	}
-	summary := formatBranchAskUserSummary(ix, a)
-	msg := relayMsg{
-		From:      ix.SessionID,
-		FromTitle: cmp.Or(strings.TrimSpace(ix.SessionTitle), short(ix.SessionID)),
-		Tool:      branchAskUserTool,
-		Text:      summary,
-		At:        time.Now().UTC(),
-	}
+	summary := askround.FormatBranchAskUserSummary(ix, a.WhyOwner, a.OwnerAction, short, func(v string, n int) string { return clip(oneLine(v), n) })
+	msg := relayMsg{From: ix.SessionID, FromTitle: cmp.Or(strings.TrimSpace(ix.SessionTitle), short(ix.SessionID)), Tool: branchAskUserTool, Text: summary, At: time.Now().UTC()}
 	durable := s.store() != nil
 	if n, err := s.queueRelayDurable(mainID, msg); err != nil || n == 0 {
 		s.logf("ask_user %s: branch session %s could not durably enqueue summary to main %s (branch_ask_user_mode=route_to_main): %v", ix.ID, short(ix.SessionID), short(mainID), err)
-		failMsg := fmt.Sprintf("Failed to queue this non-main session's ask_user summary to the main conversation (%s): nothing was delivered, no phone card was pushed, and nothing was authorized; do not proceed with unauthorized or irreversible actions.", short(mainID))
-		if customGuidance != "" {
-			return failMsg + "\n" + customGuidance, nil
-		}
-		return failMsg, nil
+		return askround.BranchAskQueueFailMessage(short(mainID), customGuidance), nil
 	}
 	s.publish(context.WithoutCancel(ctx))
 	if mainMachine := cfg.mainRouteMachine(); mainMachine != "" {
@@ -1931,45 +1904,7 @@ func (s *Service) routeBranchAskUserToMain(ctx context.Context, cfg Settings, ix
 		}
 	}
 	s.logf("ask_user %s: branch session %s routed to main %s (branch_ask_user_mode=route_to_main, durable=%v)", ix.ID, short(ix.SessionID), short(mainID), durable)
-	if customGuidance != "" {
-		return customGuidance, nil
-	}
-	if !durable {
-		return fmt.Sprintf("This non-main session's ask_user request was queued in memory (no durable store configured) to the main conversation (%s) instead of pushing a direct phone card. Do not proceed with unauthorized or irreversible actions; continue safe local work or wait for direction from the main conversation.", short(mainID)), nil
-	}
-	return fmt.Sprintf("This non-main session's ask_user request was routed as a non-blocking summary to the main conversation (%s) instead of pushing a direct phone card. Do not proceed with unauthorized or irreversible actions; continue safe local work or wait for direction from the main conversation.", short(mainID)), nil
-}
-
-func formatBranchAskUserSummary(ix proto.Interaction, a askUserCall) string {
-	var b strings.Builder
-	title := cmp.Or(strings.TrimSpace(ix.SessionTitle), short(ix.SessionID))
-	fmt.Fprintf(&b, "[Branch ask_user summary] Session: %s (%s)\n", clip(oneLine(title), 80), short(ix.SessionID))
-	if why := strings.TrimSpace(a.WhyOwner); why != "" {
-		fmt.Fprintf(&b, "Why owner: %s\n", clip(oneLine(why), 120))
-	}
-	if action := strings.TrimSpace(a.OwnerAction); action != "" {
-		fmt.Fprintf(&b, "Requested action: %s\n", clip(oneLine(action), 160))
-	}
-	for i, q := range ix.Questions {
-		fmt.Fprintf(&b, "%d. %s", i+1, clip(oneLine(q.Question), 200))
-		if len(q.Options) > 0 {
-			labels := make([]string, 0, len(q.Options))
-			for _, o := range q.Options {
-				if lbl := strings.TrimSpace(o.Label); lbl != "" {
-					labels = append(labels, clip(oneLine(lbl), 60))
-				}
-			}
-			if len(labels) > 0 {
-				fmt.Fprintf(&b, " [options: %s]", strings.Join(labels, " / "))
-			}
-		}
-		if rec := strings.TrimSpace(q.Recommend); rec != "" {
-			fmt.Fprintf(&b, " (recommend: %s)", clip(oneLine(rec), 60))
-		}
-		b.WriteByte('\n')
-	}
-	b.WriteString("No direct phone card or todo_ask was created; converge in main chat and only escalate to the owner if truly needed.")
-	return b.String()
+	return askround.BranchAskRoutedMessage(short(mainID), customGuidance, durable), nil
 }
 
 // ask puts ix on the phone (the snapshot's interactions: the hub shows it like any agent's card, pushes it and

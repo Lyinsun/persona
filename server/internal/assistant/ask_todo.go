@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/nwverse/persona/server/internal/assistant/askround"
+	"github.com/nwverse/persona/server/internal/wireids"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -105,7 +106,7 @@ func (s *Service) questionTodo(ctx context.Context, ix proto.Interaction, notes 
 	for _, q := range ix.Questions {
 		questions = append(questions, strings.TrimSpace(q.Question))
 	}
-	rec := askTodo{TodoID: id, Interaction: ix.ID, MachineID: ix.MachineID, SessionID: ix.SessionID,
+	rec := askTodo{TodoID: wireids.TodoID(id), Interaction: ix.ID, MachineID: wireids.MachineID(ix.MachineID), SessionID: wireids.SessionID(ix.SessionID),
 		Questions: questions, QuestionDetails: ix.Questions, AskedAt: ix.CreatedAt, CardSource: questionOwnerSource(ix)}
 	if d, ok := askround.DeadlineOf(ix); ok {
 		rec.Deadline, rec.Reversible, rec.Recommends = d.At, d.Reversible, d.Recommends
@@ -131,7 +132,7 @@ func (s *Service) questionTodo(ctx context.Context, ix proto.Interaction, notes 
 	if _, queued, _ := s.laterQueue(ctx, id, ix.MachineID, ix.SessionID, prompts.QuestionLine(ix), time.Now()); !queued {
 		s.logf("ask_user %s: to-do %s is not in the briefing's queue (it is full or can't be written)", ix.ID, id)
 	}
-	s.sweepAskLifecycle(ctx, time.Now(), askround.Trigger{MachineID: ix.MachineID, SessionID: ix.SessionID, NewID: id, Merge: merge})
+	s.sweepAskLifecycle(ctx, time.Now(), askround.Trigger{MachineID: wireids.MachineID(ix.MachineID), SessionID: wireids.SessionID(ix.SessionID), NewID: wireids.TodoID(id), Merge: merge})
 	s.logf("ask_user %s: now to-do %s", ix.ID, id)
 	return t, nil
 }
@@ -227,7 +228,7 @@ func (s *Service) askTodoOf(ctx context.Context, id string) (askTodo, bool) {
 	if !s.loadAskTodosLocked(ctx) {
 		return askTodo{}, false
 	}
-	i := slices.IndexFunc(b.list, func(a askTodo) bool { return a.TodoID == id })
+	i := slices.IndexFunc(b.list, func(a askTodo) bool { return string(a.TodoID) == id })
 	if i < 0 {
 		return askTodo{}, false
 	}
@@ -270,7 +271,7 @@ func (s *Service) claimAskTodoChecked(ctx context.Context, id string, answered, 
 	if !s.loadAskTodosLocked(ctx) {
 		return askTodo{}, false, errAcceptStore
 	}
-	i := slices.IndexFunc(b.list, func(a askTodo) bool { return a.TodoID == id })
+	i := slices.IndexFunc(b.list, func(a askTodo) bool { return string(a.TodoID) == id })
 	now := time.Now()
 	if i < 0 || !b.list[i].AnsweredAt.IsZero() || b.list[i].Held(now, askClaimHold) ||
 		answered && b.list[i].ByDefault || (!answered || inline) && !b.list[i].DroppedAt.IsZero() {
@@ -279,14 +280,14 @@ func (s *Service) claimAskTodoChecked(ctx context.Context, id string, answered, 
 	prev := b.list[i]
 	if answered {
 		b.list[i].ClaimedAt = now.UTC()
-		b.list[i].ClaimedRun = run
+		b.list[i].ClaimedRun = askround.TodoRunFromDB(run)
 	} else {
 		b.list[i].DroppedAt = now.UTC()
 	}
 	claimed := b.list[i]
 	if err := s.saveAskTodosLocked(ctx); err != nil {
 		s.logf("ask_user to-do %s: save: %v", id, err)
-		if j := slices.IndexFunc(b.list, func(a askTodo) bool { return a.TodoID == id }); j >= 0 {
+		if j := slices.IndexFunc(b.list, func(a askTodo) bool { return string(a.TodoID) == id }); j >= 0 {
 			b.list[j] = prev
 		}
 		return askTodo{}, false, err
@@ -304,7 +305,7 @@ func (s *Service) settleAskClaim(ctx context.Context, id string, sent bool) {
 	b := &s.askTodos
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if i := slices.IndexFunc(b.list, func(a askTodo) bool { return a.TodoID == id }); i >= 0 {
+	if i := slices.IndexFunc(b.list, func(a askTodo) bool { return string(a.TodoID) == id }); i >= 0 {
 		if sent {
 			b.list[i].AnsweredAt = time.Now().UTC()
 		}
@@ -325,7 +326,7 @@ type askChoice = prompts.AskTodoChoice
 // renderAskAnswer is the message to the conversation that asked a: the owner's choices (thread: said in the to-do's
 // topic), or that the to-do was closed without one (dropped). When it was asked is given in loc.
 func renderAskAnswer(a askTodo, loc *time.Location, choices []askChoice, thread, dropped bool) string {
-	m := prompts.AskTodoAnswer{When: a.AskedAt.In(loc).Format("01-02 15:04"), TodoID: a.TodoID, Thread: thread, Dropped: dropped,
+	m := prompts.AskTodoAnswer{When: a.AskedAt.In(loc).Format("01-02 15:04"), TodoID: string(a.TodoID), Thread: thread, Dropped: dropped,
 		Several: len(a.Questions) > 1}
 	return askround.RenderAnswer(m, a.Questions, choices, contextText)
 }
@@ -333,7 +334,7 @@ func renderAskAnswer(a askTodo, loc *time.Location, choices []askChoice, thread,
 // renderAskDefault is the message to the conversation that asked a when nobody decided by its deadline and its
 // recommended options were taken by default (#3127).
 func renderAskDefault(a askTodo, loc *time.Location, choices []askChoice) string {
-	m := prompts.AskTodoAnswer{When: a.AskedAt.In(loc).Format("01-02 15:04"), TodoID: a.TodoID, Defaulted: true,
+	m := prompts.AskTodoAnswer{When: a.AskedAt.In(loc).Format("01-02 15:04"), TodoID: string(a.TodoID), Defaulted: true,
 		Deadline: a.Deadline.In(loc).Format("01-02 15:04"), Several: len(a.Questions) > 1}
 	return askround.RenderAnswer(m, a.Questions, choices, contextText)
 }
@@ -344,13 +345,13 @@ func (s *Service) askTarget(ctx context.Context, a askTodo) (machine, to string,
 	var res struct {
 		OK bool `json:"ok"`
 	}
-	if err := s.call(ctx, a.MachineID, DeviceSessionGet, map[string]any{"session_id": a.SessionID}, &res); err != nil || res.OK {
-		return a.MachineID, a.SessionID, nil
+	if err := s.call(ctx, string(a.MachineID), DeviceSessionGet, map[string]any{"session_id": string(a.SessionID)}, &res); err != nil || res.OK {
+		return string(a.MachineID), string(a.SessionID), nil
 	}
 	if here := s.settings(ctx); here.Main != "" && here.MachineID != "" {
 		return here.MachineID, here.Main, nil
 	}
-	return "", "", fmt.Errorf("conversation %s is gone and there is no main conversation", short(a.SessionID))
+	return "", "", fmt.Errorf("conversation %s is gone and there is no main conversation", short(string(a.SessionID)))
 }
 
 // tellAsker puts text into the conversation a came from: now, or queued behind its turn (the queue conversation_send
@@ -363,7 +364,7 @@ func (s *Service) tellAsker(ctx context.Context, a askTodo, title, text string) 
 // no to-do to name (ask_later.go; a.TodoID is then its card's id). owner: text is the answer the owner just gave on
 // that card, which their presence in the conversation does not hold (relayMsg.Owner).
 func (s *Service) relayToAsker(ctx context.Context, a askTodo, from, text string, owner bool) error {
-	return s.relayToAskerMsg(ctx, a, relayMsg{From: a.TodoID, FromTitle: from, Tool: askAnswerTool, Text: text, At: time.Now().UTC(), Owner: owner})
+	return s.relayToAskerMsg(ctx, a, relayMsg{From: string(a.TodoID), FromTitle: from, Tool: askAnswerTool, Text: text, At: time.Now().UTC(), Owner: owner})
 }
 
 func (s *Service) relayToAskerMsg(ctx context.Context, a askTodo, msg relayMsg) error {
@@ -435,8 +436,8 @@ func (s *Service) returnAskTodoAnswer(ctx context.Context, a askTodo, title stri
 	}
 	return askround.FinishAnswer(
 		func() { s.recordLateAnswer(a, choices, "", "") },
-		func() error { return s.closeAskTodo(ctx, a.TodoID, runs...) },
-		func() { s.settleAskClaim(ctx, a.TodoID, true) },
+		func() error { return s.closeAskTodo(ctx, string(a.TodoID), runs...) },
+		func() { s.settleAskClaim(ctx, string(a.TodoID), true) },
 	)
 }
 
@@ -478,7 +479,7 @@ func (s *Service) ownerDoneTodo(ctx context.Context, id, reason string) error {
 // closeAskTodo closes to-do id once its question's answer went to the conversation, as the owner's PATCH done would.
 func (s *Service) closeAskTodo(ctx context.Context, id string, runs ...*db.TodoRun) error {
 	a, _ := s.askTodoOf(ctx, id)
-	run := askround.FirstRun(runs, a.ClaimedRun)
+	run := askround.FirstRun(runs, askround.TodoRunToDB(a.ClaimedRun))
 	return askround.Close(id, run, askround.RunAware(s.store()), func(run *db.TodoRun) error {
 		return askround.OwnerDone(func() error { return s.ensureTodosLoaded(ctx) }, func(e db.TodoEdit) error { _, err := s.editTodo(ctx, id, e); return err }, "", run)
 	}, s.logf)
@@ -518,16 +519,17 @@ func (s *Service) sweepAskLifecycle(ctx context.Context, now time.Time, t askrou
 	}
 	var doneKeys [][2]string
 	var effects []func()
-	return askround.Sweep(ctx, askround.LifecycleHost{Writer: &s.todos.writing, Ask: &s.askTodos.mu, Relay: &s.relays.mu, Records: &s.askTodos.list,
-		Load: func() bool { return s.loadAskTodosLocked(ctx) },
-		Open: func(id string) (bool, bool) {
+	return askround.Sweep(ctx, askround.NewLifecycleHost(
+		&s.todos.writing, &s.askTodos.mu, &s.relays.mu, &s.askTodos.list,
+		func() bool { return s.loadAskTodosLocked(ctx) },
+		func(id string) (bool, bool) {
 			t, ok := s.todoNow(id)
 			return ok && t.DoneAt == nil, t.LifecycleProtected
 		},
-		Commit: func(ctx context.Context, records []askround.TodoRecord, ids []string, now time.Time) ([]db.TodoRow, error) {
+		func(ctx context.Context, records []askround.TodoRecord, ids []string, now time.Time) ([]db.TodoRow, error) {
 			return askround.CommitLifecycle(ctx, st, askTodosKey, records, ids, now)
 		},
-		Applied: func(rows []db.TodoRow) {
+		func(rows []db.TodoRow) {
 			for _, row := range rows {
 				s.todos.mu.Lock()
 				_, keys, after, _ := s.setTodoRowLocked(row.ID, row, nil)
@@ -538,12 +540,12 @@ func (s *Service) sweepAskLifecycle(ctx context.Context, now time.Time, t askrou
 				doneKeys = append(doneKeys, keys...)
 			}
 		},
-		Changed: func() {
+		func() {
 			for _, effect := range effects {
 				effect()
 			}
 			s.todoRowSet(ctx, doneKeys)
 			s.askChanged(ctx)
 		},
-	}, p, t, now, askClaimHold)
+	), p, t, now, askClaimHold)
 }

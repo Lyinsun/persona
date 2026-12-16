@@ -10,13 +10,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/askround"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistant/todo/projection"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
@@ -75,47 +75,16 @@ var (
 // localizable label, and what choosing it leads to.
 type DecisionOption = assistantwire.TodoDecisionOption
 
-// Legacy terminal controls use either the action followed by its location or the terminal followed
-// by its Resume control. Match a complete instruction so an alternative, negation, or a different
-// operation (such as resuming a build) remains an executable decision option.
-const (
-	// Each rule captures a name after "Agent"/"session", or a bare name in its place.
-	// Only a name actually bound to the task can distinguish an unnamed Agent from a job such as "release-42".
-	terminalName    = `([a-z0-9_.:-]+)`
-	englishTarget   = `(?:(?:the |this )?(?:stopped )?(?:agent|session)(?: ` + terminalName + `)?|it|` + terminalName + `)`
-	englishTerminal = `(?:(?:a|its|the|the agent['’]s) )?terminal(?: page)?`
-	zhTarget        = `(?:(?:agent|会话)(?:\s+` + terminalName + `)?|它|` + terminalName + `)`         // i18n-ignore: stored option target
-	jaTarget        = `(?:(?:エージェント|セッション|agent)(?:\s+` + terminalName + `)?|` + terminalName + `)` // i18n-ignore: stored option target
-)
-
-var terminalResumeInstructions = []*lazyre.Regexp{
-	lazyre.New(`^(?:manually |use )?resume(?: ` + englishTarget + `)? (?:on|in|from|via) ` + englishTerminal + `$`),
-	lazyre.New(`^(?:open ` + englishTerminal + ` (?:and|to) (?:click |press |use )?|use ` + englishTerminal + ` )resume(?: there| ` + englishTarget + `)?$`),
-	lazyre.New(`^请?(?:(?:在|从|打开)\s*(?:(?:它|agent)\s*的\s*)?)?终端(?:页面|页)?(?:上|里|中)?\s*` + // i18n-ignore: stored terminal label
-		`并?(?:手动|点击?|选择)?\s*[「“]?(?:恢复|resume)[」”]?(?:\s*` + zhTarget + `)?$`), // i18n-ignore: stored resume control
-	lazyre.New(`^(?:エージェントの)?ターミナル(?:画面|ページ)?(?:で|から|の|を開いて)\s*(?:` + jaTarget + `\s*を\s*)?` + // i18n-ignore: stored terminal label
-		`[「“]?(?:再開|resume)[」”]?(?:する|してください|\s*を(?:押す|選択|使ってください|選んでください))?$`), // i18n-ignore: stored resume control
-}
-
-// A legacy choice can name the full ID or the eight-character abbreviation that its card displayed.
 func terminalSessionMatches(session, name string) bool {
-	return name != "" && (strings.EqualFold(session, name) || len(session) >= 8 && strings.EqualFold(session[:8], name))
+	return askround.TerminalSessionMatches(session, name)
 }
 
 func terminalResumeInstruction(label string, agents []TodoAgent) (manual bool, name string) {
-	label = strings.ToLower(optionAnswerText(label))
-	for _, instruction := range terminalResumeInstructions {
-		parts := instruction.FindStringSubmatch(label)
-		if parts == nil {
-			continue
-		}
-		if parts[2] == "" {
-			return true, parts[1] // an instruction to resume, with or without an explicitly named Agent
-		}
-		bound := slices.ContainsFunc(agents, func(a TodoAgent) bool { return terminalSessionMatches(a.SessionID, parts[2]) })
-		return bound, parts[2]
+	sessions := make([]string, len(agents))
+	for i, a := range agents {
+		sessions[i] = a.SessionID
 	}
-	return false, ""
+	return askround.TerminalResumeInstruction(label, sessions)
 }
 
 func terminalResumeLabel(label string, agents []TodoAgent) bool {
@@ -165,16 +134,7 @@ type decisionSpec struct {
 	VisualEvidence  *visualEvidence
 }
 
-// decisionPushLevel is the push level of a decision the owner is asked, by why it is theirs. Choosing what comes
-// first (priority) is the owner's call but no emergency: P1, in Needs you without ringing through low-distraction
-// mode. A step that cannot be undone, one others will see, a delivery to accept or what only the owner knows stays
-// P0 (decision rights).
-func decisionPushLevel(why string) string {
-	if why == whyPriority {
-		return assistantwire.LevelP1
-	}
-	return assistantwire.LevelP0
-}
+func decisionPushLevel(why string) string { return askround.DecisionPushLevel(why) }
 
 // neverDefault: the decision is never taken by default (it cannot be undone, or other people will see it).
 func neverDefault(why string) bool { return why == whyIrreversible || why == whyVisible }
@@ -454,74 +414,15 @@ func (s *Service) decisionStands(t Todo) string {
 // outsideKind is the authenticated kind of an outside decision's caller as its card and its to-do say it: a script, an
 // extension, else an app.
 func outsideKind(a *acceptAsk) assistantwire.TodoDecisionOutsideKind {
-	if k := assistantwire.TodoDecisionOutsideKind(a.OutsideKind); k.Valid() {
-		return k
-	}
-	return assistantwire.TodoDecisionOutsideKindApp
+	return askround.OutsideKind(a.OutsideKind)
 }
 
-// decisionOriginShort returns a concise source title + date reference without quoting brief.Request.Text.
-// Full request context and stands live in backgroundText (inside the card's collapsible panel).
 func decisionOriginShort(l i18n.Lang, loc *time.Location, a *acceptAsk) string {
-	if a.OutsideID != "" {
-		return i18n.T(l, "assistant-reports.decision_outside_source_"+string(outsideKind(a)), i18n.Args{"source": a.OutsideSource})
-	}
-	f := a.From
-	if f == nil {
-		return ""
-	}
-	where := i18n.T(l, "assistant-reports.decision_where_other")
-	switch {
-	case f.Main:
-		where = i18n.T(l, "assistant-reports.decision_where_main")
-	case f.Title != "":
-		where = i18n.T(l, "assistant-reports.decision_where_named", i18n.Args{"title": clipWordSafe(f.Title, 24)})
-	}
-	return i18n.T(l, "assistant-reports.decision_origin_short", i18n.Args{
-		"where": where,
-		"date":  f.At.In(loc).Format("2006-01-02"),
-	})
+	return askround.DecisionOriginShort(l, loc, a.OutsideID, a.OutsideKind, a.OutsideSource, a.From, clipWordSafe)
 }
 
-// backgroundText is a decision's one line of background: where its task came from, when, and where it stands. "" for
-// an ask that has none (not a decision, or one from before #3804).
 func backgroundText(l i18n.Lang, loc *time.Location, a *acceptAsk) string {
-	if a.OutsideID != "" {
-		line := i18n.T(l, "assistant-reports.decision_outside_source_"+string(outsideKind(a)), i18n.Args{"source": a.OutsideSource})
-		if a.OutsideBackground != "" {
-			line += " · " + a.OutsideBackground
-		}
-		return line
-	}
-	f := a.From
-	if f == nil {
-		return ""
-	}
-	where := i18n.T(l, "assistant-reports.decision_where_other")
-	switch {
-	case f.Main:
-		where = i18n.T(l, "assistant-reports.decision_where_main")
-	case f.Title != "":
-		where = i18n.T(l, "assistant-reports.decision_where_named", i18n.Args{"title": f.Title})
-	}
-	args := i18n.Args{"where": where, "date": f.At.In(loc).Format("2006-01-02"), "message": f.Message}
-	origin := "assistant-reports.decision_from_assistant"
-	switch f.StartedBy {
-	case briefByLeader:
-		origin = "assistant-reports.decision_from_leader"
-	case briefByRoutine:
-		origin = "assistant-reports.decision_from_routine"
-	case briefByHub:
-		origin = "assistant-reports.decision_from_hub"
-	}
-	line := i18n.T(l, origin, args)
-	if !f.ByAssistant && f.Message != "" {
-		line = i18n.T(l, "assistant-reports.decision_from_owner", args)
-	}
-	if a.Stands != "" {
-		line += " · " + i18n.T(l, "assistant-reports.decision_stands", i18n.Args{"stands": a.Stands})
-	}
-	return line
+	return askround.BackgroundText(l, loc, a.OutsideID, a.OutsideKind, a.OutsideSource, a.OutsideBackground, a.From, a.Stands)
 }
 
 // decisionLines are what a decision adds to its push and its card below the verdict and the recommendation: the
@@ -841,7 +742,7 @@ func (s *Service) answerDecisionTextFromAppLocked(ctx context.Context, id, asked
 		return acceptResult{}, err
 	} else if a != nil && a.OutsideID != "" {
 		ans := outsideAnswer{Text: decisionText(text)}
-		if s.preserveQuestionRepliesOn(ctx) && IsCardQuestionReply(text, a.Options, a.Recommend) {
+		if s.preserveQuestionRepliesOn(ctx) && askround.IsCardQuestionReply(text, a.Options, a.Recommend) {
 			ans.Response = respondExplainFirst
 		}
 		return s.answerOutside(ctx, id, asked, ans, false)
@@ -861,25 +762,8 @@ func (s *Service) answerDecisionTextFromAppLocked(ctx context.Context, id, asked
 	return result, err
 }
 
-// unquoteOption removes one pair of quotation marks around a whole answer. Internal punctuation, including
-// an identifier's separators or the quotes around a terminal button's name, belongs to the option.
-func unquoteOption(s string) string {
-	for _, quotes := range [][2]string{{"\"", "\""}, {"'", "'"}, {"“", "”"}, {"‘", "’"}, {"「", "」"}, {"『", "』"}} { // i18n-ignore: quotation marks
-		inner, ok := strings.CutPrefix(s, quotes[0])
-		if ok {
-			if inner, ok = strings.CutSuffix(inner, quotes[1]); ok {
-				return strings.TrimSpace(inner)
-			}
-		}
-	}
-	return s
-}
-
-func optionAnswerText(text string) string {
-	const stops = ".!?。！？" // i18n-ignore: matches sentence punctuation
-	text = unquoteOption(strings.TrimRight(strings.TrimSpace(text), stops))
-	return strings.Join(strings.Fields(strings.TrimRight(text, stops)), " ")
-}
+func unquoteOption(s string) string    { return askround.UnquoteOption(s) }
+func optionAnswerText(s string) string { return askround.OptionAnswerText(s) }
 
 func (a *acceptAsk) manualTerminalAnswer(text string, agents []TodoAgent) bool {
 	if !decideAsk(a) || a.OutsideID != "" {
@@ -904,14 +788,14 @@ func (s *Service) answerDecisionTextLocked(ctx context.Context, st todoStore, t 
 	}
 	if a.OutsideID != "" {
 		ans := outsideAnswer{Text: decisionText(text)}
-		if s.preserveQuestionRepliesOn(ctx) && IsCardQuestionReply(text, a.Options, a.Recommend) {
+		if s.preserveQuestionRepliesOn(ctx) && askround.IsCardQuestionReply(text, a.Options, a.Recommend) {
 			ans.Response = respondExplainFirst
 		}
 		result, err := s.answerOutside(ctx, id, asked, ans, false)
 		return FeedItem{}, result, err
 	}
 	if s.preserveQuestionRepliesOn(ctx) {
-		if cls := ClassifyCardReply(text, a.Options, a.Recommend); cls.IsQuestion {
+		if cls := askround.ClassifyCardReply(text, a.Options, a.Recommend); cls.IsQuestion {
 			return s.preserveDecisionQuestionLocked(ctx, t, a, text, cls.Reason)
 		}
 	}

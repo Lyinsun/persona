@@ -10,6 +10,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/askround"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 var lifecycleNow = time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
@@ -20,7 +21,7 @@ func questionRecord() askround.TodoRecord {
 
 func TestLifecycleDefaultsPreserveEveryQuestion(t *testing.T) {
 	p := askround.Policy{}
-	for _, trigger := range []askround.Trigger{{}, {MachineID: "machine_a", SessionID: "session"}, {NewID: "todo_ask_new", Merge: askround.Merge{RootKey: "trip hotel", SupersedesTodoIDs: []string{"todo_ask_old"}}}} {
+	for _, trigger := range []askround.Trigger{{}, {MachineID: "machine_a", SessionID: "session"}, {NewID: "todo_ask_new", Merge: askround.Merge{RootKey: "trip hotel", SupersedesTodoIDs: []wireids.TodoID{"todo_ask_old"}}}} {
 		if reason, into := askround.Eligible(questionRecord(), false, p, trigger, lifecycleNow, time.Minute); reason != "" || into != "" {
 			t.Fatalf("disabled policy closed question: %s %s", reason, into)
 		}
@@ -55,7 +56,7 @@ func TestLifecycleTTLAndProtection(t *testing.T) {
 
 func TestLifecycleProgressUsesFullSessionRef(t *testing.T) {
 	for _, tc := range []struct{ machine, session, want string }{{"machine_a", "session", "session_progressed"}, {"machine_b", "session", ""}, {"machine_a", "other", ""}, {"", "session", ""}} {
-		reason, _ := askround.Eligible(questionRecord(), false, askround.Policy{CloseOnProgress: true}, askround.Trigger{MachineID: tc.machine, SessionID: tc.session}, lifecycleNow, time.Minute)
+		reason, _ := askround.Eligible(questionRecord(), false, askround.Policy{CloseOnProgress: true}, askround.Trigger{MachineID: wireids.MachineID(tc.machine), SessionID: wireids.SessionID(tc.session)}, lifecycleNow, time.Minute)
 		if reason != tc.want {
 			t.Fatalf("%s/%s: %q", tc.machine, tc.session, reason)
 		}
@@ -72,10 +73,10 @@ func TestLifecycleSupersedesExplicitAndNormalizedKeys(t *testing.T) {
 		ownerVerified bool
 		want          string
 	}{
-		{"explicit_same_session", askround.Merge{SupersedesTodoIDs: []string{"todo_ask_old"}}, false, "machine_a", "session", false, "superseded"},
-		{"explicit_owner_verified", askround.Merge{SupersedesTodoIDs: []string{"todo_ask_old"}}, false, "", "", true, "superseded"},
-		{"explicit_protected_exempt", askround.Merge{SupersedesTodoIDs: []string{"todo_ask_old"}}, true, "machine_a", "session", true, ""},
-		{"explicit_cross_session_blocked", askround.Merge{SupersedesTodoIDs: []string{"todo_ask_old"}}, false, "machine_b", "other", false, ""},
+		{"explicit_same_session", askround.Merge{SupersedesTodoIDs: []wireids.TodoID{"todo_ask_old"}}, false, "machine_a", "session", false, "superseded"},
+		{"explicit_owner_verified", askround.Merge{SupersedesTodoIDs: []wireids.TodoID{"todo_ask_old"}}, false, "", "", true, "superseded"},
+		{"explicit_protected_exempt", askround.Merge{SupersedesTodoIDs: []wireids.TodoID{"todo_ask_old"}}, true, "machine_a", "session", true, ""},
+		{"explicit_cross_session_blocked", askround.Merge{SupersedesTodoIDs: []wireids.TodoID{"todo_ask_old"}}, false, "machine_b", "other", false, ""},
 		{"root_same_session", askround.Merge{RootKey: " TRIP   Hotel "}, false, "machine_a", "session", false, "superseded"},
 		{"root_cross_session_blocked", askround.Merge{RootKey: " TRIP   Hotel "}, false, "machine_b", "other", false, ""},
 		{"alias_same_session", askround.Merge{DedupKey: "Trip Hotel"}, false, "machine_a", "session", false, "superseded"},
@@ -86,7 +87,7 @@ func TestLifecycleSupersedesExplicitAndNormalizedKeys(t *testing.T) {
 			a := questionRecord()
 			a.Protected = tc.protected
 			reason, into := askround.Eligible(a, false, askround.Policy{SupersedeSameRoot: true}, askround.Trigger{
-				MachineID: tc.machine, SessionID: tc.session, NewID: "todo_ask_new", Merge: tc.merge, OwnerVerified: tc.ownerVerified,
+				MachineID: wireids.MachineID(tc.machine), SessionID: wireids.SessionID(tc.session), NewID: "todo_ask_new", Merge: tc.merge, OwnerVerified: tc.ownerVerified,
 			}, lifecycleNow, time.Minute)
 			if reason != tc.want || reason != "" && into != "todo_ask_new" {
 				t.Fatalf("%q merged_into=%q (want %q)", reason, into, tc.want)
@@ -120,7 +121,7 @@ func TestLifecycleSupersedesExplicitAndNormalizedKeys(t *testing.T) {
 			}
 			got, _ := askround.Eligible(r, false,
 				askround.Policy{TTLHours: 48, CloseOnProgress: true, SupersedeSameRoot: true},
-				askround.Trigger{MachineID: "machine_a", SessionID: "session", NewID: "todo_ask_new", Merge: askround.Merge{SupersedesTodoIDs: []string{r.TodoID}, RootKey: r.RootKey}, OwnerVerified: true},
+				askround.Trigger{MachineID: "machine_a", SessionID: "session", NewID: "todo_ask_new", Merge: askround.Merge{SupersedesTodoIDs: []wireids.TodoID{r.TodoID}, RootKey: r.RootKey}, OwnerVerified: true},
 				lifecycleNow, time.Minute)
 			if got != "" {
 				t.Fatalf("legacy protected record closed with reason %q", got)
@@ -159,9 +160,11 @@ func newLifecycleHarness() *lifecycleHarness {
 	return &lifecycleHarness{records: []askround.TodoRecord{questionRecord()}, open: true, load: true}
 }
 func (h *lifecycleHarness) host(t *testing.T) askround.LifecycleHost {
-	return askround.LifecycleHost{Writer: &h.writer, Ask: &h.ask, Relay: &h.relay, Records: &h.records,
-		Load: func() bool { return h.load }, Open: func(string) (bool, bool) { return h.open, false },
-		Commit: func(_ context.Context, records []askround.TodoRecord, ids []string, now time.Time) ([]db.TodoRow, error) {
+	return askround.NewLifecycleHost(
+		&h.writer, &h.ask, &h.relay, &h.records,
+		func() bool { return h.load },
+		func(string) (bool, bool) { return h.open, false },
+		func(_ context.Context, records []askround.TodoRecord, ids []string, now time.Time) ([]db.TodoRow, error) {
 			h.commits++
 			if h.fail != nil {
 				return nil, h.fail
@@ -171,7 +174,8 @@ func (h *lifecycleHarness) host(t *testing.T) askround.LifecycleHost {
 			}
 			return []db.TodoRow{{ID: ids[0], DoneAt: &now}}, nil
 		},
-		Applied: func([]db.TodoRow) { h.applied++; h.open = false }, Changed: func() {
+		func([]db.TodoRow) { h.applied++; h.open = false },
+		func() {
 			for _, mu := range []*sync.Mutex{&h.writer, &h.ask, &h.relay} {
 				if !mu.TryLock() {
 					t.Error("notification ran while a lifecycle lock was held")
@@ -180,7 +184,8 @@ func (h *lifecycleHarness) host(t *testing.T) askround.LifecycleHost {
 				mu.Unlock()
 			}
 			h.changes++
-		}}
+		},
+	)
 }
 func TestLifecycleFailedLoadAndPersistencePublishNothing(t *testing.T) {
 	for _, load := range []bool{false, true} {
@@ -197,10 +202,7 @@ func TestLifecycleFailedLoadAndPersistencePublishNothing(t *testing.T) {
 func TestLifecycleConcurrentAnswerAndAutoCloseHaveOneWinner(t *testing.T) {
 	for i := 0; i < 100; i++ {
 		h := newLifecycleHarness()
-		host := h.host(t)
-		// A competing answer may hold the locks after Sweep releases them. Acquire
-		// them here; the uncontended batch test checks notification lock release.
-		host.Changed = func() {
+		host := h.host(t).WithChanged(func() {
 			h.writer.Lock()
 			defer h.writer.Unlock()
 			h.ask.Lock()
@@ -208,7 +210,7 @@ func TestLifecycleConcurrentAnswerAndAutoCloseHaveOneWinner(t *testing.T) {
 			h.relay.Lock()
 			defer h.relay.Unlock()
 			h.changes++
-		}
+		})
 		start := make(chan struct{})
 		var wg sync.WaitGroup
 		wg.Add(2)
@@ -244,22 +246,22 @@ func TestLifecycleConcurrentAnswerAndAutoCloseHaveOneWinner(t *testing.T) {
 func TestLifecycleAtomicBatchAndLockOrder(t *testing.T) {
 	h := newLifecycleHarness()
 	h.records = append(h.records, askround.TodoRecord{TodoID: "todo_ask_other", AskedAt: lifecycleNow.Add(-50 * time.Hour)})
-	host := h.host(t)
-	host.Load = func() bool {
-		for _, mu := range []*sync.Mutex{&h.writer, &h.ask, &h.relay} {
-			if mu.TryLock() {
-				mu.Unlock()
-				t.Error("load ran without all ordered locks")
+	host := h.host(t).
+		WithLoad(func() bool {
+			for _, mu := range []*sync.Mutex{&h.writer, &h.ask, &h.relay} {
+				if mu.TryLock() {
+					mu.Unlock()
+					t.Error("load ran without all ordered locks")
+				}
 			}
-		}
-		return true
-	}
-	host.Commit = func(_ context.Context, records []askround.TodoRecord, ids []string, now time.Time) ([]db.TodoRow, error) {
-		if len(ids) != 2 || records[0].DroppedAt.IsZero() || records[1].DroppedAt.IsZero() {
-			t.Fatal("closure was not batched atomically")
-		}
-		return []db.TodoRow{{ID: ids[0], DoneAt: &now}, {ID: ids[1], DoneAt: &now}}, nil
-	}
+			return true
+		}).
+		WithCommit(func(_ context.Context, records []askround.TodoRecord, ids []string, now time.Time) ([]db.TodoRow, error) {
+			if len(ids) != 2 || records[0].DroppedAt.IsZero() || records[1].DroppedAt.IsZero() {
+				t.Fatal("closure was not batched atomically")
+			}
+			return []db.TodoRow{{ID: ids[0], DoneAt: &now}, {ID: ids[1], DoneAt: &now}}, nil
+		})
 	n, err := askround.Sweep(context.Background(), host, askround.Policy{TTLHours: 48}, askround.Trigger{}, lifecycleNow, time.Minute)
 	if n != 2 || err != nil || h.changes != 1 {
 		t.Fatalf("batch n=%d err=%v", n, err)

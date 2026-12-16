@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/askround"
 	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -43,7 +44,7 @@ func (s *Service) conclusionQuestion(ctx context.Context, ev *botcard.MessageEve
 		return false // acceptReply refuses the option; a question must repeat the displayed label verbatim
 	}
 	if decideAsk(&ask) {
-		cls := ClassifyCardReply(text, ask.Options, ask.Recommend)
+		cls := askround.ClassifyCardReply(text, ask.Options, ask.Recommend)
 		if cls.Ambiguous {
 			return false
 		}
@@ -142,9 +143,9 @@ func (s *Service) acceptReply(ctx context.Context, messageID, text string, media
 		s.chat().Note(ctx, larkhost.Target{}, messageID, i18n.Localize(errFindingDropOwnerRequired, l))
 		return true
 	}
-	var cls CardReplyClassification
+	var cls askround.CardReplyClassification
 	if decideAsk(&ask) {
-		cls = ClassifyCardReply(text, ask.Options, ask.Recommend)
+		cls = askround.ClassifyCardReply(text, ask.Options, ask.Recommend)
 	}
 	if decideAsk(&ask) && cls.Ambiguous {
 		s.chat().Note(ctx, larkhost.Target{}, messageID, i18n.T(l, "assistant-reports.decision_option_ambiguous", i18n.Args{"reply": decisionText(text)}))
@@ -158,9 +159,12 @@ func (s *Service) acceptReply(ctx context.Context, messageID, text string, media
 		option := cls.MatchedOption
 		// Chat-text option replies do not inspect a card's outbound preview; fail closed.
 		result, err := s.chooseOption(withoutCompositeOneShot(ctx), id, ask.AskedAt.UTC().Format(timeKeyLayout), option)
+		var manualMsg *i18n.Message
 		switch {
 		case errors.Is(err, errAcceptStore):
 			s.chat().Note(ctx, larkhost.Target{}, messageID, i18n.T(l, "http-status.unavailable"))
+		case errors.As(err, &manualMsg) && manualMsg.Key == "assistant-reports.manual_terminal_resume":
+			s.chat().Note(ctx, larkhost.Target{}, messageID, i18n.T(l, "assistant-reports.manual_terminal_resume"))
 		case inDoubtNote(l, err) != "":
 			s.chat().Note(ctx, larkhost.Target{}, messageID, inDoubtNote(l, err))
 		case err != nil:

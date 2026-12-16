@@ -10,43 +10,22 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nwverse/persona/server/internal/assistant/askround/askroundwire"
 	"github.com/nwverse/persona/server/internal/assistant/todo/statestore"
 	"github.com/nwverse/persona/server/internal/db"
 )
 
 // Merge names only caller-declared equivalence. Similar wording is never evidence.
-type Merge struct {
-	RootKey           string   `json:"root_key,omitempty"`
-	DedupKey          string   `json:"dedup_key,omitempty"`
-	SupersedesTodoIDs []string `json:"supersedes_todo_ids,omitempty"`
-}
-
-// Key normalizes whitespace and case; a root key takes precedence over its alias.
-func (m Merge) Key() string {
-	key := m.RootKey
-	if strings.TrimSpace(key) == "" {
-		key = m.DedupKey
-	}
-	return strings.ToLower(strings.Join(strings.Fields(key), " "))
-}
+type Merge = askroundwire.Merge
 
 // MergeInput recovers additive metadata from the original durable question input.
 func MergeInput(raw json.RawMessage) Merge { var m Merge; _ = json.Unmarshal(raw, &m); return m }
 
 // Policy is an owner-configured opt-in snapshot.
-type Policy struct {
-	TTLHours                           int
-	CloseOnProgress, SupersedeSameRoot bool
-}
+type Policy = askroundwire.Policy
 
 // Trigger is a sweep, exact session progress, or a newly durable replacement.
-type Trigger struct {
-	MachineID, SessionID, NewID string
-	Merge                       Merge
-	// OwnerVerified marks triggers authorized directly by a server-verified owner action
-	// (e.g., full-role app caller or quote-verified main-chat task_decided).
-	OwnerVerified bool
-}
+type Trigger = askroundwire.Trigger
 
 // RecordProtected reports whether a question record represents an irreversible or outward-write
 // decision, recovering protection for pre-upgrade persisted records that predate the Protected field.
@@ -59,7 +38,7 @@ func RecordProtected(a TodoRecord) bool {
 
 // Eligible rechecks terminal state, claims, protection, and origin scope at the commit boundary.
 func Eligible(a TodoRecord, protected bool, p Policy, t Trigger, now time.Time, hold time.Duration) (string, string) {
-	if !strings.HasPrefix(a.TodoID, "todo_ask_") || a.TodoID == t.NewID || a.ByDefault || !a.AnsweredAt.IsZero() || !a.DroppedAt.IsZero() || a.Held(now, hold) {
+	if !strings.HasPrefix(string(a.TodoID), "todo_ask_") || a.TodoID == t.NewID || a.ByDefault || !a.AnsweredAt.IsZero() || !a.DroppedAt.IsZero() || a.Held(now, hold) {
 		return "", ""
 	}
 	// Protected (irreversible / outward-write) questions are unconditionally exempt from automatic
@@ -70,10 +49,10 @@ func Eligible(a TodoRecord, protected bool, p Policy, t Trigger, now time.Time, 
 	sameSession := t.MachineID != "" && t.SessionID != "" && a.MachineID == t.MachineID && a.SessionID == t.SessionID
 	if p.SupersedeSameRoot && t.NewID != "" && (sameSession || t.OwnerVerified) {
 		if slices.Contains(t.Merge.SupersedesTodoIDs, a.TodoID) {
-			return "superseded", t.NewID
+			return "superseded", string(t.NewID)
 		}
 		if a.RootKey != "" && (Merge{RootKey: a.RootKey}).Key() == t.Merge.Key() {
-			return "superseded", t.NewID
+			return "superseded", string(t.NewID)
 		}
 	}
 	if p.CloseOnProgress && sameSession {
@@ -88,14 +67,49 @@ func Eligible(a TodoRecord, protected bool, p Policy, t Trigger, now time.Time, 
 // LifecycleHost binds the existing writer, ask and relay books in that lock order.
 // IO commits happen under these locks; notification callbacks happen after unlock.
 type LifecycleHost struct {
-	Writer, Ask, Relay *sync.Mutex
-	Load               func() bool
-	Records            *[]TodoRecord
-	Open               func(string) (bool, bool)
-	Commit             func(context.Context, []TodoRecord, []string, time.Time) ([]db.TodoRow, error)
-	Applied            func([]db.TodoRow)
-	Changed            func()
+	writer, ask, relay *sync.Mutex
+	load               func() bool
+	records            *[]TodoRecord
+	open               func(string) (bool, bool)
+	commit             func(context.Context, []TodoRecord, []string, time.Time) ([]db.TodoRow, error)
+	applied            func([]db.TodoRow)
+	changed            func()
 }
+
+// NewLifecycleHost constructs an encapsulated LifecycleHost for Sweep.
+func NewLifecycleHost(
+	writer, ask, relay *sync.Mutex,
+	records *[]TodoRecord,
+	load func() bool,
+	open func(string) (bool, bool),
+	commit func(context.Context, []TodoRecord, []string, time.Time) ([]db.TodoRow, error),
+	applied func([]db.TodoRow),
+	changed func(),
+) LifecycleHost {
+	return LifecycleHost{
+		writer:  writer,
+		ask:     ask,
+		relay:   relay,
+		records: records,
+		load:    load,
+		open:    open,
+		commit:  commit,
+		applied: applied,
+		changed: changed,
+	}
+}
+
+// WithLoad returns a copy of h using load.
+func (h LifecycleHost) WithLoad(load func() bool) LifecycleHost { h.load = load; return h }
+
+// WithCommit returns a copy of h using commit.
+func (h LifecycleHost) WithCommit(commit func(context.Context, []TodoRecord, []string, time.Time) ([]db.TodoRow, error)) LifecycleHost {
+	h.commit = commit
+	return h
+}
+
+// WithChanged returns a copy of h using changed.
+func (h LifecycleHost) WithChanged(changed func()) LifecycleHost { h.changed = changed; return h }
 
 // Sweep performs one atomic terminal claim. A failed read or commit publishes nothing.
 func Sweep(ctx context.Context, h LifecycleHost, p Policy, t Trigger, now time.Time, hold time.Duration) (int, error) {
@@ -104,20 +118,20 @@ func Sweep(ctx context.Context, h LifecycleHost, p Policy, t Trigger, now time.T
 	}
 	var rows []db.TodoRow
 	n, err := func() (int, error) {
-		h.Writer.Lock()
-		defer h.Writer.Unlock()
-		h.Ask.Lock()
-		defer h.Ask.Unlock()
-		h.Relay.Lock()
-		defer h.Relay.Unlock()
-		if !h.Load() {
+		h.writer.Lock()
+		defer h.writer.Unlock()
+		h.ask.Lock()
+		defer h.ask.Unlock()
+		h.relay.Lock()
+		defer h.relay.Unlock()
+		if !h.load() {
 			return 0, errors.New("question records unavailable")
 		}
-		records := slices.Clone(*h.Records)
+		records := slices.Clone(*h.records)
 		var ids []string
 		for i := range records {
 			a := &records[i]
-			open, protected := h.Open(a.TodoID)
+			open, protected := h.open(string(a.TodoID))
 			if !open {
 				continue
 			}
@@ -127,22 +141,22 @@ func Sweep(ctx context.Context, h LifecycleHost, p Policy, t Trigger, now time.T
 			}
 			a.DroppedAt, a.DoneReason, a.MergedInto = now.UTC(), reason, into
 			a.ClaimedAt, a.ClaimedRun = time.Time{}, nil
-			ids = append(ids, a.TodoID)
+			ids = append(ids, string(a.TodoID))
 		}
 		if len(ids) == 0 {
 			return 0, nil
 		}
 		var err error
-		rows, err = h.Commit(ctx, records, ids, now)
+		rows, err = h.commit(ctx, records, ids, now)
 		if err != nil {
 			return 0, err
 		}
-		*h.Records = records
-		h.Applied(rows)
+		*h.records = records
+		h.applied(rows)
 		return len(ids), nil
 	}()
 	if err == nil && n > 0 {
-		h.Changed()
+		h.changed()
 	}
 	return n, err
 }
@@ -165,7 +179,7 @@ func CommitLifecycle(ctx context.Context, st LifecycleStore, key string, records
 			if cur.DoneAt != nil {
 				return errors.New("question already closed")
 			}
-			a := records[slices.IndexFunc(records, func(a TodoRecord) bool { return a.TodoID == id })]
+			a := records[slices.IndexFunc(records, func(a TodoRecord) bool { return string(a.TodoID) == id })]
 			done := true
 			row, err := db.EditTodoTx(ctx, tx, id, db.TodoEdit{Done: &done, DoneReason: &a.DoneReason}, now, statestore.Machine{})
 			if err != nil {

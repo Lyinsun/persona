@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/nwverse/persona/server/internal/assistant/askround"
+	"github.com/nwverse/persona/server/internal/wireids"
 	"maps"
 	"math"
 	"net/http"
@@ -247,7 +248,7 @@ func (s *Service) afterConversationArchived(ctx context.Context, machine, id str
 // unarchiveOnSend brings an archived conversation back when something is sent to it (the user from the app,
 // another conversation): what happens in it should be in the list.
 func (s *Service) unarchiveOnSend(machine, id string) bool {
-	s.sweepAskLifecycle(context.Background(), time.Now(), askround.Trigger{MachineID: machine, SessionID: id})
+	s.sweepAskLifecycle(context.Background(), time.Now(), askround.Trigger{MachineID: wireids.MachineID(machine), SessionID: wireids.SessionID(id)})
 	if !s.isArchived(id) {
 		return false
 	}

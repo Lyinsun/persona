@@ -683,7 +683,7 @@ PY
   # R8-01：直接使用 Python 原子校验并核对过 SHA256 的内存库集合，绝不再次重读磁盘 dbs_backed
   local val_dbs=() db
   mapfile -t val_dbs <<<"$validated_dbs_out"
-  if [ "${#val_dbs[@]}" -eq 0 ] || ! printf '%s\n' "${val_dbs[@]}" | grep -qx "persona"; then
+  if [ "${#val_dbs[@]}" -eq 0 ] || ! grep -qx "persona" <<<"$validated_dbs_out"; then
     echo "ERROR: 校验导出的数据库集合无效（为空或缺少核心库 persona）" >&2
     return 1
   fi
@@ -803,7 +803,11 @@ rollback_from_dir() {
   if [ -n "$expected_dbs_str" ]; then
     read -r -a exp_arr <<<"$expected_dbs_str"
   fi
-  if [ "${#exp_arr[@]}" -eq 0 ] || ! printf '%s\n' "${exp_arr[@]}" | grep -qx "persona"; then
+  local exp_has_persona=0 _d
+  for _d in "${exp_arr[@]}"; do
+    [ "$_d" = "persona" ] && { exp_has_persona=1; break; }
+  done
+  if [ "${#exp_arr[@]}" -eq 0 ] || [ "$exp_has_persona" -ne 1 ]; then
     RB_ERR+=("缺少有效的独立可信恢复库基准（为空或缺少核心库 persona），未改动文件与数据库")
     return 1
   fi
@@ -815,7 +819,11 @@ rollback_from_dir() {
   fi
 
   local rb_dbs=("${LAST_VALIDATED_DBS[@]}")
-  if [ "${#rb_dbs[@]}" -eq 0 ] || ! printf '%s\n' "${rb_dbs[@]}" | grep -qx "persona"; then
+  local rb_has_persona=0
+  for _d in "${rb_dbs[@]}"; do
+    [ "$_d" = "persona" ] && { rb_has_persona=1; break; }
+  done
+  if [ "${#rb_dbs[@]}" -eq 0 ] || [ "$rb_has_persona" -ne 1 ]; then
     RB_ERR+=("无法读取有效恢复清单 $bk/dbs_backed（为空或缺少核心库 persona），未改动文件与数据库")
     return 1
   fi
@@ -1405,13 +1413,13 @@ fi
 # ---------- --dry-run 严格只读预检 ----------
 if [ "$MODE" = "dry-run" ]; then
   check_live_preconditions 0
-  if db_list >/dev/null 2>&1; then
+  if dry_dbs=$(db_list 2>/dev/null); then
     log "dry-run check: postgres reachable"
-    if ! db_list | grep -qx "persona"; then
+    if ! grep -qx "persona" <<<"$dry_dbs"; then
       DRY_BLOCKERS+=("核心数据库 persona 不存在")
     fi
     for db in "${DBS[@]}"; do
-      if db_list | grep -qx "$db"; then
+      if grep -qx "$db" <<<"$dry_dbs"; then
         if ! migrations_list "$db" >/dev/null 2>&1; then
           DRY_BLOCKERS+=("读不到 $db 迁移记录")
         fi
@@ -1457,18 +1465,20 @@ fi
 # ==============================================================================
 # 步骤 4：线上替换前暂存与全量预检（线上此时尚未改动）
 # ==============================================================================
-"${SCP[@]}" "$OUT/personad" "$D2:.persona-hub/bin/personad.new" && \
-  "${SSH[@]}" "$D2" 'chmod 755 ~/.persona-hub/bin/personad.new && ~/.persona-hub/bin/personad.new --version' | grep -qx "$V" || \
+d2_ver=$("${SCP[@]}" "$OUT/personad" "$D2:.persona-hub/bin/personad.new" && \
+  "${SSH[@]}" "$D2" 'chmod 755 ~/.persona-hub/bin/personad.new && ~/.persona-hub/bin/personad.new --version') || \
+  fail_pre_cutover deploy "传 personad.new 到 $D2 或远端版本校验失败"
+grep -qx "$V" <<<"$d2_ver" || \
   fail_pre_cutover deploy "传 personad.new 到 $D2 或远端版本校验失败"
 
 install -m 755 "$OUT/personad" "$PH/bin/personad.new" || fail_pre_cutover deploy "放置本地 personad.new 失败"
 rm -rf -- "$PH/web.new"
 mkdir -p "$PH/web.new" && tar -xzf "$OUT/web.tgz" -C "$PH/web.new" && chmod 755 "$PH/web.new" || fail_pre_cutover deploy "解压 web.new 失败"
 
-db_list >/dev/null || fail_pre_cutover deploy "连不上数据库（persona-postgres）"
-db_list | grep -qx "persona" || fail_pre_cutover deploy "核心业务库 persona 不存在"
+pre_dbs=$(db_list) || fail_pre_cutover deploy "连不上数据库（persona-postgres）"
+grep -qx "persona" <<<"$pre_dbs" || fail_pre_cutover deploy "核心业务库 persona 不存在"
 for db in "${DBS[@]}"; do
-  db_list | grep -qx "$db" || continue
+  grep -qx "$db" <<<"$pre_dbs" || continue
   migrations_list "$db" >/dev/null || fail_pre_cutover deploy "读不到 $db 迁移记录"
 done
 "${SSH[@]}" "$D2" true || fail_pre_cutover deploy "ssh $D2 不通"

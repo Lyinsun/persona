@@ -15,8 +15,8 @@ func Questions(ctx context.Context, a TodoRecord, st Recorder) []proto.Question 
 	}
 	if st != nil {
 		rec, err := st.InteractionRecord(ctx, a.Interaction)
-		if err == nil && rec != nil && rec.Status == "expired" && rec.Interaction.MachineID == a.MachineID &&
-			rec.Interaction.SessionID == a.SessionID && len(rec.Interaction.Questions) == len(a.Questions) {
+		if err == nil && rec != nil && rec.Status == "expired" && rec.Interaction.MachineID == string(a.MachineID) &&
+			rec.Interaction.SessionID == string(a.SessionID) && len(rec.Interaction.Questions) == len(a.Questions) {
 			matches := true
 			for i, q := range rec.Interaction.Questions {
 				matches = matches && strings.TrimSpace(q.Question) == a.Questions[i]
@@ -49,11 +49,11 @@ func ExpiredDeadline(a TodoRecord) (time.Time, string) {
 func Snapshot(list []TodoRecord, loc *time.Location, limit int, open func(string) bool, clipLine func(string) string) []prompts.SnapshotAsked {
 	var out []prompts.SnapshotAsked
 	for _, a := range list {
-		ok := open(a.TodoID)
+		ok := open(string(a.TodoID))
 		if !ok || !a.ClaimedAt.IsZero() || !a.AnsweredAt.IsZero() || !a.DroppedAt.IsZero() {
 			continue // over, or its answer is on its way (the to-do closes once it went)
 		}
-		out = append(out, prompts.SnapshotAsked{TodoID: a.TodoID, Question: clipLine(strings.Join(a.Questions, " / ")),
+		out = append(out, prompts.SnapshotAsked{TodoID: string(a.TodoID), Question: clipLine(strings.Join(a.Questions, " / ")),
 			At: a.AskedAt.In(loc)})
 	}
 	slices.SortStableFunc(out, func(x, y prompts.SnapshotAsked) int { return x.At.Compare(y.At) })

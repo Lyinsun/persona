@@ -441,11 +441,11 @@ func TestAuditMemoryDirectoryWatermarksAndOrphans(t *testing.T) {
 			NewMemoryFileInput("memory-merge.md", "intentionally unindexed merge report"),
 			NewMemoryFileInput("notes.txt", "non-markdown ignored"),
 		})
-		if !res.HasIndex || res.CapBytes != MemoryIndexHardCapBytes || res.Severity != assistantwire.SelfCheckBloatOK {
+		if !res.hasIndex || res.capBytes != MemoryIndexHardCapBytes || res.severity != assistantwire.SelfCheckBloatOK {
 			t.Fatalf("unexpected audit result: %+v", res)
 		}
-		if res.TotalFiles != 5 || res.OrphanFiles != 2 {
-			t.Fatalf("TotalFiles=%d OrphanFiles=%d, want 5 and 2", res.TotalFiles, res.OrphanFiles)
+		if res.totalFiles != 5 || res.orphanFiles != 2 {
+			t.Fatalf("totalFiles=%d orphanFiles=%d, want 5 and 2", res.totalFiles, res.orphanFiles)
 		}
 		bloat := AuditInstructionBloat(context.Background(), "", nil, nil, false, nil)
 		ApplyMemoryAudit(bloat, res, false)
@@ -464,12 +464,12 @@ func TestAuditMemoryDirectoryWatermarksAndOrphans(t *testing.T) {
 			NewMemoryFileInput("MEMORY.md", body),
 			NewMemoryFileInput("alpha.md", "linked"),
 		})
-		if res.Severity != assistantwire.SelfCheckBloatWarn || res.Percent < 75 || res.Percent >= 100 {
+		if res.severity != assistantwire.SelfCheckBloatWarn || res.percent < 75 || res.percent >= 100 {
 			t.Fatalf("expected warn (75..99%%), got %+v", res)
 		}
 		bloat := AuditInstructionBloat(context.Background(), "", nil, nil, false, nil)
 		ApplyMemoryAudit(bloat, res, false)
-		if bloat.WarnCount != 1 || bloat.CriticalCount != 0 || bloat.MemoryIndexPercent != res.Percent {
+		if bloat.WarnCount != 1 || bloat.CriticalCount != 0 || bloat.MemoryIndexPercent != res.percent {
 			t.Fatalf("unexpected warn bloat: %+v", bloat)
 		}
 		recs := AppendBloatRecommendation(i18n.En, nil, bloat)
@@ -481,7 +481,7 @@ func TestAuditMemoryDirectoryWatermarksAndOrphans(t *testing.T) {
 	t.Run("at_or_above_24KiB_hard_cap_is_critical", func(t *testing.T) {
 		body := strings.Repeat("a", int(MemoryIndexHardCapBytes))
 		res := AuditMemoryDirectory([]MemoryFileInput{NewMemoryFileInput("MEMORY.md", body)})
-		if res.Severity != assistantwire.SelfCheckBloatCritical || res.Percent != 100 {
+		if res.severity != assistantwire.SelfCheckBloatCritical || res.percent != 100 {
 			t.Fatalf("expected critical at 100%%, got %+v", res)
 		}
 		bloat := AuditInstructionBloat(context.Background(), "", nil, nil, false, nil)
@@ -525,7 +525,7 @@ func TestProbeLocalMemoryDirReadOnlyAndSymlinkSafe(t *testing.T) {
 	if !ok {
 		t.Fatal("ProbeLocalMemoryDir returned ok=false")
 	}
-	if !res.HasIndex || res.Severity != assistantwire.SelfCheckBloatWarn || res.TotalFiles != 2 || res.OrphanFiles != 1 {
+	if !res.hasIndex || res.severity != assistantwire.SelfCheckBloatWarn || res.totalFiles != 2 || res.orphanFiles != 1 {
 		t.Fatalf("unexpected local memory probe result: %+v", res)
 	}
 	// Strictly read-only: orphan.md and all other files must still exist untouched.

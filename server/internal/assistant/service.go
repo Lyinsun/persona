@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/nwverse/persona/server/internal/assistant/askround"
+	"github.com/nwverse/persona/server/internal/wireids"
 	"maps"
 	"net/http"
 	"slices"
@@ -1539,7 +1540,7 @@ func (s *Service) userSpokeText(ctx context.Context, r SessionRef, text string) 
 // the send's client_msg_id ("" from an older hub or a client that names none), which its session.assistant_sent
 // carries too.
 func (s *Service) userSpokeMessage(ctx context.Context, r SessionRef, text, clientMsgID string, countEngagement bool) {
-	s.sweepAskLifecycle(ctx, time.Now(), askround.Trigger{MachineID: r.MachineID, SessionID: r.SessionID})
+	s.sweepAskLifecycle(ctx, time.Now(), askround.Trigger{MachineID: wireids.MachineID(r.MachineID), SessionID: wireids.SessionID(r.SessionID)})
 	s.noteOrdinaryTurnStarted(ctx, r.SessionID)
 	s.rememberTaskCloseExcerpt(r, text)
 	s.rememberSessionActivity(ctx, r.MachineID, r.SessionID)

@@ -506,31 +506,31 @@ func NewMemoryFileInput(name, content string) MemoryFileInput {
 
 // MemoryAuditResult captures size-only and orphan-count metrics for the assistant's memory directory.
 type MemoryAuditResult struct {
-	HasIndex    bool
-	IndexBytes  int64
-	IndexLines  int
-	CapBytes    int64
-	Percent     int
-	Severity    assistantwire.SelfCheckBloatSeverity
-	TotalFiles  int
-	OrphanFiles int
+	hasIndex    bool
+	indexBytes  int64
+	indexLines  int
+	capBytes    int64
+	percent     int
+	severity    assistantwire.SelfCheckBloatSeverity
+	totalFiles  int
+	orphanFiles int
 }
 
 // NewMemoryAuditFromMetrics constructs a MemoryAuditResult from read-only size/count metrics
 // returned by the node's read-only memory audit op (zero file content crosses the wire).
 func NewMemoryAuditFromMetrics(hasIndex bool, indexBytes int64, indexLines, totalFiles, orphanFiles int) MemoryAuditResult {
 	res := MemoryAuditResult{
-		HasIndex:    hasIndex,
-		IndexBytes:  max(indexBytes, 0),
-		IndexLines:  max(indexLines, 0),
-		CapBytes:    MemoryIndexHardCapBytes,
-		Severity:    assistantwire.SelfCheckBloatOK,
-		TotalFiles:  max(totalFiles, 0),
-		OrphanFiles: max(orphanFiles, 0),
+		hasIndex:    hasIndex,
+		indexBytes:  max(indexBytes, 0),
+		indexLines:  max(indexLines, 0),
+		capBytes:    MemoryIndexHardCapBytes,
+		severity:    assistantwire.SelfCheckBloatOK,
+		totalFiles:  max(totalFiles, 0),
+		orphanFiles: max(orphanFiles, 0),
 	}
-	if res.HasIndex && res.CapBytes > 0 {
-		res.Percent = int((res.IndexBytes * 100) / res.CapBytes)
-		res.Severity = ClassifyBloatSeverity(res.IndexBytes, MemoryIndexWarnBytes, MemoryIndexCriticalBytes)
+	if res.hasIndex && res.capBytes > 0 {
+		res.percent = int((res.indexBytes * 100) / res.capBytes)
+		res.severity = ClassifyBloatSeverity(res.indexBytes, MemoryIndexWarnBytes, MemoryIndexCriticalBytes)
 	}
 	return res
 }
@@ -542,8 +542,8 @@ func NewMemoryAuditFromMetrics(hasIndex bool, indexBytes int64, indexLines, tota
 // It never mutates or deletes files and never returns file contents or names.
 func AuditMemoryDirectory(files []MemoryFileInput) MemoryAuditResult {
 	res := MemoryAuditResult{
-		CapBytes: MemoryIndexHardCapBytes,
-		Severity: assistantwire.SelfCheckBloatOK,
+		capBytes: MemoryIndexHardCapBytes,
+		severity: assistantwire.SelfCheckBloatOK,
 	}
 	var indexContent string
 	seenNotes := make(map[string]bool, len(files))
@@ -554,9 +554,9 @@ func AuditMemoryDirectory(files []MemoryFileInput) MemoryAuditResult {
 			continue
 		}
 		if name == MemoryIndexFileName {
-			res.HasIndex = true
+			res.hasIndex = true
 			indexContent = f.content
-			res.IndexBytes, res.IndexLines = MeasureText(f.content)
+			res.indexBytes, res.indexLines = MeasureText(f.content)
 			continue
 		}
 		if name == MemoryMergeReportFileName || !strings.HasSuffix(strings.ToLower(name), ".md") {
@@ -568,14 +568,14 @@ func AuditMemoryDirectory(files []MemoryFileInput) MemoryAuditResult {
 		seenNotes[name] = true
 		noteNames = append(noteNames, name)
 	}
-	res.TotalFiles = len(noteNames)
-	if res.HasIndex && res.CapBytes > 0 {
-		res.Percent = int((res.IndexBytes * 100) / res.CapBytes)
-		res.Severity = ClassifyBloatSeverity(res.IndexBytes, MemoryIndexWarnBytes, MemoryIndexCriticalBytes)
+	res.totalFiles = len(noteNames)
+	if res.hasIndex && res.capBytes > 0 {
+		res.percent = int((res.indexBytes * 100) / res.capBytes)
+		res.severity = ClassifyBloatSeverity(res.indexBytes, MemoryIndexWarnBytes, MemoryIndexCriticalBytes)
 	}
 	for _, name := range noteNames {
-		if !res.HasIndex || !memoryIndexReferencesFile(indexContent, name) {
-			res.OrphanFiles++
+		if !res.hasIndex || !memoryIndexReferencesFile(indexContent, name) {
+			res.orphanFiles++
 		}
 	}
 	return res
@@ -657,13 +657,13 @@ func ProbeLocalMemoryDir(ctx context.Context, memoryDir string) (MemoryAuditResu
 	}
 	res := AuditMemoryDirectory(inputs)
 	if oversizedIndexBytes > 0 {
-		res.HasIndex = true
-		res.IndexBytes = oversizedIndexBytes
-		res.IndexLines = 0
-		res.Percent = int((res.IndexBytes * 100) / res.CapBytes)
-		res.Severity = ClassifyBloatSeverity(res.IndexBytes, MemoryIndexWarnBytes, MemoryIndexCriticalBytes)
+		res.hasIndex = true
+		res.indexBytes = oversizedIndexBytes
+		res.indexLines = 0
+		res.percent = int((res.indexBytes * 100) / res.capBytes)
+		res.severity = ClassifyBloatSeverity(res.indexBytes, MemoryIndexWarnBytes, MemoryIndexCriticalBytes)
 		// Could not parse oversized MEMORY.md links; do not falsely report all notes as orphans.
-		res.OrphanFiles = 0
+		res.orphanFiles = 0
 	}
 	return res, true
 }
@@ -678,23 +678,23 @@ func ApplyMemoryAudit(out *assistantwire.SelfCheckInstructionBloat, audit Memory
 		out.MemoryAuditSkipped = true
 		return
 	}
-	if !audit.HasIndex && audit.TotalFiles == 0 {
+	if !audit.hasIndex && audit.totalFiles == 0 {
 		return
 	}
-	out.MemoryIndexCapBytes = audit.CapBytes
-	out.MemoryTotalFiles = audit.TotalFiles
-	out.MemoryOrphanFiles = audit.OrphanFiles
-	if !audit.HasIndex {
+	out.MemoryIndexCapBytes = audit.capBytes
+	out.MemoryTotalFiles = audit.totalFiles
+	out.MemoryOrphanFiles = audit.orphanFiles
+	if !audit.hasIndex {
 		return
 	}
-	out.MemoryIndexBytes = audit.IndexBytes
-	out.MemoryIndexPercent = audit.Percent
-	sev := ClassifyBloatSeverity(audit.IndexBytes, MemoryIndexWarnBytes, MemoryIndexCriticalBytes)
+	out.MemoryIndexBytes = audit.indexBytes
+	out.MemoryIndexPercent = audit.percent
+	sev := ClassifyBloatSeverity(audit.indexBytes, MemoryIndexWarnBytes, MemoryIndexCriticalBytes)
 	out.Items = append(out.Items, assistantwire.SelfCheckBloatItem{
 		Kind:          assistantwire.SelfCheckBloatMemoryIndex,
 		Target:        "memory/" + MemoryIndexFileName,
-		Bytes:         audit.IndexBytes,
-		Lines:         audit.IndexLines,
+		Bytes:         audit.indexBytes,
+		Lines:         audit.indexLines,
 		WarnBytes:     MemoryIndexWarnBytes,
 		CriticalBytes: MemoryIndexCriticalBytes,
 		Severity:      sev,

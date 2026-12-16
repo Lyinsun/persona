@@ -5,9 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"time"
 	"unicode"
 
+	"github.com/nwverse/persona/server/internal/assistant/askround/askroundwire"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/lazyre"
 )
@@ -18,14 +18,7 @@ type oralContext struct{}
 func IsOral(ctx context.Context) bool { v, _ := ctx.Value(oralContext{}).(bool); return v }
 
 // OralProof carries server-verified provenance for an owner's oral settlement in the main chat.
-type OralProof struct {
-	VerifiedOwner bool
-	DirectOwner   bool
-	AskedAt       time.Time
-	QuoteAt       time.Time
-	QuoteText     string
-	Recommend     string
-}
+type OralProof = askroundwire.OralProof
 
 var oralURLRe = lazyre.New(`https?://[^\s<>()\[\]"'“”‘’「」『』，。！？；：]+`)
 
