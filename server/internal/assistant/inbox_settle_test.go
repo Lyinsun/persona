@@ -314,8 +314,8 @@ func TestInboxSettleCommittedReplyOffersATodo(t *testing.T) {
 	}
 }
 
-// In a group, what came after the event goes to the model, the owner's message quoting it too (#21483), which
-// files it as replied or over or leaves it open; nothing after the event asks nothing.
+// In a group, what came after the event and concerns the owner goes to the model, the owner's message quoting it too
+// (#21483), which files it as replied or over or leaves it open; nothing after the event, or only chatter, asks nothing.
 func TestInboxSettleGroup(t *testing.T) {
 	for _, tc := range []struct {
 		name, answer, reply string
@@ -326,9 +326,11 @@ func TestInboxSettleGroup(t *testing.T) {
 		{"quoted", `{"messages":[{"id":"m1051","pos":"1051","sender":"丙","text":"示例：什么时候部署？"},
 			{"id":"m1060","pos":"1060","sender":"我","text":"示例：下午","reply_to":"m1051","mine":true}]}`, `{"state":"replied"}`, 1, "replied", nil},
 		{"model over", `{"messages":[{"id":"m1051","pos":"1051","sender":"丙","text":"示例：什么时候部署？"},
-			{"id":"m1060","pos":"1060","sender":"丁","text":"示例：已经部署好了，不用等了"}]}`, `{"state":"over","reason":"已部署"}`, 1, doneByManager, nil},
+			{"id":"m1060","pos":"1060","sender":"丁","text":"示例：已经部署好了，不用等了","reply_to":"m1051"}]}`, `{"state":"over","reason":"已部署"}`, 1, doneByManager, nil},
 		{"model open", `{"messages":[{"id":"m1051","pos":"1051","sender":"丙","text":"示例：什么时候部署？"},
 			{"id":"m1060","pos":"1060","sender":"我","text":"示例：午饭吃啥","mine":true}]}`, `{"state":"open","reason":"无关"}`, 1, "", nil},
+		{"chatter", `{"messages":[{"id":"m1051","pos":"1051","sender":"丙","text":"示例：什么时候部署？"},
+			{"id":"m1060","pos":"1060","sender":"丁","text":"示例：午饭吃啥"}]}`, `{"state":"over"}`, 0, "", nil},
 		{"nothing after", `{"messages":[{"id":"m1050","pos":"1050","sender":"丙","text":"示例：在吗"},
 			{"id":"m1051","pos":"1051","sender":"丙","text":"示例：什么时候部署？"}]}`, `{"state":"over"}`, 0, "", nil},
 		{"cut answer", `{"messages":[{"id":"m1051","pos":"1051","sender":"丙","text":"示例：什么时候部署？"},{"id":"m1060","pos":"1060","sender":"我","text":"示例`,
@@ -440,7 +442,7 @@ func TestSettleMessagesReadsWhatIsWhole(t *testing.T) {
 // The model said "open" to what came after an item: the next look asks again only once something newer came.
 func TestInboxSettleAsksTheModelOncePerNews(t *testing.T) {
 	c := &settleLark{groupLark: groupLark{placed: map[string]bool{}}}
-	c.set(`{"messages":[{"id":"m1051","pos":"1051","sender":"丙","text":"示例：什么时候部署？"},{"id":"m1060","pos":"1060","sender":"丁","text":"示例：我也想知道"}]}`)
+	c.set(`{"messages":[{"id":"m1051","pos":"1051","sender":"丙","text":"示例：什么时候部署？"},{"id":"m1060","pos":"1060","sender":"丁","text":"示例：我也想知道","reply_to":"m1051"}]}`)
 	n, mu, model := settleModel(t, `{"state":"open"}`)
 	h, it := settleHub(t, c, model, true)
 	look := func() int {
@@ -458,7 +460,7 @@ func TestInboxSettleAsksTheModelOncePerNews(t *testing.T) {
 	if got := look(); got != 1 {
 		t.Fatalf("%d model calls on nothing new, want 1", got)
 	}
-	c.set(`{"messages":[{"id":"m1051","pos":"1051","sender":"丙","text":"示例：什么时候部署？"},{"id":"m1060","pos":"1060","sender":"丁","text":"示例：我也想知道"},
+	c.set(`{"messages":[{"id":"m1051","pos":"1051","sender":"丙","text":"示例：什么时候部署？"},{"id":"m1060","pos":"1060","sender":"丁","text":"示例：我也想知道","reply_to":"m1051"},
 		{"id":"m1061","pos":"1061","sender":"丙","text":"示例：好了，已经部署了"}]}`)
 	if got := look(); got != 2 || !it.open() {
 		t.Fatalf("%d model calls after news, open %v", got, it.open())
@@ -639,7 +641,7 @@ func TestInboxSettleReviewCases(t *testing.T) {
 	})
 	t.Run("replied without the owner", func(t *testing.T) {
 		c := &settleLark{groupLark: groupLark{placed: map[string]bool{}}}
-		c.set(`{"messages":[{"id":"m1051","pos":"1051","sender":"丙","text":"示例：什么时候部署？"},{"id":"m1060","pos":"1060","sender":"丁","text":"示例：我来答，下午部署"}]}`)
+		c.set(`{"messages":[{"id":"m1051","pos":"1051","sender":"丙","text":"示例：什么时候部署？"},{"id":"m1060","pos":"1060","sender":"丁","text":"示例：我来答，下午部署","reply_to":"m1051"}]}`)
 		_, _, model := settleModel(t, `{"state":"replied","reason":"已答复"}`)
 		h, it := settleHub(t, c, model, true)
 		h.settleAndWait()
@@ -649,7 +651,7 @@ func TestInboxSettleReviewCases(t *testing.T) {
 	})
 	t.Run("failed call asked again", func(t *testing.T) {
 		c := &settleLark{groupLark: groupLark{placed: map[string]bool{}}}
-		c.set(`{"messages":[{"id":"m1051","pos":"1051","sender":"丙","text":"示例：什么时候部署？"},{"id":"m1060","pos":"1060","sender":"丁","text":"示例：我也想知道"}]}`)
+		c.set(`{"messages":[{"id":"m1051","pos":"1051","sender":"丙","text":"示例：什么时候部署？"},{"id":"m1060","pos":"1060","sender":"丁","text":"示例：我也想知道","reply_to":"m1051"}]}`)
 		n, mu, model := settleModel(t, `not json at all`)
 		h, it := settleHub(t, c, model, true)
 		for range 2 {

@@ -412,13 +412,30 @@ a summary up to 40 characters, and a short reason:
   - Model succeeds: use its tier and summary.
   - Model fails, fallback exists: admit by fallback with "Rule-based." When the model errored or was too slow that tier is provisional and retried as above (`rule_of`, #8298); under no model or a held connection it is final.
   - Model fails, no fallback: **do not write this round**. Do not store hidden rows (hard to inspect). The connector answers `inbox.collect` from its own memory and resubmits next round, naturally retrying until the model works.
+    A failed or slow call is asked again the next round once, then backs off (see "Triage pacing" below): the item stays
+    held with its last failure in the triage status meanwhile. No model or a held connection makes no call and does not back off.
   - Time limit: new items must begin triage within 20 seconds of a batch start (concurrency 4, at most 30 seconds per item). Unreached items wait for the next round (a round with progress immediately triggers another).
     Background triage does not block collection or pull-to-refresh (`{"type":"inbox"}` pushed afterward). Only one batch runs at once; new items arriving during it are not written that round and are resubmitted next round.
   - Lark-plugin items always have a fallback (hub type rules: private / mentions of me → Needs you, groups → FYI, etc.), so **new Lark items are never withheld**; triage merely moves before listing.
     Only items from other plugin connectors without a rule tier are withheld, all reflected in triage status below. Muted new items are still marked done directly.
-  - Existing Inbox items with new activity update first, then retriage in the background as before (concurrency 4, at most 90 seconds per item, batches sequential), with fallback on failure.
+  - Existing Inbox items with new activity update first, then retriage in the background (concurrency 4, at most 90 seconds per item, batches sequential), with fallback on failure, paced as below.
     When quota is exhausted, untriaged items keep fallback until model recovery. Plugin items without fallback retain their previous tier and retry next round, never turning into noise.
   - Empty text (`context` empty) skips triage and enters directly as before, shown as Needs you.
+- **Triage pacing** (`assistant/triagepace`): an item the model already sorted is not sorted again on every change.
+  - **Cooldown**: new activity waits until `inbox.triage_cooldown_minutes` (10 by default, 0 turns it off) have passed
+    since the model last sorted the item, and is then sorted at once with one call. A direct message (a chat's `dm`, or a
+    mail addressed to the owner), a new @ of the owner (a Lark `at_me` at a position not sorted yet, a document or moment
+    mention, a connector's rule tier `action`, a connector's `mention`) or a message that names the owner or one of their
+    aliases (`owner_aliases`, matched as whole words in everything that came since the last sort) is sorted at once.
+  - **Group chatter keeps the grade**: in a group chat, new activity that the rules grade FYI or noise and that has none
+    of the above keeps the item's grade by rule (`triaged_at` moves on) with no model call. The item's first sort always
+    asks the model.
+  - **Backoffs**: a held-back new item (above) is asked again the next round once, then after 1, 2, 4 … minutes up to 30;
+    an external routing event that failed is retried after 1, 2, 4 … minutes up to 30, with up to a tenth of jitter, where
+    it used to be retried every minute. The provisional rule tiers keep their own backoff (above). Everything is memory
+    only: a restart asks once more.
+  - Measured on a synthetic day replayed both ways (`TestReplayDayCutsModelCalls`): about three quarters fewer
+    `inbox.triage` calls, with every message aimed at the owner still sorted in the round it arrived.
 - **Triage status**: `GET /api/v1/inbox` (and refresh responses) includes `triage`: `{state, reason, waiting, sources?}`. `waiting` counts each plugin source's new items withheld in its latest triage due to failure without fallback,
   or not reaching them (hub-owned sources are never withheld and are excluded). `state` is the most important cause: `unconfigured` (no triage model) > `paused` (no quota / full concurrency) > `error` (model error) >
   `timeout` (too slow) > `behind` (unfinished batch). `reason` is human-readable; `sources: [{source, name, state, reason, waiting, read_error?, read_reason?}]` separates sources.
@@ -1098,13 +1115,16 @@ Code: `assistant/inbox_settle.go`.
   conversation") whose `detail` is the model's reason. Any other value is ignored.
 - **A pass over the conversation**: the owner's own messages never start a batch (connectors hand in other people's messages), so
   after a round a background pass (one at a time, at most one a minute) looks at up to 8 open Needs you events of a grouping
-  connector, each at most every 20 minutes, the longest unasked first. It reads 5 messages either side of the event's newest
-  message from someone else (`InboxLark.reply_to`) through the connector's `messages_around` group tool (whose `mine` marks the
+  connector, each at most every `inbox.recheck_minutes` (60 by default; it was 20), the longest unasked first. It reads 5
+  messages either side of the event's newest message from someone else (`InboxLark.reply_to`) through the connector's `messages_around` group tool (whose `mine` marks the
   owner's messages; the hub cuts an answer past 8 KB, so the pass reads what is whole). Only messages after the event count, and
   after a hand reopen only those newer than what it was filed on; a recalled message of the owner's counts for nothing.
-  - Whatever came after the event goes to the triage model with `settled.md` (the later lines carry what they reply to and their
-    topic): `replied`, `over`, `committed` or `open` (left alone, the default when unsure). The owner's message quoting or in the
-    thread of one of the event's messages, or in a direct chat any message of the owner's, used to file the event without a model
+  - What came after the event and concerns the owner goes to the triage model with `settled.md` (the later lines carry what
+    they reply to and their topic): in a direct chat any message; in a group the owner's own, one from whoever wrote the
+    event's messages, one replying to or in the thread of them, or one naming the owner or an alias. Only messages newer than
+    what the model last said `open` to count. The rest of a group's talk asks nothing and the event keeps its grade; the
+    grouping model still reads it as a new batch and may settle the event there. The verdict is `replied`, `over`,
+    `committed` or `open` (left alone, the default when unsure). The owner's message quoting or in the thread of one of the event's messages, or in a direct chat any message of the owner's, used to file the event without a model
     (2026-12-03, #21483): a reply such as "I'll send the draft tomorrow" moved it to Done. Now `replied` means the reply settles
     the request; `committed` (the owner took on more work) keeps it open and offers a to-do (`SuggestTodo`, with the model's
     `todo` text), which the owner confirms or dismisses. `replied` without a message of the owner's after the event is taken as

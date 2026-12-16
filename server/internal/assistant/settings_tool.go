@@ -20,6 +20,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistant/spacereview"
 	"github.com/nwverse/persona/server/internal/assistant/tooltelemetry"
+	"github.com/nwverse/persona/server/internal/assistant/triagepace"
 	"github.com/nwverse/persona/server/internal/assistant/watchstall"
 	"github.com/nwverse/persona/server/internal/assistant/webfonts"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -678,7 +679,28 @@ func (s *Service) allOwnSettings() []ownSetting {
 	settings = append(settings, s.staleTodoOwnSettings()...)
 	settings = append(settings, s.idleAutoRotateSettings(getSet)...)
 	settings = append(settings, s.watchStallSettings(getSet)...)
+	settings = append(settings, s.intOwnSettings(getSet, triagepace.IntNames, triagepace.CatalogKey, triagepace.IntRange, triagepace.IntKeys,
+		func(v Settings, name string) int { return triagepace.IntValue(v.InboxPaceSettings, name) },
+		func(v *Settings, name string) **int { return triagepace.Field(&v.InboxPaceSettings, name) })...) // the Inbox's pacing
 	return append(settings, communicationSetting)
+}
+
+// intOwnSettings binds a component's bounded whole-number settings by short name: their catalog key, the range they
+// take, their messages (bad, unchanged, change, saved), the value in effect and the stored field.
+func (s *Service) intOwnSettings(a, names []string, key func(string) string, bounds func(string) (int, int),
+	msgs func(string) (string, string, string, string), value func(Settings, string) int, field func(*Settings, string) **int) []ownSetting {
+	out := make([]ownSetting, 0, len(names))
+	for _, name := range names {
+		lo, hi := bounds(name)
+		bad, same, ch, sv := msgs(name)
+		out = append(out, ownSetting{Setting: settings.ManagerEntry(key(name), a),
+			get: func(ctx context.Context) (string, error) { return fmt.Sprint(value(s.settings(ctx), name)), nil },
+			set: func(ctx context.Context, raw json.RawMessage) (*ownChange, error) {
+				return s.setIntSetting(ctx, raw, func(n int) bool { return n >= lo && n <= hi }, bad, value(s.settings(ctx), name), true, same, ch, false,
+					func(v *Settings) **int { return field(v, name) }, sv)
+			}})
+	}
+	return out
 }
 
 func (s *Service) watchStallSettings(a []string) []ownSetting {
@@ -693,17 +715,8 @@ func (s *Service) watchStallSettings(a []string) []ownSetting {
 				func(v *Settings) **bool { return &v.WatchStallGuard }, watchstall.GuardApplied)
 		}}
 	fields := map[string]func(*Settings) **int{"watch_max_wait_minutes": func(v *Settings) **int { return &v.WatchMaxWaitMinutes }, "watch_stall_after_minutes": func(v *Settings) **int { return &v.WatchStallAfterMinutes }, "watch_stall_escalate_minutes": func(v *Settings) **int { return &v.WatchStallEscalateMinutes }}
-	out := []ownSetting{guard}
-	for _, name := range watchstall.IntNames {
-		lo, hi := watchstall.IntRange(name)
-		bad, same, ch, sv := watchstall.IntKeys(name)
-		out = append(out, ownSetting{Setting: settings.ManagerEntry(watchstall.CatalogKey(name), a),
-			get: func(ctx context.Context) (string, error) { return fmt.Sprint(watchstall.IntValue(c(ctx), name)), nil },
-			set: func(ctx context.Context, raw json.RawMessage) (*ownChange, error) {
-				return s.setIntSetting(ctx, raw, func(n int) bool { return n >= lo && n <= hi }, bad, watchstall.IntValue(c(ctx), name), true, same, ch, false, fields[name], sv)
-			}})
-	}
-	return out
+	return append([]ownSetting{guard}, s.intOwnSettings(a, watchstall.IntNames, watchstall.CatalogKey, watchstall.IntRange, watchstall.IntKeys,
+		func(v Settings, name string) int { return watchstall.IntValue(v.Settings, name) }, func(v *Settings, name string) **int { return fields[name](v) })...)
 }
 
 func (s *Service) labsOwnSettings() []ownSetting {

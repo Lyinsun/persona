@@ -11,6 +11,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/inboxcontext"
 	"github.com/nwverse/persona/server/internal/assistant/inboxtranslate"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
+	"github.com/nwverse/persona/server/internal/assistant/triagepace"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -96,10 +97,8 @@ type inboxBook struct {
 	settleNoGroup map[string]bool   // connector ids known to lack group.tool / messages_around support
 	settleGrouped map[string]bool   // connector ids last seen with Group capability enabled
 	settlePass    time.Time         // when the last handled-elsewhere pass started
-	// ruledFails / ruledRetryAt: the passes in a row whose retries of rule-tiered items (RuleOf) went out with no model
-	// answer since, and when the next may go out (retryRuled). Memory only, under mu.
-	ruledFails   int
-	ruledRetryAt time.Time
+	// pace: when the triage model may be asked again (triagepace): cooldowns, the rule-tiered retries, failed asks.
+	pace triagepace.Book
 	// mailBaselines: by mail folder key, the baseline, UIDVALIDITY and generation (inbox_mail.go mailBaseline),
 	// stored (inboxMailBaselinesKey) when dirty. Under mu.
 	mailBaselines      map[string]uint32

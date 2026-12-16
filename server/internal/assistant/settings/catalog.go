@@ -800,6 +800,23 @@ var managerCatalog = sync.OnceValue(func() map[string]assistantwire.Setting {
 				"Inbox round",
 			Value: "true or false",
 		},
+		"inbox.triage_cooldown_minutes": {
+			Title: i18n.T(i18n.Default, "assistant-settings_tool.title_inbox_triage_cooldown_minutes"),
+			About: "10 by default. When new activity reaches an Inbox item the triage model already sorted, the item waits " +
+				"at least this many minutes after its last sort before the model is asked again, and sorts everything that " +
+				"came meanwhile at once. A direct message, an @ of the owner, or a message that names the owner or one of " +
+				"their aliases (owner_aliases) is sorted at once; a group chat's FYI or noise without an @ of the owner keeps " +
+				"the item's grade by rule, with no model call. 0 sorts every change again. Applies from the next Inbox round",
+			Value: "a whole number from 0 to 1440 minutes",
+		},
+		"inbox.recheck_minutes": {
+			Title: i18n.T(i18n.Default, "assistant-settings_tool.title_inbox_recheck_minutes"),
+			About: "60 by default. How often an open \"Needs you\" Inbox item is looked at again for being handled elsewhere " +
+				"(answered or closed in its source). The triage model is asked only when a later message concerns the owner: " +
+				"any message of a direct chat; in a group the owner's own, a reply to or in the thread of the item's messages, " +
+				"or one that names the owner or an alias. Otherwise the item keeps its grade. Applies from the next pass",
+			Value: "a whole number from 5 to 1440 minutes",
+		},
 		"assistant.pr_events_route_to_agent": {
 			Title: "Route PR events directly to the bound to-do Agent",
 			About: "off (the default): pr_status keeps existing supervision behavior unchanged. on: new PR merge conflicts, current-head " +
@@ -1203,6 +1220,8 @@ var CardTitleKeys = map[string]string{
 	"assistant.auto_supervision_messages":           "title_auto_supervision_messages",
 	"assistant.auto_supervision_mode":               "title_auto_supervision_mode",
 	"inbox.todo_forward.enabled":                    "title_inbox_todo_forward",
+	"inbox.triage_cooldown_minutes":                 "title_inbox_triage_cooldown_minutes",
+	"inbox.recheck_minutes":                         "title_inbox_recheck_minutes",
 	"assistant.pr_events_route_to_agent":            "title_pr_events_route_to_agent",
 	"assistant.main_supervises_own_tasks":           "title_main_supervises_own_tasks",
 	"assistant.supervision_batch_minutes":           "title_supervision_batch_minutes",

@@ -91,6 +91,8 @@ var catalog = sync.OnceValue(func() assistantwire.SettingsMetadataCatalog {
 		"memory_entity_non_main", "memory_applicability", "memory_handoff_standing",
 	)
 	add(account, experimental, high, off, "inbox.todo_forward.enabled")
+	add(account, advanced, medium, "int:10", "inbox.triage_cooldown_minutes")
+	add(account, advanced, medium, "int:60", "inbox.recheck_minutes")
 	assistant(advanced, high, "choice:rules_and_model", "outbound_privacy")
 	assistant(advanced, high, "choice:bot", "outbound_identity")
 	assistant(advanced, high, "choice:off", "outbound_voice_gate")

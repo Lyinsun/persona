@@ -128,24 +128,7 @@ func SettleFloor(settledOf, last string) string {
 // without a model, returning how ("replied" or ""), the owner's reply position, and the newest later
 // message position.
 func EvalSettleVerdict(anchor, contextText, last, start, settledOf string, group bool, others []string, msgs []SettleMessage) (how, at, newest string) {
-	ours := map[string]bool{anchor: true}
-	for _, m := range contextIDsRe.FindAllStringSubmatch(contextText, -1) {
-		ours[m[1]] = true
-	}
-	named := len(ours) > 1
-	floor := SettleFloor(settledOf, last)
-	var later []SettleMessage
-	for _, m := range msgs {
-		switch {
-		case PositionAfter(m.pos, floor):
-			if !m.mine || m.text != RecalledMessageText {
-				later = append(later, m)
-			}
-		case PositionAfter(m.pos, last):
-		case !named && !m.mine && (start == "" || !PositionAfter(start, m.pos)):
-			ours[m.id] = true
-		}
-	}
+	ours, later := settleLater(anchor, contextText, last, start, settledOf, msgs)
 	if len(later) == 0 {
 		return "", "", ""
 	}
@@ -161,6 +144,54 @@ func EvalSettleVerdict(anchor, contextText, last, start, settledOf string, group
 		}
 	}
 	return how, at, newest
+}
+
+// settleLater splits msgs around an event: ours are the ids of the event's own messages (its anchor, the ids its
+// context names, else the other side's messages from its start up to last), later the messages after its settle floor
+// but the owner's recalls.
+func settleLater(anchor, contextText, last, start, settledOf string, msgs []SettleMessage) (ours map[string]bool, later []SettleMessage) {
+	ours = map[string]bool{anchor: true}
+	for _, m := range contextIDsRe.FindAllStringSubmatch(contextText, -1) {
+		ours[m[1]] = true
+	}
+	named := len(ours) > 1
+	floor := SettleFloor(settledOf, last)
+	for _, m := range msgs {
+		switch {
+		case PositionAfter(m.pos, floor):
+			if !m.mine || m.text != RecalledMessageText {
+				later = append(later, m)
+			}
+		case PositionAfter(m.pos, last):
+		case !named && !m.mine && (start == "" || !PositionAfter(start, m.pos)):
+			ours[m.id] = true
+		}
+	}
+	return ours, later
+}
+
+// SettleConcernsOwner says whether what came after an event (past its settle floor, and past seen, the newest position
+// the model was last asked about; "" none) concerns the owner, so that a recheck asks the model whether the event is
+// over: in a direct chat any such message; in a group the owner's own, one from whoever wrote the event's messages, one
+// that replies to or sits in the thread of them, or one named finds the owner's name in. Anything else is the group's
+// own talk: the event keeps its grade and no model is asked (the grouping model still reads it as a new batch).
+func SettleConcernsOwner(anchor, contextText, last, start, settledOf, seen string, group bool, msgs []SettleMessage, named func(string) bool) bool {
+	ours, later := settleLater(anchor, contextText, last, start, settledOf, msgs)
+	askers := map[string]bool{}
+	for _, m := range msgs {
+		if ours[m.id] && !m.mine && m.sender != "" {
+			askers[m.sender] = true
+		}
+	}
+	for _, m := range later {
+		if seen != "" && !PositionAfter(m.pos, seen) {
+			continue
+		}
+		if !group || m.mine || askers[m.sender] || ours[m.replyTo] || m.thread != "" && ours[m.thread] || named(m.text) {
+			return true
+		}
+	}
+	return false
 }
 
 // BuildSettlePromptLines converts messages strictly after floor (excluding owner recalls) into

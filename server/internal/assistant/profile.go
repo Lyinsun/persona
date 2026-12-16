@@ -98,6 +98,7 @@ func (s *Service) savedEffectiveLauncher(ctx context.Context) (string, bool) {
 // Settings are the assistant's settings, as saved.
 type Settings struct {
 	assistantwire.UILabs
+	assistantwire.InboxPaceSettings
 	PromiseCheck *bool `json:"promise_check,omitempty"`
 	// WorkspaceRules are used only by explicit backend preparation.
 	WorkspaceRules workspacenaming.Rules `json:"workspace_rules,omitempty"`

@@ -16,6 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/inboxreconcile"
 	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
 	"github.com/nwverse/persona/server/internal/assistant/ownerstyle"
+	"github.com/nwverse/persona/server/internal/assistant/triagepace"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -28,7 +29,7 @@ const triageConcurrency = 4
 // inboxTriageRev is the revision of the tier criteria (prompts/inbox/tiers.md). Every tiering stamps it on the item
 // (TriageRev), the model's or the rules'. Raise it when the criteria change in a way that should reach items already
 // sorted: each open "Needs you" item tiered under an older revision is sorted again once by the model (retriageStale),
-// retriagePerPass of them a pass. A rule tier given because the model failed is asked again anyway (retryRuled,
+// triagepace.PerPass of them a pass. A rule tier given because the model failed is asked again anyway (retryRuled,
 // TestInboxFallbackIsRetried); one given with no model or a held connection stays.
 // 1: "Needs you" is only what is aimed at the owner; pushes, alerts, chatter, @all notices and requests to others or to
 // bots are FYI (#7986).
@@ -41,26 +42,15 @@ const triageConcurrency = 4
 // with nothing else to go on (fallbackEventTier) defaults to FYI instead of Needs you.
 const inboxTriageRev = 3
 
-// retriagePerPass is how many stale items one triage pass sorts again, besides the items with new content (which it
-// keeps waiting no longer than a couple of model calls). Rule-tiered items (RuleOf) get as many of their own.
-const retriagePerPass = 8
-
-// Rule-tiered items (RuleOf) are asked again on the first pass after the model answers anything, else ruledBackoffMin
-// after the last failure, the wait doubling with each pass whose retries got no answer, up to ruledBackoffMax: a model
-// that keeps failing (a removed model answers 404 to every call) costs at most retriagePerPass calls that often,
-// besides the new items each round asks about once. Variables for tests.
-var (
-	ruledBackoffMin = 10 * time.Minute
-	ruledBackoffMax = 2 * time.Hour
-)
-
 // triageInbox sorts open items whose content changed since they were last looked at into "Needs you" / "FYI" / "Noise"
-// with a one-line summary (the small-task model, inbox.triage). It runs in the background; one pass at a time.
+// with a one-line summary (the small-task model, inbox.triage). It runs in the background; one pass at a time. When and
+// whether an item sorted before is asked again is triagepace's: its cooldown, the owner's paths, a group's chatter.
 func (s *Service) triageInbox(ctx context.Context) {
 	b := &s.inbox
 	if !b.triaging.TryLock() {
 		return
 	}
+	now, cooldown, owner := time.Now(), triagepace.Cooldown(s.settings(ctx).InboxPaceSettings), append([]string{s.hello(ctx).Owner}, s.settings(ctx).OwnerAliases...)
 	b.mu.Lock()
 	var todo, stale, ruled []*InboxItem
 	for _, it := range b.items {
@@ -78,15 +68,21 @@ func (s *Service) triageInbox(ctx context.Context) {
 				}
 				continue
 			}
-			todo = append(todo, it)
+			step := b.pace.Triage(it.ID, it.TriagedAt != "", triagepace.NewMove(it.Kind, it.Preview, it.Last, it.TriagedAt, it.Lark,
+				it.Mail != nil && it.Mail.Direct, b.ruleTier(it)), it.Context, owner, cooldown, now)
+			if step.Keeps() { // a group's FYI or noise without an @ of the owner: the grade stands, no model (as handled above)
+				it.TriagedAt = it.Last
+			} else if step.Asks() { // else it waits out its cooldown: a pass after that asks
+				todo = append(todo, it)
+			}
 		} else if b.retriageStale(it, false) {
 			stale = append(stale, it)
 		}
 	}
-	todo = append(todo, b.ruledDue(ruled, time.Now())...)
+	todo = append(todo, triagepace.RuledDue(&b.pace, ruled, now, func(it *InboxItem) time.Time { return it.UpdatedAt })...)
 	// The oldest criteria's items go first, the newest activity first among them; each is tried once a run.
 	slices.SortFunc(stale, func(x, y *InboxItem) int { return y.UpdatedAt.Compare(x.UpdatedAt) })
-	for _, it := range stale[:min(len(stale), retriagePerPass)] {
+	for _, it := range stale[:min(len(stale), triagepace.PerPass)] {
 		b.retriaged[it.ID] = true
 		todo = append(todo, it)
 	}
@@ -140,7 +136,7 @@ func (s *Service) triage(ctx context.Context, it *InboxItem, onlyLast ...string)
 	}
 	ruled := it.RuleOf == last
 	if v.state == "" {
-		b.ruledAnswered()
+		b.pace.RuledAnswered()
 	}
 	if ruled && (v.state != "" || !b.retryRuled(it)) {
 		return nil // still no answer (it keeps its rule tier, a later pass asks again), or the item moved on meanwhile
@@ -199,7 +195,7 @@ func (s *Service) triage(ctx context.Context, it *InboxItem, onlyLast ...string)
 		// (nothing to wait for), and not a held connection (handled above). The rule-tiered items are not asked again
 		// right after a failure: new items asking it in the meantime find out first whether it is back.
 		it.RuleOf = last
-		b.deferRuled(time.Now())
+		b.pace.DeferRuled(time.Now())
 	} else {
 		it.TriagedAt = last
 	}
@@ -215,25 +211,6 @@ func (s *Service) triage(ctx context.Context, it *InboxItem, onlyLast ...string)
 func (b *inboxBook) retryRuled(it *InboxItem) bool {
 	return it.open() && it.RuleOf == it.Last && it.TriagedAt != it.Last && it.Context != "" && !it.handlesNewMessages() &&
 		it.Follow == nil && (it.Agent == nil || it.Agent.SessionID == "" || it.Agent.Of != it.Last)
-}
-
-// ruledAnswered: the model answered, so the rule-tiered items' turn is the next pass. Under b.mu.
-func (b *inboxBook) ruledAnswered() { b.ruledFails, b.ruledRetryAt = 0, time.Time{} }
-
-// deferRuled puts the rule-tiered items' next retry at least ruledBackoffMin after a failure at now. Under b.mu.
-func (b *inboxBook) deferRuled(now time.Time) {
-	if at := now.Add(ruledBackoffMin); at.After(b.ruledRetryAt) {
-		b.ruledRetryAt = at
-	}
-}
-
-// ruledDue is the rule-tiered items (retryRuled) this pass asks the model about again: none before b.ruledRetryAt,
-// else the newest retriagePerPass; the next ones wait twice as long as these did, unless the model answers meanwhile
-// (triage resets it). Under b.mu.
-func (b *inboxBook) ruledDue(ruled []*InboxItem, now time.Time) []*InboxItem {
-	var batch []*InboxItem
-	batch, b.ruledFails, b.ruledRetryAt = inboxcontext.RuledDueBatch(ruled, now, b.ruledRetryAt, b.ruledFails, ruledBackoffMin, ruledBackoffMax, retriagePerPass, func(it *InboxItem) time.Time { return it.UpdatedAt })
-	return batch
 }
 
 // retriageStale: an open "Needs you" item whose tier was given under older criteria (inboxTriageRev), not yet sorted
@@ -293,6 +270,7 @@ func (s *Service) askTriage(ctx context.Context, it *InboxItem, timeout time.Dur
 		return last, v
 	}
 	input, rules := prompts.RenderInboxItem(b.triagePromptItem(it, language)), strings.TrimSpace(it.Rules)
+	b.pace.Asked(it.ID, it.Context, time.Now()) // its next sort waits the cooldown from now (triagepace)
 	b.mu.Unlock()
 	return last, s.triageModelIn(ctx, input, rules, timeout, hello)
 }

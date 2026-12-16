@@ -19,7 +19,7 @@ func (s *Service) admitExternalPlan(ctx context.Context, store externalInboxStor
 	ev.plan.Admitted = true
 	if ev.plan.Owner != nil && ev.work.ManualTask == "" {
 		if err := s.coalesceExternalOwner(ctx, store, &ev); err != nil {
-			return errors.Join(err, store.SaveExternalInboxProgress(ctx, ev.work.Key, now.Add(externalInboxRetry), nil, false))
+			return errors.Join(err, store.SaveExternalInboxProgress(ctx, ev.work.Key, s.inbox.pace.RouteRetry(ev.work.Key, now), nil, false))
 		}
 	}
 	if err := store.SaveExternalInboxProgress(ctx, ev.work.Key, now, &ev.plan, false); err != nil {
@@ -110,7 +110,7 @@ func (s *Service) deliverExternalPlan(ctx context.Context, store externalInboxSt
 	}
 	save := func() error { return store.SaveExternalInboxProgress(ctx, ev.work.Key, now, plan, false) }
 	retry := func(err error) error {
-		return errors.Join(err, store.SaveExternalInboxProgress(ctx, ev.work.Key, now.Add(externalInboxRetry), plan, false))
+		return errors.Join(err, store.SaveExternalInboxProgress(ctx, ev.work.Key, s.inbox.pace.RouteRetry(ev.work.Key, now), plan, false))
 	}
 	if owner := plan.Owner; owner != nil && !owner.Delivered {
 		at, allowed := ev.selection.DeliveryTime(*owner, true)

@@ -108,6 +108,10 @@ func (s *Service) admit(ctx context.Context, batch *inboxBatch, todo []*InboxIte
 	sem := make(chan struct{}, triageConcurrency)
 	var wg sync.WaitGroup
 	for i, it := range todo {
+		if state, why, held := b.pace.AdmitHeld(it.ID, time.Now()); held { // its failed asks' backoff (triagepace)
+			verdicts[i] = triageVerdict{state: state, why: why}
+			continue
+		}
 		select {
 		case sem <- struct{}{}:
 		case <-window.Done():
@@ -144,10 +148,11 @@ func (s *Service) admit(ctx context.Context, batch *inboxBatch, todo []*InboxIte
 		case v.state == "":
 			it.Tier, it.Summary, it.Reason = v.tier, v.summary, v.reason
 			it.ResponseTier = inboxautoagent.ResolveTriageResponseTier(it.Tier, string(v.responseTier), it.Title, it.Summary, it.Preview, it.Context, it.Doc != nil, it.Mail != nil, it.Moment != nil)
-			b.ruledAnswered()
+			b.pace.RuledAnswered()
 		case v.state != triageBehind && fallback != "":
 			it.Tier, it.Reason, it.ResponseTier = fallback, b.byRules(), ""
 		default:
+			b.pace.AdmitFailed(it.ID, v.state, v.why, time.Now()) // asked again after a backoff, not every round
 			src := batch.from[it.ID]
 			x := held[src]
 			x.Waiting++
@@ -165,7 +170,7 @@ func (s *Service) admit(ctx context.Context, batch *inboxBatch, todo []*InboxIte
 		it.TriageRev = inboxTriageRev
 		if v.state == triageFailed || v.state == triageTimeout {
 			it.RuleOf = it.Last
-			b.deferRuled(time.Now())
+			b.pace.DeferRuled(time.Now())
 		} else {
 			it.TriagedAt = it.Last
 		}
