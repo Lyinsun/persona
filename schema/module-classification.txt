@@ -588,7 +588,6 @@ go server/internal/collab core
 go server/internal/compaction core
 go server/internal/compat core
 go server/internal/compatprobe core
-go server/internal/compaction core
 go server/internal/component core
 go server/internal/configuration core
 go server/internal/connector core
