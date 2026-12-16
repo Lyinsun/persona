@@ -474,3 +474,88 @@ func TestAssistantLarkWithApprovalSettingsOverridesExtension(t *testing.T) {
 		t.Fatal("manager settings must override extension settings and supply the default cap")
 	}
 }
+
+func TestCommandGatePolicyT82ExtensionsWireAndValidation(t *testing.T) {
+	// Zero-value policy with empty nested structs/slices must still marshal as "{}" via omitzero.
+	empty := AssistantLark{
+		Policy: CommandGatePolicy{
+			FeishuAllowTargets:   &FeishuAllowTargets{},
+			DisabledBuiltinRules: []string{},
+			Rules:                []CommandGateRule{},
+		},
+	}
+	if !empty.Policy.IsZero() {
+		t.Fatalf("expected zero policy for empty nested fields, got %+v", empty.Policy)
+	}
+	b, err := json.Marshal(empty)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(b) != `{}` {
+		t.Fatalf("empty T82 policy wire = %s, want {}", b)
+	}
+
+	valid := CommandGatePolicy{
+		RelaxAmbiguousScriptGate: true,
+		DisableBuiltinRules:      false,
+		DisabledBuiltinRules:     []string{"conservative_dynamic_path"},
+		FeishuAllowTargets: &FeishuAllowTargets{
+			ConversationIDs: []FeishuTargetID{"7704735334747082004", "oc_team_1"},
+			OpenIDs:         []FeishuTargetID{"ou_self_123"},
+			BotIDs:          []FeishuTargetID{"cli_bot_1"},
+			AllowDocsWrite:  true,
+		},
+	}
+	if err := valid.Validate(); err != nil {
+		t.Fatalf("valid policy rejected: %v", err)
+	}
+	if valid.IsZero() {
+		t.Fatal("non-empty policy reported IsZero")
+	}
+	cloned := valid.Clone()
+	if !valid.Equal(cloned) {
+		t.Fatalf("clone not equal: %+v vs %+v", valid, cloned)
+	}
+	cloned.FeishuAllowTargets.ConversationIDs[0] = "mutated"
+	if valid.FeishuAllowTargets.ConversationIDs[0] == "mutated" {
+		t.Fatal("Clone aliased FeishuAllowTargets.ConversationIDs")
+	}
+	if !valid.BuiltinRuleDisabled("conservative_dynamic_path") || valid.BuiltinRuleDisabled("other_rule") {
+		t.Fatal("DisabledBuiltinRules selective lookup mismatch")
+	}
+	allOff := CommandGatePolicy{DisableBuiltinRules: true}
+	if !allOff.BuiltinRuleDisabled("any_rule") {
+		t.Fatal("DisableBuiltinRules=true must disable any non-redline rule")
+	}
+
+	// MergeFeishuAllowTargets unions valid lists and ignores invalid/nil ones.
+	merged := MergeFeishuAllowTargets(
+		&FeishuAllowTargets{ConversationIDs: []FeishuTargetID{"7704735334747082004"}},
+		&FeishuAllowTargets{ConversationIDs: []FeishuTargetID{"7704735334747082004", "oc_2"}, OpenIDs: []FeishuTargetID{"ou_1"}, AllowDocsWrite: true},
+	)
+	if merged == nil || len(merged.ConversationIDs) != 2 || len(merged.OpenIDs) != 1 || !merged.AllowDocsWrite {
+		t.Fatalf("unexpected merged allow targets: %+v", merged)
+	}
+	if got := MergeFeishuAllowTargets(&FeishuAllowTargets{ConversationIDs: []FeishuTargetID{"*"}}, nil); got != nil {
+		t.Fatalf("invalid wildcard targets must be ignored fail-closed, got %+v", got)
+	}
+
+	// Fail-closed validation rejects wildcards, shell chars, spaces, and bad disabled rule names.
+	invalidPolicies := []struct {
+		name string
+		p    CommandGatePolicy
+	}{
+		{"wildcard conversation", CommandGatePolicy{FeishuAllowTargets: &FeishuAllowTargets{ConversationIDs: []FeishuTargetID{"*"}}}},
+		{"var expansion id", CommandGatePolicy{FeishuAllowTargets: &FeishuAllowTargets{ConversationIDs: []FeishuTargetID{"$FID"}}}},
+		{"slash in id", CommandGatePolicy{FeishuAllowTargets: &FeishuAllowTargets{OpenIDs: []FeishuTargetID{"ou_1/../../x"}}}},
+		{"whitespace in id", CommandGatePolicy{FeishuAllowTargets: &FeishuAllowTargets{BotIDs: []FeishuTargetID{" bot_1 "}}}},
+		{"empty id", CommandGatePolicy{FeishuAllowTargets: &FeishuAllowTargets{ConversationIDs: []FeishuTargetID{""}}}},
+		{"bad disabled rule whitespace", CommandGatePolicy{DisabledBuiltinRules: []string{"bad rule"}}},
+		{"empty disabled rule", CommandGatePolicy{DisabledBuiltinRules: []string{""}}},
+	}
+	for _, tc := range invalidPolicies {
+		if err := tc.p.Validate(); err == nil {
+			t.Errorf("%s: expected validation error, got nil", tc.name)
+		}
+	}
+}

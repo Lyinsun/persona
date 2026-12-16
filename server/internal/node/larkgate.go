@@ -191,13 +191,15 @@ func (n *Node) larkCheckOutcome(ctx context.Context, session, cwd, command strin
 		if !customRuleChecked {
 			customRuleChecked = true
 			customVerdict, customRuleOK = matchCommandGateRules(effectivePolicy.Rules, commandGateRuleRequest{
-				rawCommand:      command,
-				analysisCommand: analysisCommand,
-				cwd:             cwd,
-				home:            n.home,
-				permissionMode:  mode,
-				allowEligible:   allowEligible,
-				secretCheck:     n.inboxSecretPathDeniedIn,
+				rawCommand:               command,
+				analysisCommand:          analysisCommand,
+				cwd:                      cwd,
+				home:                     n.home,
+				permissionMode:           mode,
+				allowEligible:            allowEligible,
+				secretCheck:              n.inboxSecretPathDeniedIn,
+				disableDynamicPathGuard:  effectivePolicy.BuiltinRuleDisabled(BuiltinRuleConservativeDynamicPath),
+				disableUnparsedExecGuard: effectivePolicy.BuiltinRuleDisabled(BuiltinRuleConservativeUnparsedExec),
 			})
 		}
 		return customVerdict, customRuleOK
@@ -409,6 +411,9 @@ func (n *Node) larkCheckOutcome(ctx context.Context, session, cwd, command strin
 		if needsCard && gatewayTier2 == nil && canRelaxNonGatedBypassScript(effectivePolicy, cfg, v, command, analysisCommand, bypass, origin, write, boundary) {
 			return larkCheckOutcome{}, nil
 		}
+		if needsCard && gatewayTier2 == nil && canRelaxAmbiguousScriptGate(effectivePolicy, cfg, v, command, cwd, mode, origin, confirmWrites, guest, write, boundary, n.inboxSecretPathDeniedIn) {
+			return larkCheckOutcome{}, nil
+		}
 		if needsCard {
 			ix.Kind = proto.IxPermission
 			title := wholeCommandTitle(cfg.Gates, v, analysisCommand, g, write)
@@ -494,6 +499,9 @@ func (n *Node) larkCheckOutcome(ctx context.Context, session, cwd, command strin
 		return larkCheckOutcome{decision: "allow", reason: "读操作"}, nil
 	}
 	if outcome, ok := n.tryAutoApproveLarkSelfDM(ctx, cfg, session, mode, origin, command, confirmWrites, gatewayTier2 != nil, v, ask, covered, bypassed); ok {
+		return outcome, nil
+	}
+	if outcome, ok := n.tryAllowFeishuTargets(cfg, effectivePolicy, session, mode, origin, command, confirmWrites, gatewayTier2 != nil, v, ask, covered, bypassed); ok {
 		return outcome, nil
 	}
 	title := callTitle(cfg.Gates, ask[0])

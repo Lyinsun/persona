@@ -128,7 +128,7 @@ func larkMessagePreviewWithLimit(c larkCall, meta larkCardContext, maxBodyRunes 
 	}
 	p := &proto.ApprovalMessagePreview{
 		TargetName: larkExcerpt(meta.Chat, 120),
-		TargetID:   larkExcerpt(id, 128),
+		TargetID:   proto.ApprovalTargetID(larkExcerpt(id, 128)),
 		TargetKind: kind,
 		Mentions:   larkPreviewMentions(mentions, body),
 	}

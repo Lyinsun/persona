@@ -445,6 +445,10 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		apierr.Write(w, http.StatusBadRequest, errors.New("approval_inline_preview_max_chars must be 0 or 200-16000"))
 		return
 	}
+	if !settings.ValidBranchDefaultPermissionMode(in.BranchDefaultPermissionMode) {
+		apierr.Write(w, http.StatusBadRequest, errors.New("branch_default_permission_mode must be empty, default, plan, or bypassPermissions"))
+		return
+	}
 	if p := in.MainCompactWindow; p != nil && !validMainCompactWindow(*p) {
 		apierr.Write(w, http.StatusBadRequest, errors.New("main_compact_window must be 0 or 100000–10000000"))
 		return
@@ -599,6 +603,12 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		if in.LarkSelfDMAutoApprove != nil {
 			v.LarkSelfDMAutoApprove = in.LarkSelfDMAutoApprove
+		}
+		if in.ApprovalMirrorExcludeInternal != nil {
+			v.ApprovalMirrorExcludeInternal = in.ApprovalMirrorExcludeInternal
+		}
+		if jsonHasKey(raw, "branch_default_permission_mode") {
+			v.BranchDefaultPermissionMode = strings.TrimSpace(in.BranchDefaultPermissionMode)
 		}
 		if in.ApprovalMirrorTools != nil {
 			tools := cleanApprovalMirrorTools(*in.ApprovalMirrorTools)

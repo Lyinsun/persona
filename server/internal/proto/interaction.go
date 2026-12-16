@@ -172,16 +172,19 @@ const (
 	GatedCommandUnknown GatedCommandRisk = "unknown"
 )
 
+// ApprovalTargetID is the platform conversation or recipient identifier shown on an ApprovalMessagePreview.
+type ApprovalTargetID string
+
 // ApprovalMessagePreview is the human-readable content of one outward message a permission card asks to send.
 // Every field is optional; a nil preview means the call could not be parsed unambiguously and the card keeps its
 // ordinary detail rendering. It never carries or changes a gate decision.
 type ApprovalMessagePreview struct {
-	TargetName string   `json:"target_name,omitempty"` // resolved chat/group/DM name when available
-	TargetID   string   `json:"target_id,omitempty"`   // conversation_id / receive_id
-	TargetKind string   `json:"target_kind,omitempty"` // "group" | "dm" | "topic" | ""
-	Mentions   []string `json:"mentions,omitempty"`    // extracted @mentions when present
-	Body       string   `json:"body,omitempty"`        // message body preserving newlines
-	Truncated  bool     `json:"truncated,omitempty"`   // true only if body exceeded the transport cap
+	TargetName string           `json:"target_name,omitempty"` // resolved chat/group/DM name when available
+	TargetID   ApprovalTargetID `json:"target_id,omitempty"`   // conversation_id / receive_id
+	TargetKind string           `json:"target_kind,omitempty"` // "group" | "dm" | "topic" | ""
+	Mentions   []string         `json:"mentions,omitempty"`    // extracted @mentions when present
+	Body       string           `json:"body,omitempty"`        // message body preserving newlines
+	Truncated  bool             `json:"truncated,omitempty"`   // true only if body exceeded the transport cap
 }
 
 // GatedCommandSummary describes the command text examined by a node's command gate. References are clues from

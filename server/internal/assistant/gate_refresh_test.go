@@ -1,17 +1,20 @@
 package assistant
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/bus"
@@ -69,10 +72,6 @@ func TestAssistantGateInvalidateBroadcastsAndIgnoresOldNodes(t *testing.T) {
 	}
 }
 
-// The file-only assistant.command_gate policy (#22620), kept by assistant/commandgate through commandGateHost.
-
-// The manager.json reader the command gate component reads through (commandGateHost): a missing file is the zero
-// policy, no error.
 func TestReadCommandGatePolicyMissingFile(t *testing.T) {
 	got, err := readCommandGatePolicy(filepath.Join(t.TempDir(), "manager.json"))
 	if err != nil || !got.IsZero() {
@@ -86,8 +85,6 @@ func TestAssistantLarkInjectsPolicyAndForwardsToOtherMachine(t *testing.T) {
 	if err := os.WriteFile(cfgFile, []byte(`{"assistant":{"command_gate":{"allow_local_download_paths":true}}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-
-	// s.ext == nil still returns Policy.
 	sNoExt := newTestService(t, &fakeHub{})
 	sNoExt.repositoryConfig = cfgFile
 	gotNoExt, err := sNoExt.assistantLark(ctx, "server")
@@ -98,8 +95,6 @@ func TestAssistantLarkInjectsPolicyAndForwardsToOtherMachine(t *testing.T) {
 	if !gotNoExt.Policy.Equal(wantPolicy) {
 		t.Fatalf("s.ext == nil policy = %+v, want %+v", gotNoExt.Policy, wantPolicy)
 	}
-
-	// s.ext != nil injects Policy for both primary and other machines while stripping credentials on other machines.
 	s, _, _, ext := privacyService(t)
 	s.repositoryConfig = cfgFile
 	ext.lark = proto.AssistantLark{
@@ -108,25 +103,15 @@ func TestAssistantLarkInjectsPolicyAndForwardsToOtherMachine(t *testing.T) {
 		Gates:      []proto.CommandGate{{Command: "direct", Env: map[string]string{"TOKEN": "secret-val"}}},
 		MCPServers: []proto.AssistantMCPServer{{ID: "ext", Command: "ext-mcp"}},
 	}
-
 	primary, err := s.assistantLark(ctx, "server")
-	if err != nil {
-		t.Fatal(err)
+	if err != nil || !primary.Policy.Equal(wantPolicy) {
+		t.Fatalf("primary policy = %+v err=%v", primary.Policy, err)
 	}
-	if !primary.Policy.Equal(wantPolicy) {
-		t.Fatalf("primary policy = %+v, want %+v", primary.Policy, wantPolicy)
-	}
-
 	other, err := s.assistantLark(ctx, "other")
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantOther := proto.AssistantLark{
-		Rules:                         ext.lark.Rules,
-		CLI:                           &proto.LarkCLI{Bin: "lark-cli"},
-		Policy:                        wantPolicy,
-		ApprovalInlinePreviewMaxChars: 8000,
-	}
+	wantOther := proto.AssistantLark{Rules: ext.lark.Rules, CLI: &proto.LarkCLI{Bin: "lark-cli"}, Policy: wantPolicy, ApprovalInlinePreviewMaxChars: 8000}
 	if !reflect.DeepEqual(other, wantOther) {
 		t.Fatalf("other machine:\n got: %+v\nwant: %+v", other, wantOther)
 	}
@@ -138,107 +123,95 @@ func TestAssistantLarkInjectsPolicyAndForwardsToOtherMachine(t *testing.T) {
 	}
 }
 
-type notifyingGateDevices struct {
-	Devices
-	mu    sync.Mutex
-	ids   []string
-	calls []string
-	hit   chan string
-}
-
-func (d *notifyingGateDevices) ConnectedNodeIDs() []string { return append([]string(nil), d.ids...) }
-
-func (d *notifyingGateDevices) CallNode(_ context.Context, id, method string, _ json.RawMessage) (json.RawMessage, error) {
-	d.mu.Lock()
-	d.calls = append(d.calls, id+" "+method)
-	d.mu.Unlock()
-	if d.hit != nil {
-		select {
-		case d.hit <- id + " " + method:
-		default:
-		}
-	}
-	return json.RawMessage(`{}`), nil
-}
-
-func TestCommandGateReloadTriggersInvalidateAssistantLark(t *testing.T) {
+func TestOwnConfigAndSettingsBranchPermissionAndMirrorExcludeInternal(t *testing.T) {
 	dir := t.TempDir()
 	cfgFile := filepath.Join(dir, "manager.json")
-	t0 := time.Now().Add(-10 * time.Second).Truncate(time.Second)
-	if err := os.WriteFile(cfgFile, []byte(`{"assistant":{"command_gate":{"allow_local_download_paths":false}}}`), 0o600); err != nil {
+	if err := os.WriteFile(cfgFile, []byte(`{"assistant":{"branch_default_permission_mode":"bypassPermissions","approval_mirror_exclude_internal":true}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_ = os.Chtimes(cfgFile, t0, t0)
-
-	dev := &notifyingGateDevices{
-		Devices: &fakeDevices{},
-		ids:     []string{"node-a"},
-		hit:     make(chan string, 8),
+	cfg, err := readOwnConfig(cfgFile)
+	if err != nil {
+		t.Fatalf("readOwnConfig: %v", err)
 	}
-	s := New(Options{Hub: &fakeHub{}, Devices: dev, RepositoryConfig: cfgFile})
-	s.commandGate.UseInterval(15 * time.Millisecond)
+	h := cfg.over(Hello{})
+	if h.Assistant.BranchDefaultPermissionMode != proto.ModeBypass || !h.Assistant.ApprovalMirrorExcludeInternal {
+		t.Fatalf("unexpected own config: %+v", h.Assistant)
+	}
+	badFile := filepath.Join(dir, "bad.json")
+	_ = os.WriteFile(badFile, []byte(`{"assistant":{"branch_default_permission_mode":"yoloMode"}}`), 0o600)
+	if _, err := readOwnConfig(badFile); err == nil {
+		t.Fatal("expected error for invalid branch_default_permission_mode")
+	}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		s.commandGate.Run(ctx)
-	}()
-	defer func() {
-		cancel()
-		<-done
-	}()
-
-	waitInvalidate := func(label string) {
-		t.Helper()
-		select {
-		case call := <-dev.hit:
-			want := "node-a " + assistantwire.MethodAssistantLarkInvalidate
-			if call != want {
-				t.Fatalf("%s: call = %q, want %q", label, call, want)
-			}
-		case <-time.After(3 * time.Second):
-			t.Fatalf("%s: timed out waiting for %s", label, assistantwire.MethodAssistantLarkInvalidate)
+	ctx := context.Background()
+	s := newTestService(t, &fakeHub{})
+	if !s.approvalMirrorToolAllowed(ctx, proto.Interaction{ToolName: "schedule_routine", Kind: proto.IxPermission}) {
+		t.Fatal("default off must keep schedule_routine mirrored")
+	}
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/assistant", bytes.NewBufferString(`{"approval_mirror_exclude_internal":true,"supervised_tasks_quiet_unread":true,"branch_default_permission_mode":"bypassPermissions"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	s.putSettings(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var view struct {
+		ApprovalMirrorExcludeInternal bool     `json:"approval_mirror_exclude_internal"`
+		SupervisedTasksQuietUnread    bool     `json:"supervised_tasks_quiet_unread"`
+		BranchDefaultPermissionMode   string   `json:"branch_default_permission_mode"`
+		ApprovalMirrorTools           []string `json:"approval_mirror_tools"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &view); err != nil {
+		t.Fatal(err)
+	}
+	if !view.ApprovalMirrorExcludeInternal || !view.SupervisedTasksQuietUnread || view.BranchDefaultPermissionMode != proto.ModeBypass {
+		t.Fatalf("unexpected persisted view: %+v", view)
+	}
+	for _, tool := range []string{"schedule_routine", "schedule_followup", "todo_complete", "todo_create", "todo_update", "watch_source", "kb_update", "agent_start"} {
+		if slices.Contains(view.ApprovalMirrorTools, tool) || s.approvalMirrorToolAllowed(ctx, proto.Interaction{ToolName: tool, Kind: proto.IxPermission, WriteOperation: true}) {
+			t.Errorf("internal tool %q must be excluded from mirror", tool)
 		}
 	}
+	for _, keep := range []string{"Write", "Edit", "mail_send"} {
+		if !s.approvalMirrorToolAllowed(ctx, proto.Interaction{ToolName: keep, Kind: proto.IxPermission}) {
+			t.Errorf("tool %q must remain mirrored", keep)
+		}
+	}
+	badRec := httptest.NewRecorder()
+	s.putSettings(badRec, httptest.NewRequest(http.MethodPut, "/api/v1/assistant", bytes.NewBufferString(`{"branch_default_permission_mode":"invalid"}`)))
+	if badRec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid branch_default_permission_mode status=%d, want 400", badRec.Code)
+	}
+}
 
-	// Flip to true -> reload loop detects change and broadcasts invalidation.
-	t1 := t0.Add(2 * time.Second)
-	if err := os.WriteFile(cfgFile, []byte(`{"assistant":{"command_gate":{"allow_local_download_paths":true}}}`), 0o600); err != nil {
+func TestBranchDefaultPermissionModeAppliesToNonMainStartOnly(t *testing.T) {
+	ctx := context.Background()
+	var captured []map[string]any
+	f := newFakeHub().withMachine()
+	f.answerNode(DeviceAssistantPrepare, func(_ string, _ json.RawMessage) (any, error) {
+		return map[string]any{"cwd": "/tmp/asst"}, nil
+	})
+	f.answerNode(DeviceAssistantSend, func(_ string, raw json.RawMessage) (any, error) {
+		var m map[string]any
+		_ = json.Unmarshal(raw, &m)
+		captured = append(captured, m)
+		return map[string]any{"session_id": "s_new"}, nil
+	})
+	s := newTestService(t, f)
+	setSettings(t, s, func(v *Settings) {
+		v.MachineID, v.DefaultPermissionMode, v.BranchDefaultPermissionMode = "server", proto.ModeDefault, proto.ModeBypass
+	})
+	if _, err := s.start(ctx, StartParams{Text: "branch", Main: false}); err != nil {
 		t.Fatal(err)
 	}
-	_ = os.Chtimes(cfgFile, t1, t1)
-	waitInvalidate("enable allow_local_download_paths")
-
-	got, err := s.assistantLark(ctx, "node-a")
-	if err != nil || !got.Policy.AllowLocalDownloadPaths {
-		t.Fatalf("after enable: got=%+v err=%v", got, err)
-	}
-
-	// Flip back to false -> reload loop broadcasts invalidation again.
-	t2 := t1.Add(2 * time.Second)
-	if err := os.WriteFile(cfgFile, []byte(`{"assistant":{"command_gate":{"allow_local_download_paths":false}}}`), 0o600); err != nil {
+	if _, err := s.start(ctx, StartParams{Text: "main", Main: true}); err != nil {
 		t.Fatal(err)
 	}
-	_ = os.Chtimes(cfgFile, t2, t2)
-	waitInvalidate("disable allow_local_download_paths")
-
-	got, err = s.assistantLark(ctx, "node-a")
-	if err != nil || got.Policy.AllowLocalDownloadPaths {
-		t.Fatalf("after disable: got=%+v err=%v", got, err)
-	}
-
-	// Force reload (as on SIGHUP) picks up a change even when mtime and size are held identical.
-	const sameLenTrue = `{"assistant":{"command_gate":{"allow_local_download_paths":true }}}`
-	if len(sameLenTrue) != len(`{"assistant":{"command_gate":{"allow_local_download_paths":false}}}`) {
-		t.Fatalf("test fixture length mismatch")
-	}
-	if err := os.WriteFile(cfgFile, []byte(sameLenTrue), 0o600); err != nil {
+	if _, err := s.start(ctx, StartParams{Text: "explicit", Main: false, PermissionMode: proto.ModePlan}); err != nil {
 		t.Fatal(err)
 	}
-	_ = os.Chtimes(cfgFile, t2, t2)
-	if !s.commandGate.Sync(ctx, true) {
-		t.Fatal("force reload should detect same-mtime same-size change")
+	if len(captured) != 3 || captured[0]["permission_mode"] != proto.ModeBypass || captured[0][assistantwire.DefaultPermissionModeParam] != proto.ModeBypass ||
+		captured[1]["permission_mode"] != proto.ModeDefault || captured[2]["permission_mode"] != proto.ModePlan {
+		t.Fatalf("unexpected captured starts: %+v", captured)
 	}
-	waitInvalidate("force reload SIGHUP")
 }

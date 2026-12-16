@@ -43,9 +43,29 @@ func approvalMirrorToolName(name string) string { return settings.ApprovalMirror
 
 func cleanApprovalMirrorTools(names []string) []string { return settings.CleanApprovalMirrorTools(names) }
 
+func (s *Service) approvalMirrorExcludeInternalOn(ctx context.Context, v Settings) bool {
+	if v.ApprovalMirrorExcludeInternal != nil {
+		return *v.ApprovalMirrorExcludeInternal
+	}
+	return s.hello(ctx).Assistant.ApprovalMirrorExcludeInternal
+}
+
 func approvalMirrorToolNames(v Settings) []string {
 	if v.ApprovalMirrorTools != nil {
 		return cleanApprovalMirrorTools(*v.ApprovalMirrorTools)
+	}
+	if v.ApprovalMirrorExcludeInternal != nil && *v.ApprovalMirrorExcludeInternal {
+		return settings.ExternalOnlyApprovalMirrorTools()
+	}
+	return slices.Clone(defaultApprovalMirrorTools)
+}
+
+func (s *Service) approvalMirrorToolNamesEffective(ctx context.Context, v Settings) []string {
+	if v.ApprovalMirrorTools != nil {
+		return cleanApprovalMirrorTools(*v.ApprovalMirrorTools)
+	}
+	if s.approvalMirrorExcludeInternalOn(ctx, v) {
+		return settings.ExternalOnlyApprovalMirrorTools()
 	}
 	return slices.Clone(defaultApprovalMirrorTools)
 }
@@ -54,6 +74,10 @@ func (s *Service) approvalMirrorToolAllowed(ctx context.Context, ix proto.Intera
 	v := s.settings(ctx)
 	name := approvalMirrorToolName(ix.ToolName)
 	if approvalMirrorKnownReadTool(name) {
+		return false
+	}
+	excludeInternal := v.ApprovalMirrorTools == nil && s.approvalMirrorExcludeInternalOn(ctx, v)
+	if excludeInternal && settings.IsInternalSelfManagedTool(name) {
 		return false
 	}
 	// A command gate's explicit classification wins over any configured name:

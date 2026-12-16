@@ -60,3 +60,56 @@ var defaultApprovalMirrorReadTools = map[string]bool{
 func ApprovalMirrorReadTool(name string) bool {
 	return defaultApprovalMirrorReadTools[name]
 }
+
+// internalSelfManagedApprovalMirrorTools lists internal assistant self-management tools that
+// do not send outward messages or mutate user project files directly. Excluded when
+// approval_mirror_exclude_internal is enabled (and no explicit approval_mirror_tools override is set).
+var internalSelfManagedApprovalMirrorTools = map[string]bool{
+	"schedule_routine": true, "schedule_followup": true, "cancel_followup": true,
+	"todo_complete": true, "todo_create": true, "todo_delete": true, "todo_reopen": true, "todo_update": true,
+	"watch_source": true, "kb_update": true,
+	"direction_name": true, "supervision_finish": true,
+	"task_plan": true, "task_review": true, "task_scope": true,
+	"persona_settings": true,
+}
+
+// IsInternalSelfManagedTool reports whether name is an internal self-management tool
+// (schedule_*, todo_*, watch_source, kb_update, agent_*, task_*, etc.).
+func IsInternalSelfManagedTool(name string) bool {
+	name = ApprovalMirrorToolName(name)
+	if name == "" {
+		return false
+	}
+	if strings.HasPrefix(name, "agent_") {
+		return true
+	}
+	return internalSelfManagedApprovalMirrorTools[name]
+}
+
+// ExternalOnlyApprovalMirrorTools returns the default write list with internal self-management
+// tools filtered out, leaving file edits and external write tools intact.
+func ExternalOnlyApprovalMirrorTools() []string {
+	return FilterOutInternalApprovalMirrorTools(DefaultApprovalMirrorTools())
+}
+
+// FilterOutInternalApprovalMirrorTools removes internal self-management tools from names.
+func FilterOutInternalApprovalMirrorTools(names []string) []string {
+	out := make([]string, 0, len(names))
+	for _, name := range names {
+		if IsInternalSelfManagedTool(name) {
+			continue
+		}
+		out = append(out, name)
+	}
+	return out
+}
+
+// ValidBranchDefaultPermissionMode reports whether mode is a valid assistant.branch_default_permission_mode.
+func ValidBranchDefaultPermissionMode(mode string) bool {
+	switch strings.TrimSpace(mode) {
+	case "", "default", "plan", "bypassPermissions":
+		return true
+	default:
+		return false
+	}
+}
