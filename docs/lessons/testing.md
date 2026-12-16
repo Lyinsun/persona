@@ -1759,9 +1759,12 @@ that comparison lie:
 - **A test already red on base can hide a new failure in its own body.** Compare its failure lines too, ignoring
   numbers (line numbers move, counts and timestamps change) but counting repeats, and only trust a line the merged
   tree prints twice and a base run of the same package never prints.
-- **Test names are not unique across packages.** A `go test` call over several packages prints a block per package,
-  ending in its `ok`/`FAIL` summary line; key anything parsed from it (failure lines, signatures) by package, or two
-  packages' `TestGuard` outputs add up and a no-op change looks like a new failure.
+- **Test names are not unique across packages, and text output cannot be split reliably.** Two packages'
+  `TestGuard` outputs add up unless failures are keyed by package, but splitting text at summary lines breaks as soon
+  as a test prints one (a nested `go test`'s `ok  \t<pkg>\t0.001s`, a table row `ok \trow1`), and a panic after
+  `--- FAIL:` is not indented, so it falls outside the test's block. Use `go test -json`: every event names its
+  `Package` and `Test`, test2json only takes framing the testing package marked as framing, and a panic inside a test
+  is that test's output.
 
 ## Display-only conversation marks (#33332)
 
