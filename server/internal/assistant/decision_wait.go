@@ -267,7 +267,7 @@ func (s *Service) directionWakeCheck(ctx context.Context, leader, excludeTodoID 
 	loc := s.location(ctx)
 	followups := 0
 	for _, t := range tasks {
-		if strings.TrimSpace(t.SessionID) == leader && directionFollowupActive(t, now, loc) {
+		if strings.TrimSpace(t.SessionID) == leader && t.NextRunActive(now, loc, false) {
 			followups++
 		}
 	}
@@ -329,23 +329,6 @@ func (s *Service) directionWakeCheck(ctx context.Context, leader, excludeTodoID 
 	w = w.WithActive(s.admission.directionClaims[leader])
 	s.admission.mu.Unlock()
 	return w, true
-}
-
-// directionFollowupActive reports an enabled schedule task with a next run, like staleScheduleHasNext
-// but without the required todo_id: an independent schedule_followup has none. An overdue enabled
-// task still counts because the scheduler owns its deferred run.
-func directionFollowupActive(t schedule.Task, now time.Time, loc *time.Location) bool {
-	if !t.Enabled || t.Done() {
-		return false
-	}
-	next := schedulebackoff.ClampNext(t.Enabled, t.Next(now, loc), t.FailureBackoffUntil, now)
-	if next.IsZero() {
-		return false
-	}
-	if t.Repeat != schedule.RepeatOnce && !t.Until.IsZero() && (!now.Before(t.Until) || !next.Before(t.Until)) {
-		return false
-	}
-	return true
 }
 
 // markAskMainTold records that id's held decision was told to main; false when it was already told,

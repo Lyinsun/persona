@@ -6,8 +6,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistant/schedule"
-	"github.com/nwverse/persona/server/internal/assistant/schedulebackoff"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 )
@@ -105,27 +103,11 @@ func (s *Service) staleScheduledTodoIDs(ctx context.Context, now time.Time) (map
 	loc := s.location(ctx)
 	out := make(map[string]bool)
 	for _, t := range tasks {
-		if staleScheduleHasNext(t, now, loc) {
+		if t.NextRunActive(now, loc, true) {
 			out[t.TodoID] = true
 		}
 	}
 	return out, nil
-}
-
-func staleScheduleHasNext(t schedule.Task, now time.Time, loc *time.Location) bool {
-	t.TodoID = strings.TrimSpace(t.TodoID)
-	if t.TodoID == "" || !t.Enabled || t.Done() {
-		return false
-	}
-	next := t.Next(now, loc)
-	next = schedulebackoff.ClampNext(t.Enabled, next, t.FailureBackoffUntil, now)
-	if next.IsZero() {
-		return false
-	}
-	if t.Repeat != schedule.RepeatOnce && !t.Until.IsZero() && (!now.Before(t.Until) || !next.Before(t.Until)) {
-		return false
-	}
-	return true
 }
 
 // staleQueuedTodoIDs returns plan tasks with a live queue record. A queued start already has a concrete next attempt

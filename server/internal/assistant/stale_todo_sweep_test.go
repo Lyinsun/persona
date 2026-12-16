@@ -161,8 +161,8 @@ func TestStaleScheduledFollowupSuppression(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := staleScheduleHasNext(tc.task, now, loc); got != tc.want {
-				t.Fatalf("staleScheduleHasNext = %v, want %v", got, tc.want)
+			if got := tc.task.NextRunActive(now, loc, true); got != tc.want {
+				t.Fatalf("NextRunActive = %v, want %v", got, tc.want)
 			}
 		})
 	}
