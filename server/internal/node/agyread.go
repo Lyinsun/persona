@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/localpath"
 	"github.com/nwverse/persona/server/internal/node/agyfulltext"
 	"github.com/nwverse/persona/server/internal/node/transcriptindex"
 	"github.com/nwverse/persona/server/internal/transcript/diskindex"
@@ -483,7 +484,7 @@ func agyUnix(t time.Time) int64 {
 }
 
 func agyCkptStore() *transcriptindex.Store {
-	dir, err := privateCacheDir("transcript-index")
+	dir, err := localpath.PrivateCacheDir("transcript-index")
 	if err != nil {
 		return nil
 	}

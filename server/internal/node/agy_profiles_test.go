@@ -337,7 +337,7 @@ func TestAgyProfileWarmWorkersUseIndependentHomes(t *testing.T) {
 		if err != nil || target != filepath.Join(worker.key.realDataRoot, agyProfileToken) {
 			t.Fatalf("worker %s token link = %q, %v", key.launcherKey, target, err)
 		}
-		seen[key.launcherKey] = worker.isoHome
+		seen[key.launcherKey] = worker.isoData
 	}
 	if len(seen) != 2 || seen["agy-profile:alpha"] == "" || seen["agy-profile:beta"] == "" ||
 		seen["agy-profile:alpha"] == seen["agy-profile:beta"] {

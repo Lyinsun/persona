@@ -21,6 +21,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/proto"
+	localws "github.com/nwverse/persona/server/internal/taskworkspace/local"
 )
 
 // A new session in Claude's desktop app, started from the phone (docs/integrations/claude-integration.md "New sessions
@@ -208,9 +209,9 @@ func (n *Node) newDesktopSession(ctx context.Context, p runtimeStartParams) (*pr
 	s := &proto.Session{SessionID: id, Cwd: dir, Title: title, Agent: "claude", Status: proto.StatusIdle,
 		Model: model, Effort: p.Effort, StartedByPersona: true, SourceKind: proto.SourceClaudeDesktop,
 		Capabilities: claudeDesktopCapabilities(claudeDesktopOpens), UpdatedAt: time.Now().UTC()}
-	backend := backendLaunchFrom(ctx)
+	backend := localws.LaunchFrom(ctx)
 	if backend != nil {
-		if err := backend.beforeDispatch(id); err != nil {
+		if err := backend.BeforeDispatch(id); err != nil {
 			return nil, err
 		}
 	}
@@ -223,7 +224,7 @@ func (n *Node) newDesktopSession(ctx context.Context, p runtimeStartParams) (*pr
 	n.state.put(id, sessionState{Launcher: claudeDesktopLauncher, Cwd: dir, StartedAt: s.UpdatedAt,
 		DesktopImportPlan: plan, PlanThen: planThenOf(p.PermissionMode, p.PlanThen)})
 	if backend != nil {
-		if err := backend.executor.recordLaunchSession(id); err != nil {
+		if err := backend.RecordLaunchSession(id); err != nil {
 			return nil, err
 		}
 	}

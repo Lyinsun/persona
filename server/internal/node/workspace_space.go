@@ -13,9 +13,10 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/identity"
-	"github.com/nwverse/persona/server/internal/node/managedworkspace"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
+	localws "github.com/nwverse/persona/server/internal/taskworkspace/local"
+	"github.com/nwverse/persona/server/internal/taskworkspace/local/managedworkspace"
 )
 
 func init() {
@@ -134,7 +135,7 @@ func (n *Node) prepareSpaceWorkspace(ctx context.Context, req nodeproto.SpaceWor
 		if !st.IsDir() {
 			return nodeproto.SpaceWorkspaceResult{}, refusal("space_path_conflict", "Space workspace path already exists and is not a directory", nil)
 		}
-		fileID, err := workspaceFileID(target)
+		fileID, err := localws.FileID(target)
 		if err != nil {
 			return nodeproto.SpaceWorkspaceResult{}, refusal("space_path_unsafe", fmt.Sprintf("cannot verify Space directory identity: %v", err), nil)
 		}
@@ -184,7 +185,7 @@ func (n *Node) prepareSpaceWorkspace(ctx context.Context, req nodeproto.SpaceWor
 		if err := os.Mkdir(target, 0o700); err != nil {
 			return nodeproto.SpaceWorkspaceResult{}, fmt.Errorf("create managed Space directory: %w", err)
 		}
-		fileID, err := workspaceFileID(target)
+		fileID, err := localws.FileID(target)
 		if err != nil {
 			return nodeproto.SpaceWorkspaceResult{}, refusal("space_path_unsafe", fmt.Sprintf("cannot verify created Space directory identity: %v", err), nil)
 		}
@@ -272,7 +273,7 @@ func checkManagedSpaceContainer(path, label string) error {
 }
 
 func writeSpaceReceipt(path string, req nodeproto.SpaceWorkspaceRequest, target, spaceDir, fileID string) error {
-	return workspaceWrite(path, spaceWorkspaceReceipt{
+	return localws.WriteReceipt(path, spaceWorkspaceReceipt{
 		SchemaVersion: 1, TodoID: string(req.TodoID), Slug: req.Slug, Path: target, SpaceDir: spaceDir,
 		TargetSubpath: req.TargetSubpath, Categories: strings.Join(req.Categories, ","),
 		CategoriesKnown: req.CategoriesKnown, FileID: fileID, CreatedAt: time.Now().UTC(),
@@ -386,7 +387,7 @@ func (n *Node) spaceLaunchContext(cwd string) (spaceWorkspaceReceipt, bool, erro
 	if json.Unmarshal(raw, &receipt) != nil || receipt.TodoID != todoID || receipt.Slug != slug {
 		return spaceWorkspaceReceipt{}, false, fmt.Errorf("Space ownership receipt does not match this directory")
 	}
-	fileID, err := workspaceFileID(realTarget)
+	fileID, err := localws.FileID(realTarget)
 	if err != nil || fileID != receipt.FileID {
 		return spaceWorkspaceReceipt{}, false, fmt.Errorf("Space cwd identity does not match its receipt")
 	}

@@ -12,6 +12,7 @@ import (
 	"github.com/nwverse/persona/server/internal/herdr"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/proto"
+	localws "github.com/nwverse/persona/server/internal/taskworkspace/local"
 )
 
 type herdrWorkspaceDeletion struct {
@@ -32,7 +33,7 @@ func (n *Node) inspectHerdrDeletion(ctx context.Context, id string, closeOnly bo
 	}
 	hh, ok := h.(*herdrHost)
 	if !ok {
-		return nil, 0, worktreeUnsupported(host.Herdr)
+		return nil, 0, localws.WorktreeUnsupported(host.Herdr)
 	}
 	route, err := hh.target(ctx, id)
 	if err != nil {
@@ -76,7 +77,7 @@ func (n *Node) inspectHerdrDeletion(ctx context.Context, id string, closeOnly bo
 	if !filepath.IsAbs(path) {
 		return nil, 0, composerError(ctx, "identity_unavailable")
 	}
-	if err := n.guardBackendDeletion(path); err != nil {
+	if err := n.localWorkspace().GuardBackendDeletion(path); err != nil {
 		return nil, 0, err
 	}
 	top, err := git(ctx, path, "rev-parse", "--show-toplevel")
@@ -92,7 +93,7 @@ func (n *Node) inspectHerdrDeletion(ctx context.Context, id string, closeOnly bo
 		return nil, 0, err
 	}
 	target.branch = strings.TrimSpace(branch)
-	target.common, err = absGit(ctx, path, "--git-common-dir")
+	target.common, err = localws.AbsGit(ctx, path, "--git-common-dir")
 	if err != nil {
 		return nil, 0, err
 	}
@@ -194,8 +195,8 @@ func (n *Node) herdrWorktreeDelete(ctx context.Context, id string, in workspaceD
 	if in.CloseOnly {
 		err = target.route.c.WorkspaceClose(ctx, target.route.id)
 	} else {
-		n.harvestWorktreeTargetCache(ctx, target.workspace.Cwd)
-		seeded = prepareSeededWorktreeRemoval(target.workspace.Cwd)
+		n.localWorkspace().HarvestWorktreeTargetCache(ctx, target.workspace.Cwd)
+		seeded = localws.PrepareSeededWorktreeRemoval(target.workspace.Cwd)
 		err = target.route.c.WorktreeRemove(ctx, target.route.id, in.Force)
 	}
 	result := n.reconcileHerdrDeletion(ctx, prior)
@@ -207,7 +208,7 @@ func (n *Node) herdrWorktreeDelete(ctx context.Context, id string, in workspaceD
 		if errors.As(err, &native) && native.Code == "workspace_group_close_required" {
 			return nil, refusal("worktree_herdr_children", composerError(ctx, "herdr_children").Error(), nil)
 		}
-		if !in.CloseOnly && removeSeededPaths(seeded) {
+		if !in.CloseOnly && localws.RemoveSeededPaths(seeded) {
 			err = target.route.c.WorktreeRemove(ctx, target.route.id, in.Force)
 			result = n.reconcileHerdrDeletion(ctx, prior)
 			if result.Removed {
@@ -219,7 +220,7 @@ func (n *Node) herdrWorktreeDelete(ctx context.Context, id string, in workspaceD
 		}
 	}
 	if result.Removed && !in.CloseOnly {
-		n.pruneOrphanWorktreeCacheByCommon(ctx, target.common)
+		n.localWorkspace().PruneOrphanWorktreeCacheByCommon(ctx, target.common)
 		if in.DeleteBranch && target.branch != "" {
 			_, err = git(ctx, target.common, "branch", "-d", target.branch)
 			result.BranchDeleted = err == nil

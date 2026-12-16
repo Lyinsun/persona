@@ -13,6 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
+	localws "github.com/nwverse/persona/server/internal/taskworkspace/local"
 )
 
 // What the terminal browser's and the sidebar's context menus change on a computer (docs/integrations/terminal.md "Node menus"):
@@ -328,7 +329,6 @@ func (n *Node) runAgentInPane(ctx context.Context, pane, launcher string) (*prot
 
 const (
 	gitOpTimeout = 60 * time.Second
-	maxGitOutput = 2 << 10
 )
 
 // gitDirOf is the directory a git menu item works in: a pane's, or a workspace's own.
@@ -379,17 +379,7 @@ func gitRun(ctx context.Context, dir string, timeout time.Duration, args ...stri
 	return text, nil
 }
 
-// clip keeps the end of long output (where git says why it stopped).
-func clip(s string) string {
-	if len(s) <= maxGitOutput {
-		return s
-	}
-	s = s[len(s)-maxGitOutput:]
-	for !utf8.ValidString(s) && len(s) > 0 {
-		s = s[1:]
-	}
-	return "…" + s
-}
+func clip(s string) string { return localws.ClipGitOutput(s) }
 
 // The refusals of panes.git and git.pull (#1888). The hub says each in the client's language (apierr rpcFailureKeys,
 // i18n rpc-errors) and keeps the node's words, git's included, as the detail; the *_failed ones are said with git's own

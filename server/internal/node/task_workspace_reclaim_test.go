@@ -15,6 +15,7 @@ import (
 
 	repository "github.com/nwverse/persona/server/internal/repositorywire"
 	"github.com/nwverse/persona/server/internal/taskworkspace"
+	localws "github.com/nwverse/persona/server/internal/taskworkspace/local"
 )
 
 func reclaimWorkspace(t *testing.T, layout repository.Layout, upstreams ...string) (*Node, *fakeHerdr, taskworkspace.Request, taskworkspace.Record) {
@@ -26,7 +27,7 @@ func reclaimWorkspace(t *testing.T, layout repository.Layout, upstreams ...strin
 	plan := workspacePlan(t, resolved(t, home), layout, upstreams...)
 	// The Manager sends back the plan the node resolved: it names the node's home as the node spells it and only the
 	// workspace paths as they are on disk, which differ where home is under a link (/tmp on macOS).
-	if own := n.resolveWorkspacePlan(plan.Source).Plan; own != nil {
+	if own := n.localWorkspace().ResolveWorkspacePlan(plan.Source).Plan; own != nil {
 		plan = *own
 	}
 	req := taskworkspace.Request{WorkspaceID: "ws_reclaim", OperationID: "op_reclaim", Plan: plan}
@@ -202,7 +203,7 @@ func TestSafeReclaimRetainsContainerOnUnsafeRepository(t *testing.T) {
 		_ = shell.Process.Kill()
 		_ = shell.Wait()
 	})
-	stubProcesses(t, processCwdInside)
+	stubProcesses(t, localws.ProcessCwdInside)
 	skip("worktree_busy_process")
 	if err := shell.Process.Kill(); err != nil {
 		t.Fatal(err)

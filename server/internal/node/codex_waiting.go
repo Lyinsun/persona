@@ -15,6 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/screen"
+	localws "github.com/nwverse/persona/server/internal/taskworkspace/local"
 )
 
 // Starting a Codex with no first message (docs/integrations/codex.md "Starting without a first message", #4961).
@@ -185,7 +186,7 @@ func (n *Node) openCodexWait(ctx context.Context, pane, cwd, launcher, mode stri
 		w.excluded = p.id
 	}
 	st := sessionState{Pane: pane, Launcher: launcher, Cwd: cwd, StartedAt: began.UTC(), Model: execution.Model, ModelEffort: execution.Effort, CodexStartTier: execution.ServiceTier}
-	st.OrcaBackendWorkspace = backendLaunchFrom(ctx) != nil && host.ParsePane(pane).Kind == host.Orca
+	st.OrcaBackendWorkspace = localws.LaunchFrom(ctx) != nil && host.ParsePane(pane).Kind == host.Orca
 	if mode == proto.ModeBypass { // as a start with a message keeps it (codex_start.go), for the thread to take
 		st.AppMode = mode
 	}

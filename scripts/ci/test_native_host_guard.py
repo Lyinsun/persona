@@ -138,6 +138,7 @@ class NativeHosts(unittest.TestCase):
         cases = [
             (assistant, 'if (showDirectionMark) {', 'JIcon(extra, null)\nif (showDirectionMark) {', 'ConversationRow'),
             (assistant, 'isLeader && showDirectionBadges', 'isLeader', 'showDirectionBadges'),
+            (assistant, '.pinned(SecondaryAction.ConversationDirectionMark)', '', 'secondary placement'),
             (ETS + 'components/AssistantChatMarks.ets', 'this.showDirectionBadges && this.isDirection',
              'this.isDirection', 'showDirectionBadges'),
             (ETS + 'components/SidebarDirectionEntry.ets', 'SymbolGlyph(this.showsDirectionBadge',
@@ -176,6 +177,37 @@ class NativeHosts(unittest.TestCase):
         after = before.replace(icon, 'SymbolGlyph(otherSymbol)')
         self.assertEqual(guard.compare({path: before}, {path: after}, discover=set()), [])
         self.mutate(path, icon, '\nSymbolGlyph(otherSymbol)', 'AssistantChatTitle')
+
+    def test_conversation_row_marks_use_the_host_and_condition_not_an_icon_name(self):
+        android = 'android/feature/assistant/src/main/kotlin/persona/feature/assistant/AssistantScreen.kt'
+        for path, anchor, mark in (
+            (guard.VIEWS + 'Assistant/AssistantSidebar.swift', 'if directionMarkVisible {',
+             'DirectionRowIndicator(tinted: selected)'),
+            (guard.VIEWS + 'Assistant/AutoConversationsView.swift', 'if directionMarkVisible {',
+             'DirectionRowIndicator()'),
+            (android, 'if (showDirectionMark) {', 'JIcon(extra, null)'),
+            (ETS + 'components/AssistantChatMarks.ets', 'if (this.showDirectionBadges && this.isDirection)',
+             "SymbolGlyph($r('sys.symbol.compass'))"),
+        ):
+            source = read(path)
+            self.assertEqual(source.count(anchor), 1)
+            for replacement in (anchor + ' ' + mark + '\n', 'PrioritySignal()\n' + anchor):
+                with self.subTest(path=path, replacement=replacement):
+                    self.blocked(path, source, source.replace(anchor, replacement), 'conversation-row')
+
+    def test_loom_conversation_symbol_tracks_selection_and_extra_mounts(self):
+        path = LOOM + 'sidebar.loom'
+        source = read(path)
+        for old, new in (
+            ('displaySymbol(row, "pin")', 'row.isDirection == true ? "compass" : "pin"'),
+            ('WorkIcon(symbol: symbol,', 'WorkIcon(symbol: row.isDirection ? "compass" : symbol,'),
+            ('row.external == true || directionMarkVisible', 'true'),
+            ('WorkIcon(symbol: symbol,', 'Image("star")\nWorkIcon(symbol: symbol,'),
+        ):
+            self.assertIn(old, source)
+            self.blocked(path, source, source.replace(old, new), 'conversation-row')
+        edited = source.replace('"pin"', '"other"').replace('spacing: 6', 'spacing: 9')
+        self.assertEqual(guard.compare({path: source}, {path: edited}), [])
 
     def test_outer_chat_and_assistant_top_bars_and_page_content(self):
         for path in (SCREEN, 'android/feature/assistant/src/main/kotlin/persona/feature/assistant/AssistantScreen.kt'):

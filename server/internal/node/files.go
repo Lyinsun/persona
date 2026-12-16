@@ -17,6 +17,7 @@ import (
 	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	localws "github.com/nwverse/persona/server/internal/taskworkspace/local"
 )
 
 // maxFileBytes caps what the phone can pull in one request: a bigger text file comes in pages (`offset`, `next`).
@@ -459,15 +460,7 @@ func explainDeniedFor(path, home, via, exe string, err error) error {
 }
 
 // trimPartialRune drops a UTF-8 sequence cut in half at the end of a truncated read.
-func trimPartialRune(b []byte) []byte {
-	for i := 0; i < 4 && len(b) > 0; i++ {
-		if utf8.Valid(b) {
-			return b
-		}
-		b = b[:len(b)-1]
-	}
-	return b
-}
+func trimPartialRune(b []byte) []byte { return localws.TrimPartialRune(b) }
 
 // DirEntry is one row of the phone's file tree.
 type DirEntry struct {

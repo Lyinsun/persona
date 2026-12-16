@@ -6,6 +6,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/node/orcahost"
+	"github.com/nwverse/persona/server/internal/taskworkspace/local/managedworkspace"
 )
 
 func (orcaLocal) RealPath(path string) string { return realPath(path) }
@@ -25,5 +26,5 @@ func findGitRoot(path string) (string, error)   { return orcahost.FindGitRoot(pa
 func isInsideOrEqual(sub, base string) bool     { return orcahost.IsInsideOrEqual(sub, base) }
 
 func branchCheckedOutAt(ctx context.Context, dir, branch string) (string, error) {
-	return orcahost.BranchCheckedOutAt(ctx, dir, branch, git)
+	return managedworkspace.BranchCheckedOutAt(ctx, dir, branch, git)
 }

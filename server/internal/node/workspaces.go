@@ -13,6 +13,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/proto"
+	localws "github.com/nwverse/persona/server/internal/taskworkspace/local"
 )
 
 const workspaceDirectoryCacheTTL = 30 * time.Second
@@ -265,8 +266,8 @@ func (n *Node) resolveWorkspace(asked string, terminal bool) (proto.Workspace, e
 	cwd := real
 	if terminal {
 		cwd = n.visiblePath(real)
-		if top := worktreeTop(real); top != "" {
-			n.portableWorktreeLinks(top)
+		if top := localws.WorktreeTop(real); top != "" {
+			n.localWorkspace().PortableWorktreeLinks(top)
 		}
 	}
 	return proto.Workspace{ID: real, Source: "directory", SourceID: real, Title: filepath.Base(real),

@@ -4,13 +4,13 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
-	"github.com/nwverse/persona/server/internal/node/managedworkspace"
 	repository "github.com/nwverse/persona/server/internal/repositorywire"
 	"github.com/nwverse/persona/server/internal/taskworkspace"
+	localws "github.com/nwverse/persona/server/internal/taskworkspace/local"
+	"github.com/nwverse/persona/server/internal/taskworkspace/local/managedworkspace"
 	"github.com/nwverse/persona/server/internal/workspacenaming"
 )
 
@@ -109,10 +109,10 @@ func TestLocalTaskWorkspaceFromUnpushedCommit(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(n.dir, "task-workspaces", taskworkspace.Hash(req.WorkspaceID), "git")); !os.IsNotExist(err) {
 		t.Fatal("local checkout allocated a private clone", err)
 	}
-	if err := n.guardBackendDeletion(root); err == nil {
+	if err := n.localWorkspace().GuardBackendDeletion(root); err == nil {
 		t.Fatal("prepared checkout lacked deletion guard")
 	}
-	if err := n.guardBackendDeletion(repo); err != nil {
+	if err := n.localWorkspace().GuardBackendDeletion(repo); err != nil {
 		t.Fatal("source checkout was treated as owned by the task", err)
 	}
 	if _, err := n.worktreeRemove(t.Context(), "", root, true, true); err == nil || !strings.Contains(err.Error(), "task_workspace_resource_conflict") {
@@ -205,7 +205,7 @@ func TestLocalTaskWorkspaceRecoversOrphanBranchAfterFailedWorktreeAdd(t *testing
 	}
 	j.State = "failed"
 	j.Repositories[0].State = "materializing"
-	if err := workspaceWrite(receiptPath, &j); err != nil {
+	if err := localws.WriteReceipt(receiptPath, &j); err != nil {
 		t.Fatal(err)
 	}
 
@@ -273,7 +273,7 @@ func TestLocalTaskWorkspaceRejectsOrphanBranchAtDifferentTip(t *testing.T) {
 	}
 	j.State = "failed"
 	j.Repositories[0].State = "materializing"
-	if err := workspaceWrite(receiptPath, &j); err != nil {
+	if err := localws.WriteReceipt(receiptPath, &j); err != nil {
 		t.Fatal(err)
 	}
 
@@ -397,7 +397,7 @@ func TestLocalTaskWorkspaceRecoversMaterializingBareWorktreeAndRejectsSymlinkedC
 	}
 	j.State = "failed"
 	j.Repositories[0].State = "materializing"
-	if err := workspaceWrite(receiptPath, &j); err != nil {
+	if err := localws.WriteReceipt(receiptPath, &j); err != nil {
 		t.Fatal(err)
 	}
 
@@ -490,19 +490,5 @@ func TestLocalTaskWorkspaceMissingObjects(t *testing.T) {
 				t.Fatalf("retry after restoring blob: %+v", retry)
 			}
 		})
-	}
-}
-
-func TestLocalTaskWorkspaceGitIsolation(t *testing.T) {
-	t.Setenv("GIT_ALLOW_PROTOCOL", "file:ext:https")
-	t.Setenv("GIT_NO_LAZY_FETCH", "0")
-	root := workspaceTemp(t)
-	e := workspaceExecutor{path: filepath.Join(root, "receipt.json")}
-	e.journal.LocalGitIdentity = "local"
-	cmd := e.workspaceGitCommand(t.Context(), root, "rev-list", "--objects", "HEAD")
-	env := cmd.Environ()
-	if !slices.Contains(env, "GIT_NO_LAZY_FETCH=1") || !slices.Contains(env, "GIT_ALLOW_PROTOCOL=") ||
-		!slices.Contains(cmd.Args, "core.hooksPath="+filepath.Join(root, "hooks")) {
-		t.Fatal("local Git must disable lazy fetch, all transports and repository hooks")
 	}
 }

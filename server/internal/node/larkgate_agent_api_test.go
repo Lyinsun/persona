@@ -67,16 +67,22 @@ func (a *standardAgentAPI) snapshot() (writes, reads int, accounts, headers []st
 	return a.writes, a.reads, append([]string(nil), a.accounts...), append([]string(nil), a.personaHeader...)
 }
 
-func TestAgentAPIStandardUpstreamNeedsOnlyThePersonaGrant(t *testing.T) {
-	api := newStandardAgentAPI(t)
-	n, _, _ := ledgerNode(t, api.URL)
-	n.editPolicy(func(c *proto.AssistantLark) { c.Gates[0].PathPrefix = "/agent/v1" })
-	p := n.gates()
-	base, release, err := p.open("ex", "session-1")
+func agentTestProxy(t *testing.T, upstream, prefix string) (*Node, *ledgerHub, string) {
+	t.Helper()
+	n, h, _ := ledgerNode(t, upstream)
+	n.editPolicy(func(c *proto.AssistantLark) { c.Gates[0].PathPrefix = prefix })
+	base, release, err := n.gates().open("ex", "session-1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer release()
+	t.Cleanup(release)
+	return n, h, base
+}
+
+func TestAgentAPIStandardUpstreamNeedsOnlyThePersonaGrant(t *testing.T) {
+	api := newStandardAgentAPI(t)
+	n, _, base := agentTestProxy(t, api.URL, "/agent/v1")
+	p := n.gates()
 	target := base + "/agent/v1/conversations/F1/messages"
 	body := `{"text":"approved once"}`
 
@@ -179,14 +185,8 @@ func TestAgentAPIWriteGETClassificationMatchesAgentAPI(t *testing.T) {
 
 func TestGateProxyAgentAPIWriteGETUsesOneGrantAndWritesTheLedger(t *testing.T) {
 	api := newStandardAgentAPI(t)
-	n, h, _ := ledgerNode(t, api.URL)
-	n.editPolicy(func(c *proto.AssistantLark) { c.Gates[0].PathPrefix = "/agent/v1" })
+	n, h, base := agentTestProxy(t, api.URL, "/agent/v1")
 	p := n.gates()
-	base, release, err := p.open("ex", "session-1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer release()
 	target := base + "/agent/v1/links/open?url=https%3A%2F%2Fexample.com"
 	if code, _ := send(t, http.MethodGet, target, ""); code != http.StatusForbidden {
 		t.Fatalf("an unapproved special GET = %d, want 403", code)
@@ -212,15 +212,9 @@ func TestGateProxyAgentAPIWriteGETUsesOneGrantAndWritesTheLedger(t *testing.T) {
 
 func TestGateProxyUsesTheConfiguredAgentAccountBaseline(t *testing.T) {
 	api := newFakeAPI(t)
-	n, _, _ := ledgerNode(t, api.URL)
-	n.editPolicy(func(c *proto.AssistantLark) { c.Gates[0].PathPrefix = "/agent/v1" })
+	n, _, base := agentTestProxy(t, api.URL, "/agent/v1")
 	n.editPolicy(func(c *proto.AssistantLark) { c.Gates[0].Env["EXAMPLE_ACCOUNT"] = "2" })
 	p := n.gates()
-	base, release, err := p.open("ex", "session-1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer release()
 
 	call, deny, ok := parseGateCall(n.policyConfig().Gates[0],
 		[]string{http.MethodPost, "/conversations/F1/messages", `{}`}, nil, nil, t.TempDir(), nil)
@@ -239,15 +233,16 @@ func TestGateProxyUsesTheConfiguredAgentAccountBaseline(t *testing.T) {
 }
 
 func TestGateProxyBindsItsGrantToTheAgentAccount(t *testing.T) {
-	api := newFakeAPI(t)
-	n, _, _ := ledgerNode(t, api.URL)
-	n.editPolicy(func(c *proto.AssistantLark) { c.Gates[0].PathPrefix = "/agent/v1" })
-	p := n.gates()
-	base, release, err := p.open("ex", "session-1")
-	if err != nil {
-		t.Fatal(err)
+	for _, prefix := range []string{"/agent/v1", "agent/v1", "/agent/v1/"} {
+		t.Run(prefix, func(t *testing.T) { checkGateGrantAccount(t, prefix) })
 	}
-	defer release()
+}
+
+func checkGateGrantAccount(t *testing.T, prefix string) {
+	t.Helper()
+	api := newFakeAPI(t)
+	n, _, base := agentTestProxy(t, api.URL, prefix)
+	p := n.gates()
 	target := base + "/agent/v1/conversations/F1/messages"
 	call := larkCall{Method: http.MethodPost, Path: "/conversations/F1/messages", Body: `{}`}
 	p.grant("ex", "session-1", call, proto.LarkLetThrough{Kind: proto.LarkThroughCard})

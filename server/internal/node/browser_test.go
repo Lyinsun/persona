@@ -15,6 +15,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
@@ -885,7 +886,7 @@ printf '\n@@persona-browser@@{"value":"done","url":"https://example.com/","title
 }
 
 func TestKeptOutput(t *testing.T) {
-	k := &keptOutput{headMost: 4, tailMost: 6}
+	k := osproc.NewBoundedOutput(4, 6)
 	for _, s := range []string{"ab", "cdef", "ghijklmnopq", "rs", "tuvwxyz"} {
 		if n, err := k.Write([]byte(s)); n != len(s) || err != nil {
 			t.Fatalf("Write(%q) = %d, %v", s, n, err)
@@ -895,14 +896,14 @@ func TestKeptOutput(t *testing.T) {
 		t.Fatalf("String() = %q, want %q", got, want)
 	}
 	// A write that only part of the tail makes way for.
-	k = &keptOutput{headMost: 4, tailMost: 6}
+	k = osproc.NewBoundedOutput(4, 6)
 	for _, s := range []string{"head", "123456789", "abcd"} {
 		_, _ = k.Write([]byte(s))
 	}
 	if got, want := k.String(), "head\n… (7 bytes left out)\n89abcd"; got != want {
 		t.Fatalf("String() = %q, want %q", got, want)
 	}
-	small := &keptOutput{headMost: 4, tailMost: 6}
+	small := osproc.NewBoundedOutput(4, 6)
 	_, _ = small.Write([]byte("abcdefgh"))
 	if got := small.String(); got != "abcdefgh" {
 		t.Fatalf("nothing to leave out: %q", got)

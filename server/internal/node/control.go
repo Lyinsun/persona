@@ -18,6 +18,7 @@ import (
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/screen"
+	localws "github.com/nwverse/persona/server/internal/taskworkspace/local"
 )
 
 func newUUID() string {
@@ -240,8 +241,8 @@ func (n *Node) startOnce(ctx context.Context, cwd, launcher, prompt, resume, wor
 			return nil, err
 		}
 	}
-	if backend := backendLaunchFrom(ctx); backend != nil && codex && !codexModeIsReadOnly(mode) {
-		for _, repo := range backend.executor.journal.Repositories {
+	if backend := localws.LaunchFrom(ctx); backend != nil && codex && !codexModeIsReadOnly(mode) {
+		for _, repo := range backend.Repositories() {
 			argv = append(argv, "--add-dir", repo.CommonDir)
 		}
 	}
@@ -447,8 +448,8 @@ func (n *Node) startOnce(ctx context.Context, cwd, launcher, prompt, resume, wor
 	if spaceSettingsErr != nil {
 		return nil, spaceSettingsErr
 	}
-	if backend := backendLaunchFrom(ctx); backend != nil && mode != "plan" {
-		for _, repo := range backend.executor.journal.Repositories {
+	if backend := localws.LaunchFrom(ctx); backend != nil && mode != "plan" {
+		for _, repo := range backend.Repositories() {
 			spec.AdditionalDirs = append(spec.AdditionalDirs, repo.CommonDir)
 		}
 	}
@@ -559,14 +560,14 @@ func (n *Node) startOnce(ctx context.Context, cwd, launcher, prompt, resume, wor
 	if err != nil {
 		return nil, n.startTabFailed(ctx, launch, created, ws, id, err)
 	}
-	if b := backendLaunchFrom(ctx); b != nil && n.backendAgentCwd(ctx, *a, true) != b.executor.journal.Plan.RootPath {
+	if b := localws.LaunchFrom(ctx); b != nil && n.backendAgentCwd(ctx, *a, true) != b.Root() {
 		if resume == "" {
 			closed := n.closeRejectedBackendTab(ctx, launch, created, ws)
-			if err := b.executor.rejectLaunch(id, closed); err != nil {
+			if err := b.RejectLaunch(id, closed); err != nil {
 				return nil, err
 			}
 		}
-		return nil, b.cwdMismatch()
+		return nil, b.CwdMismatch()
 	}
 	n.bindPane(pane, id)
 	n.starts.recovered(id)
@@ -758,13 +759,13 @@ func (n *Node) startTabFailed(ctx context.Context, launch host.Launcher, created
 // workspace launch receipt so the next retry does not deadlock on
 // task_workspace_operation_unknown.
 func (n *Node) closeFailedStartTab(ctx context.Context, launch host.Launcher, created *host.Created, ws, id string) bool {
-	if b := backendLaunchFrom(ctx); b != nil && !b.pinned && b.executor.journal.Launch != nil {
+	if b := localws.LaunchFrom(ctx); b != nil && b.Fresh() {
 		if adoptedPane(ctx) != nil {
 			return false
 		}
 		closed := n.closeRejectedBackendTab(ctx, launch, created, ws)
 		if closed {
-			if err := b.clearConfirmedClosedLaunch(id); err != nil {
+			if err := b.ClearConfirmedClosedLaunch(id); err != nil {
 				n.logf("backend workspace launch clear failed: %v", err)
 			}
 		}

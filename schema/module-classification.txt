@@ -702,6 +702,7 @@ go server/internal/link core
 go server/internal/linktray core
 go server/internal/linkwire core
 go server/internal/localpath core
+go server/internal/localport core
 go server/internal/machineops core
 go server/internal/machineops/probe core
 go server/internal/mailwire core
@@ -754,7 +755,6 @@ go server/internal/node/iphoneport core
 go server/internal/node/larkgateport core
 go server/internal/node/launchhook core
 go server/internal/node/machdiag core
-go server/internal/node/managedworkspace core
 go server/internal/node/mcpcatalog core
 go server/internal/node/memoryselect core
 go server/internal/node/nodekit core
@@ -804,6 +804,7 @@ go server/internal/passwordpake core
 go server/internal/pgdocker core
 go server/internal/pinneddial core
 go server/internal/preview core
+go server/internal/preview/local core
 go server/internal/procinfo core
 go server/internal/procs core
 go server/internal/promptcontent core
@@ -858,6 +859,8 @@ go server/internal/subscriptionsui core
 go server/internal/supervise core
 go server/internal/sysmon core
 go server/internal/taskworkspace core
+go server/internal/taskworkspace/local core
+go server/internal/taskworkspace/local/managedworkspace core
 go server/internal/teamdocs core
 go server/internal/terminalmaintenance core
 go server/internal/testhome core

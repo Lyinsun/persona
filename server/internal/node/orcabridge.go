@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/localpath"
 	"github.com/nwverse/persona/server/internal/node/orcahost"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -226,7 +227,7 @@ func orcaImages(images []proto.Image) ([]string, error) {
 	if len(images) == 0 {
 		return nil, nil
 	}
-	dir, err := privateCacheDir("orca-images")
+	dir, err := localpath.PrivateCacheDir("orca-images")
 	if err != nil {
 		return nil, fmt.Errorf("image: %w", err)
 	}

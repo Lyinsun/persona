@@ -44,6 +44,7 @@ type fakeAgyTraceEvent struct {
 	Method            string   `json:"method"`
 	Args              []string `json:"args,omitempty"`
 	Home              string   `json:"home,omitempty"`
+	GeminiDir         string   `json:"gemini_dir,omitempty"`
 	Cwd               string   `json:"cwd,omitempty"`
 	DisableAutoUpdate string   `json:"disable_auto_update,omitempty"`
 	ConfigDirEnv      string   `json:"config_dir_env,omitempty"`
@@ -89,6 +90,27 @@ func runFakeAgyHelper(args []string) int {
 	cwd, _ := os.Getwd()
 	home := os.Getenv("HOME")
 
+	// The folder agy keeps its files in: --gemini_dir (top level) or --gemini-dir (acp), else HOME/.gemini. An agy
+	// older than the flag (FAKE_AGY_NO_GEMINI_DIR=1) leaves it out of `acp --help` and refuses it, as agy's parser does.
+	legacy := os.Getenv("FAKE_AGY_NO_GEMINI_DIR") == "1"
+	if len(args) >= 2 && args[0] == "acp" && args[1] == "--help" {
+		fmt.Fprintln(os.Stdout, "Usage: agy acp [flags]\n\nFlags:\n  --agent  Agent for the session")
+		if !legacy {
+			fmt.Fprintln(os.Stdout, "  --gemini-dir  Path where Gemini files are stored (default .gemini)")
+		}
+		return 0
+	}
+	geminiDir := filepath.Join(home, ".gemini")
+	for i, a := range args {
+		if (a == agyTopGeminiDirFlag || a == agyACPGeminiDirFlag) && i+1 < len(args) {
+			if legacy {
+				fmt.Fprintln(os.Stderr, "flags provided but not defined: -gemini_dir")
+				return 2
+			}
+			geminiDir = args[i+1]
+		}
+	}
+
 	// Cold CLI path when not invoked with `acp` subcommand.
 	if len(args) == 0 || args[0] != "acp" {
 		inBytes, _ := io.ReadAll(os.Stdin)
@@ -109,15 +131,16 @@ func runFakeAgyHelper(args []string) int {
 			}
 		}
 		appendFakeTrace(tracePath, fakeAgyTraceEvent{
-			Mode:   "cold",
-			PID:    pid,
-			Method: "cold_run",
-			Args:   args,
-			Home:   home,
-			Cwd:    cwd,
-			Model:  model,
-			Effort: effort,
-			Prompt: userMsg.Message.Content,
+			Mode:      "cold",
+			PID:       pid,
+			Method:    "cold_run",
+			Args:      args,
+			Home:      home,
+			GeminiDir: geminiDir,
+			Cwd:       cwd,
+			Model:     model,
+			Effort:    effort,
+			Prompt:    userMsg.Message.Content,
 		})
 		if model != "" && effort != "" && strings.HasSuffix(model, "-low") && effort != "low" {
 			fmt.Fprintf(os.Stdout, `{"status":"ERROR","error":"--model %s conflicts with --effort=%s"}`+"\n", model, effort)
@@ -152,7 +175,7 @@ func runFakeAgyHelper(args []string) int {
 
 	// ACP server mode.
 	agentMDBytes, _ := os.ReadFile(filepath.Join(cwd, ".agents", "agents", agyModelRunAgentName, "agent.md"))
-	settingsBytes, _ := os.ReadFile(filepath.Join(home, ".gemini", "antigravity-cli", "settings.json"))
+	settingsBytes, _ := os.ReadFile(filepath.Join(geminiDir, "antigravity-cli", "settings.json"))
 	_, agentsMDErr := os.Stat(filepath.Join(cwd, "AGENTS.md"))
 	appendFakeTrace(tracePath, fakeAgyTraceEvent{
 		Mode:              "acp",
@@ -160,6 +183,7 @@ func runFakeAgyHelper(args []string) int {
 		Method:            "startup",
 		Args:              args,
 		Home:              home,
+		GeminiDir:         geminiDir,
 		Cwd:               cwd,
 		DisableAutoUpdate: os.Getenv("AGY_CLI_DISABLE_AUTO_UPDATE"),
 		ConfigDirEnv:      os.Getenv("ANTIGRAVITY_CLI_CONFIG_DIR"),
@@ -364,8 +388,8 @@ func runFakeAgyHelper(args []string) int {
 				}
 			}
 
-			// Simulate per-session files on disk inside isoHome to verify Guardrail ③ cleanup.
-			isoData := filepath.Join(home, ".gemini", "antigravity-cli")
+			// Simulate per-session files on disk inside the isolated folder to verify Guardrail ③ cleanup.
+			isoData := filepath.Join(geminiDir, "antigravity-cli")
 			_ = os.MkdirAll(filepath.Join(isoData, "brain", sid), 0o700)
 			_ = os.WriteFile(filepath.Join(isoData, "brain", sid, "scratch.txt"), []byte("ephemeral"), 0o600)
 			_ = os.MkdirAll(filepath.Join(isoData, "conversations"), 0o700)
@@ -819,6 +843,7 @@ func setupFakeAgyWarm(t *testing.T, extraEnv map[string]string) *fakeAgyWarmFixt
 	clearPersonaHome(t)
 	t.Setenv("SHELL", sh)
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	resetAgyGeminiDirAnswers(t)
 	withShellLaunchers(t)
 	launcherCache.Lock()
 	launcherCache.list = []proto.Launcher{{Name: "agy", Source: "zshrc", Agent: "agy"}}
@@ -1027,7 +1052,7 @@ func TestModelRunAgyWarmReuseAndSessionCleanup(t *testing.T) {
 			t.Fatalf("expected same PID %d and mcpServers=[], got %+v", st.PID, ev)
 		}
 		// Guardrail ③: per-session brain/conversations/annotations must be deleted right after session/close.
-		isoData := filepath.Join(st.Home, ".gemini", "antigravity-cli")
+		isoData := filepath.Join(st.GeminiDir, "antigravity-cli")
 		for _, p := range []string{
 			filepath.Join(isoData, "brain", ev.SessionID),
 			filepath.Join(isoData, "conversations", ev.SessionID+".db"),
@@ -2581,7 +2606,7 @@ func TestModelRunAgyWarmDollarHomeWrapperFailsFastWithDiagnostic(t *testing.T) {
 		if readErr != nil {
 			t.Fatalf("wrapper was never invoked: %v", readErr)
 		}
-		lines := strings.Split(strings.TrimSpace(string(rawInv)), "\n")
+		lines := withoutAgyHelpProbes(strings.Split(strings.TrimSpace(string(rawInv)), "\n"))
 		if len(lines) != 1 || !strings.HasPrefix(lines[0], "acp ") {
 			t.Fatalf("expected 1 warm invocation without cold fallback, got %d: %q", len(lines), lines)
 		}
@@ -2605,6 +2630,11 @@ func TestModelRunAgyWarmDollarHomeWrapperFailsFastWithDiagnostic(t *testing.T) {
 			t.Fatalf("expected 1 warm invocation without cold fallback, got %d: %q", len(lines), lines)
 		}
 	})
+}
+
+// withoutAgyHelpProbes drops the `acp --help` folder-flag probes from a wrapper's invocation log.
+func withoutAgyHelpProbes(lines []string) []string {
+	return slices.DeleteFunc(lines, func(l string) bool { return l == "acp --help" })
 }
 
 func TestModelRunAgyWarmPoisonedEmptyAndCLIErrorsEvictWorker(t *testing.T) {

@@ -210,7 +210,7 @@ func (h scheduleHost) PrepareSpace(ctx context.Context, machine string, space st
 	return h.s.prepareSpace(ctx, machine, space)
 }
 
-func (h scheduleHost) PrepareWorkoutRun(ctx context.Context, t schedule.Task) (schedule.Task, schedule.WorkoutRouting) {
+func (h scheduleHost) PrepareWorkoutRun(ctx context.Context, t schedule.Task) (schedule.Task, schedule.WorkoutRouting, error) {
 	t, day := h.s.workouts().PromptNow(ctx, t)
 	return h.s.healthTell().RouteWorkout(ctx, t, day)
 }

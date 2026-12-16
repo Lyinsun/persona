@@ -162,7 +162,8 @@ var (
 	hubPart          = []string{"internal/hub", "internal/hubedge"}
 	managerPart      = []string{"internal/assistant", "internal/devices", "internal/extmgr", "internal/manager"}
 	executionDomains = []string{"internal/agentexec", "internal/sessionexec", "internal/hooks", "internal/execpolicy"}
-	nodePart         = slices.Concat([]string{"internal/node"}, executionDomains)
+	localExecutors   = []string{"internal/taskworkspace/local", "internal/preview/local"}
+	nodePart         = slices.Concat([]string{"internal/node"}, executionDomains, localExecutors)
 )
 
 // The parts import each other only through the contract packages: the hub imports no manager or node package, a
@@ -176,8 +177,10 @@ func TestPartsStayApart(t *testing.T) {
 	}{
 		{"hub", hubPart, append(slices.Clone(managerPart), nodePart...),
 			"the hub only relays: move the code into the manager and reach it over the bus (assistantwire, devicewire, extwire)"},
-		{"manager", managerPart, hubPart,
-			"a manager reaches the hub only over the bus: use the contract packages (assistantwire, devicewire, extwire) instead"},
+		{"manager", managerPart, slices.Concat(hubPart, localExecutors),
+			"use the shared contracts and send local operations to the node through the hub"},
+		{"contracts", []string{"internal/taskworkspace", "internal/preview"}, nodePart,
+			"keep shared workspace and frame contracts independent of local execution"},
 		{"node", nodePart, append(slices.Clone(hubPart), managerPart...),
 			"the node talks to its manager only through the node protocol (proto, nodeproto, devicewire): use those types instead"},
 	}
@@ -192,7 +195,7 @@ func TestPartsStayApart(t *testing.T) {
 			}
 			for _, dep := range goList(t, "{{.ImportPath}}", true, pattern) {
 				rel, ok := strings.CutPrefix(dep, modulePath)
-				if !ok || slices.ContainsFunc(r.roots, func(own string) bool { return under(rel, own) }) {
+				if !ok {
 					continue
 				}
 				for _, f := range r.forbidden {

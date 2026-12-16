@@ -162,18 +162,18 @@ func TestStartTabFailedBackendLaunchClearOnlyOnConfirmedClose(t *testing.T) {
 			if acq := workspaceCall(t, n, "acquire", req); acq.Error != nil {
 				t.Fatalf("acquire: %v", acq.Error)
 			}
-			e, lock, err := n.lockBackendReceipt(req.WorkspaceID, "start", "")
+			e, lock, err := n.localWorkspace().LockBackendReceipt(req.WorkspaceID, "start", "")
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer lock.Close()
 
-			b := &backendLaunch{executor: e, use: req.UseID, taskDispatch: true, pinned: tc.pinned}
-			if err := b.beforeDispatch(startID); err != nil {
+			b := e.Launch(req.UseID, true, tc.pinned)
+			if err := b.BeforeDispatch(startID); err != nil {
 				t.Fatal(err)
 			}
 			if tc.pinned {
-				if err := e.recordLaunchSession(startID); err != nil {
+				if err := e.RecordLaunchSession(startID); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -183,7 +183,7 @@ func TestStartTabFailedBackendLaunchClearOnlyOnConfirmedClose(t *testing.T) {
 			if tc.closeFail {
 				f.reply("tab.close", herdrFail{Code: "unavailable", Message: "close failed"})
 			}
-			ctx := context.WithValue(t.Context(), backendLaunchKey{}, b)
+			ctx := b.Context(t.Context())
 			if tc.adopted {
 				ctx = withAdoptedPane(ctx, created, []string{"/bin/zsh"})
 			}
@@ -193,11 +193,11 @@ func TestStartTabFailedBackendLaunchClearOnlyOnConfirmedClose(t *testing.T) {
 				t.Fatalf("unexpected startTabFailed error: %v", gotErr)
 			}
 			if tc.wantClear {
-				if e.journal.Launch != nil {
-					t.Fatalf("confirmed close did not clear Launch receipt: %+v", e.journal.Launch)
+				if e.RecordedLaunch() != nil {
+					t.Fatalf("confirmed close did not clear Launch receipt: %+v", e.RecordedLaunch())
 				}
 			} else {
-				if e.journal.Launch == nil {
+				if e.RecordedLaunch() == nil {
 					t.Fatal("unconfirmed/adopted/pinned failure unexpectedly cleared Launch receipt")
 				}
 			}

@@ -90,6 +90,7 @@ class Catalog:
         self.entries = set()
         self.web = None
         self.roles = {}
+        self.row_hosts = {}
         self.placements = {}
         self.locations = {}
         data = json.loads(text, object_pairs_hook=unique)
@@ -122,6 +123,8 @@ class Catalog:
                             continue
                         self.locations.setdefault((path, name), set()).add((*prefix, role))
                         self.roles.setdefault(path, {}).setdefault(role, set()).add(name)
+                        if surface == "conversation-row":
+                            self.row_hosts.setdefault(path, {})[name] = role
         if self.roles.keys() & set(self.placements.values()):
             raise ValueError(f"{PATH}: ambiguous placement binding")
         self.migrations = migrations(data.get("migrations", []), self.source_paths)
@@ -139,7 +142,7 @@ class Catalog:
     def builders(self):
         """Symbols used for lexical lookup only. Coverage keeps all three roles."""
         return {path: set().union(*roles.values()) for path, roles in self.roles.items()
-                if native_source(path)}
+                if native_source(path) or discovery.loom_screen(path)}
 
     @property
     def native_paths(self):

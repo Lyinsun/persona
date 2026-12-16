@@ -11,6 +11,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/proto"
+	localws "github.com/nwverse/persona/server/internal/taskworkspace/local"
 )
 
 // "New worktree…" against real temp Git repositories and a fake herdr (docs/integrations/terminal.md "New worktree").
@@ -592,7 +593,7 @@ func TestHerdrCoreTaskWorktreeFallsBackToGitAndStartsThere(t *testing.T) {
 	if err != nil || len(panes.Hosts) != 1 || !panes.Hosts[0].Worktree {
 		t.Fatalf("herdr-core does not advertise its worktree fallback: hosts=%+v err=%v", panes.Hosts, err)
 	}
-	if canWorktree(&launchHost{setHost: newSetHost(host.Tern)}) {
+	if localws.CanWorktree(&launchHost{setHost: newSetHost(host.Tern)}) {
 		t.Fatal("the herdr-core fallback enabled an unrelated launcher")
 	}
 	if got := branchOf(t, dest); got != "task/test" {
@@ -682,11 +683,11 @@ func TestPanesListAdvertisesWorktrees(t *testing.T) {
 	if err != nil || len(res.Hosts) != 1 || !res.Hosts[0].Worktree {
 		t.Fatalf("hosts = %+v %v", res.Hosts, err)
 	}
-	if !canWorktree(w.n.hosts.Get(host.Herdr)) {
+	if !localws.CanWorktree(w.n.hosts.Get(host.Herdr)) {
 		t.Error("herdr with worktree cannot")
 	}
 	setWorktreeSupport(t, false)
-	if !canWorktree(w.n.hosts.Get(host.Herdr)) {
+	if !localws.CanWorktree(w.n.hosts.Get(host.Herdr)) {
 		t.Error("an older herdr gets the git way")
 	}
 }

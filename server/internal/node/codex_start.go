@@ -30,6 +30,7 @@ import (
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/screen"
 	"github.com/nwverse/persona/server/internal/shellcmd"
+	localws "github.com/nwverse/persona/server/internal/taskworkspace/local"
 )
 
 // Starting a Codex from the phone (docs/integrations/codex.md "Starting from the phone"). A Codex launcher (plain `codex`, or an alias whose
@@ -490,7 +491,7 @@ func (n *Node) startCodex(ctx context.Context, launch host.Launcher, cwd, launch
 				cancel()
 			}
 			_, isOrca := launch.(*orcaHost)
-			if b := backendLaunchFrom(ctx); b != nil && !b.pinned && b.executor.journal.Launch != nil && isOrca {
+			if b := localws.LaunchFrom(ctx); b != nil && b.Fresh() && isOrca {
 				verifiedBackendClose = n.closeRejectedBackendTab(ctx, launch, created, ws)
 			}
 			cleanupErr = n.closeFailedCodexStart(ctx, start)
@@ -513,8 +514,8 @@ func (n *Node) startCodex(ctx context.Context, launch host.Launcher, cwd, launch
 				prepared = nil
 			}
 			if verifiedBackendClose {
-				if b := backendLaunchFrom(ctx); b != nil {
-					if clearErr := b.clearConfirmedClosedLaunch(rejectedID); clearErr != nil {
+				if b := localws.LaunchFrom(ctx); b != nil {
+					if clearErr := b.ClearConfirmedClosedLaunch(rejectedID); clearErr != nil {
 						n.logf("codex failed start pane %s: clear backend launch: %v", pane, clearErr)
 					}
 				}
@@ -581,13 +582,13 @@ func (n *Node) startCodex(ctx context.Context, launch host.Launcher, cwd, launch
 		keep = true
 		// This route can still withhold the first message if the terminal is in
 		// the wrong directory. Creation itself already produced a native thread.
-		if b := backendLaunchFrom(ctx); b != nil && host.ParsePane(pane).Kind == host.Orca {
+		if b := localws.LaunchFrom(ctx); b != nil && host.ParsePane(pane).Kind == host.Orca {
 			a := n.codexStartAgent(ctx, id, pane, cwd, proto.StatusWorking)
-			if n.backendAgentCwd(ctx, a, true) != b.executor.journal.Plan.RootPath {
-				if err := b.executor.recordLaunchSession(id); err != nil {
+			if n.backendAgentCwd(ctx, a, true) != b.Root() {
+				if err := b.RecordLaunchSession(id); err != nil {
 					return nil, err
 				}
-				return nil, b.cwdMismatch()
+				return nil, b.CwdMismatch()
 			}
 		}
 		if prompt != "" {
@@ -607,7 +608,7 @@ func (n *Node) startCodex(ctx context.Context, launch host.Launcher, cwd, launch
 }
 
 func (n *Node) codexStartAgent(ctx context.Context, id, pane, cwd, status string) host.Agent {
-	backendOrca := backendLaunchFrom(ctx) != nil && host.ParsePane(pane).Kind == host.Orca
+	backendOrca := localws.LaunchFrom(ctx) != nil && host.ParsePane(pane).Kind == host.Orca
 	if a, ok := n.agent(id); ok && (!backendOrca || a.PaneID == pane) {
 		return a
 	}

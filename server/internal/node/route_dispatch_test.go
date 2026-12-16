@@ -620,3 +620,28 @@ func TestRouteDispatchContestedTerminalHosts(t *testing.T) {
 		t.Fatalf("unavailable terminal route sent text: (%d, %d)", len(h1.sentText()), len(h2.sentText()))
 	}
 }
+
+func TestRouteEpochCompatibilityAcrossVersions(t *testing.T) {
+	if got := cleanRuntimeRouteParams(json.RawMessage("null"), "old-s"); string(got) != "null" {
+		t.Fatalf("null parameters became %s", got)
+	}
+	n := new(Node)
+	route := proto.SessionRouteRef{Kind: proto.SessionRouteAppServer, ID: "local"}
+	n.advanceRouteFence("s", route, "mgr:2")
+	for _, raw := range []string{`{"session_id":"s"}`, `{"session_id":"s","route_epoch":""}`, `{"session_id":"s","route_epoch":"mgr:2"}`} {
+		if err := n.checkRouteEpochForCall("s", json.RawMessage(raw)); err != nil {
+			t.Fatalf("%s: %v", raw, err)
+		}
+	}
+	for _, raw := range []string{`{"route_epoch":"mgr:1"}`, `{"route_epoch":7}`} {
+		var e *rpc.Error
+		if err := n.checkRouteEpochForCall("s", json.RawMessage(raw)); !errors.As(err, &e) || e.Code != "stale_route" {
+			t.Fatalf("%s: %v", raw, err)
+		}
+	}
+	// Unknown arguments must survive the manager-to-runtime translation byte for byte in value.
+	out := cleanRuntimeRouteParams(json.RawMessage(`{"session_id":"s","route_epoch":"mgr:2","route":{},"counter":9007199254740993}`), "old-s")
+	if string(out) != `{"counter":9007199254740993,"session_id":"old-s"}` {
+		t.Fatalf("legacy runtime received %s", out)
+	}
+}

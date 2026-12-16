@@ -19,12 +19,41 @@ import (
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
-// WorkoutRouting is the destination policy for one automatic workout report.
+// WorkoutRouting is the destination policy for one automatic workout report. Its fields stay private so the
+// package's application records keep a stable shape; callers read the policy through its methods. The zero value
+// uses ordinary scheduling and has no destination to save or release.
 type WorkoutRouting struct {
-	Err     error
-	Ongoing bool
-	Release func()
-	Keep    func(ref assistantwire.SessionRef, replacedSource bool)
+	ongoing bool
+	release func()
+	keep    func(ref assistantwire.SessionRef, replacedSource bool)
+}
+
+// DailyWorkoutRouting saves a workout chat for the report's training day.
+func DailyWorkoutRouting(keep func(assistantwire.SessionRef, bool)) WorkoutRouting {
+	return WorkoutRouting{keep: keep}
+}
+
+// OngoingWorkoutRouting holds the ongoing chat selection until the scheduled attempt ends.
+func OngoingWorkoutRouting(release func(), keep func(assistantwire.SessionRef, bool)) WorkoutRouting {
+	return WorkoutRouting{ongoing: true, release: release, keep: keep}
+}
+
+// UsesOngoingChat reports whether the report must continue the persisted ongoing main chat.
+func (r WorkoutRouting) UsesOngoingChat() bool { return r.ongoing }
+
+// Release frees the ongoing chat selection. It is safe to call on a zero value and more than once is the caller's
+// concern (the lock token itself is one-shot).
+func (r WorkoutRouting) Release() {
+	if r.release != nil {
+		r.release()
+	}
+}
+
+// Keep records the conversation that actually carried the report.
+func (r WorkoutRouting) Keep(ref assistantwire.SessionRef, replacedSource bool) {
+	if r.keep != nil {
+		r.keep(ref, replacedSource)
+	}
 }
 
 func (t Task) HealthWorkoutReport() bool {

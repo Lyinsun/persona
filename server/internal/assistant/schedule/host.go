@@ -123,7 +123,7 @@ type Host interface {
 	PrepareSpace(ctx context.Context, machine string, space string) (string, error)
 	// PrepareWorkoutRun assembles the report and selects the training chat for its local start day.
 	// Without a fresh report it returns the original task and an empty day.
-	PrepareWorkoutRun(ctx context.Context, t Task) (Task, WorkoutRouting)
+	PrepareWorkoutRun(ctx context.Context, t Task) (Task, WorkoutRouting, error)
 	// PublishSessions is Service.publishSessions (1 uses).
 	PublishSessions(machine string)
 	// QuietRow is Service.quietRow (1 uses).

@@ -952,6 +952,118 @@ class CoreUIGovernanceTests(CommandCase):
         self.write(web.LOCK, (ROOT / web.LOCK).read_text(encoding="utf-8"))
 
     @unittest.skipUnless(WEB_TS.is_file(), "requires the trusted Web TypeScript install")
+    def test_conversation_row_marks_in_the_merge_tree(self):
+        hosts = {
+            "web/src/views/SidebarRows.tsx": 'function SessionRow() { const link = <RowTag>{title}%s</RowTag>; return link }',
+            "web/src/views/assistant/AllChatsPopover.tsx":
+                'function AllChatsPopover() { return <a role="option">{title}%s</a> }',
+        }
+        binding = "web/src/views/sidebar-placements.ts"
+        placement_id = "NAV_CONVERSATION_ROW_DIRECTION_BADGE"
+        mark = '<span><Icon name="target" /></span>'
+        registered = mark.replace("<span>", f"<span data-ui-placement={{{placement_id}}}>")
+
+        def render(content):
+            for path, row in hosts.items():
+                prefix = ".." if "/assistant/" in path else "."
+                self.write(path, f'import {{ {placement_id} }} from "{prefix}/sidebar-placements";\n' + row % content)
+
+        def seed():
+            for path in (binding, placement.parity.WEB):
+                self.write(path, (ROOT / path).read_text(encoding="utf-8"))
+            render("")
+
+        self.on_main(seed)
+        self.git("merge", "-q", "main")
+        for valid in (registered, '<PriorityBadge data-ui-placement="core/navigation.conversation-row-direction-badge" />'):
+            render("{rowDisplay.directionBadge && " + valid + "}")
+            self.commit("Bind one mark per conversation row")
+            code, _, error = self.ui()
+            self.assertEqual(code, 0, error)
+        for extra in (mark, "{isLeader && " + mark + "}", "<PrioritySignal />", "<PriorityBadge />",
+                      registered.replace(placement_id, "UNKNOWN"), registered):
+            with self.subTest(extra=extra):
+                render("{rowDisplay.directionBadge && " + registered + "}" + extra)
+                self.commit("Add another row mark")
+                code, _, error = self.ui()
+                self.assertEqual(code, 1, error)
+                for path in hosts:
+                    self.assertIn(path + ":", error)
+
+    @unittest.skipUnless(WEB_TS.is_file(), "requires the trusted Web TypeScript install")
+    def test_moved_row_mark_must_still_import_the_sidebar_placement(self):
+        old = "web/src/views/assistant/AllChatsPopover.tsx"
+        new = "web/src/views/assistant/history/AllChatsPopover.tsx"
+        source = '''import { NAV_CONVERSATION_ROW_DIRECTION_BADGE as mark } from "../sidebar-placements";
+            function AllChatsPopover() {
+              return <a role="option">{visible && <span data-ui-placement={mark}><Icon /></span>}</a>
+            }'''
+
+        def seed():
+            self.write(old, source)
+            for path in (web.SIDEBAR, placement.parity.WEB):
+                self.write(path, (ROOT / path).read_text(encoding="utf-8"))
+            self.write("web/src/views/assistant/sidebar-placements.ts",
+                       'export const NAV_CONVERSATION_ROW_DIRECTION_BADGE = "unrelated";')
+
+        self.on_main(seed)
+        self.git("merge", "-q", "main")
+        data = json.loads((ROOT / slots.PATH).read_text(encoding="utf-8").replace(old, new))
+        data["migrations"] = [{"from": old, "to": new}]
+        self.write(slots.PATH, json.dumps(data))
+        (self.repo / old).unlink()
+        self.write(new, source.replace("../sidebar-placements", "../../sidebar-placements"))
+        self.commit("Move the conversation renderer and update its relative import")
+        code, _, error = self.ui()
+        self.assertEqual(code, 0, error)
+        self.write(new, source)
+        self.commit("Point the mark at an unrelated binding after the move")
+        code, _, error = self.ui()
+        self.assertEqual(code, 1, error)
+        self.assertIn("row mark", error)
+
+    @unittest.skipUnless(WEB_TS.is_file(), "requires the trusted Web TypeScript install")
+    def test_live_conversation_rows_accept_style_edits_but_reject_visibility_bypasses(self):
+        swift = native.VIEWS + "Assistant/"
+        web_gate = ("rowDisplay.directionBadge && ", "")
+        cases = {
+            "web/src/views/SidebarRows.tsx": web_gate,
+            "web/src/views/assistant/AllChatsPopover.tsx": web_gate,
+            swift + "AssistantSidebar.swift": ("if directionMarkVisible {", "if isDirection {"),
+            swift + "AutoConversationsView.swift":
+                ("DirectionRowIndicator.isVisible(in: model, isDirection: isDirection)", "isDirection"),
+            "apple/Mac/Sources/PersonaMacLoom/Screens/sidebar.loom":
+                ('displaySymbol(row, "pin")', 'row.isDirection == true ? "compass" : "pin"'),
+            "android/feature/assistant/src/main/kotlin/persona/feature/assistant/AssistantScreen.kt":
+                ("if (showDirectionMark) {", "if (leader) {"),
+            "harmony/entry/src/main/ets/components/AssistantChatMarks.ets": ("this.showDirectionBadges && ", ""),
+            "harmony/entry/src/main/ets/components/SidebarDirectionEntry.ets": ("this.showsDirectionBadge ?", "true ?"),
+        }
+
+        def seed():
+            for path in (*cases, web.SIDEBAR, placement.parity.WEB):
+                self.write(path, (ROOT / path).read_text(encoding="utf-8"))
+
+        self.on_main(seed)
+        self.git("merge", "-q", "main")
+        for path in cases:
+            source = (ROOT / path).read_text(encoding="utf-8")
+            self.write(path, "// Row presentation\n" + source.replace("spacing: 6", "spacing: 8")
+                       .replace("size={11}", "size={10}").replace("Theme.Space.m)", "Theme.Space.s)")
+                       .replace("Tokens.Size.markS", "Tokens.Size.markM").replace("Colors.link", "Colors.ink"))
+        self.commit("Restyle the shipped rows")
+        code, _, error = self.ui()
+        self.assertEqual(code, 0, error)
+        for path, (old, new) in cases.items():
+            self.edit(path, old, new)
+        self.commit("Bypass each row projection")
+        code, _, error = self.ui()
+        self.assertEqual(code, 1, error)
+        for path in cases:
+            self.assertTrue(any(line.startswith(path + ":") and "conversation-row" in line
+                                for line in error.splitlines()), error)
+
+    @unittest.skipUnless(WEB_TS.is_file(), "requires the trusted Web TypeScript install")
     def test_client_specific_and_unregistered_entries_in_a_sparse_merge(self):
         paths = {
             "desktop/src/tray-menu.ts": 'const menu = [{label: name, click: run.details}]',

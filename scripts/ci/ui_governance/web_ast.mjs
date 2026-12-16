@@ -132,16 +132,16 @@ function scope(body, offers) {
   return { values, writes, returns, projected };
 }
 
-function headerBinding(source) {
+function placementBinding(source, binding, regionId) {
   const constants = new Map();
   for (const statement of source.statements) {
     if (!ts.isVariableStatement(statement)) continue;
     for (const item of statement.declarationList.declarations) {
       const value = unwrap(item.initializer);
       if (value && ts.isStringLiteralLike(value)) constants.set(item.name.text, value.text);
-      if (item.name.text !== "conversationHeaderPlacementBinding" || !value || !ts.isObjectLiteralExpression(value)) continue;
+      if (item.name.text !== binding || !value || !ts.isObjectLiteralExpression(value)) continue;
       const { region, entries } = props(value);
-      if (constants.get(ref(region)) !== "core/conversation.header" || !entries || !ts.isObjectLiteralExpression(entries)) continue;
+      if (constants.get(ref(region)) !== regionId || !entries || !ts.isObjectLiteralExpression(entries)) continue;
       const keys = entries.properties.map(field => ref(field.name?.expression));
       return Object.fromEntries(keys.filter(name => constants.has(name)).map(name => [name, constants.get(name)]));
     }
@@ -215,7 +215,34 @@ function visibility(node) {
   return conditions.join(" && ");
 }
 
-function discover(source, imports, line, offers) {
+// A row owns its display components, including marks wrapped in plain spans.
+// The popover also owns search and filter controls. Only its options are rows.
+function rowMark(node, rows, condition) {
+  // A layout wrapper does not add a second mark around its child.
+  const tagName = ref(opening(node).tagName);
+  if (node.children?.length && tagName !== "svg" && !tagName.endsWith("Badge")) return;
+  let placement, option = false, decorative = false;
+  for (let p = node; p; p = p.parent) {
+    if (functionNode(p) || ts.isVariableDeclaration(p)) {
+      const owner = ref(p.name);
+      if (!Object.hasOwn(rows, owner)) continue;
+      if (rows[owner] === "containers" && !option) return;
+      if (decorative && !condition && !placement) return;
+      return { owner, placement: ref(placement), literal: !!placement && ts.isStringLiteralLike(placement) };
+    }
+    if (!jsx(p)) continue;
+    const fields = props(p), tag = ref(opening(p).tagName);
+    if (controls.has(tag) || fields.onPress || fields.onSelect ||
+        fields.onClick && tag !== "a" && !fields["data-row-key"]) return;
+    if (p !== node && tag.endsWith("Badge")) return;
+    option ||= ref(fields.role) === "option";
+    decorative ||= ["true", "aria-hidden"].includes(ref(fields["aria-hidden"])) ||
+      ["true", "decorative"].includes(ref(fields.decorative));
+    placement ??= fields["data-ui-placement"] ?? fields.placementId;
+  }
+}
+
+function discover(source, imports, line, offers, rows) {
   const entries = [], filters = [];
   const lists = /(?:actions?|tools?|buttons?|filters?|options?|tabs?|shortcuts?|menus?|menuItems|commands?|categories|badges?|features?|toolbar|overflow)$/i;
   const component = /(?:Button|Toggle|Switch|Shortcut|MenuItem|Action|Link|Badge|FilterChip|Launcher)$/;
@@ -227,7 +254,9 @@ function discover(source, imports, line, offers) {
       (slot ? ref(opening(slot).tagName) : "");
     const guard = ["visible", "hidden", "when", "show"].find(name => fields[name]);
     const condition = [visibility(node), guard && guard + "=" + compact(fields[guard])].filter(Boolean).join(" && ");
-    entries.push({ kind, id: id || value, owner: supplier || ref(owner?.name), position, condition,
+    const mark = rows && jsx(node) && (kind === "mount" || kind.endsWith("Badge"))
+      ? rowMark(node, rows, condition) : undefined;
+    entries.push({ kind, id: id || value, owner: supplier || ref(owner?.name), position, condition, mark,
       target: operation(fields), local, line: line(node) });
   }
   function collection(node) {
@@ -247,7 +276,8 @@ function discover(source, imports, line, offers) {
       const input = name === "input" && /^(checkbox|radio|button|submit)$/.test(ref(fields.type));
       const control = controls.has(name) || component.test(name) || input || name === "a" || name === "option" ||
         fields.onClick || fields.onPress || fields.onSelect || /^(button|switch|link|menuitem)$/.test(ref(fields.role));
-      if (control || /^[A-Z]/.test(local)) add(node, control ? name : "mount", fields, "", local);
+      if (control || /^[A-Z]/.test(local) || rows && (name === "img" || name === "svg"))
+        add(node, control ? name : "mount", fields, "", local);
       for (const prop of ["items", "actions", "more", "toolbar", "overflow"]) {
         const feed = fields[prop];
         if (feed && ref(feed)) add(node, "feed " + prop, {}, ref(feed));
@@ -480,8 +510,13 @@ function analyze(path, text, config, optional) {
     if (!builder) throw new Error(`${path}: missing action builder ${name}`);
     components[name] = collect(builder.body, null, array);
   }
-  const registered = path === display.placements ? headerBinding(source) : undefined;
-  return { imports, exports, stars, components, slot, supplied, registered, ...discover(source, imports, line, offers) };
+  let registered;
+  if (path === display.placements)
+    registered = placementBinding(source, "conversationHeaderPlacementBinding", "core/conversation.header");
+  if (path === config.sidebarPlacements)
+    registered = placementBinding(source, "sidebarConversationsPlacementBinding", "core/navigation.sidebar-conversations");
+  return { imports, exports, stars, components, slot, supplied, registered,
+    ...discover(source, imports, line, offers, config.rowHosts?.[path]) };
 }
 
 for await (const line of createInterface({ input: process.stdin })) {

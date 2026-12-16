@@ -15,6 +15,10 @@ import (
 
 const mainChatKey = "health.main_chat"
 
+// keepMainChatTimeout bounds the persisted pointer read/write and the manual adoption wait. It is a variable so
+// tests can shrink it deterministically.
+var keepMainChatTimeout = 5 * time.Second
+
 func (c *Component) mainChatEnabled(ctx context.Context) bool {
 	var labs assistantwire.UILabs
 	st := c.host.Store()
@@ -67,22 +71,30 @@ func (c *Component) ProjectMainChat(ctx context.Context, rows []proto.Session, s
 }
 
 // lockMainChat serializes selection, delivery and adoption across automatic callers.
+// A caller whose context ends while waiting gets a no-op release and on=false instead of blocking on the lock:
+// the caller then abandons its own update (or falls back to its non-ongoing path). The token itself is still
+// released by the holder exactly once, so mutual exclusion and ownership are unchanged.
 func (c *Component) lockMainChat(ctx context.Context) (func(), bool) {
-	if c.mainChatEnabled(ctx) {
-		c.mainChatMu.Lock()
-		if ctx.Err() == nil && c.mainChatEnabled(ctx) {
-			return c.mainChatMu.Unlock, true
-		}
-		c.mainChatMu.Unlock()
+	if !c.mainChatEnabled(ctx) {
+		return func() {}, false
 	}
-	return func() {}, false
+	select {
+	case c.mainChatLock <- struct{}{}:
+	case <-ctx.Done():
+		return func() {}, false
+	}
+	if ctx.Err() != nil || !c.mainChatEnabled(ctx) {
+		<-c.mainChatLock
+		return func() {}, false
+	}
+	return func() { <-c.mainChatLock }, true
 }
 
 func (c *Component) keepMainChat(ctx context.Context, ref, replaced assistantwire.SessionRef) {
 	if ref.MachineID == "" || ref.SessionID == "" || !c.mainChatEnabled(ctx) {
 		return
 	}
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, keepMainChatTimeout)
 	defer cancel()
 	if current, err := c.readMainChat(ctx); err != nil || (current.SessionID != "" && current != replaced) {
 		return
@@ -98,7 +110,7 @@ func (c *Component) KeepManualMainChat(ctx context.Context, p assistantwire.Star
 	if p.Space != identity.SpaceHealth || (strings.TrimSpace(p.Text) == "" && len(p.Images) == 0) {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), keepMainChatTimeout)
 	defer cancel()
 	release, on := c.lockMainChat(ctx)
 	defer release()
@@ -109,33 +121,33 @@ func (c *Component) KeepManualMainChat(ctx context.Context, p assistantwire.Star
 
 // RouteWorkout chooses the ongoing conversation for every workout report when
 // enabled, and the report day's training chat when the strength prompt supplied a day.
-func (c *Component) RouteWorkout(ctx context.Context, task schedule.Task, day string) (schedule.Task, schedule.WorkoutRouting) {
+func (c *Component) RouteWorkout(ctx context.Context, task schedule.Task, day string) (schedule.Task, schedule.WorkoutRouting, error) {
 	if !task.HealthWorkoutReport() {
-		return task, schedule.WorkoutRouting{}
+		return task, schedule.WorkoutRouting{}, nil
 	}
 	release, on := c.lockMainChat(ctx)
 	if on {
 		ref, err := c.readMainChat(ctx)
 		if err != nil {
 			release()
-			return task, schedule.WorkoutRouting{Err: err}
+			return task, schedule.WorkoutRouting{}, err
 		}
 		task.MachineID, task.SessionID = ref.MachineID, ref.SessionID
 		task.RunMachineID, task.RunSessionID, task.RunLauncher = "", "", ""
-		return task, schedule.WorkoutRouting{Ongoing: true, Release: release, Keep: func(next assistantwire.SessionRef, replace bool) {
+		return task, schedule.OngoingWorkoutRouting(release, func(next assistantwire.SessionRef, replace bool) {
 			if !replace {
 				ref = assistantwire.SessionRef{}
 			}
 			c.keepMainChat(context.WithoutCancel(ctx), next, ref)
-		}}
+		}), nil
 	}
 	if day == "" {
-		return task, schedule.WorkoutRouting{}
+		return task, schedule.WorkoutRouting{}, nil
 	}
 	if ref, ok := c.TrainingChat(ctx, day); ok {
 		task.MachineID, task.SessionID = ref.MachineID, ref.SessionID
 	}
-	return task, schedule.WorkoutRouting{Keep: func(ref assistantwire.SessionRef, replace bool) {
+	return task, schedule.DailyWorkoutRouting(func(ref assistantwire.SessionRef, replace bool) {
 		c.KeepTrainingChat(ctx, day, ref, replace)
-	}}
+	}), nil
 }

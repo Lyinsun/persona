@@ -5,6 +5,8 @@
 A confirmation can outlive a connection, and reading a request body can outlive a policy update.
 Capture the generation before asking. At consumption, check it against the live store together with the route, account and confirmed body.
 Exercise both a changed target and an invalidation followed by identical rules. An ordinary refresh of unchanged rules keeps the generation.
+Normalize the configured route prefix before issuing a grant, then compare the full path the proxy will forward.
+When an approval is edited, check the relay's socket selector too. Remote nodes can receive an empty environment for two different relays.
 
 ## Keep follow-ups behind a pending decision (#32511)
 
@@ -2923,3 +2925,18 @@ hub, which judges host `agy` by the launcher's agent, kept sending them. A retry
 the same way, because `task_retry` keeps the task's host. Tell a companion by its hello (agent `agy` plus
 `companion_source`, `runtimeConn.agyCompanion`), not by its id. Antigravity Desktop runs agy too but declares no
 companion source, and a shell wrapper never resolves to a runtime, so both stay off host `agy`.
+
+## Giving agy a folder of its own without replacing HOME (#33502)
+
+agy's folder flag names its `~/.gemini` (agy reads `<dir>/antigravity-cli` and `<dir>/config` under it), not the
+data directory. It is `--gemini-dir` on `agy acp`, listed by `agy acp --help`, and a hidden `--gemini_dir` at the top
+level for `agy -p`. The top level cannot be probed: `agy --help` does not list the flag, and `--help` and `--version`
+return before flags are checked (`agy --bogus x --help` prints the help and exits 0). model.run therefore asks
+`agy acp --help` once per binary or shell launcher and treats an agy that still answers
+`flags provided but not defined: -gemini_dir` as older than the answer: it drops the answer and runs again under a
+replaced `HOME`. A probe through a wrapper is one more call of the wrapper (`acp --help`); tests that count a fake's
+invocations leave it out. With agy 1.5.32 and the flag, agy keeps the caller's `HOME`, signs in, answers, and loads no
+global hooks, MCP servers, `~/.gemini/config` skills or `~/.agents/skills`, and writes nothing outside the folder.
+
+A marker MCP server for such checks has to exit or answer at once: one that only reads stdin holds `agy -p` before the
+model call ("MCP: 1 server(s) still connecting after 2m0s") until the caller's time runs out.

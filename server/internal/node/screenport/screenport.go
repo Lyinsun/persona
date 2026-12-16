@@ -31,6 +31,8 @@ type Links interface {
 	// Open starts the pair's session over Screen Sharing's connection rfb, which it owns from then on, and returns
 	// the stream the hub's relay carries.
 	Open(pair string, rfb io.ReadWriteCloser) io.ReadWriteCloser
+	// EndAll releases live channels and direct routes when the module stops.
+	EndAll()
 	// Len is how many sessions are live.
 	Len() int
 }

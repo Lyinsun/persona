@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/nwverse/persona/server/internal/execpolicy"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/node/larkgateport"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -1659,7 +1660,7 @@ func parseGateCall(g proto.CommandGate, args []string, vars map[string]string, e
 	method := strings.ToUpper(args[0])
 	path, resolved := expand(args[1])
 	path, _, _ = strings.Cut(path, "#") // curl never sends a URL fragment, including one after a raw path query.
-	route, _, _ := strings.Cut(path, "?")
+	route, query, _ := strings.Cut(path, "?")
 	if strings.Contains(route, "$") || strings.Contains(path, "$(") || strings.Contains(path, "`") || !resolved && method != "GET" {
 		return larkCall{}, "", false
 	}
@@ -1671,14 +1672,7 @@ func parseGateCall(g proto.CommandGate, args []string, vars map[string]string, e
 	if _, err := validateGateProxyPath(strings.TrimPrefix(route, "/")); err != nil {
 		return larkCall{}, "", false
 	}
-	c := larkCall{Method: method}
-	if g.PathPrefix != "" {
-		path = strings.TrimPrefix(path, g.PathPrefix)
-	}
-	if !strings.HasPrefix(path, "/") {
-		path = "/" + path
-	}
-	c.Path, c.Query, _ = strings.Cut(path, "?")
+	c := larkCall{Method: method, Path: execpolicy.GateRelativePath(route, g.PathPrefix), Query: query}
 	queryFlagSeen, queryFragment, get, hasData := false, false, false, false
 	accountHeader := gateAgentAccountHeader(g)
 	accountHeaderValue := ""

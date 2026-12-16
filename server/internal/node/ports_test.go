@@ -24,6 +24,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/herdr"
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/localport"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -208,8 +209,8 @@ func TestPageTitle(t *testing.T) {
 		`<html><body>no title</body>`:                    "",
 		"<title>" + strings.Repeat("长", 80) + "</title>": strings.Repeat("长", 60) + "…",
 	} {
-		if got := pageTitle(page); got != want {
-			t.Errorf("pageTitle(%.30q) = %q, want %q", page, got, want)
+		if got := localport.PageTitle(page); got != want {
+			t.Errorf("localport.PageTitle(%.30q) = %q, want %q", page, got, want)
 		}
 	}
 }
@@ -232,25 +233,25 @@ func TestProbePort(t *testing.T) {
 	}))
 	defer api.Close()
 	other := rawServer(t, func(c net.Conn) { _, _ = c.Write([]byte("SSH-2.0-OpenSSH_9\r\n")) })
-	silent := rawServer(t, func(c net.Conn) { time.Sleep(portProbeWait + time.Second) })
+	silent := rawServer(t, func(c net.Conn) { time.Sleep(localport.Wait + time.Second) })
 
 	ctx := context.Background()
-	if got := probePort(ctx, portOf(t, page.URL), "127.0.0.1"); !got.http || got.title != "Dev page" {
+	if got := localport.Probe(ctx, portOf(t, page.URL), "127.0.0.1"); !got.HTTP() || got.Title() != "Dev page" {
 		t.Errorf("page: %+v", got)
 	}
-	if got := probePort(ctx, portOf(t, api.URL), "127.0.0.1"); !got.http || got.title != "" {
+	if got := localport.Probe(ctx, portOf(t, api.URL), "127.0.0.1"); !got.HTTP() || got.Title() != "" {
 		t.Errorf("api: %+v", got)
 	}
-	if got := probePort(ctx, other, "0.0.0.0"); got.http {
+	if got := localport.Probe(ctx, other, "0.0.0.0"); got.HTTP() {
 		t.Errorf("ssh: %+v", got)
 	}
-	if got := probePort(ctx, silent, "127.0.0.1"); !got.http || !got.pending {
+	if got := localport.Probe(ctx, silent, "127.0.0.1"); !got.HTTP() || !got.Pending() {
 		t.Errorf("silent: %+v", got)
 	}
 	ln, _ := net.Listen("tcp", "127.0.0.1:0")
 	closed := ln.Addr().(*net.TCPAddr).Port
 	ln.Close()
-	if got := probePort(ctx, closed, ""); got.http {
+	if got := localport.Probe(ctx, closed, ""); got.HTTP() {
 		t.Errorf("closed: %+v", got)
 	}
 }

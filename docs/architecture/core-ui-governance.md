@@ -82,6 +82,13 @@ for older sidebar, Overview and manifest defaults can only decrease.
    TypeScript syntax trees and native tokens describe local structure. Reviewers follow indirect dispatch
    and runtime conditions that static analysis cannot prove.
 
+The `conversation-row` surface also covers marks without a click handler. Register each row renderer
+as a binding. A Web container with a listbox contributes only its options. A Web mark can use the
+registered row placement on the mark or its wrapper. Each renderer can mount it once. The native
+check compares view calls and their visibility conditions inside the declared row, including SwiftUI
+button labels. On Mac, also check the condition that selects the row symbol. Changing the artwork
+alone preserves the entry.
+
 The catalog requires a nonempty `slots` array. Each record must specify the client,
 surface, adapter and binding. This example registers a watchOS supplier.
 

@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -93,6 +94,7 @@ func fakeModelRunCLIHome(t *testing.T, bin, agent, script string) string {
 	t.Setenv("HOME", home)
 	t.Setenv("SHELL", "/bin/zsh")
 	t.Setenv("PATH", binDir+":"+os.Getenv("PATH"))
+	resetAgyGeminiDirAnswers(t)
 	withShellLaunchers(t)
 	launcherCache.Lock()
 	launcherCache.list = []proto.Launcher{{Name: bin, Source: "zshrc", Agent: agent}}
@@ -1265,92 +1267,80 @@ printf '\n'
 	})
 }
 
-func TestPrepareAgyIsolatedHomeSuppressesAutoUpdater(t *testing.T) {
+// The run's own agy folder links only the sign-in files, installation_id and builtin: no bin link, no pre-written
+// last_check.timestamp (AGY_CLI_DISABLE_AUTO_UPDATE=true keeps the updater off), and none of the user's settings.json
+// or ~/.gemini/config. Passed by flag it replaces no HOME; under a replaced HOME it sits at HOME/.gemini.
+func TestPrepareAgyIsolationLinksOnlySignInAndRuntime(t *testing.T) {
 	realHome := t.TempDir()
 	realData := filepath.Join(realHome, ".gemini", "antigravity-cli")
-	if err := os.MkdirAll(realData, 0o700); err != nil {
-		t.Fatal(err)
+	for _, d := range []string{filepath.Join(realData, "bin"), filepath.Join(realData, "builtin"), filepath.Join(realHome, ".gemini", "config")} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := os.WriteFile(filepath.Join(realData, "antigravity-oauth-token"), []byte("tok"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(realData, "settings.json"), []byte(`{"toolPermission":"always-proceed"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	realConfigDir := filepath.Join(realHome, ".gemini", "config")
-	if err := os.MkdirAll(realConfigDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(realConfigDir, "hooks.json"), []byte(`{"hooks":[]}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	realTS := filepath.Join(realData, "last_check.timestamp")
-	const realSentinel = "real-timestamp-sentinel"
-	if err := os.WriteFile(realTS, []byte(realSentinel), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	staleTime := time.Now().Add(-24 * time.Hour).Truncate(time.Second)
-	if err := os.Chtimes(realTS, staleTime, staleTime); err != nil {
-		t.Fatal(err)
+	for name, body := range map[string]string{
+		filepath.Join(realData, "antigravity-oauth-token"):              "tok",
+		filepath.Join(realData, "installation_id"):                      "inst",
+		filepath.Join(realData, "settings.json"):                        `{"toolPermission":"always-proceed"}`,
+		filepath.Join(realData, "last_check.timestamp"):                 "real-timestamp-sentinel",
+		filepath.Join(realHome, ".gemini", "config", "hooks.json"):      `{"hooks":[]}`,
+		filepath.Join(realHome, ".gemini", "config", "mcp_config.json"): `{"mcpServers":{}}`,
+	} {
+		if err := os.WriteFile(name, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 
-	n := &Node{home: realHome}
-	before := time.Now().Add(-2 * time.Second)
-	workDir := t.TempDir()
-	isoHome, err := n.prepareAgyIsolatedHomeFrom(workDir, realData, realHome, false)
+	for _, byFlag := range []bool{true, false} {
+		dir := t.TempDir()
+		iso, err := prepareAgyIsolation(dir, realData, realHome, false, byFlag)
+		if err != nil {
+			t.Fatalf("prepareAgyIsolation(flag=%v): %v", byFlag, err)
+		}
+		if iso.byFlag() != byFlag || !strings.HasPrefix(iso.dataDir(), dir+string(filepath.Separator)) {
+			t.Fatalf("flag=%v: isolation %+v outside %s", byFlag, iso, dir)
+		}
+		if byFlag {
+			if iso.home != "" || iso.geminiDir != filepath.Join(dir, "agy-gemini") {
+				t.Fatalf("by flag: %+v", iso)
+			}
+			if got := iso.topArgs(); !slices.Equal(got, []string{"--gemini_dir", iso.geminiDir}) {
+				t.Fatalf("top-level args = %q", got)
+			}
+			if got := iso.acpArgs(); !slices.Equal(got, []string{"--gemini-dir", iso.geminiDir}) {
+				t.Fatalf("acp args = %q", got)
+			}
+		} else {
+			if iso.geminiDir != filepath.Join(iso.home, ".gemini") || len(iso.topArgs()) != 0 || len(iso.acpArgs()) != 0 {
+				t.Fatalf("replaced HOME: %+v top=%q acp=%q", iso, iso.topArgs(), iso.acpArgs())
+			}
+		}
+		entries, err := os.ReadDir(iso.dataDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+		if want := []string{"antigravity-oauth-token", "builtin", "installation_id"}; !slices.Equal(names, want) {
+			t.Fatalf("flag=%v: isolated data directory holds %q, want %q", byFlag, names, want)
+		}
+		if _, err := os.Lstat(filepath.Join(iso.geminiDir, "config")); !os.IsNotExist(err) {
+			t.Fatalf("flag=%v: real ~/.gemini/config leaked into the isolated folder: err=%v", byFlag, err)
+		}
+	}
+	if got, err := os.ReadFile(filepath.Join(realData, "last_check.timestamp")); err != nil || string(got) != "real-timestamp-sentinel" {
+		t.Fatalf("real last_check.timestamp = %q (err=%v)", got, err)
+	}
+
+	// No real data directory: an empty folder.
+	iso, err := prepareAgyIsolation(t.TempDir(), "", "", false, true)
 	if err != nil {
-		t.Fatalf("prepareAgyIsolatedHomeFrom: %v", err)
+		t.Fatal(err)
 	}
-	isoData := filepath.Join(isoHome, ".gemini", "antigravity-cli")
-
-	isoTS := filepath.Join(isoData, "last_check.timestamp")
-	info, err := os.Lstat(isoTS)
-	if err != nil {
-		t.Fatalf("stat isolated last_check.timestamp: %v", err)
-	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		t.Fatalf("isolated last_check.timestamp must not be a symlink")
-	}
-	if !info.Mode().IsRegular() {
-		t.Fatalf("isolated last_check.timestamp mode = %v, want regular file", info.Mode())
-	}
-	if info.Size() != 0 {
-		t.Fatalf("isolated last_check.timestamp size = %d, want 0", info.Size())
-	}
-	if info.ModTime().Before(before) {
-		t.Fatalf("isolated last_check.timestamp mtime = %v, want fresh >= %v", info.ModTime(), before)
-	}
-
-	// Real data root timestamp and content must remain untouched.
-	realInfo, err := os.Stat(realTS)
-	if err != nil {
-		t.Fatalf("stat real last_check.timestamp: %v", err)
-	}
-	if !realInfo.ModTime().Equal(staleTime) {
-		t.Fatalf("real last_check.timestamp mtime changed: got %v, want %v", realInfo.ModTime(), staleTime)
-	}
-	gotReal, err := os.ReadFile(realTS)
-	if err != nil || string(gotReal) != realSentinel {
-		t.Fatalf("real last_check.timestamp content = %q (err=%v), want %q", string(gotReal), err, realSentinel)
-	}
-
-	// Isolation contract: real settings.json and ~/.gemini/config must not leak into isoHome.
-	if _, err := os.Lstat(filepath.Join(isoData, "settings.json")); !os.IsNotExist(err) {
-		t.Fatalf("real settings.json leaked into isolated data root: err=%v", err)
-	}
-	if _, err := os.Lstat(filepath.Join(isoHome, ".gemini", "config")); !os.IsNotExist(err) {
-		t.Fatalf("real ~/.gemini/config leaked into isolated HOME: err=%v", err)
-	}
-
-	// Empty realData still seeds a fresh last_check.timestamp in isoData.
-	isoEmptyHome, err := n.prepareAgyIsolatedHomeFrom(t.TempDir(), "", "", false)
-	if err != nil {
-		t.Fatalf("prepareAgyIsolatedHomeFrom(empty): %v", err)
-	}
-	emptyInfo, err := os.Lstat(filepath.Join(isoEmptyHome, ".gemini", "antigravity-cli", "last_check.timestamp"))
-	if err != nil || !emptyInfo.Mode().IsRegular() || emptyInfo.Size() != 0 {
-		t.Fatalf("empty realData last_check.timestamp: info=%v err=%v", emptyInfo, err)
+	if entries, err := os.ReadDir(iso.dataDir()); err != nil || len(entries) != 0 {
+		t.Fatalf("empty realData: entries=%v err=%v", entries, err)
 	}
 }
 

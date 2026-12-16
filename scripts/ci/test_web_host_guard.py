@@ -111,6 +111,35 @@ class WebHostTests(unittest.TestCase):
                 for name in set.union(*roles.values()):
                     self.assertIn(catalog.location(path, name), surfaces)
 
+    def test_conversation_marks_keep_their_projection_and_multiplicity(self):
+        for path in ("web/src/views/SidebarRows.tsx", "web/src/views/assistant/AllChatsPopover.tsx"):
+            source = (ROOT / path).read_text(encoding="utf-8")
+            icon = '<Icon name="target" size={11} stroke={1.9} />'
+            self.assertEqual(source.count(icon), 1)
+            for replacement in (icon + icon, icon + "<PrioritySignal />"):
+                with self.subTest(path=path, replacement=replacement):
+                    self.assertTrue(self.page_diff({path: source}, {path: source.replace(icon, replacement)}))
+            for removed in ("rowDisplay.directionBadge && ", "data-ui-placement={NAV_CONVERSATION_ROW_DIRECTION_BADGE}"):
+                with self.subTest(path=path, removed=removed):
+                    self.assertTrue(self.page_diff({path: source}, {path: source.replace(removed, "")}))
+            restyled = source.replace(icon, '<Icon name="flag" size={14} className="new" />')
+            restyled = restyled.replace('t("sidebar.direction_badge")', 't("new.label")')
+            self.assertFalse(self.page_diff({path: source}, {path: restyled}))
+
+    def test_search_and_button_artwork_are_outside_the_conversation_row(self):
+        path = "web/src/views/assistant/AllChatsPopover.tsx"
+        source = (ROOT / path).read_text(encoding="utf-8")
+        edited = source.replace('<Icon name="search"', '<Icon name="hint" /><Icon name="search"')
+        edited = edited.replace('<Icon name="list"', '<Icon name="other" /><Icon name="list"')
+        self.assertNotEqual(source, edited)
+        self.assertFalse(self.page_diff({path: source}, {path: edited}))
+        path = "web/src/views/SidebarRows.tsx"
+        row = '''function SessionRow() { return <a>{title}%s<button onClick={open}>%s</button></a> }
+                 function NavRow() { const link = <a>%s{title}</a>; return link }'''
+        icon = '<Icon name="sparkle" />'
+        self.assertFalse(self.page_diff({path: row % ("", "", "")},
+                                        {path: row % ("<span aria-hidden>" + icon + "</span>", icon, icon)}))
+
     def test_busy_follow_up_beside_stop_32579(self):
         path = CHAT + "Composer.tsx"
         source = (ROOT / path).read_text(encoding="utf-8")

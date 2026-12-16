@@ -290,10 +290,18 @@ only the prompt and the answer travel.
     `toolPermission: "strict"`, `allowNonWorkspaceAccess: false`, `disableSlashCommands: true`, `statusLine`/`title`
     disabled, and `permissions.deny` covering `command(*)`, `read_file(*)`, `write_file(*)`, `read_url(*)`,
     `execute_url(*)`, `mcp(*)`, and `unsandboxed(*)`), `--disable-slash-commands`, and `--input-format stream-json --output-format stream-json`
-    so the prompt is fed on stdin as a single NDJSON user turn. An isolated `HOME` inside the temporary directory symlinks
-    only read-only auth/runtime assets (`antigravity-oauth-token`, `installation_id`, `bin`, `builtin`, plus macOS
-    `Library/Keychains` when present; read-only copy fallback on Windows) so global `~/.gemini/config/` hooks/MCP are never
-    loaded and zero session files or SQLite rows are written to the user's real `~/.gemini/antigravity-cli/`.
+    so the prompt is fed on stdin as a single NDJSON user turn. Each run gets a fresh agy folder of its own inside the
+    temporary directory (deleted afterwards) that links only the sign-in files (`antigravity-oauth-token` and the unified
+    pair), `installation_id` and `builtin` (read-only copy fallback on Windows), so global `~/.gemini/config/` hooks,
+    MCP servers and skills and `~/.agents/skills` are never loaded and zero session files or SQLite rows are written to
+    the user's real `~/.gemini/antigravity-cli/`. agy gets the folder by flag and keeps the user's `HOME`: the hidden
+    top-level `--gemini_dir` for `agy -p`, `--gemini-dir` for `agy acp`; shell launchers get it on their command line
+    and pass it on, and the login shell, a wrapper's `$HOME` paths and the macOS keychain sign-in resolve as usual. Whether
+    an agy takes the flag is asked once per binary (path, mtime, size) or per shell launcher for an hour with
+    `agy acp --help`; an agy that does not list it, or refuses it at run time (`flags provided but not defined`, which
+    also drops the cached answer), gets the folder as `HOME/.gemini` under a replaced `HOME` (and `USERPROFILE` on
+    Windows) with a macOS `Library/Keychains` link, as before. The auto-updater stays off through
+    `AGY_CLI_DISABLE_AUTO_UPDATE=true`, so no `last_check.timestamp` is written ahead of time.
     When the installed `agy` advertises native per-session `systemPrompt.append` over `agy acp`, the node reuses
     on-demand isolated warm `agy acp` workers (`--include-default-customizations=false --disable-telemetry`, `mcpServers: []`,
     per-session `session/new._meta.antigravity.systemPrompt.append`, immediate per-session cleanup after `session/close`,
