@@ -33,6 +33,8 @@ type settleIntegrationHub struct {
 	judgeReply  string
 	judgeStatus int
 	judgeCalls  atomic.Int32
+	listCalls   atomic.Int64
+	itemReads   atomic.Int64
 	judgeBodies []string
 	connected   map[string]time.Time
 }
@@ -120,6 +122,9 @@ func (h *settleIntegrationHub) Devices(ctx context.Context) ([]assistant.Device,
 }
 
 func (h *settleIntegrationHub) DeviceCall(ctx context.Context, p assistant.DeviceCall) (json.RawMessage, error) {
+	if p.Method == assistantwire.DeviceSessionsList {
+		h.listCalls.Add(1)
+	}
 	h.mu.Lock()
 	merr := h.errMachines[p.Device]
 	h.mu.Unlock()
@@ -127,6 +132,7 @@ func (h *settleIntegrationHub) DeviceCall(ctx context.Context, p assistant.Devic
 		return nil, merr
 	}
 	if p.Method == assistantwire.DeviceSessionItems {
+		h.itemReads.Add(1)
 		var args struct {
 			SessionID string `json:"session_id"`
 		}
@@ -219,6 +225,7 @@ func (d *settleIntegrationDevices) Shown(id string) (devices.Shown, bool) {
 	return devices.Shown{Listed: d.Has(id)}, d.Has(id)
 }
 func (d *settleIntegrationDevices) Sessions(id string) ([]proto.Session, bool) {
+	d.hub.listCalls.Add(1)
 	if !d.Has(id) {
 		return nil, false
 	}
@@ -451,19 +458,15 @@ func TestStuckAndAllStoppedSupervisionMessagesNameSettleHolder(t *testing.T) {
 	})
 
 	var relayText, stuckText string
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
+	waitSettleUntil(t, "stuck supervision relay and ledger name settle holder", 5*time.Second, func() bool {
 		var relayDoc, stuckDoc json.RawMessage
 		_, _ = database.Setting(ctx, "assistant.relay", &relayDoc)
 		_, _ = database.Setting(ctx, "assistant.stuck_watch", &stuckDoc)
 		relayText, stuckText = string(relayDoc), string(stuckDoc)
-		if strings.Contains(relayText, "signal=stuck") &&
+		return strings.Contains(relayText, "signal=stuck") &&
 			strings.Contains(relayText, "settle held by: box / Half-done child (offline (codex_history))") &&
-			strings.Contains(stuckText, "settle held by: box / Half-done child (offline (codex_history))") {
-			break
-		}
-		time.Sleep(25 * time.Millisecond) // sleep-ok: polling Postgres relay and stuck settings until supervision digest lands
-	}
+			strings.Contains(stuckText, "settle held by: box / Half-done child (offline (codex_history))")
+	})
 	if !strings.Contains(relayText, "signal=stuck") ||
 		!strings.Contains(relayText, "settle held by: box / Half-done child (offline (codex_history))") {
 		t.Fatalf("stuck supervision relay did not name settle holder:\nrelay=%s\nstuck=%s", relayText, stuckText)
@@ -502,14 +505,36 @@ func linkSpawnedChild(t *testing.T, s *assistant.Service, todoID, machine, child
 
 func waitSettleUntil(t *testing.T, what string, timeout time.Duration, cond func() bool) {
 	t.Helper()
+	if cond() {
+		return
+	}
 	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
+	tk := time.NewTicker(15 * time.Millisecond)
+	defer tk.Stop()
+	for range tk.C {
 		if cond() {
 			return
 		}
-		time.Sleep(15 * time.Millisecond) // sleep-ok: polling helper waitSettleUntil until condition holds
+		if !time.Now().Before(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
 	}
-	t.Fatalf("timed out waiting for %s", what)
+}
+
+func runSupervisionSweeps(t *testing.T, s *assistant.Service, hub *settleIntegrationHub, minSweeps int64) {
+	t.Helper()
+	runCtx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	before := hub.listCalls.Load()
+	go func() {
+		defer close(done)
+		s.Run(runCtx)
+	}()
+	waitSettleUntil(t, "supervision sweeps completed", 5*time.Second, func() bool {
+		return hub.listCalls.Load()-before >= minSweeps
+	})
+	cancel()
+	<-done
 }
 
 func TestStoppedHistorySpawnedChildDoesNotBlockSettleAndAccept(t *testing.T) {
@@ -617,8 +642,11 @@ func TestWorkingAndUnreachableChildStillDeferSettleAndRefusalNamesHolder(t *test
 			proto.Session{SessionID: childID, MachineID: "box", Agent: "codex", SourceKind: "codex_app_server",
 				Title: "Active child", Status: proto.StatusWorking, State: proto.StateWorking, Cwd: "/code/app", UpdatedAt: t2, Rev: 3},
 		)
+		listsBefore := hub.listCalls.Load()
 		s.TurnEnded(ctx, assistant.SessionRef{MachineID: "box", SessionID: parentID})
-		time.Sleep(150 * time.Millisecond) // sleep-ok: negative assertion confirming deferred settle triggers no judge call
+		waitSettleUntil(t, "deferred settle inspected sessions", 3*time.Second, func() bool {
+			return hub.listCalls.Load() > listsBefore
+		})
 
 		if got := hub.judgeCalls.Load(); got != callsBefore {
 			t.Fatalf("judge ran while child was working: calls=%d want %d", got, callsBefore)
@@ -654,8 +682,11 @@ func TestWorkingAndUnreachableChildStillDeferSettleAndRefusalNamesHolder(t *test
 			SessionID: parentID, MachineID: "box", Agent: "codex", SourceKind: "codex_app_server",
 			Title: "Codex parent", Status: proto.StatusDone, State: proto.StateIdle, Cwd: "/code/app", UpdatedAt: t2, Rev: 21,
 		})
+		listsBefore := hub.listCalls.Load()
 		s.TurnEnded(ctx, assistant.SessionRef{MachineID: "box", SessionID: parentID})
-		time.Sleep(150 * time.Millisecond) // sleep-ok: negative assertion confirming deferred settle triggers no judge call
+		waitSettleUntil(t, "deferred settle inspected sessions", 3*time.Second, func() bool {
+			return hub.listCalls.Load() > listsBefore
+		})
 
 		if got := hub.judgeCalls.Load(); got != callsBefore {
 			t.Fatalf("judge ran while child machine was unreachable: calls=%d want %d", got, callsBefore)
@@ -692,8 +723,11 @@ func TestWorkingAndUnreachableChildStillDeferSettleAndRefusalNamesHolder(t *test
 				Title: "Half-done child", Status: proto.StatusOffline, State: proto.StateOffline, Cwd: "/code/app",
 				Capabilities: &proto.SessionCapabilities{Read: true}, ReadOnlyReason: "Agent stopped", UpdatedAt: t2, Rev: 4},
 		)
+		listsBefore := hub.listCalls.Load()
 		s.TurnEnded(ctx, assistant.SessionRef{MachineID: "box", SessionID: parentID})
-		time.Sleep(150 * time.Millisecond) // sleep-ok: negative assertion confirming deferred settle triggers no judge call
+		waitSettleUntil(t, "deferred settle inspected sessions", 3*time.Second, func() bool {
+			return hub.listCalls.Load() > listsBefore
+		})
 
 		if got := hub.judgeCalls.Load(); got != callsBefore {
 			t.Fatalf("judge ran while stopped child had an open turn: calls=%d want %d", got, callsBefore)
@@ -755,8 +789,9 @@ func TestRecoveryTickJudgesUnjudgedResumedRoundExactlyOnce(t *testing.T) {
 		got := readStaleTodo(t, s, todoID)
 		return got.Supervision != nil && got.Supervision.State == "pending_review" && got.Supervision.ResumedAt == nil
 	})
-	// Wait briefly to confirm no duplicate judgment fires for the same round.
-	time.Sleep(200 * time.Millisecond) // sleep-ok: negative assertion confirming no duplicate recovery judgment runs
+	cancel()
+	<-done
+	runSupervisionSweeps(t, s, hub, 2)
 	if delta := hub.judgeCalls.Load() - callsBefore; delta != 1 {
 		t.Fatalf("recovery judged %d times for one round, want exactly 1", delta)
 	}
@@ -812,15 +847,7 @@ func TestRecoveryTickSkipsRunningRounds(t *testing.T) {
 			tc.edit(&row)
 			hub.setSessions("box", row)
 
-			runCtx, cancel := context.WithCancel(ctx)
-			done := make(chan struct{})
-			go func() {
-				defer close(done)
-				s.Run(runCtx)
-			}()
-			time.Sleep(200 * time.Millisecond) // sleep-ok: negative assertion confirming no duplicate recovery judgment runs
-			cancel()
-			<-done
+			runSupervisionSweeps(t, s, hub, 4)
 
 			if got := hub.judgeCalls.Load(); got != callsBefore {
 				t.Fatalf("%s: recovery falsely judged running round (calls=%d, want %d)", tc.name, got, callsBefore)
@@ -928,7 +955,9 @@ func TestCodexDoneWhileOfflineThenReconnectReachesSettle(t *testing.T) {
 					t.Fatalf("task_review(accepted) after reconnect failed: %v (%s)", err, res)
 				}
 			} else {
-				time.Sleep(250 * time.Millisecond) // sleep-ok: negative assertion confirming open turn after reconnect is not judged
+				waitSettleUntil(t, "reconnect inspected open transcript", 3*time.Second, func() bool {
+					return hub.itemReads.Load() > 0
+				})
 				if got := hub.judgeCalls.Load(); got != callsBefore {
 					t.Fatalf("open turn after reconnect was falsely judged: calls=%d want %d", got, callsBefore)
 				}
@@ -945,7 +974,6 @@ func TestAdversarialOpenTurnAfterReconnectMustNotSettleOnSupervisionTick(t *test
 	t.Cleanup(restore)
 
 	s, hub, _, todoID, parentID := setupRealStoreSupervisedTask(t, true)
-	ctx := t.Context()
 
 	runDoneCheck(t, s, todoID)
 	waitSettleUntil(t, "round 1 pending_review", 3*time.Second, func() bool {
@@ -980,15 +1008,7 @@ func TestAdversarialOpenTurnAfterReconnectMustNotSettleOnSupervisionTick(t *test
 	rawRepub, _ := json.Marshal(map[string]any{"sessions": []proto.Session{repub}})
 	s.NodeEvent("box", "sessions.changed", rawRepub)
 
-	runCtx, cancel := context.WithCancel(ctx)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		s.Run(runCtx)
-	}()
-	time.Sleep(250 * time.Millisecond) // sleep-ok: negative assertion confirming supervision tick does not judge open turn
-	cancel()
-	<-done
+	runSupervisionSweeps(t, s, hub, 4)
 
 	if got := hub.judgeCalls.Load(); got != callsBefore {
 		t.Fatalf("open turn after reconnect was falsely judged on supervision tick: calls=%d want %d", got, callsBefore)
@@ -1022,15 +1042,7 @@ func TestAdversarialInterruptedTurnMustNotBeJudgedByRecoveryTick(t *testing.T) {
 	})
 	s.TurnEnded(ctx, assistant.SessionRef{MachineID: "box", SessionID: parentID})
 
-	runCtx, cancel := context.WithCancel(ctx)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		s.Run(runCtx)
-	}()
-	time.Sleep(250 * time.Millisecond) // sleep-ok: negative assertion confirming interrupted turn is not judged by recovery tick
-	cancel()
-	<-done
+	runSupervisionSweeps(t, s, hub, 4)
 
 	if got := hub.judgeCalls.Load(); got != callsBefore {
 		t.Fatalf("interrupted turn was falsely judged by recovery tick: calls=%d want %d", got, callsBefore)
@@ -1085,15 +1097,7 @@ func TestAdversarialStoppedChildMustNotSupersedeMissingParent(t *testing.T) {
 			}
 			s.TurnEnded(ctx, assistant.SessionRef{MachineID: "box", SessionID: childID})
 
-			runCtx, cancel := context.WithCancel(ctx)
-			done := make(chan struct{})
-			go func() {
-				defer close(done)
-				s.Run(runCtx)
-			}()
-			time.Sleep(250 * time.Millisecond) // sleep-ok: negative assertion confirming stopped child does not supersede offline/missing parent
-			cancel()
-			<-done
+			runSupervisionSweeps(t, s, hub, 4)
 
 			if got := hub.judgeCalls.Load(); got != callsBefore {
 				t.Fatalf("%s: stopped child superseded parent and triggered judge: calls=%d want %d", name, got, callsBefore)
@@ -1109,7 +1113,7 @@ func TestAdversarialTransientJudgeFailureDoesNotBurstRejudgeInSingleTick(t *test
 	restore := assistant.SetSuperviseTimings(10*time.Millisecond, 50*time.Millisecond, 50*time.Millisecond)
 	t.Cleanup(restore)
 
-	s, hub, _, todoID, parentID := setupRealStoreSupervisedTask(t, false)
+	s, hub, database, todoID, parentID := setupRealStoreSupervisedTask(t, false)
 	ctx := t.Context()
 
 	runDoneCheck(t, s, todoID)
@@ -1134,13 +1138,33 @@ func TestAdversarialTransientJudgeFailureDoesNotBurstRejudgeInSingleTick(t *test
 		defer close(done)
 		s.Run(runCtx)
 	}()
-	// Wait for the initial attempt + 3s immediateRetry in autoFinishTask, then verify no burst re-judge.
-	waitSettleUntil(t, "initial judge attempt", 5*time.Second, func() bool {
-		return hub.judgeCalls.Load() >= callsBefore+2
+	// Wait for the initial attempt + immediateRetry and persisted JudgeFailures backoff, then confirm
+	// a subsequent sweep on a fresh Service respects the backoff without burst re-judging.
+	waitSettleUntil(t, "initial judge attempt and persisted judge failure backoff", 8*time.Second, func() bool {
+		if hub.judgeCalls.Load() < callsBefore+2 {
+			return false
+		}
+		var raw json.RawMessage
+		if ok, err := database.Setting(ctx, "assistant.task_turns", &raw); err != nil || !ok {
+			return false
+		}
+		var doc struct {
+			Turns map[string]struct {
+				JudgeFailures int `json:"judge_failures"`
+			} `json:"turns"`
+		}
+		return json.Unmarshal(raw, &doc) == nil && doc.Turns[todoID].JudgeFailures >= 1
 	})
-	time.Sleep(500 * time.Millisecond) // sleep-ok: negative assertion confirming backoff holds without burst re-judging in same tick
 	cancel()
 	<-done
+
+	s2 := assistant.New(assistant.Options{
+		Hub:   hub,
+		Store: func() assistant.Store { return database },
+		Logf:  safeTestLogf(t),
+	})
+	t.Cleanup(s2.Close)
+	runSupervisionSweeps(t, s2, hub, 2)
 
 	if delta := hub.judgeCalls.Load() - callsBefore; delta > 2 {
 		t.Fatalf("transient HTTP 500 judge failure burst %d judge requests in one tick, want <= 2", delta)
@@ -1191,10 +1215,12 @@ func TestAdversarialReconnectRaceWithStoppedChildJudgesOpenParentTurn(t *testing
 		Cwd: "/code/app", LastText: "Still working after reconnect", UpdatedAt: conn2, Rev: 71,
 	}
 	hub.setSessions("box", parentOpen, childStopped)
+	readsBefore := hub.itemReads.Load()
 	rawRepub, _ := json.Marshal(map[string]any{"sessions": []proto.Session{parentOpen, childStopped}})
 	s.NodeEvent("box", "sessions.changed", rawRepub)
-
-	time.Sleep(300 * time.Millisecond) // sleep-ok: negative assertion confirming multi-agent reconnect does not race and judge open parent turn
+	waitSettleUntil(t, "multi-agent reconnect inspected transcripts", 3*time.Second, func() bool {
+		return hub.itemReads.Load() > readsBefore
+	})
 
 	if got := hub.judgeCalls.Load(); got != callsBefore {
 		t.Fatalf("multi-agent reconnect raced and judged open parent turn: calls=%d want %d", got, callsBefore)

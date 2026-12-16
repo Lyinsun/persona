@@ -89,6 +89,27 @@ func TurnEndInterrupted(items []proto.Item) bool {
 	return false
 }
 
+// IsLateNativeAbortAfterTurnEnd reports whether items ends with a native InterruptedNotice immediately
+// following a closed turn's turn_duration (skipping only non-abort notices), with no intervening prompt,
+// reply, tool activity, or injection. Such an abort belongs to an already-closed turn rather than a new round.
+func IsLateNativeAbortAfterTurnEnd(items []proto.Item) bool {
+	sawAbort := false
+	for i := len(items) - 1; i >= 0; i-- {
+		it := items[i]
+		switch {
+		case !sawAbort && it.Kind == proto.KindNotice && it.Text == transcript.InterruptedNotice:
+			sawAbort = true
+		case it.Kind == proto.KindNotice && it.Text != transcript.InterruptedNotice:
+			continue
+		case sawAbort && it.Kind == "turn_duration":
+			return true
+		default:
+			return false
+		}
+	}
+	return false
+}
+
 // ProvenStoppedRow reports whether c carries positive node/runtime evidence that the session is
 // stopped, history-only, or archived and not running, waiting, or stopped for a recoverable cause.
 // Bare offline, unknown, working, blocked, pane-attached, compacting, queued, or background-active

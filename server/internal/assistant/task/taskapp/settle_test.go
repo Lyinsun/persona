@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/transcript"
 )
 
 func TestProvenStoppedRow(t *testing.T) {
@@ -348,5 +349,33 @@ func TestTurnEndInterruptedAndSettleVeto(t *testing.T) {
 	}
 	if v, key, sentinel, ok := TaskDoneWithoutModel(1, func(int) string { return "No response requested." }, func(string) bool { return false }, false, true, false); !ok || v != "not_done" || key != "assistant-tasks.interrupted" || !sentinel {
 		t.Fatalf("TaskDoneWithoutModel(sentinel) = (%q, %q, %v, %v)", v, key, sentinel, ok)
+	}
+}
+
+func TestIsLateNativeAbortAfterTurnEnd(t *testing.T) {
+	u := proto.Item{ID: "u1", Role: "user", Kind: proto.KindText, Text: "Do work"}
+	a := proto.Item{ID: "a1", Role: "assistant", Kind: proto.KindText, Text: "Done."}
+	end := proto.Item{ID: "e1", Kind: "turn_duration", TurnDuration: &proto.TurnDuration{TurnID: "t1"}}
+	info := proto.Item{ID: "i1", Role: "system", Kind: proto.KindNotice, Text: "info"}
+	abort := proto.Item{ID: "n1", Role: "system", Kind: proto.KindNotice, Text: transcript.InterruptedNotice}
+
+	cases := []struct {
+		name  string
+		items []proto.Item
+		want  bool
+	}{
+		{"abort directly after turn_duration", []proto.Item{u, a, end, abort}, true},
+		{"abort after turn_duration with non-abort notice between", []proto.Item{u, a, end, info, abort}, true},
+		{"real abort after partial reply", []proto.Item{u, a, abort}, false},
+		{"real abort with no output", []proto.Item{u, abort}, false},
+		{"new prompt then immediate abort after prior closed round", []proto.Item{u, a, end, u, abort}, false},
+		{"new assistant text then abort after prior closed round", []proto.Item{u, a, end, a, abort}, false},
+		{"clean closed turn without abort", []proto.Item{u, a, end}, false},
+		{"empty transcript", nil, false},
+	}
+	for _, tc := range cases {
+		if got := IsLateNativeAbortAfterTurnEnd(tc.items); got != tc.want {
+			t.Errorf("%s: IsLateNativeAbortAfterTurnEnd = %v, want %v", tc.name, got, tc.want)
+		}
 	}
 }

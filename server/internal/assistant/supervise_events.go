@@ -27,7 +27,11 @@ func (s *Service) taskNotice(ctx context.Context, t Todo, machine, state, ask, t
 // A stop with launcher recovery guidance goes straight to supervision.
 func (s *Service) taskInterruptedNotice(ctx context.Context, t Todo, machine string, body receiptBody, launcherRecovery bool) {
 	if !launcherRecovery {
-		s.taskNotice(ctx, t, machine, "interrupted", "", body.Error)
+		state, text := "interrupted", body.Error
+		if body.Cause == causeUserStopped {
+			state, text = "user_stopped", ""
+		}
+		s.taskNotice(ctx, t, machine, state, "", text)
 		return
 	}
 	s.taskNoticeOfStart(ctx, t, machine, "interrupted", "", strings.TrimSpace(body.Summary+" "+body.Error), 0, nil, nil, true)
@@ -112,6 +116,10 @@ func (s *Service) taskNoticeOfStart(ctx context.Context, t Todo, machine, state,
 		if attempt > 0 {
 			g.Key = fmt.Sprintf("retry %d: %s", attempt, text) // as the started signal names it (start_remedy.go)
 		}
+	case "user_stopped":
+		g.Kind, g.Key, g.UserStopped = sigInterrupted, time.Now().UTC().Format(time.RFC3339), true
+		s.signal(g)
+		return
 	case "interrupted":
 		g.Kind, g.Key = sigInterrupted, time.Now().UTC().Format(time.RFC3339)
 		if launcherRecovery {

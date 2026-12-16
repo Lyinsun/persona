@@ -160,7 +160,8 @@ type superviseSignal struct {
 	ParkWake bool `json:"park_wake,omitempty"`
 	// P0 is an explicitly supplied top-priority marker from a structured source. It is never inferred from prose.
 	// A P0 notice takes the immediate Decision path and releases its recipient's whole held digest.
-	P0 bool `json:"p0,omitempty"`
+	P0          bool `json:"p0,omitempty"`
+	UserStopped bool `json:"user_stopped,omitempty"`
 	// PendingPredecessors: keys of earlier stretches of this id replaced before their delivery or queue acknowledgment.
 	// An ACK removes exactly its own Key; a still-present predecessor's dedup reservation is not delivery proof.
 	PendingPredecessors []string

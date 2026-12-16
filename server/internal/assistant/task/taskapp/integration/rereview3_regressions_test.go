@@ -234,15 +234,7 @@ func TestRR3ResumedRoundNativeAbort(t *testing.T) {
 		return mainSendsCount(hub) > sendsBefore
 	})
 
-	runCtx, cancel := context.WithCancel(ctx)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		s.Run(runCtx)
-	}()
-	time.Sleep(250 * time.Millisecond) // sleep-ok: let several supervision sweeps run
-	cancel()
-	<-done
+	runSupervisionSweeps(t, s, hub.settleIntegrationHub, 4)
 
 	if delta := hub.judgeCalls.Load() - callsBefore; delta != 0 {
 		t.Fatalf("aborted resumed round judged %d times, want 0", delta)
@@ -312,9 +304,9 @@ func TestRR3ResumedRoundNativeAbort(t *testing.T) {
 	waitSettleUntil(t, "recovery emits interrupted receipt and notice once", 5*time.Second, func() bool {
 		return len(readTodoReceipts(t, dbR, todoR)) > receiptsBeforeRecov && mainSendsCount(hubR) > sendsBeforeRecov
 	})
-	time.Sleep(150 * time.Millisecond) // sleep-ok: confirm subsequent sweeps do not emit a second recovery receipt
 	cancel2()
 	<-done2
+	runSupervisionSweeps(t, s2, hubR.settleIntegrationHub, 2)
 
 	if got := len(readTodoReceipts(t, dbR, todoR)) - receiptsBeforeRecov; got != 1 {
 		t.Fatalf("expected exactly 1 recovered interrupted receipt, got %d", got)
@@ -576,9 +568,9 @@ func TestRR3AbortedHistoryChildHoldsForever(t *testing.T) {
 		cur := readStaleTodo(t, s, todoID)
 		return cur.Supervision.ResumedAt == nil && cur.Supervision.State == "pending_review"
 	})
-	time.Sleep(250 * time.Millisecond) // sleep-ok: confirm subsequent sweeps do not re-judge
 	cancel()
 	<-done
+	runSupervisionSweeps(t, s, hub.settleIntegrationHub, 2)
 
 	if delta := hub.judgeCalls.Load() - callsBefore; delta != 1 {
 		t.Fatalf("expected exactly 1 judgment, got delta=%d", delta)
@@ -649,15 +641,7 @@ func TestRR3BReportedDoneStillPending(t *testing.T) {
 			hub.setSessions("box", row)
 			s.TurnEnded(ctx, assistant.SessionRef{MachineID: "box", SessionID: parentID})
 
-			runCtx, cancel := context.WithCancel(ctx)
-			done := make(chan struct{})
-			go func() {
-				defer close(done)
-				s.Run(runCtx)
-			}()
-			time.Sleep(250 * time.Millisecond) // sleep-ok: negative assertion across sweeps
-			cancel()
-			<-done
+			runSupervisionSweeps(t, s, hub.settleIntegrationHub, 4)
 
 			if delta := hub.judgeCalls.Load() - callsBefore; delta != 0 {
 				t.Fatalf("%s: reported-done session with pending work judged %d times, want 0", tc.name, delta)
@@ -772,9 +756,9 @@ func TestRR3C1bReconnectBatchReadFailureOpenParent(t *testing.T) {
 	waitSettleUntil(t, "recheck read transcripts", 3*time.Second, func() bool {
 		return hub.itemReads.Load()-readsBeforeRecheck >= 2 || hub.judgeCalls.Load() > callsBefore
 	})
-	time.Sleep(500 * time.Millisecond) // sleep-ok: let any asynchronous TurnEnded/settle goroutine finish if wrongly triggered
 	cancel()
 	<-done
+	runSupervisionSweeps(t, s, hub.settleIntegrationHub, 2)
 
 	if delta := hub.judgeCalls.Load() - callsBefore; delta != 0 {
 		t.Fatalf("C1b batch recheck falsely settled open parent: delta=%d want 0", delta)
@@ -816,8 +800,12 @@ func TestRR3C1dOpenParentNoInfiniteRecheck(t *testing.T) {
 			IsSubagent: true, ParentSessionID: parentID, Cwd: "/code/app",
 			Capabilities: &proto.SessionCapabilities{Read: true}, ReadOnlyReason: "Agent stopped", UpdatedAt: t2, Rev: 8},
 	)
+	readsBefore := hub.itemReads.Load()
 	s.TurnEnded(ctx, assistant.SessionRef{MachineID: "box", SessionID: childID})
-	time.Sleep(200 * time.Millisecond) // sleep-ok: let settle finish and confirm no delayed wait persisted
+	waitSettleUntil(t, "settle inspected parent open transcript", 3*time.Second, func() bool {
+		return hub.itemReads.Load() > readsBefore
+	})
+	s.Close()
 
 	if delta := hub.judgeCalls.Load() - callsBefore; delta != 0 {
 		t.Fatalf("open parent falsely judged: delta=%d", delta)
@@ -1151,9 +1139,11 @@ func TestRR3Nit5WatchTurnUnfreshMachineDoesNotBlockSignalReplay(t *testing.T) {
 	}()
 	// Assert that watchTurn actually replayed the seeded untold turn signal (key "nit5-replay-key"
 	// queued/recorded and signal=unjudged with uniqueDetail delivered to the supervisor).
-	deadline := time.Now().Add(3 * time.Second)
 	foundSend, foundKey := false, false
-	for time.Now().Before(deadline) {
+	deadline := time.Now().Add(3 * time.Second)
+	tk := time.NewTicker(15 * time.Millisecond)
+	defer tk.Stop()
+	for {
 		hub.resumeFakeHub.mu.Lock()
 		for _, m := range hub.resumeFakeHub.sends {
 			b, _ := json.Marshal(m)
@@ -1170,10 +1160,10 @@ func TestRR3Nit5WatchTurnUnfreshMachineDoesNotBlockSignalReplay(t *testing.T) {
 				break
 			}
 		}
-		if foundSend && foundKey {
+		if (foundSend && foundKey) || !time.Now().Before(deadline) {
 			break
 		}
-		time.Sleep(25 * time.Millisecond) // sleep-ok: poll for signal delivery
+		<-tk.C
 	}
 	cancel()
 	<-done

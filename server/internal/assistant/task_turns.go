@@ -1139,8 +1139,7 @@ func (s *Service) provenClosedSet(agents []proto.Session) map[[2]string]bool {
 	if len(b.closed) == 0 && len(b.abortedStopped) == 0 {
 		return nil
 	}
-	livePeer := hasLivePeer(agents)
-	var out map[[2]string]bool
+	livePeer, out := hasLivePeer(agents), map[[2]string]bool(nil)
 	for _, c := range agents {
 		if s.proofMatchesLocked(c, livePeer) {
 			if out == nil {
@@ -1164,26 +1163,21 @@ func (s *Service) abortedStoppedChildLabels(agents []proto.Session, rep proto.Se
 		if c.MachineID == rep.MachineID && c.SessionID == rep.SessionID || !taskapp.NonRunnableStoppedChild(c) || !s.machineFresh(c.MachineID) {
 			continue
 		}
-		ref := SessionRef{MachineID: c.MachineID, SessionID: c.SessionID}
-		gen, conn := s.machineProofEpochLocked(c.MachineID)
-		if b.abortedStopped[ref] == proofLookOf(c, conn, gen) {
-			label := cmp.Or(strings.TrimSpace(c.Title), short(c.SessionID))
-			out = append(out, c.MachineID+" / "+label)
+		if gen, conn := s.machineProofEpochLocked(c.MachineID); b.abortedStopped[SessionRef{MachineID: c.MachineID, SessionID: c.SessionID}] == proofLookOf(c, conn, gen) {
+			out = append(out, c.MachineID+" / "+cmp.Or(strings.TrimSpace(c.Title), short(c.SessionID)))
 		}
 	}
 	return out
 }
 
 func (s *Service) rowsProven(agents []proto.Session) []proto.Session {
-	b := &s.tasks.turns
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if len(b.closed) == 0 && len(b.abortedStopped) == 0 {
+	proven := s.provenClosedSet(agents)
+	if len(proven) == 0 {
 		return agents
 	}
-	livePeer, out := hasLivePeer(agents), []proto.Session(nil)
+	var out []proto.Session
 	for i, c := range agents {
-		if (c.Status != proto.StatusUnknown && !taskapp.ProvenStoppedRow(c)) || !s.proofMatchesLocked(c, livePeer) {
+		if (c.Status != proto.StatusUnknown && !taskapp.ProvenStoppedRow(c)) || !proven[[2]string{c.MachineID, c.SessionID}] {
 			continue
 		}
 		if out == nil {

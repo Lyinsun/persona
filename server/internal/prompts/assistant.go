@@ -741,7 +741,7 @@ func RenderModelRetry() string { return render("assistant/model_retry", nil) }
 // cut off by the model service or did not start. The assistant decides what to tell the user.
 type TaskNotice struct {
 	Title, Machine string
-	State          string   // done | needs | interrupted | failed
+	State          string   // done | needs | interrupted | user_stopped | failed
 	Earlier        []string // what else it went through since the last notice ("waiting on the user", "done"), oldest first
 	Ask            string   // needs: what it asks
 	Text           string   // what its agent said last, or why it did not start
@@ -958,6 +958,7 @@ type SuperviseEntry struct {
 	// Origin conversation that dispatched the task, preserved across hand-overs (#13657).
 	OriginID, OriginTitle, OriginLink string
 	Quiet                             bool               // the user was not pushed about it
+	UserStopped                       bool               // interrupted: user stopped the turn in the agent rather than a model error
 	Orphan                            string             // orphaned: why nobody works on it (error, closed, offline)
 	Review                            *SuperviseReviewed // review: what the independent reviewer found (#2173), nil when none ran
 	// report: what its agent reported (progress, question, blocked, done), its words, evidence and step.

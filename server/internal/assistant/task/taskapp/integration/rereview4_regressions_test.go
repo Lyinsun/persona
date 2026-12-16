@@ -25,17 +25,9 @@ func rr4CountReceipts(t *testing.T, database *db.DB, todoID string) (done, inter
 	return done, interrupted
 }
 
-func rr4RunSupervision(t *testing.T, s *assistant.Service, d time.Duration) {
+func rr4RunSupervision(t *testing.T, s *assistant.Service, hub *rrHub, minSweeps int64) {
 	t.Helper()
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		s.Run(ctx)
-	}()
-	time.Sleep(d) // sleep-ok: drive multiple supervision ticks for no-reopen / no-settle invariant checks
-	cancel()
-	<-done
+	runSupervisionSweeps(t, s, hub.settleIntegrationHub, minSweeps)
 }
 
 // N4-1: a late native abort notice arriving after a round was already judged (pending_review, resumed_at nil)
@@ -81,7 +73,7 @@ func TestRR4A1AbortAfterJudged(t *testing.T) {
 		row.UpdatedAt, row.Rev = t3, 32
 		hub.setSessions("box", row)
 		s.TurnEnded(ctx, assistant.SessionRef{MachineID: "box", SessionID: parentID})
-		rr4RunSupervision(t, s, 600*time.Millisecond)
+		rr4RunSupervision(t, s, hub, 8)
 
 		cur := readStaleTodo(t, s, todoID)
 		_, i1 := rr4CountReceipts(t, database, todoID)
@@ -126,7 +118,7 @@ func TestRR4A1AbortAfterJudged(t *testing.T) {
 			Title: "Codex parent", Status: proto.StatusDone, State: proto.StateUnread, Cwd: "/code/app", UpdatedAt: t3, Rev: 40,
 		})
 		s.TurnEnded(ctx, assistant.SessionRef{MachineID: "box", SessionID: parentID})
-		rr4RunSupervision(t, s, 400*time.Millisecond)
+		rr4RunSupervision(t, s, hub, 6)
 
 		cur := readStaleTodo(t, s, todoID)
 		_, i1 := rr4CountReceipts(t, database, todoID)
@@ -167,7 +159,7 @@ func TestRR4A1AbortAfterJudged(t *testing.T) {
 			Title: "Codex parent", Status: proto.StatusDone, State: proto.StateUnread, Cwd: "/code/app", UpdatedAt: t3, Rev: 41,
 		})
 		s2.TurnEnded(ctx, assistant.SessionRef{MachineID: "box", SessionID: parentID})
-		rr4RunSupervision(t, s2, 400*time.Millisecond)
+		rr4RunSupervision(t, s2, hub, 6)
 
 		cur := readStaleTodo(t, s2, todoID)
 		_, i1 := rr4CountReceipts(t, database, todoID)
@@ -377,16 +369,14 @@ func runRR4S1LiveChildOpenParent(t *testing.T, failFirst bool) {
 		}
 		return hub.itemReads.Load()-readsBefore >= 2
 	})
-	time.Sleep(600 * time.Millisecond) // sleep-ok: let several supervision sweeps run while parent remains open
+	cancel()
+	<-done
+	runSupervisionSweeps(t, s, hub.settleIntegrationHub, 2)
 
 	if delta := hub.judgeCalls.Load() - callsBefore; delta != 0 {
-		cancel()
-		<-done
 		t.Fatalf("supervision sweep judged task while live parent transcript was still open: delta=%d want 0", delta)
 	}
 	if cur := readStaleTodo(t, s, todoID); cur.Supervision.ResumedAt == nil {
-		cancel()
-		<-done
 		t.Fatalf("resumed_at cleared while live parent transcript was still open: %+v", cur.Supervision)
 	}
 
@@ -400,8 +390,6 @@ func runRR4S1LiveChildOpenParent(t *testing.T, failFirst bool) {
 		cur := readStaleTodo(t, s, todoID)
 		return cur.Supervision.ResumedAt == nil && cur.Supervision.State == "pending_review"
 	})
-	cancel()
-	<-done
 
 	if delta := hub.judgeCalls.Load() - callsBefore; delta != 1 {
 		t.Fatalf("expected exactly 1 judgment after parent closed, got delta=%d", delta)

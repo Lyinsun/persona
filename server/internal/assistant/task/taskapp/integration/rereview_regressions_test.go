@@ -93,6 +93,7 @@ func (d *rrDevices) Shown(id string) (devices.Shown, bool) {
 
 // Sessions mimics devices.Devices.Sessions: a disconnected node may still retain its last cached list.
 func (d *rrDevices) Sessions(id string) ([]proto.Session, bool) {
+	d.rr.listCalls.Add(1)
 	if !d.Has(id) {
 		return nil, false
 	}
@@ -244,9 +245,13 @@ func TestRRBothReconnectOpenParent(t *testing.T) {
 		UpdatedAt: conn2, Rev: 6,
 	}
 	hub.setSessions("box", pDoneOpen, cHistClosed)
+	readsBefore := hub.itemReads.Load()
 	raw2, _ := json.Marshal(map[string]any{"sessions": []proto.Session{pDoneOpen, cHistClosed}})
 	s.NodeEvent("box", "sessions.changed", raw2)
-	time.Sleep(300 * time.Millisecond) // sleep-ok: negative assertion confirming child reconnect close does not judge open parent
+	waitSettleUntil(t, "reconnect batch inspected transcripts", 3*time.Second, func() bool {
+		return hub.itemReads.Load() > readsBefore
+	})
+	s.Close()
 
 	if delta := hub.judgeCalls.Load() - callsBefore; delta != 0 {
 		t.Fatalf("delta=%d want 0; state=%+v", delta, readStaleTodo(t, s, todoID).Supervision)
@@ -283,8 +288,12 @@ func TestRRSubagentDoneOpen(t *testing.T) {
 			Capabilities: &proto.SessionCapabilities{Read: true}, ReadOnlyReason: "Agent stopped",
 			UpdatedAt: t2, Rev: 7},
 	)
+	readsBefore := hub.itemReads.Load()
 	s.TurnEnded(ctx, assistant.SessionRef{MachineID: "box", SessionID: parentID})
-	time.Sleep(200 * time.Millisecond) // sleep-ok: negative assertion confirming open parent turn is not settled
+	waitSettleUntil(t, "settle inspected parent transcript", 3*time.Second, func() bool {
+		return hub.itemReads.Load() > readsBefore
+	})
+	s.Close()
 
 	if delta := hub.judgeCalls.Load() - callsBefore; delta != 0 {
 		t.Fatalf("delta=%d want 0; state=%+v", delta, readStaleTodo(t, s, todoID).Supervision)
@@ -364,15 +373,7 @@ func TestRRAbortedHistoryChildAndSingle(t *testing.T) {
 			UpdatedAt: t2, Rev: 32,
 		})
 
-		runCtx, cancel := context.WithCancel(ctx)
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			s.Run(runCtx)
-		}()
-		time.Sleep(250 * time.Millisecond) // sleep-ok: negative assertion confirming interrupted history session is not judged
-		cancel()
-		<-done
+		runSupervisionSweeps(t, s, hub.settleIntegrationHub, 4)
 
 		if delta := hub.judgeCalls.Load() - callsBefore; delta != 0 {
 			t.Fatalf("interrupted history session judged: delta=%d want 0", delta)
@@ -423,8 +424,11 @@ func TestRRStaleProofAcrossDisconnectAndSameRevReconnect(t *testing.T) {
 			SessionID: parentID, MachineID: "box", Agent: "codex", SourceKind: "codex_app_server",
 			Title: "Codex parent", Status: proto.StatusDone, State: proto.StateIdle, Cwd: "/code/app", UpdatedAt: t3, Rev: 41,
 		})
+		listsBefore := hub.listCalls.Load()
 		s.TurnEnded(ctx, assistant.SessionRef{MachineID: "box", SessionID: parentID})
-		time.Sleep(200 * time.Millisecond) // sleep-ok: negative assertion confirming disconnected box2 blocks settle
+		waitSettleUntil(t, "settle inspected sessions with disconnected box2", 3*time.Second, func() bool {
+			return hub.listCalls.Load() > listsBefore
+		})
 
 		if delta := hub.judgeCalls.Load() - callsBefore; delta != 0 {
 			t.Fatalf("settled despite disconnected box2 retaining cached list: delta=%d", delta)
@@ -487,9 +491,13 @@ func TestRRStaleProofAcrossDisconnectAndSameRevReconnect(t *testing.T) {
 		cSameRevOpen.UpdatedAt = conn2
 		hub.setSessions("box", pDone, cSameRevOpen)
 		raw2, _ := json.Marshal(map[string]any{"sessions": []proto.Session{pDone, cSameRevOpen}})
+		readsBefore := hub.itemReads.Load()
 		s.NodeEvent("box", "sessions.changed", raw2)
 		s.TurnEnded(ctx, assistant.SessionRef{MachineID: "box", SessionID: parentID})
-		time.Sleep(250 * time.Millisecond) // sleep-ok: negative assertion confirming stale Rev proof is invalidated on new connection
+		waitSettleUntil(t, "new connection re-read child transcript", 3*time.Second, func() bool {
+			return hub.itemReads.Load() > readsBefore
+		})
+		s.Close()
 
 		if delta := hub.judgeCalls.Load() - callsBefore; delta != 0 {
 			t.Fatalf("reused stale closed proof across new connection with same Rev: delta=%d", delta)
@@ -587,15 +595,7 @@ func TestRRSettleVetoesStartingQueuedWakeUsageLimit(t *testing.T) {
 			}
 			s.TurnEnded(ctx, assistant.SessionRef{MachineID: "box", SessionID: parentID})
 
-			runCtx, cancel := context.WithCancel(ctx)
-			done := make(chan struct{})
-			go func() {
-				defer close(done)
-				s.Run(runCtx)
-			}()
-			time.Sleep(250 * time.Millisecond) // sleep-ok: negative assertion confirming vetoed session does not settle
-			cancel()
-			<-done
+			runSupervisionSweeps(t, s, hub.settleIntegrationHub, 4)
 
 			if delta := hub.judgeCalls.Load() - callsBefore; delta != 0 {
 				t.Fatalf("%s: veto bypassed and judge ran %d times", tc.name, delta)
@@ -708,9 +708,9 @@ func TestRRReadFailureToOpenReconnectPG(t *testing.T) {
 		}
 		return json.Unmarshal(raw, &curDoc) == nil && len(curDoc.Waits) == 0
 	})
-	time.Sleep(150 * time.Millisecond) // sleep-ok: negative assertion confirming open turn after reconnect retry triggers no judgment
 	cancel()
 	<-done
+	runSupervisionSweeps(t, s2, hub.settleIntegrationHub, 2)
 
 	if readsDuringRecheck := hub.itemReads.Load() - readsBeforeRecheck; readsDuringRecheck < 1 {
 		t.Fatalf("expected reconnect_confirm recheck itself to read open transcript (readsDuringRecheck=%d, want >= 1)", readsDuringRecheck)
