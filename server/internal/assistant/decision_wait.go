@@ -252,32 +252,30 @@ func (s *Service) directionWakeCheck(ctx context.Context, leader, excludeTodoID 
 		if t == nil || t.DoneAt != nil || t.Cancelled() || !todoMatchesSupervisorDirection(*t, leader, leader, leaders) {
 			continue
 		}
-		opts := make([]directionwake.TodoOption, 0, 4)
-		if t.planPending || !directionIdle(t) && todoHasActiveAgent(*t) {
-			opts = append(opts, directionwake.Active())
-		}
+		active := t.planPending || !directionIdle(t) && todoHasActiveAgent(*t)
+		watch := false
+		var parkedUntil time.Time
 		if v := t.Supervision; v != nil {
 			if p := v.parking(); p != nil && !p.WatchStopped {
-				if !p.Until.IsZero() {
-					opts = append(opts, directionwake.ParkedUntil(p.Until))
-				}
+				parkedUntil = p.Until
 				if p.Evidence != nil && (p.Evidence.Watch != nil || p.Evidence.Kind == "watch") || p.AgentWait != nil {
-					opts = append(opts, directionwake.Watch())
+					watch = true
 				}
 			}
 		}
 		if pendingAgentWaitReview(*t, now) != nil || undispatchedExternalWait(*t) {
-			opts = append(opts, directionwake.Watch())
+			watch = true
 		}
+		heldAsk, ownerAsk := false, false
 		if a, ok := asks[t.ID]; ok {
 			switch {
 			case heldForBriefing(&a):
-				opts = append(opts, directionwake.HeldAsk())
+				heldAsk = true
 			case decideAsk(&a) && a.AcceptedAt.IsZero() && a.AgentReply == nil:
-				opts = append(opts, directionwake.OwnerAsk())
+				ownerAsk = true
 			}
 		}
-		items = append(items, directionwake.NewTodo(t.ID, opts...))
+		items = append(items, directionwake.NewTodoFacts(t.ID, active, watch, parkedUntil, heldAsk, ownerAsk))
 	}
 	s.todos.mu.RUnlock()
 	if !acceptOK {

@@ -67,6 +67,12 @@ func NewTodo(id string, opts ...TodoOption) Todo {
 	return t
 }
 
+// NewTodoFacts builds a todo snapshot from its primitive facts (the root adapter maps its ledger
+// types to these).
+func NewTodoFacts(id string, active, watch bool, parkedUntil time.Time, heldAsk, ownerAsk bool) Todo {
+	return Todo{id: id, active: active, watch: watch, parkedUntil: parkedUntil, heldAsk: heldAsk, ownerAsk: ownerAsk}
+}
+
 // Active marks running or queued work (a live plan-approval card, an active linked agent or a queued plan).
 func Active() TodoOption { return func(t *Todo) { t.active = true } }
 
