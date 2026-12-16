@@ -47,6 +47,21 @@ func (t Task) NextRunActive(now time.Time, loc *time.Location, requireTodoID boo
 	return true
 }
 
+// FirstFactsDailyRun returns when the earliest enabled facts-bearing daily routine runs after now,
+// zero when none is on.
+func FirstFactsDailyRun(tasks []Task, now time.Time, loc *time.Location) time.Time {
+	var due time.Time
+	for _, t := range tasks {
+		if !t.Enabled || !t.Facts || t.Repeat != RepeatDaily {
+			continue
+		}
+		if at := schedulebackoff.NextDailyRun(t.Time, t.Weekdays, now, loc); !at.IsZero() && (due.IsZero() || at.Before(due)) {
+			due = at
+		}
+	}
+	return due
+}
+
 func (sc *Schedule) nextDue(ctx context.Context, now time.Time, loc *time.Location, adjust func(context.Context, Task, time.Time, time.Time) time.Time) time.Time {
 	var next time.Time
 	for _, t := range sc.Tasks {
