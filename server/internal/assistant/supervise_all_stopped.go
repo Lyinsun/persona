@@ -39,8 +39,7 @@ func allStoppedTaskGroups(tasks []Todo) map[string][]Todo {
 		}
 	}
 	comps := taskapp.ConnectedTaskComponents(len(tasks), func(i int) (string, bool, string, int, func(int) (string, string, string, string, bool)) {
-		task := tasks[i]
-		sup := ""
+		task, sup := tasks[i], ""
 		if task.Supervision != nil {
 			sup = task.Supervision.Supervisor
 		}
@@ -49,23 +48,7 @@ func allStoppedTaskGroups(tasks []Todo) map[string][]Todo {
 			return a.MachineID, a.SessionID, a.Source, a.Via, a.active()
 		}
 	})
-	groups := make(map[string][]Todo, len(comps))
-	built := make(map[*string][]Todo)
-	for id, ids := range comps {
-		if len(ids) == 0 {
-			continue
-		}
-		group, ok := built[&ids[0]]
-		if !ok {
-			group = make([]Todo, 0, len(ids))
-			for _, memberID := range ids {
-				group = append(group, byID[memberID])
-			}
-			built[&ids[0]] = group
-		}
-		groups[id] = group
-	}
-	return groups
+	return taskapp.GroupValuesByComponents(comps, byID)
 }
 
 // allStoppedSignal is pure so historical snapshots exercise the production rule.
@@ -75,38 +58,16 @@ func allStoppedSignal(t Todo, tasks []Todo, sessions []proto.Session, now time.T
 	if t.Supervision == nil || t.DoneAt != nil {
 		return superviseSignal{}, false
 	}
-	listed := make(map[[2]string]proto.Session, len(sessions))
-	for _, c := range sessions {
-		listed[[2]string{c.MachineID, c.SessionID}] = c
-	}
-	members := map[[2]string]proto.Session{}
-	for _, task := range allStoppedTasks(t, tasks) {
-		if task.DoneAt != nil || task.Cancelled() {
-			return superviseSignal{}, false
+	group := allStoppedTasks(t, tasks)
+	members, ok := taskapp.CollectAllStoppedMembers(sessions, len(group), func(i int) (bool, string, map[[2]string]bool, int, func(int) (string, string, string, bool)) {
+		task := group[i]
+		return task.DoneAt != nil || task.Cancelled(), task.Supervision.state(task), supersededAgents(task, sessions), len(task.Agents), func(j int) (string, string, bool) {
+			a := task.Agents[j]
+			return a.MachineID, a.SessionID, a.active()
 		}
-		if v := task.Supervision; v != nil {
-			switch v.state(task) {
-			case reviewParked, reviewPending:
-				return superviseSignal{}, false
-			}
-		}
-		gone := supersededAgents(task, sessions)
-		n := 0
-		for _, a := range task.Agents {
-			key := [2]string{a.MachineID, a.SessionID}
-			if !a.active() || gone[key] {
-				continue
-			}
-			c, ok := listed[key]
-			if !ok {
-				return superviseSignal{}, false
-			}
-			members[key] = c
-			n++
-		}
-		if n == 0 { // a linked task that has not started is not a stopped group
-			return superviseSignal{}, false
-		}
+	})
+	if !ok {
+		return superviseSignal{}, false
 	}
 	var closedProven map[[2]string]bool
 	if len(proven) > 0 {

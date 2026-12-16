@@ -580,11 +580,7 @@ func (s *Service) pruneTurns(ctx context.Context) {
 		}
 		taskapp.DeleteMatching(b.looked, func(k turnRecoveryKey, _ turnLook) bool { return dropRec(k) })
 		taskapp.DeleteMatching(b.retry, func(k turnRecoveryKey, _ turnRetry) bool { return dropRec(k) })
-		for key, e := range b.doc.InboxEvents {
-			if e.Todo == id {
-				delete(b.doc.InboxEvents, key)
-			}
-		}
+		taskapp.DeleteMatching(b.doc.InboxEvents, func(_ string, e taskInboxEvent) bool { return e.Todo == id })
 	}
 	s.saveTurnsLocked(ctx)
 	b.mu.Unlock()
@@ -1056,11 +1052,11 @@ func (s *Service) openRowCachedLocked(ref SessionRef, look proofLook, now time.T
 	if look.Rev == 0 && look.UpdatedAt.IsZero() {
 		ttl = openRowWeakTTL
 	}
-	if !op.at.IsZero() && !now.Before(op.at.Add(ttl)) {
-		delete(s.tasks.turns.openRow, ref)
-		return false
+	if op.at.IsZero() || now.Before(op.at.Add(ttl)) {
+		return true
 	}
-	return true
+	delete(s.tasks.turns.openRow, ref)
+	return false
 }
 
 func hasLivePeer(agents []proto.Session) bool { return taskapp.HasLivePeer(agents) }
@@ -1113,7 +1109,6 @@ func (s *Service) noteOpenRowEpoch(c proto.Session, conn time.Time, gen uint64) 
 	}
 	b.openRow[SessionRef{MachineID: c.MachineID, SessionID: c.SessionID}] = openProof{look: proofLookOf(c, conn, gen), at: s.taskActivityNow()}
 }
-
 func (s *Service) noteOpenRowAt(c proto.Session) {
 	gen, conn := s.machineProofEpoch(c.MachineID)
 	s.noteOpenRowEpoch(c, conn, gen)
@@ -1359,41 +1354,21 @@ func (s *Service) watchTurn(ctx context.Context, t Todo, agents []proto.Session)
 			if !s.machineFresh(row.MachineID) {
 				continue
 			}
-			key := turnRecoveryKey{Todo: t.ID, Machine: row.MachineID, Session: row.SessionID}
-			look := lookOf(row)
 			_, conn := s.machineProofEpochLocked(row.MachineID)
-			same := known && e.Machine == row.MachineID && e.Session == row.SessionID && e.Rev == row.Rev
-			skip := b.looked[key] == look
-			if same && e.Signal == nil {
-				if d := e.deferredAction(); d != nil && !d.Released && actNow.Before(d.DeferUntil) {
-					skip = true
-				}
-			}
-			if !skip && same && row.Rev != 0 && e.settled() && !(e.State == turnInterrupted && e.Silent == "" && !e.Receipt && e.Signal == nil) {
-				b.looked[key], skip = look, true
-			}
-			if r, waits := b.retry[key]; waits && r.look == look && r.conn.Equal(conn) && now.Before(r.at) {
-				skip = true
-			}
-			if !skip {
+			if !s.candidateSkipLocked(t.ID, row, e, known, conn, now, actNow, false) {
 				needsWork = true
 				break
 			}
 		}
 	}
 	if !needsWork && allFresh && t.Supervision != nil && t.Supervision.ResumedAt != nil && last.SessionID != "" {
-		resumedAt := *t.Supervision.ResumedAt
-		st := t.Supervision.state(t)
+		resumedAt, st := *t.Supervision.ResumedAt, t.Supervision.state(t)
 		gen, conn := s.machineProofEpochLocked(last.MachineID)
-		lastProof := proofLookOf(last, conn, gen)
-		lastKey := turnRecoveryKey{Todo: t.ID, Machine: last.MachineID, Session: last.SessionID}
-		retryHold := false
-		if r, waits := b.retry[lastKey]; waits && r.look == lookOf(last) && r.conn.Equal(conn) && now.Before(r.at) {
-			retryHold = true
-		}
+		r, waits := b.retry[turnRecoveryKey{Todo: t.ID, Machine: last.MachineID, Session: last.SessionID}]
+		retryHold := waits && r.look == lookOf(last) && r.conn.Equal(conn) && now.Before(r.at)
 		if st != reviewPending && st != reviewTimedOut && st != reviewClosing &&
 			!b.doc.ResumedRecovered[t.ID].Equal(resumedAt) && !b.settling(t.ID) && !retryHold &&
-			b.resumedLooked[t.ID] != (resumedLook{resumedAt: resumedAt, target: lastProof}) &&
+			b.resumedLooked[t.ID] != (resumedLook{resumedAt: resumedAt, target: proofLookOf(last, conn, gen)}) &&
 			!(known && (e.JudgeFailures > 0 || e.deferredAction() != nil || e.State == turnDone && e.Judged != nil && !e.Judged.At.Before(resumedAt))) {
 			needsWork = true
 		}
@@ -1437,35 +1412,13 @@ func (s *Service) watchTurn(ctx context.Context, t Todo, agents []proto.Session)
 		}
 		ranRecover := false
 		for _, row := range candidates {
-			key := turnRecoveryKey{Todo: t.ID, Machine: row.MachineID, Session: row.SessionID}
-			look := lookOf(row)
-			var conn time.Time
-			if s.devs != nil {
-				conn = s.devs.ConnectedAt(row.MachineID)
-			}
+			key, look := turnRecoveryKey{Todo: t.ID, Machine: row.MachineID, Session: row.SessionID}, lookOf(row)
+			_, conn := s.machineProofEpoch(row.MachineID)
 			b.mu.Lock()
 			e, known := b.doc.Turns[t.ID]
-			same := known && e.Machine == row.MachineID && e.Session == row.SessionID && e.Rev == row.Rev
-			skip := b.looked[key] == look
-			if same && e.Signal == nil {
-				if d := e.deferredAction(); d != nil && !d.Released && s.taskActivityNow().Before(d.DeferUntil) {
-					b.mu.Unlock()
-					continue // a real hold has its own deadline and never consumes a judgment retry
-				}
-			}
-			if !skip && same && row.Rev != 0 && e.settled() && !(e.State == turnInterrupted && e.Silent == "" && !e.Receipt && e.Signal == nil) {
-				b.looked[key], skip = look, true
-			}
-			if r, waits := b.retry[key]; waits && (r.look != look || !r.conn.Equal(conn)) {
-				delete(b.retry, key) // a new row or connection retries only this recipient
-			} else if waits && time.Now().Before(r.at) {
-				skip = true
-			}
+			skip := s.candidateSkipLocked(t.ID, row, e, known, conn, time.Now(), s.taskActivityNow(), true)
 			b.mu.Unlock()
-			if skip {
-				continue
-			}
-			if !s.machineFresh(row.MachineID) {
+			if skip || !s.machineFresh(row.MachineID) {
 				continue
 			}
 			ranRecover = true
@@ -1483,6 +1436,28 @@ func (s *Service) watchTurn(ctx context.Context, t Todo, agents []proto.Session)
 			s.recoverUnjudgedResumed(recoveryCtx, t, agents, gone)
 		}
 	}()
+}
+
+func (s *Service) candidateSkipLocked(todoID string, row proto.Session, e taskTurn, known bool, conn, now, actNow time.Time, pruneStaleRetry bool) bool {
+	b, key, look := &s.tasks.turns, turnRecoveryKey{Todo: todoID, Machine: row.MachineID, Session: row.SessionID}, lookOf(row)
+	same := known && e.Machine == row.MachineID && e.Session == row.SessionID && e.Rev == row.Rev
+	if same && e.Signal == nil {
+		if d := e.deferredAction(); d != nil && !d.Released && actNow.Before(d.DeferUntil) {
+			return true
+		}
+	}
+	skip := b.looked[key] == look
+	if !skip && same && row.Rev != 0 && e.settled() && !(e.State == turnInterrupted && e.Silent == "" && !e.Receipt && e.Signal == nil) {
+		b.looked[key], skip = look, true
+	}
+	if r, waits := b.retry[key]; waits && (r.look != look || !r.conn.Equal(conn)) {
+		if pruneStaleRetry {
+			delete(b.retry, key)
+		}
+	} else if waits && now.Before(r.at) {
+		skip = true
+	}
+	return skip
 }
 
 func (s *Service) flushWatchTurnSignals(ctx context.Context, t Todo, startUnknown bool, tell *taskTurn) bool {

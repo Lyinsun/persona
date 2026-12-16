@@ -228,15 +228,19 @@ func findListedMachineSession(list []proto.Session, machine, id string) (proto.S
 	return findListedSession(machineRows, id)
 }
 
-func taskSettleHolders(t Todo, agents []proto.Session, proven map[[2]string]bool, unreachable map[string]bool) string {
-	gone := supersededAgents(t, agents)
+func activeUnsupersededAgents(t Todo, gone map[[2]string]bool) []TodoAgent {
 	active := make([]TodoAgent, 0, len(t.Agents))
 	for _, a := range t.Agents {
 		if a.active() && !gone[[2]string{a.MachineID, a.SessionID}] {
 			active = append(active, a)
 		}
 	}
-	cur := currentTaskAgents(agents, gone)
+	return active
+}
+
+func taskSettleHolders(t Todo, agents []proto.Session, proven map[[2]string]bool, unreachable map[string]bool) string {
+	gone := supersededAgents(t, agents)
+	active, cur := activeUnsupersededAgents(t, gone), currentTaskAgents(agents, gone)
 	return taskapp.FormatSettleHolders(len(active), func(i int) (string, string, string, bool, bool, bool, proto.Session) {
 		a := active[i]
 		if unreachable[a.MachineID] {
@@ -261,18 +265,9 @@ func (s *Service) resumedAcceptWaitDetail(ctx context.Context, t Todo) string {
 	lists := machineSessions{}
 	rawAgents := s.withPersonWait(s.taskAgentsIn(ctx, t, lists))
 	gone := supersededAgents(t, rawAgents)
-	cur := s.proveStoppedAgents(ctx, currentTaskAgents(rawAgents, gone))
-	active := make([]TodoAgent, 0, len(t.Agents))
-	for _, a := range t.Agents {
-		if a.active() && !gone[[2]string{a.MachineID, a.SessionID}] {
-			active = append(active, a)
-		}
-	}
-	now := time.Now()
-	lastRoundInterrupted := false
-	if e, known := s.turnOf(ctx, t.ID); known && e.State == turnInterrupted && !e.At.Before(t.Supervision.ResumedAt.Add(-time.Second)) {
-		lastRoundInterrupted = true
-	}
+	cur, active, now := s.proveStoppedAgents(ctx, currentTaskAgents(rawAgents, gone)), activeUnsupersededAgents(t, gone), time.Now()
+	e, known := s.turnOf(ctx, t.ID)
+	lastRoundInterrupted := known && e.State == turnInterrupted && !e.At.Before(t.Supervision.ResumedAt.Add(-time.Second))
 	return taskapp.FormatResumedAcceptWaitForRound(len(active), func(i int) (string, string, string, bool, bool, bool, bool, string, proto.Session) {
 		a := active[i]
 		if !s.machineFresh(a.MachineID) || lists[a.MachineID].err != nil {
@@ -282,17 +277,13 @@ func (s *Service) resumedAcceptWaitDetail(ctx context.Context, t Todo) string {
 		if !ok {
 			return a.MachineID, a.SessionID, a.Title, false, false, false, false, "", proto.Session{}
 		}
-		limitWait := limitTakenUp(c, now)
-		rateWait := transientRateLimited(c)
-		override := ""
-		switch {
-		case limitWait:
+		limitWait, rateWait, override := limitTakenUp(c, now), transientRateLimited(c), ""
+		if limitWait {
 			override = "usage_limit"
-		case rateWait:
+		} else if rateWait {
 			override = "rate_limited"
 		}
-		settled := taskAgentSettledIn(t, cur, c) && !limitWait && !rateWait
-		return a.MachineID, a.SessionID, a.Title, true, false, settled, taskapp.SessionActiveWork(c), override, c
+		return a.MachineID, a.SessionID, a.Title, true, false, taskAgentSettledIn(t, cur, c) && !limitWait && !rateWait, taskapp.SessionActiveWork(c), override, c
 	}, lastRoundInterrupted)
 }
 

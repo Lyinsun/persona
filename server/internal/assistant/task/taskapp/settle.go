@@ -1288,3 +1288,64 @@ func AppendMapKeys[K comparable, V any](dst []K, m map[K]V) []K {
 	}
 	return dst
 }
+
+// CollectAllStoppedMembers gathers every current listed session across a connected task group for
+// allStoppedSignal. Returns ok=false if any task in the group is closed, cancelled, parked, pending_review,
+// has zero current agents, or has an unlisted current agent.
+func CollectAllStoppedMembers(
+	sessions []proto.Session,
+	taskCount int,
+	taskAt func(i int) (closedOrCancelled bool, supState string, gone map[[2]string]bool, agentCount int, agentAt func(j int) (machine, sid string, active bool)),
+) (map[[2]string]proto.Session, bool) {
+	listed := make(map[[2]string]proto.Session, len(sessions))
+	for _, c := range sessions {
+		listed[[2]string{c.MachineID, c.SessionID}] = c
+	}
+	members := map[[2]string]proto.Session{}
+	for i := range taskCount {
+		closed, supState, gone, agentCount, agentAt := taskAt(i)
+		if closed || supState == reviewParkedState || supState == reviewPendingState {
+			return nil, false
+		}
+		n := 0
+		for j := range agentCount {
+			m, sid, active := agentAt(j)
+			key := [2]string{m, sid}
+			if !active || gone[key] {
+				continue
+			}
+			c, ok := listed[key]
+			if !ok {
+				return nil, false
+			}
+			members[key] = c
+			n++
+		}
+		if n == 0 {
+			return nil, false
+		}
+	}
+	return members, true
+}
+
+// GroupValuesByComponents maps each component member ID to a shared slice of values looked up from byID.
+func GroupValuesByComponents[T any](comps map[string][]string, byID map[string]T) map[string][]T {
+	groups := make(map[string][]T, len(comps))
+	built := make(map[*string][]T)
+	for id, ids := range comps {
+		if len(ids) == 0 {
+			continue
+		}
+		group, ok := built[&ids[0]]
+		if !ok {
+			group = make([]T, 0, len(ids))
+			for _, memberID := range ids {
+				group = append(group, byID[memberID])
+			}
+			built[&ids[0]] = group
+		}
+		groups[id] = group
+	}
+	return groups
+}
+
