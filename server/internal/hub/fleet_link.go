@@ -632,7 +632,7 @@ func (h *Hub) fleetClientsChanged() {
 		Elicitation:     h.hasElicitationClient(),
 		ElicitationPush: h.push.pushesElicitation(h.desktopOnline()),
 		AppOnline:       h.hasFullAppOnline(),
-		DesktopActive:   h.desktopOnline() || h.anyLinkDesktopOnline(),
+		DesktopActive:   h.desktopOnline() || h.linkDesktopOnline(""),
 		Viewing:         h.viewedSessions(),
 	}
 	f.mu.Lock()

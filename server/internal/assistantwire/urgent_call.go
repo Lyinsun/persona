@@ -72,11 +72,11 @@ func (id UrgentCallTriggerID) Valid() bool { return id == UrgentTriggerOncall }
 type UrgentCallTightenAction string
 
 const (
-	UrgentTightenSeverityP0Only    UrgentCallTightenAction = "severity_p0_only"
-	UrgentTightenPushWindowLonger  UrgentCallTightenAction = "push_window_extended"
-	UrgentTightenQuietOverrideOff  UrgentCallTightenAction = "quiet_override_off"
-	UrgentTightenTriggerDisabled   UrgentCallTightenAction = "trigger_disabled"
-	UrgentTightenRuleDisabled      UrgentCallTightenAction = "rule_disabled"
+	UrgentTightenSeverityP0Only   UrgentCallTightenAction = "severity_p0_only"
+	UrgentTightenPushWindowLonger UrgentCallTightenAction = "push_window_extended"
+	UrgentTightenQuietOverrideOff UrgentCallTightenAction = "quiet_override_off"
+	UrgentTightenTriggerDisabled  UrgentCallTightenAction = "trigger_disabled"
+	UrgentTightenRuleDisabled     UrgentCallTightenAction = "rule_disabled"
 )
 
 // UrgentCallTriggerConfig is the per-trigger configuration stored in CallSettings.Triggers.
@@ -122,9 +122,9 @@ type UrgentCallOncallInput struct {
 
 // UrgentCallFeedbackResponse is the JSON response from POST /api/v1/assistant/calls/{id}/feedback.
 type UrgentCallFeedbackResponse struct {
-	CallID         UrgentCallID           `json:"call_id"`
-	Feedback       CallFeedbackVerdict    `json:"feedback"`
-	AutoTightened  *UrgentCallAutoTighten `json:"auto_tightened,omitempty"`
+	CallID        UrgentCallID           `json:"call_id"`
+	Feedback      CallFeedbackVerdict    `json:"feedback"`
+	AutoTightened *UrgentCallAutoTighten `json:"auto_tightened,omitempty"`
 }
 
 // OutboundCallPurpose classifies why an outbound call is launching a realtime voice session.

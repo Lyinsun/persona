@@ -15,6 +15,15 @@ import (
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
+// PresenceOf builds UrgentCallPresence from desktop activity, calendar, active recording, and item state.
+func PresenceOf(desktop bool, cal *prompts.SnapshotCalendar, activeRec, handled bool, now time.Time) assistantwire.UrgentCallPresence {
+	return assistantwire.UrgentCallPresence{
+		DesktopActive: desktop,
+		InMeeting:     activeRec || ActiveMeeting(cal, now),
+		ItemHandled:   handled,
+	}
+}
+
 // ActiveMeeting reports whether cal contains a calendar event in progress at now.
 func ActiveMeeting(cal *prompts.SnapshotCalendar, now time.Time) bool {
 	if cal == nil {
@@ -26,6 +35,17 @@ func ActiveMeeting(cal *prompts.SnapshotCalendar, now time.Time) bool {
 		}
 	}
 	return false
+}
+
+// NewOncallInput constructs an UrgentCallOncallInput from an inbox item's structured oncall fields.
+func NewOncallInput(key, source, title, summary, preview string, oc *connectorwire.OncallSignal, assigned, mentioned, handled bool) assistantwire.UrgentCallOncallInput {
+	if summary == "" {
+		summary = preview
+	}
+	return assistantwire.UrgentCallOncallInput{
+		ItemKey: key, Source: source, Title: title, Summary: summary, ChatName: oc.ChatName, TicketRef: oc.TicketRef,
+		Severity: oc.Severity, Assigned: oc.Assigned || assigned, Mentioned: oc.Mentioned || mentioned, Handled: handled,
+	}
 }
 
 // pendingOncallEscalation holds an oncall alert that was pushed first and will escalate to a call

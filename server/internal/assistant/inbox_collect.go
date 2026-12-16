@@ -8,11 +8,11 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/inboxage"
 	"github.com/nwverse/persona/server/internal/assistant/inboxview"
+	"github.com/nwverse/persona/server/internal/assistant/urgentcall"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
 )
 
-// larkRequestAccount sets a Feishu item's OLAccount for the lark.account the hub runs with now.
 func (b *inboxBook) larkRequestAccount(it *InboxItem) {
 	if it.Lark == nil {
 		return
@@ -23,8 +23,6 @@ func (b *inboxBook) larkRequestAccount(it *InboxItem) {
 	}
 }
 
-// larkItemAccount is the gateway account a Feishu item came from; zero in rows from before accounts were recorded
-// is account 1.
 func larkItemAccount(it *InboxItem) int {
 	if it.Lark == nil {
 		return 0
@@ -32,10 +30,6 @@ func larkItemAccount(it *InboxItem) int {
 	return max(it.Lark.AccountID, 1)
 }
 
-// InboxCollected is inbox.collected: what one collection of the hub read. It applies what changed; the items a
-// plugin's connector starts enter the list once triaged (admitInbox, in the background): until then nothing lists,
-// stores or works on them. A round older than the last one applied of the hub's run is dropped (it was held up on the
-// way); while what the inbox keeps can't be read the round is refused (errInboxUnavailable: the hub hands it again).
 func (s *Service) InboxCollected(ctx context.Context, r assistantwire.InboxRound) error {
 	if err := s.inboxReady(ctx); err != nil {
 		return err
@@ -109,10 +103,8 @@ func (s *Service) InboxCollected(ctx context.Context, r assistantwire.InboxRound
 	}
 	for _, src := range r.Sources {
 		if src.ReadError != "" && len(src.Things) == 0 {
-			continue // not read, and nothing held for it: what it had stays, and so does its held-back count
+			continue
 		}
-		// A failed source may still carry what an earlier round read while the manager was away (the hub's held round,
-		// mergeRounds): those things are applied; the failure is noted below either way.
 		changed = append(changed, s.collectSource(ctx, src)...)
 	}
 	b.mu.Lock()
@@ -133,15 +125,12 @@ func (s *Service) InboxCollected(ctx context.Context, r assistantwire.InboxRound
 			}
 		}
 	}
-	// Done past inboxForget leaves memory; its row stays as history until purgeInboxHistory (below) deletes it.
 	for id, it := range b.items {
 		if !r.Replay && it.DoneAt != nil && time.Since(*it.DoneAt) > inboxForget {
 			b.drop(id)
 		}
 	}
 	now := time.Now()
-	// The round's last step files and tiers what it changed: those writes are taken up again (roundWrite), and the
-	// mutes' filings join them. A row that fails is undone to what it holds, and the sources bring it again (#91).
 	for _, it := range changed {
 		b.roundWrite(it)
 	}
@@ -195,7 +184,17 @@ func (s *Service) InboxCollected(ctx context.Context, r assistantwire.InboxRound
 	}
 	saved := s.savedInboxItems(changed, failed)
 	s.observeCriterionInboxEvents(ctx, saved)
-	s.observeUrgentOncallInbox(ctx, saved, now)
+	var inputs []assistantwire.UrgentCallOncallInput
+	for _, it := range saved {
+		if it != nil && it.Connector != nil && it.Connector.Oncall != nil {
+			inputs = append(inputs, urgentcall.NewOncallInput(it.ID, it.Source, it.Title, it.Summary, it.Preview, it.Connector.Oncall,
+				it.Connector.OwnerAssigned, it.Kind == KindMention || (it.Lark != nil && it.Lark.AtMe),
+				it.DoneAt != nil || it.Read || it.OwnerResponse != nil || it.SettledOf != ""))
+		}
+	}
+	if len(inputs) > 0 {
+		s.urgentcall().ObserveOncallInbox(ctx, inputs, now)
+	}
 	s.ageOutInboxNoise(ctx, now)
 	s.handoffLarkMentions(ctx)
 	if st := s.inboxDB(); st != nil {
@@ -245,27 +244,6 @@ func (s *Service) inboxItemHandled(itemKey string) bool {
 	it := s.inbox.items[itemKey]
 	s.inbox.mu.Unlock()
 	return it == nil || it.DoneAt != nil || it.Read || it.OwnerResponse != nil || it.SettledOf != ""
-}
-
-func (s *Service) observeUrgentOncallInbox(ctx context.Context, items []*InboxItem, now time.Time) {
-	var inputs []assistantwire.UrgentCallOncallInput
-	for _, it := range items {
-		if it == nil || it.Connector == nil || it.Connector.Oncall == nil {
-			continue
-		}
-		oc, summary := it.Connector.Oncall, it.Summary
-		if summary == "" {
-			summary = it.Preview
-		}
-		inputs = append(inputs, assistantwire.UrgentCallOncallInput{
-			ItemKey: it.ID, Source: it.Source, Title: it.Title, Summary: summary, ChatName: oc.ChatName, TicketRef: oc.TicketRef,
-			Severity: oc.Severity, Assigned: oc.Assigned || it.Connector.OwnerAssigned, Mentioned: oc.Mentioned || it.Kind == KindMention || (it.Lark != nil && it.Lark.AtMe),
-			Handled: it.DoneAt != nil || it.Read || it.OwnerResponse != nil || it.SettledOf != "",
-		})
-	}
-	if len(inputs) > 0 {
-		s.urgentcall().ObserveOncallInbox(ctx, inputs, now)
-	}
 }
 
 func (it *InboxItem) noiseCanAgeOut(cutoff time.Time) bool {

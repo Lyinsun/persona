@@ -42,34 +42,58 @@ func (h urgentcallHost) Presence(ctx context.Context, now time.Time, itemKey str
 	h.s.fleet.mu.Lock()
 	desktop := h.s.fleet.clients.DesktopActive
 	h.s.fleet.mu.Unlock()
-	inMeeting := urgentcall.ActiveMeeting(snapshotCalendar(h.s.connectorSnapshots(ctx), now), now)
-	if !inMeeting && h.s.rec != nil {
+	activeRec := false
+	if h.s.rec != nil {
 		if m := h.s.settings(ctx).MachineID; m != "" {
-			if active, err := h.s.rec.MeetingTurnAgentRunning(ctx, m); err == nil && active {
-				inMeeting = true
-			}
+			activeRec, _ = h.s.rec.MeetingTurnAgentRunning(ctx, m)
 		}
 	}
-	return assistantwire.UrgentCallPresence{DesktopActive: desktop, InMeeting: inMeeting, ItemHandled: h.s.inboxItemHandled(itemKey)}
+	return urgentcall.PresenceOf(desktop, snapshotCalendar(h.s.connectorSnapshots(ctx), now), activeRec, h.s.inboxItemHandled(itemKey), now)
 }
 
-func (h urgentcallHost) ChannelsCopied(machine, session, title, body string) { h.s.channelsCopied(machine, session, title, body) }
-func (h urgentcallHost) ChannelsPushed(machine, session, title, body string) { h.s.channelsPushed(machine, session, title, body) }
-func (h urgentcallHost) ExitRedacts(ctx context.Context, text, sid, space string) bool { return h.s.exitPolicy(ctx, text, sid, space).Redact }
+func (h urgentcallHost) ChannelsCopied(machine, session, title, body string) {
+	h.s.channelsCopied(machine, session, title, body)
+}
+func (h urgentcallHost) ChannelsPushed(machine, session, title, body string) {
+	h.s.channelsPushed(machine, session, title, body)
+}
+func (h urgentcallHost) ExitRedacts(ctx context.Context, text, sid, space string) bool {
+	return h.s.exitPolicy(ctx, text, sid, space).Redact
+}
 func (h urgentcallHost) JustMeNow(machine, sid string) bool { return h.s.justMeNow(machine, sid) }
-func (h urgentcallHost) MainConversation(ctx context.Context) (string, string) { cfg := h.s.settings(ctx); return cfg.MachineID, cfg.Main }
-func (h urgentcallHost) NorthStarNoted() { h.s.northStar().RecordingNoted() }
+func (h urgentcallHost) MainConversation(ctx context.Context) (string, string) {
+	cfg := h.s.settings(ctx)
+	return cfg.MachineID, cfg.Main
+}
+func (h urgentcallHost) NorthStarNoted()                               { h.s.northStar().RecordingNoted() }
 func (h urgentcallHost) PendingIx(id string) (proto.Interaction, bool) { return h.s.pendingIx(id) }
-func (h urgentcallHost) PushResult(ctx context.Context, n Notification) (NotifyResult, error) { return h.s.pushResult(withCard(ctx, cardUrgentCall), n) }
-func (h urgentcallHost) RecordNotify(ctx context.Context, machine, session, missed string) { h.s.northStar().RecordNotify(ctx, machine, session, missed) }
-func (h urgentcallHost) RedactedNotice(ctx context.Context, l i18n.Lang, space string) (string, string) { return h.s.redactedNotice(ctx, l, space) }
-func (h urgentcallHost) ReviewCallLive(ctx context.Context, c db.UrgentCall, state string, device wireids.DeviceID, now time.Time) { h.s.reviewCallLive(ctx, c, state, device, now) }
-func (h urgentcallHost) Ringer() urgentcall.CallRinger { r, _ := h.s.hub.(urgentcall.CallRinger); return r }
-func (h urgentcallHost) SelfSpace(ctx context.Context, self string) (string, bool) { return h.s.selfSpace(ctx, self) }
+func (h urgentcallHost) PushResult(ctx context.Context, n Notification) (NotifyResult, error) {
+	return h.s.pushResult(withCard(ctx, cardUrgentCall), n)
+}
+func (h urgentcallHost) RecordNotify(ctx context.Context, machine, session, missed string) {
+	h.s.northStar().RecordNotify(ctx, machine, session, missed)
+}
+func (h urgentcallHost) RedactedNotice(ctx context.Context, l i18n.Lang, space string) (string, string) {
+	return h.s.redactedNotice(ctx, l, space)
+}
+func (h urgentcallHost) ReviewCallLive(ctx context.Context, c db.UrgentCall, state string, device wireids.DeviceID, now time.Time) {
+	h.s.reviewCallLive(ctx, c, state, device, now)
+}
+func (h urgentcallHost) Ringer() urgentcall.CallRinger {
+	r, _ := h.s.hub.(urgentcall.CallRinger)
+	return r
+}
+func (h urgentcallHost) SelfSpace(ctx context.Context, self string) (string, bool) {
+	return h.s.selfSpace(ctx, self)
+}
 func (h urgentcallHost) ToolsChanged() {
 	if err := h.s.hub.Tell(assistantwire.EventToolsChanged, map[string]any{}); err != nil {
 		h.s.logf("assistant: %s: %v", assistantwire.EventToolsChanged, err)
 	}
 }
-func (h urgentcallHost) TrackRedacts(ctx context.Context, space string) bool { return h.s.trackPolicy(ctx, space).Redact }
-func (h urgentcallHost) WorkEvent(machine, session, kind string, detail map[string]any) { h.s.workEvent(machine, session, kind, detail) }
+func (h urgentcallHost) TrackRedacts(ctx context.Context, space string) bool {
+	return h.s.trackPolicy(ctx, space).Redact
+}
+func (h urgentcallHost) WorkEvent(machine, session, kind string, detail map[string]any) {
+	h.s.workEvent(machine, session, kind, detail)
+}

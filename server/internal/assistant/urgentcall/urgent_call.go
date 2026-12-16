@@ -69,17 +69,17 @@ type Quiet struct {
 
 // CallSettings is assistant.urgent_call.
 type CallSettings struct {
-	Enabled            bool                                                                      `json:"enabled"`
-	Rules              []Rule                                                                    `json:"rules"`
+	Enabled            bool                                                                        `json:"enabled"`
+	Rules              []Rule                                                                      `json:"rules"`
 	Triggers           map[assistantwire.UrgentCallTriggerID]assistantwire.UrgentCallTriggerConfig `json:"triggers,omitempty"`
-	OncallP0BreakQuiet bool                                                                      `json:"oncall_p0_break_quiet"`
-	DailyCap           int                                                                       `json:"daily_cap"`
-	Quiet              *Quiet                                                                    `json:"quiet"`
-	RetryMinutes       int                                                                       `json:"retry_minutes"`
+	OncallP0BreakQuiet bool                                                                        `json:"oncall_p0_break_quiet"`
+	DailyCap           int                                                                         `json:"daily_cap"`
+	Quiet              *Quiet                                                                      `json:"quiet"`
+	RetryMinutes       int                                                                         `json:"retry_minutes"`
 	// RingComputers: a call rings the computers too (the Persona pages open that ring, the browsers with Web Push
 	// that do), besides the phones; nil is on (the default, and every setting saved before it). A client that does not
 	// know it leaves it out of what it saves, and the saved value stays (putUrgentSettings).
-	RingComputers   *bool                                `json:"ring_computers,omitempty"`
+	RingComputers   *bool                                 `json:"ring_computers,omitempty"`
 	AutoTightenings []assistantwire.UrgentCallAutoTighten `json:"auto_tightenings,omitempty"`
 }
 
