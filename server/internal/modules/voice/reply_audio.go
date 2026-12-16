@@ -174,6 +174,9 @@ func (c *conversation) closeReply(cut bool) {
 		return
 	}
 	c.replyOpen = false
+	if !cut {
+		c.noteReadbackReplyEndLocked(time.Now())
+	}
 	if c.version >= 2 && !c.dictation {
 		c.sendApp(map[string]any{"type": "reply", "state": replyEnd})
 	}

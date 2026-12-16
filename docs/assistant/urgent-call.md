@@ -33,13 +33,21 @@ A call that fails any of these goes out as a P0 push instead and is counted as `
 | `owner_asked`: the quote is the owner's own words in this conversation within 7 days | `no_quote` |
 | `rule`: the id is in the current list; `happening` is one factual line (8–120 characters) | `no_rule`, `no_happening` |
 | There is something for the owner to do: an open card, or the notice's action | `no_action` |
-| The matter has not rung before (same card or `related_key`), the retry aside | `already_called` |
-| Not inside the urgent-call quiet hours, if the owner set any (none by default) | `quiet` |
+| The matter has not rung before (same card or `related_key`), the retry aside (oncall keys retained 7 days) | `already_called` |
+| Not inside the urgent-call quiet hours, if the owner set any (none by default; oncall P0 may override only when `oncall_p0_break_quiet` is explicitly enabled) | `quiet` |
 | Fewer than `daily_cap` matters rang today (1–10, default 3); a matter's one retry is not counted again | `cap` |
 | At least 10 minutes since a call about another matter | `spacing` |
-| A phone can take calls (VoIP registered, its relay knows `voip`) | `no_phone` |
+| A phone or ringing computer can take calls (VoIP registered or computer ringing enabled) | `no_phone` |
+| Oncall trigger is enabled (`triggers.oncall.enabled`) | `trigger_off` |
+| Oncall source is the built-in `larkcli` connector and matches the owner's `trusted_senders` (and optional `trusted_chats`) whitelist | `no_trusted_source`, `untrusted_source` |
+| Oncall card has a valid `SentAt` within the 15-minute freshness window (older or undated cards push only) | `stale` |
+| Oncall severity (`P0` / `P1`) meets `triggers.oncall.min_severity` | `severity_filtered` |
+| Oncall card explicitly assigns or directly `@`-mentions the owner on that card (never `@all`, cc, or topic inheritance) | `not_addressed` |
+| Matter was not already handled in Persona before the push-first window elapsed | `already_handled` |
+| Owner is not currently active at a computer (`DesktopActive`) | `at_computer` |
+| Owner is not currently in a non-all-day calendar meeting or active recording | `in_meeting` |
 
-The call record keeps which rule matched (id and its text at the time).
+The call record keeps which rule matched (id and its text at the time). Oncall notices always push first and escalate to a call only if unhandled after the configured 2–5 minute window (default 3 minutes). Transient settings/store/dial failures keep the pending escalation with 30-second backoff (up to 3 attempts) before falling back to a P0 push.
 
 ## Flow
 
@@ -125,7 +133,13 @@ review with the session's voice ([weekly-review.md](weekly-review.md) "On the iP
 
 ### Voice approval
 
-On the call the owner may approve the call's own card, plans and tool permissions included, by voice: Persona reads the decision back and it counts only after the owner says "confirm". Every other card still needs a tap.
+In an answered outbound realtime call (`mode: "call"`), spoken approvals follow a server-enforced three-tier fail-closed policy:
+
+- **Low risk (direct after owner speaks)**: ordinary voice-answerable questions, manager-verified read-only commands (`ReadOnlyCommand`), and workspace-scoped read tools (`Read`, `Grep`, `Glob`, `LS`).
+- **Medium risk (verbatim target read-back + explicit "confirm" after reply-end)**: strictly AST-parsed exact local test commands (`go test` with in-workspace package paths and only `-run`, `-count`, `-v`, `-race`, `-short`, `-timeout`, `-cover` without path-bearing flag values, plus zero-argument `npm test`, `make test`, `cargo test`). Confirmation is bound to the active card ID, cleared on card switch, requires the speech gate on, and requires the owner's speech to begin strictly after the read-back reply ends (`reply-end`).
+- **High risk (strictly on-screen only)**: all file writes (`Edit`, `Write`, `MultiEdit`, `NotebookEdit` — the hub cannot verify node-side symlink realpaths), all plans (`IxPlan`), delete, outward send, deploy, forms/secrets, hub-classified owner decisions (`DecisionClass`), private/owner-proposal/batch cards, and any command outside the exact local-test whitelist.
+
+After an ended call, the owner may rate once whether the call was worth it (`POST /api/v1/assistant/calls/{id}/feedback`). Two consecutive "push would have been enough" verdicts for the same rule automatically tighten that rule by one step and record an undoable entry (`POST /api/v1/assistant/urgent-call/undo-tighten`).
 
 ## Settings
 

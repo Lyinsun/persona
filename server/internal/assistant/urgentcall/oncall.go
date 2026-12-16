@@ -17,12 +17,14 @@ import (
 
 const (
 	// maxOncallCardAge limits how old an oncall card may be and still escalate to a phone call (S2).
-	// Older replayed/edited cards push only, never ring.
+	// Older or undated cards push only, never ring.
 	maxOncallCardAge = 15 * time.Minute
 	// oncallCalledRetention keeps called item keys for 7 days to prevent replay calls across day boundaries (S2).
-	oncallCalledRetention = 7 * 24 * time.Hour
-	maxCalledKeys         = 256
-	maxOncallCandidates   = 16
+	oncallCalledRetention  = 7 * 24 * time.Hour
+	maxCalledKeys          = 256
+	maxOncallCandidates    = 16
+	maxEscalationAttempts  = 3
+	escalationRetryBackoff = 30 * time.Second
 )
 
 // pendingOncallEscalation holds an oncall alert that was pushed first and will escalate to a call
@@ -43,6 +45,7 @@ type pendingOncallEscalation struct {
 	Conversation wireids.ConversationID       `json:"conversation,omitempty"`
 	PushedAt     time.Time                    `json:"pushed_at"`
 	EscalateAt   time.Time                    `json:"escalate_at"`
+	Attempts     int                          `json:"attempts,omitempty"`
 }
 
 // PresenceOf builds UrgentCallPresence from desktop activity, calendar, active recording, and item state.
@@ -145,7 +148,7 @@ func EvaluateOncall(
 	if ok, reason := trustedSourceAllowed(trig, in.SenderApp, in.Chat); !ok {
 		return false, reason
 	}
-	if !in.SentAt.IsZero() && now.Sub(in.SentAt) > maxOncallCardAge {
+	if in.SentAt.IsZero() || now.Sub(in.SentAt) > maxOncallCardAge {
 		return false, SkipStale
 	}
 	if !severityAllowed(in.Severity, trig.MinSeverity) {
@@ -250,9 +253,19 @@ func (s *Component) ObserveOncallInbox(ctx context.Context, items []assistantwir
 		recent, _ = st.UrgentCallsSince(ctx, s.startOfDay(ctx, now).Add(-24*time.Hour))
 	}
 
+	type oncallLogEntry struct {
+		severity  connectorwire.OncallSeverity
+		windowMin int
+		stale     bool
+	}
 	var toPush []assistantwire.Notification
+	var logEntries []oncallLogEntry
 	wake := false
-	_ = s.mutateRuntime(ctx, func(rt *urgentRuntime) bool {
+	err = s.mutateRuntime(ctx, func(rt *urgentRuntime) bool {
+		// Reset attempt-local side effects on every CAS retry so retries never duplicate pushes or logs (R7).
+		toPush = nil
+		logEntries = nil
+		wake = false
 		changed := false
 		pruneCalledKeys(rt, now)
 		for _, in := range items {
@@ -310,14 +323,14 @@ func (s *Component) ObserveOncallInbox(ctx context.Context, items []assistantwir
 				"severity": string(in.Severity),
 				"chat":     chatLabel,
 			}), TitleMax)
-			// Stale card (S2): push only, never schedule a call.
-			if !in.SentAt.IsZero() && now.Sub(in.SentAt) > maxOncallCardAge {
+			// Stale or undated card (S2, R9): push only, never schedule a call.
+			if in.SentAt.IsZero() || now.Sub(in.SentAt) > maxOncallCardAge {
 				redTitle, redBody := s.redactOncallNotice(ctx, conv, title, sanitizeSpoken(in.Summary, 180))
 				toPush = append(toPush, assistantwire.Notification{
 					Subtitle: "Persona", DeviceID: machine, SessionID: conv,
 					Title: redTitle, Body: redBody, Level: assistantwire.LevelP0, RelatedKey: "oncall:stale:" + in.ItemKey,
 				})
-				s.host.Logf("assistant: urgent_call oncall skipped (severity=%s reason=%s)", in.Severity, SkipStale)
+				logEntries = append(logEntries, oncallLogEntry{severity: in.Severity, stale: true})
 				continue
 			}
 			pushBody := i18n.T(l, "assistant-urgent_call.oncall_push_body", i18n.Args{
@@ -357,11 +370,21 @@ func (s *Component) ObserveOncallInbox(ctx context.Context, items []assistantwir
 			}
 			changed = true
 			wake = true
-			// Privacy: log only severity and window, never message text, names, or links.
-			s.host.Logf("assistant: urgent_call oncall queued (severity=%s window_min=%d)", in.Severity, windowMin)
+			logEntries = append(logEntries, oncallLogEntry{severity: in.Severity, windowMin: windowMin})
 		}
 		return changed
 	})
+	if err != nil {
+		return
+	}
+	for _, entry := range logEntries {
+		if entry.stale {
+			s.host.Logf("assistant: urgent_call oncall skipped (severity=%s reason=%s)", entry.severity, SkipStale)
+		} else {
+			// Privacy: log only severity and window, never message text, names, or links.
+			s.host.Logf("assistant: urgent_call oncall queued (severity=%s window_min=%d)", entry.severity, entry.windowMin)
+		}
+	}
 	for _, n := range toPush {
 		_, _ = s.host.PushResult(ctx, n)
 	}
@@ -391,40 +414,113 @@ func pruneCalledKeys(rt *urgentRuntime, now time.Time) {
 	}
 }
 
+func earliestTime(a, b time.Time) time.Time {
+	if a.IsZero() {
+		return b
+	}
+	if b.IsZero() || a.Before(b) {
+		return a
+	}
+	return b
+}
+
+// removePendingEscalation deletes key from rt.Pending (and optionally records it in rt.CalledKeys).
+func (s *Component) removePendingEscalation(ctx context.Context, key string, markCalled bool, now time.Time) {
+	_ = s.mutateRuntime(ctx, func(rt *urgentRuntime) bool {
+		changed := false
+		before := len(rt.Pending)
+		rt.Pending = slices.DeleteFunc(rt.Pending, func(p pendingOncallEscalation) bool { return p.Key == key })
+		if len(rt.Pending) != before {
+			changed = true
+		}
+		if markCalled {
+			if rt.CalledKeys == nil {
+				rt.CalledKeys = map[string]time.Time{}
+			}
+			rt.CalledKeys[key] = now.UTC()
+			pruneCalledKeys(rt, now)
+			changed = true
+		}
+		return changed
+	})
+}
+
+// deferOrFallbackDue keeps a due escalation in rt.Pending with backoff after a transient read or dial error,
+// or removes it and sends a redacted P0 fallback push once maxEscalationAttempts is reached (R3).
+func (s *Component) deferOrFallbackDue(ctx context.Context, p pendingOncallEscalation, reason string, now time.Time) time.Time {
+	attempts := p.Attempts + 1
+	if attempts < maxEscalationAttempts {
+		retryAt := now.Add(escalationRetryBackoff).UTC()
+		_ = s.mutateRuntime(ctx, func(rt *urgentRuntime) bool {
+			idx := slices.IndexFunc(rt.Pending, func(cur pendingOncallEscalation) bool { return cur.Key == p.Key })
+			if idx < 0 {
+				p.Attempts = attempts
+				p.EscalateAt = retryAt
+				rt.Pending = append(rt.Pending, p)
+				return true
+			}
+			rt.Pending[idx].Attempts = attempts
+			rt.Pending[idx].EscalateAt = retryAt
+			return true
+		})
+		s.host.Logf("assistant: urgent_call oncall escalation retry scheduled (severity=%s attempts=%d reason=%s)", p.Severity, attempts, reason)
+		return retryAt
+	}
+	s.removePendingEscalation(ctx, p.Key, false, now)
+	s.host.NorthStarNoted()
+	s.host.WorkEvent(string(p.Machine), string(p.Conversation), SkippedEvent, map[string]any{
+		"reason": reason,
+		"rule":   string(assistantwire.UrgentTriggerOncall),
+	})
+	s.host.Logf("assistant: urgent_call oncall escalation exhausted (severity=%s reason=%s)", p.Severity, reason)
+	redTitle, redBody := s.redactOncallNotice(ctx, string(p.Conversation), p.Title, p.Summary)
+	_, _ = s.host.PushResult(ctx, assistantwire.Notification{
+		Subtitle:   "Persona",
+		DeviceID:   string(p.Machine),
+		SessionID:  string(p.Conversation),
+		Title:      redTitle,
+		Body:       redBody,
+		Level:      assistantwire.LevelP0,
+		RelatedKey: "oncall:fallback:" + p.Key,
+	})
+	return time.Time{}
+}
+
 // processPendingEscalations checks due push-first oncall escalations and returns the next due time.
+// Pending entries remain stored until evaluation or dialing finishes; transient read/dial errors keep the
+// entry with backoff and fall back to a P0 push after maxEscalationAttempts (R3).
 func (s *Component) processPendingEscalations(ctx context.Context, now time.Time) time.Time {
+	rt, err := s.loadRuntime(ctx)
+	if err != nil {
+		return now.Add(escalationRetryBackoff).UTC()
+	}
+	if len(rt.Pending) == 0 {
+		return time.Time{}
+	}
 	var due []pendingOncallEscalation
 	var next time.Time
-	err := s.mutateRuntime(ctx, func(rt *urgentRuntime) bool {
-		if len(rt.Pending) == 0 {
-			return false
+	for _, p := range rt.Pending {
+		if !p.EscalateAt.After(now) {
+			due = append(due, p)
+			continue
 		}
-		var keep []pendingOncallEscalation
-		for _, p := range rt.Pending {
-			if !p.EscalateAt.After(now) {
-				due = append(due, p)
-				continue
-			}
-			keep = append(keep, p)
-			if next.IsZero() || p.EscalateAt.Before(next) {
-				next = p.EscalateAt
-			}
-		}
-		if len(due) == 0 {
-			return false
-		}
-		rt.Pending = keep
-		return true
-	})
-	if err != nil || len(due) == 0 {
+		next = earliestTime(next, p.EscalateAt)
+	}
+	if len(due) == 0 {
 		return next
 	}
 	set, err := s.Settings(ctx)
 	if err != nil {
+		for _, p := range due {
+			next = earliestTime(next, s.deferOrFallbackDue(ctx, p, "settings_read_failed", now))
+		}
 		return next
 	}
 	st := s.CallStore()
 	if st == nil {
+		for _, p := range due {
+			next = earliestTime(next, s.deferOrFallbackDue(ctx, p, "store_unavailable", now))
+		}
 		return next
 	}
 	loc := s.host.Location(ctx)
@@ -432,6 +528,7 @@ func (s *Component) processPendingEscalations(ctx context.Context, now time.Time
 		presence := s.host.Presence(ctx, now, p.Key)
 		recent, rerr := st.UrgentCallsSince(ctx, s.startOfDay(ctx, now).Add(-24*time.Hour))
 		if rerr != nil {
+			next = earliestTime(next, s.deferOrFallbackDue(ctx, p, "calls_read_failed", now))
 			continue
 		}
 		in := assistantwire.UrgentCallOncallInput{
@@ -453,6 +550,7 @@ func (s *Component) processPendingEscalations(ctx context.Context, now time.Time
 		}
 		ok, reason := EvaluateOncall(set, in, presence, recent, now, loc)
 		if !ok {
+			s.removePendingEscalation(ctx, p.Key, false, now)
 			s.host.NorthStarNoted()
 			s.host.WorkEvent(string(p.Machine), string(p.Conversation), SkippedEvent, map[string]any{
 				"reason": reason,
@@ -492,20 +590,14 @@ func (s *Component) processPendingEscalations(ctx context.Context, now time.Time
 		}
 		call, _, res, cerr := s.StartOutboundCall(ctx, st, packet, WhyRule, "oncall:"+p.Key, now)
 		if cerr != nil {
-			s.host.Logf("assistant: urgent_call oncall start failed (severity=%s)", p.Severity)
+			next = earliestTime(next, s.deferOrFallbackDue(ctx, p, "dial_failed", now))
 			continue
 		}
 		if res.Devices == 0 {
+			s.removePendingEscalation(ctx, p.Key, false, now)
 			s.urgentPush(ctx, call, call.Title, call.Body)
 		} else {
-			_ = s.mutateRuntime(ctx, func(rt *urgentRuntime) bool {
-				if rt.CalledKeys == nil {
-					rt.CalledKeys = map[string]time.Time{}
-				}
-				rt.CalledKeys[p.Key] = now.UTC()
-				pruneCalledKeys(rt, now)
-				return true
-			})
+			s.removePendingEscalation(ctx, p.Key, true, now)
 		}
 	}
 	return next

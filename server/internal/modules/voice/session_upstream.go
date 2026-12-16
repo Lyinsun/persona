@@ -755,6 +755,7 @@ func (c *conversation) handleLocked(gen int, e event) []byte {
 		}
 		if strings.TrimSpace(e.text) != "" && !(c.tts != nil && c.ttsDropText) {
 			c.modelActed(time.Now())
+			c.noteReadbackReplyStartLocked()
 		}
 		if c.av != nil {
 			// The expression tag its line opens with, cut from its words before the captions, the lines and the TTS take
@@ -772,6 +773,7 @@ func (c *conversation) handleLocked(gen int, e event) []byte {
 		}
 	case evReply:
 		now := time.Now()
+		c.noteReadbackReplyStartLocked()
 		if c.tts != nil {
 			c.confirmCutIn(now, "the model's next reply") // the speech before it, before this reply is under way
 		}
@@ -835,6 +837,7 @@ func (c *conversation) handleLocked(gen int, e event) []byte {
 			if c.av != nil {
 				c.av.upRoute = "" // the next reply decides again
 			}
+			c.noteReadbackReplyEndLocked(time.Now())
 		}
 		c.closeAsst()
 	case evInterrupted:

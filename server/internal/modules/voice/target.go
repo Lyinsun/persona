@@ -250,19 +250,19 @@ func (c *conversation) prepare(ctx context.Context, machine, session string, rec
 		checked := <-callCheck
 		if checked.err != nil {
 			wg.Wait()
-			return prepared{err: &codedError{code: codeCallInvalid, msg: "outbound call could not be verified"}}
+			return prepared{err: &codedError{code: codeCallInvalid, msg: i18n.T(c.language(), "voice-session.call_unverified")}}
 		}
 		if checked.res.callState != "answered" && checked.res.callState != "ringing" {
 			wg.Wait()
-			return prepared{err: &codedError{code: codeCallInvalid, msg: "outbound call is not active"}}
+			return prepared{err: &codedError{code: codeCallInvalid, msg: i18n.T(c.language(), "voice-session.call_inactive")}}
 		}
 		if !checked.res.answeredAt.IsZero() && time.Since(checked.res.answeredAt) > maxOutboundCallAnswerAge {
 			wg.Wait()
-			return prepared{err: &codedError{code: codeCallInvalid, msg: "outbound call answer window expired"}}
+			return prepared{err: &codedError{code: codeCallInvalid, msg: i18n.T(c.language(), "voice-session.call_expired")}}
 		}
 		if checked.res.conversation != "" && checked.res.conversation != session {
 			wg.Wait()
-			return prepared{err: &codedError{code: codeCallInvalid, msg: "outbound call belongs to another conversation"}}
+			return prepared{err: &codedError{code: codeCallInvalid, msg: i18n.T(c.language(), "voice-session.call_wrong_conversation")}}
 		}
 		packet = checked.res.packet
 	}

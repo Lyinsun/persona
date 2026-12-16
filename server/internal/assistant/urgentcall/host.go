@@ -76,6 +76,8 @@ type Component struct {
 	urgentWake chan struct{}
 	// runtimeMu serializes persisted runtime state (outbound context packets, pending escalations, feedback streaks).
 	runtimeMu sync.Mutex
+	// settingsMu serializes CAS read-modify-write updates to assistant.urgent_call settings (R10).
+	settingsMu sync.Mutex
 }
 
 // New is urgent calls on h, with the loop's wake-up the Service made in its New.

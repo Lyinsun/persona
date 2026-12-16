@@ -29,6 +29,8 @@ export interface OutboundVoiceRequest {
   contextPacket?: OutboundCallContextPacket;
   fallbackAfterMs?: number;
   onOutcome?: (outcome: "ready" | "fallback") => void;
+  /** Aborted as soon as the request settles to fallback so a late realtime connection is ended immediately. */
+  signal?: AbortSignal;
 }
 
 /** How long a request waits for its page to show the conversation, unless it says otherwise. */
@@ -64,11 +66,15 @@ export function requestVoiceCall(mid: string, sid: string, within = REQUEST_MS, 
   if (outbound?.onOutcome) {
     let settled = false;
     const rawOnOutcome = outbound.onOutcome;
+    const controller = new AbortController();
     const settle = (outcome: "ready" | "fallback") => {
       if (settled) return;
       settled = true;
       clearPendingDeadline(req);
       if (pending === req) pending = null;
+      if (outcome === "fallback" && !controller.signal.aborted) {
+        controller.abort();
+      }
       rawOnOutcome(outcome);
     };
     const fallbackMs = Math.max(1, outbound.fallbackAfterMs ?? outbound.contextPacket?.fallback_after_ms ?? DEFAULT_FALLBACK_MS);
@@ -76,7 +82,7 @@ export function requestVoiceCall(mid: string, sid: string, within = REQUEST_MS, 
       mid,
       sid,
       until: Date.now() + within,
-      outbound: { ...outbound, fallbackAfterMs: fallbackMs, onOutcome: settle },
+      outbound: { ...outbound, fallbackAfterMs: fallbackMs, onOutcome: settle, signal: controller.signal },
       settle,
     };
     req.deadlineTimer = setTimeout(() => settle("fallback"), fallbackMs);

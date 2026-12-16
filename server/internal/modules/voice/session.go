@@ -158,11 +158,15 @@ type conversation struct {
 	keptDropped, keptBytes int
 	// askCur is the card the tracker asks by voice (asks.go), askTold whether the model was told it: from then on what
 	// it hands over is the card's answer. askGen is the upstream session (gen) it was last told it in.
-	// askToldAt records when the read-back/question was delivered so medium-risk confirmations verify owner words after it.
-	askCur    string
-	askTold   bool
-	askGen    int
-	askToldAt time.Time
+	// askConfirmCard / askReadback* bind medium-risk confirmation to this card id and require the owner's speech
+	// to start strictly after the read-back reply finishes (reply-end), cleared whenever the card changes.
+	askCur             string
+	askTold            bool
+	askGen             int
+	askConfirmCard     string
+	askReadbackSentAt  time.Time
+	askReadbackReplied bool
+	askReadbackDoneAt  time.Time
 	// stopAt is when "Stop:" began to interrupt the bound conversation (zero: it did not, or that failed): a card
 	// that goes from then on was closed by it (asks.go).
 	stopAt time.Time

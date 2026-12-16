@@ -22,7 +22,6 @@ const (
 	maxStoredFeedback     = 512
 	maxPendingEscalations = 32
 	tightenThreshold      = 2 // two consecutive "push_enough" answers tighten the rule
-	runtimeCASAttempts    = 3
 )
 
 type revisionedSettingStore interface {
@@ -40,8 +39,6 @@ type urgentRuntime struct {
 	CalledKeys    map[string]time.Time                               `json:"called_keys,omitempty"`
 	Candidates    []connectorwire.OncallSourceCandidate              `json:"candidates,omitempty"`
 }
-
-var errRuntimeUnavailable = errors.New("urgent call runtime store read failed")
 
 func (s *Component) loadRuntime(ctx context.Context) (urgentRuntime, error) {
 	s.runtimeMu.Lock()
@@ -68,10 +65,26 @@ func (s *Component) loadRuntimeLocked(ctx context.Context) (urgentRuntime, error
 	return urgentRuntime{}, lastErr
 }
 
+// loadRuntimeWithRevisionLocked reads runtimeSettingsKey and its revision; it retries once on a transient error
+// and NEVER swallows a read error (M5).
+func (s *Component) loadRuntimeWithRevisionLocked(ctx context.Context, revStore revisionedSettingStore) (urgentRuntime, int64, error) {
+	var lastErr error
+	for attempt := 0; attempt < 2; attempt++ {
+		var rt urgentRuntime
+		rev, _, err := revStore.SettingWithRevision(ctx, runtimeSettingsKey, &rt)
+		if err == nil {
+			return rt, rev, nil
+		}
+		lastErr = err
+	}
+	return urgentRuntime{}, 0, lastErr
+}
+
 // mutateRuntime performs a safe read-modify-write on runtimeSettingsKey:
 //   - If reading fails, it aborts immediately without overwriting stored state (M5).
 //   - When the store supports SettingWithRevision + CompareSettingRevision (real Postgres),
-//     writes use optimistic CAS with bounded retries so concurrent updates never clobber each other.
+//     writes retry optimistic CAS until commit succeeds or ctx is cancelled (R7).
+//   - Callers MUST keep side effects (pushes, logs, wakes) outside the edit closure.
 func (s *Component) mutateRuntime(ctx context.Context, edit func(*urgentRuntime) bool) error {
 	s.runtimeMu.Lock()
 	defer s.runtimeMu.Unlock()
@@ -80,21 +93,23 @@ func (s *Component) mutateRuntime(ctx context.Context, edit func(*urgentRuntime)
 		return nil
 	}
 	revStore, hasCAS := st.(revisionedSettingStore)
-	for attempt := 0; attempt < runtimeCASAttempts; attempt++ {
-		rt, err := s.loadRuntimeLocked(ctx)
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		var (
+			rt  urgentRuntime
+			rev int64
+			err error
+		)
+		if hasCAS {
+			rt, rev, err = s.loadRuntimeWithRevisionLocked(ctx, revStore)
+		} else {
+			rt, err = s.loadRuntimeLocked(ctx)
+		}
 		if err != nil {
 			s.host.Logf("assistant: urgent_call runtime read failed: aborting write")
 			return err
-		}
-		var rev int64
-		if hasCAS {
-			var revCopy urgentRuntime
-			r, _, rerr := revStore.SettingWithRevision(ctx, runtimeSettingsKey, &revCopy)
-			if rerr != nil {
-				s.host.Logf("assistant: urgent_call runtime revision read failed: aborting write")
-				return rerr
-			}
-			rt, rev = revCopy, r
 		}
 		if !edit(&rt) {
 			return nil
@@ -111,7 +126,6 @@ func (s *Component) mutateRuntime(ctx context.Context, edit func(*urgentRuntime)
 		}
 		return st.PutSetting(ctx, runtimeSettingsKey, rt)
 	}
-	return errRuntimeUnavailable
 }
 
 func (s *Component) saveContextPacket(ctx context.Context, packet assistantwire.OutboundCallContextPacket) {
@@ -190,6 +204,7 @@ func (s *Component) RecordCallFeedback(
 	alreadyRated := false
 	shouldTighten := false
 	if err := s.mutateRuntime(ctx, func(rt *urgentRuntime) bool {
+		existingVerdict, alreadyRated, shouldTighten = "", false, false
 		if rt.Feedback == nil {
 			rt.Feedback = map[string]assistantwire.CallFeedbackVerdict{}
 		}
@@ -251,84 +266,80 @@ func (s *Component) RecordCallFeedback(
 	}, nil
 }
 
-// applyAutoTighten tightens ruleKey by one step and records an undoable entry with a unique ID on CallSettings.
+// applyAutoTighten tightens ruleKey by one step and records an undoable entry with a unique ID on CallSettings via CAS.
 func (s *Component) applyAutoTighten(ctx context.Context, ruleKey string, now time.Time) (*assistantwire.UrgentCallAutoTighten, error) {
-	st := s.host.Store()
-	if st == nil {
-		return nil, errors.New("no store")
-	}
-	set, err := s.Settings(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if set.Triggers == nil {
-		set.Triggers = defaultTriggers()
-	}
-	var rec *assistantwire.UrgentCallAutoTighten
 	entry := "t_" + randomHex(4)
 	stamp := now.UTC().Format(time.RFC3339)
-	if ruleKey == string(assistantwire.UrgentTriggerOncall) {
-		trig := set.OncallTrigger()
-		switch {
-		case trig.MinSeverity != connectorwire.OncallSeverityP0:
-			prev := trig.MinSeverity
-			trig.MinSeverity = connectorwire.OncallSeverityP0
-			set.Triggers[assistantwire.UrgentTriggerOncall] = trig
-			rec = &assistantwire.UrgentCallAutoTighten{
-				Entry:               entry,
-				Rule:                ruleKey,
-				Action:              assistantwire.UrgentTightenSeverityP0Only,
-				AppliedAt:           stamp,
-				PreviousMinSeverity: prev,
-				CurrentMinSeverity:  connectorwire.OncallSeverityP0,
+	var rec *assistantwire.UrgentCallAutoTighten
+	_, err := s.mutateSettings(ctx, func(set *CallSettings) (bool, error) {
+		rec = nil
+		if set.Triggers == nil {
+			set.Triggers = defaultTriggers()
+		}
+		if ruleKey == string(assistantwire.UrgentTriggerOncall) {
+			trig := set.OncallTrigger()
+			switch {
+			case trig.MinSeverity != connectorwire.OncallSeverityP0:
+				prev := trig.MinSeverity
+				trig.MinSeverity = connectorwire.OncallSeverityP0
+				set.Triggers[assistantwire.UrgentTriggerOncall] = trig
+				rec = &assistantwire.UrgentCallAutoTighten{
+					Entry:               entry,
+					Rule:                ruleKey,
+					Action:              assistantwire.UrgentTightenSeverityP0Only,
+					AppliedAt:           stamp,
+					PreviousMinSeverity: prev,
+					CurrentMinSeverity:  connectorwire.OncallSeverityP0,
+				}
+			case trig.PushWindowMinutes < OncallPushWindowMax:
+				prev := trig.PushWindowMinutes
+				trig.PushWindowMinutes = min(prev+1, OncallPushWindowMax)
+				set.Triggers[assistantwire.UrgentTriggerOncall] = trig
+				rec = &assistantwire.UrgentCallAutoTighten{
+					Entry:                 entry,
+					Rule:                  ruleKey,
+					Action:                assistantwire.UrgentTightenPushWindowLonger,
+					AppliedAt:             stamp,
+					PreviousPushWindowMin: prev,
+					CurrentPushWindowMin:  trig.PushWindowMinutes,
+				}
+			case set.OncallP0BreakQuiet:
+				set.OncallP0BreakQuiet = false
+				rec = &assistantwire.UrgentCallAutoTighten{
+					Entry:     entry,
+					Rule:      ruleKey,
+					Action:    assistantwire.UrgentTightenQuietOverrideOff,
+					AppliedAt: stamp,
+				}
+			case trig.Enabled:
+				trig.Enabled = false
+				set.Triggers[assistantwire.UrgentTriggerOncall] = trig
+				rec = &assistantwire.UrgentCallAutoTighten{
+					Entry:     entry,
+					Rule:      ruleKey,
+					Action:    assistantwire.UrgentTightenTriggerDisabled,
+					AppliedAt: stamp,
+				}
 			}
-		case trig.PushWindowMinutes < OncallPushWindowMax:
-			prev := trig.PushWindowMinutes
-			trig.PushWindowMinutes = min(prev+1, OncallPushWindowMax)
-			set.Triggers[assistantwire.UrgentTriggerOncall] = trig
-			rec = &assistantwire.UrgentCallAutoTighten{
-				Entry:                 entry,
-				Rule:                  ruleKey,
-				Action:                assistantwire.UrgentTightenPushWindowLonger,
-				AppliedAt:             stamp,
-				PreviousPushWindowMin: prev,
-				CurrentPushWindowMin:  trig.PushWindowMinutes,
-			}
-		case set.OncallP0BreakQuiet:
-			set.OncallP0BreakQuiet = false
-			rec = &assistantwire.UrgentCallAutoTighten{
-				Entry:     entry,
-				Rule:      ruleKey,
-				Action:    assistantwire.UrgentTightenQuietOverrideOff,
-				AppliedAt: stamp,
-			}
-		case trig.Enabled:
-			trig.Enabled = false
-			set.Triggers[assistantwire.UrgentTriggerOncall] = trig
-			rec = &assistantwire.UrgentCallAutoTighten{
-				Entry:     entry,
-				Rule:      ruleKey,
-				Action:    assistantwire.UrgentTightenTriggerDisabled,
-				AppliedAt: stamp,
+		} else {
+			i := slices.IndexFunc(set.Rules, func(r Rule) bool { return r.ID == ruleKey && !r.Disabled })
+			if i >= 0 {
+				set.Rules[i].Disabled = true
+				rec = &assistantwire.UrgentCallAutoTighten{
+					Entry:     entry,
+					Rule:      ruleKey,
+					Action:    assistantwire.UrgentTightenRuleDisabled,
+					AppliedAt: stamp,
+				}
 			}
 		}
-	} else {
-		i := slices.IndexFunc(set.Rules, func(r Rule) bool { return r.ID == ruleKey && !r.Disabled })
-		if i >= 0 {
-			set.Rules[i].Disabled = true
-			rec = &assistantwire.UrgentCallAutoTighten{
-				Entry:     entry,
-				Rule:      ruleKey,
-				Action:    assistantwire.UrgentTightenRuleDisabled,
-				AppliedAt: stamp,
-			}
+		if rec == nil {
+			return false, nil
 		}
-	}
-	if rec == nil {
-		return nil, nil
-	}
-	set.AutoTightenings = append(set.AutoTightenings, *rec)
-	if err := st.PutSetting(ctx, SettingsKey, set); err != nil {
+		set.AutoTightenings = append(set.AutoTightenings, *rec)
+		return true, nil
+	})
+	if err != nil {
 		return nil, err
 	}
 	return rec, nil
@@ -339,77 +350,80 @@ func (s *Component) UndoAutoTighten(ctx context.Context, ruleKey string) (CallSe
 	return s.UndoAutoTightenEntry(ctx, "", ruleKey)
 }
 
-// UndoAutoTightenEntry reverses a specific auto-tightening record by entryID (or latest matching ruleKey when entryID is empty).
+// UndoAutoTightenEntry reverses a specific auto-tightening record by entryID (or latest matching ruleKey when entryID is empty) via CAS.
 func (s *Component) UndoAutoTightenEntry(ctx context.Context, entryID, ruleKey string) (CallSettings, bool, error) {
-	st := s.host.Store()
-	if st == nil {
-		return CallSettings{}, false, errors.New("no store")
-	}
-	set, err := s.Settings(ctx)
+	entryID = strings.TrimSpace(entryID)
+	ruleKey = strings.TrimSpace(ruleKey)
+	var undoneRule string
+	var undone bool
+	saved, err := s.mutateSettings(ctx, func(set *CallSettings) (bool, error) {
+		undone, undoneRule = false, ""
+		idx := -1
+		if entryID != "" {
+			idx = slices.IndexFunc(set.AutoTightenings, func(r assistantwire.UrgentCallAutoTighten) bool { return r.Entry == entryID })
+		}
+		if idx < 0 {
+			for i := len(set.AutoTightenings) - 1; i >= 0; i-- {
+				if ruleKey == "" || set.AutoTightenings[i].Rule == ruleKey {
+					idx = i
+					break
+				}
+			}
+		}
+		if idx < 0 {
+			return false, nil
+		}
+		rec := set.AutoTightenings[idx]
+		set.AutoTightenings = slices.Delete(set.AutoTightenings, idx, idx+1)
+		if set.Triggers == nil {
+			set.Triggers = defaultTriggers()
+		}
+		switch rec.Action {
+		case assistantwire.UrgentTightenSeverityP0Only:
+			trig := set.OncallTrigger()
+			if rec.PreviousMinSeverity.Known() {
+				trig.MinSeverity = rec.PreviousMinSeverity
+			} else {
+				trig.MinSeverity = connectorwire.OncallSeverityP1
+			}
+			set.Triggers[assistantwire.UrgentTriggerOncall] = trig
+		case assistantwire.UrgentTightenPushWindowLonger:
+			trig := set.OncallTrigger()
+			if rec.PreviousPushWindowMin >= OncallPushWindowMin && rec.PreviousPushWindowMin <= OncallPushWindowMax {
+				trig.PushWindowMinutes = rec.PreviousPushWindowMin
+			} else {
+				trig.PushWindowMinutes = OncallPushWindowDefault
+			}
+			set.Triggers[assistantwire.UrgentTriggerOncall] = trig
+		case assistantwire.UrgentTightenQuietOverrideOff:
+			set.OncallP0BreakQuiet = true
+		case assistantwire.UrgentTightenTriggerDisabled:
+			trig := set.OncallTrigger()
+			trig.Enabled = true
+			set.Triggers[assistantwire.UrgentTriggerOncall] = trig
+		case assistantwire.UrgentTightenRuleDisabled:
+			if i := slices.IndexFunc(set.Rules, func(r Rule) bool { return r.ID == rec.Rule }); i >= 0 {
+				set.Rules[i].Disabled = false
+			}
+		}
+		undone = true
+		undoneRule = rec.Rule
+		return true, nil
+	})
 	if err != nil {
 		return CallSettings{}, false, err
 	}
-	entryID = strings.TrimSpace(entryID)
-	ruleKey = strings.TrimSpace(ruleKey)
-	idx := -1
-	if entryID != "" {
-		idx = slices.IndexFunc(set.AutoTightenings, func(r assistantwire.UrgentCallAutoTighten) bool { return r.Entry == entryID })
-	}
-	if idx < 0 {
-		for i := len(set.AutoTightenings) - 1; i >= 0; i-- {
-			if ruleKey == "" || set.AutoTightenings[i].Rule == ruleKey {
-				idx = i
-				break
-			}
-		}
-	}
-	if idx < 0 {
-		return set, false, nil
-	}
-	rec := set.AutoTightenings[idx]
-	set.AutoTightenings = slices.Delete(set.AutoTightenings, idx, idx+1)
-	if set.Triggers == nil {
-		set.Triggers = defaultTriggers()
-	}
-	switch rec.Action {
-	case assistantwire.UrgentTightenSeverityP0Only:
-		trig := set.OncallTrigger()
-		if rec.PreviousMinSeverity.Known() {
-			trig.MinSeverity = rec.PreviousMinSeverity
-		} else {
-			trig.MinSeverity = connectorwire.OncallSeverityP1
-		}
-		set.Triggers[assistantwire.UrgentTriggerOncall] = trig
-	case assistantwire.UrgentTightenPushWindowLonger:
-		trig := set.OncallTrigger()
-		if rec.PreviousPushWindowMin >= OncallPushWindowMin && rec.PreviousPushWindowMin <= OncallPushWindowMax {
-			trig.PushWindowMinutes = rec.PreviousPushWindowMin
-		} else {
-			trig.PushWindowMinutes = OncallPushWindowDefault
-		}
-		set.Triggers[assistantwire.UrgentTriggerOncall] = trig
-	case assistantwire.UrgentTightenQuietOverrideOff:
-		set.OncallP0BreakQuiet = true
-	case assistantwire.UrgentTightenTriggerDisabled:
-		trig := set.OncallTrigger()
-		trig.Enabled = true
-		set.Triggers[assistantwire.UrgentTriggerOncall] = trig
-	case assistantwire.UrgentTightenRuleDisabled:
-		if i := slices.IndexFunc(set.Rules, func(r Rule) bool { return r.ID == rec.Rule }); i >= 0 {
-			set.Rules[i].Disabled = false
-		}
-	}
-	if err := st.PutSetting(ctx, SettingsKey, set); err != nil {
-		return CallSettings{}, false, err
+	if !undone {
+		return saved, false, nil
 	}
 	_ = s.mutateRuntime(ctx, func(rt *urgentRuntime) bool {
-		if rt.Streaks == nil || rt.Streaks[rec.Rule] == 0 {
+		if rt.Streaks == nil || rt.Streaks[undoneRule] == 0 {
 			return false
 		}
-		rt.Streaks[rec.Rule] = 0
+		rt.Streaks[undoneRule] = 0
 		return true
 	})
-	return set, true, nil
+	return saved, true, nil
 }
 
 func (s *Component) postUrgentCallFeedback(w http.ResponseWriter, r *http.Request) {

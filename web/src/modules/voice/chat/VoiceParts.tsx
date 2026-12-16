@@ -141,32 +141,47 @@ export function useVoiceEntry(o: VoiceOwner & { session: Session | undefined; it
   // elsewhere (an urgent call answered, a missed one called back) ends a call still on its way, as a new press does, so
   // that start neither moves the page away nor takes this call's place when it opens
   startHere.current = mode === "start" && !starter ? (outbound?: OutboundVoiceRequest) => {
+    if (outbound?.signal?.aborted) {
+      outbound.onOutcome?.("fallback");
+      return;
+    }
     const contexts = takeDialing(mid, sid);
     if (!contexts) hangUp();
     void voiceCalls.start({
       mid, sid, owner, extensionID, ...(manager ? { manager } : {}), label, recent: recentLines(items.current()),
       ui: preloadCall, contexts, callID: outbound?.callID, contextPacket: outbound?.contextPacket,
     }).then((call) => {
-      if (!outbound?.onOutcome) return;
-      if (!call) {
+      if (!outbound?.onOutcome) {
+        if (outbound?.signal?.aborted && call && !call.over) call.end({ kind: "user" });
+        return;
+      }
+      if (!call || outbound.signal?.aborted) {
+        if (call && !call.over) call.end({ kind: "user" });
         outbound.onOutcome("fallback");
         return;
       }
       let settled = false;
+      const onAbort = () => finish("fallback");
       const finish = (outcome: "ready" | "fallback") => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
         unsub();
+        outbound.signal?.removeEventListener("abort", onAbort);
         if (outcome === "fallback" && !call.over) call.end({ kind: "user" });
         outbound.onOutcome?.(outcome);
       };
       const check = () => {
+        if (outbound.signal?.aborted) {
+          finish("fallback");
+          return;
+        }
         const phase = call.getSnapshot().phase;
         if (phase.kind === "live") finish("ready");
         else if (phase.kind === "ended") finish("fallback");
       };
       const unsub = call.subscribe(check);
+      outbound.signal?.addEventListener("abort", onAbort, { once: true });
       const timer = setTimeout(() => finish("fallback"), outbound.fallbackAfterMs ?? 2_000);
       check();
     });

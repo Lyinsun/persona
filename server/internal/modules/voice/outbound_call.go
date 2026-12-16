@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/url"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -148,25 +149,24 @@ func (h *hubClient) urgentCall(ctx context.Context, callRef string) (urgentCallL
 // ---- Three-tier spoken approval classification (mode: "call", strict whitelist) ----
 
 const (
-	// tierHigh: delete, outward send, deploy, forms/secrets, hub-classified owner decisions, or anything outside the strict whitelist -> strictly on-screen only.
+	// tierHigh: delete, outward send, deploy, all file writes (hub cannot verify node symlink realpaths), all plans,
+	// forms/secrets, hub-classified owner decisions, or anything outside the narrow whitelists -> strictly on-screen only.
 	tierHigh = iota
-	// tierMedium: strictly whitelisted workspace edits, non-destructive local plans, and strictly AST-verified local test/build commands -> verbatim target read-back + explicit "confirm".
+	// tierMedium: strictly whitelisted local test commands -> verbatim target read-back + explicit "confirm" after reply-end.
 	tierMedium
 	// tierLow: ordinary questions and manager-verified read-only actions -> direct once the owner has engaged in the call.
 	tierLow
 )
 
-var (
-	highRiskPlanRe = lazyre.New(`(?i)(?:\bdelete\b|\brm\b|\bremove\b|\bdrop\b|\bclean\b|\bpurge\b|\bdestroy\b|\bwipe\b|\btruncate\b|\bpush\b|\bpublish\b|\bdeploy\b|\brollout\b|\brelease\b|\bmerge\b|\bsend\b|\bemail\b|\bmail\b|\bpost\b|\bwebhook\b|\bproduction\b|\bprod\b|\bmigrat)`)
-	readOnlyToolRe = lazyre.New(`(?i)^(?:read|grep|glob|ls)$`)
-)
+var readOnlyToolRe = lazyre.New(`(?i)^(?:read|grep|glob|ls)$`)
 
 // classifyCallApproval enforces a strict fail-closed whitelist for spoken approvals during an outbound call:
 //   - tierHigh: any hub DecisionClass, Private, OwnerProposal, ApprovalBatchID, OutwardWrite, MessagePreview,
-//     Secret, form fields, requiresScreenConfirm, or anything outside the explicit tierLow/tierMedium whitelists.
+//     Secret, form fields, requiresScreenConfirm, all plans (IxPlan), all file-write tools (hub cannot verify
+//     node-side symlink realpaths), or any command outside the exact local-test argv whitelist.
 //   - tierLow: voiceAnswerable questions, manager-verified ReadOnlyCommand, or workspace-scoped Read/Grep/Glob/LS.
-//   - tierMedium: workspace-scoped file edits (Edit/Write/MultiEdit/NotebookEdit), non-destructive local plans,
-//     or strictly AST-parsed single local test/build commands (no &&, ;, |, redirects, or substitutions).
+//   - tierMedium: strictly AST-parsed exact local test commands (`go test` with safe flags + in-workspace package paths,
+//     or zero-argument `npm test` / `make test` / `cargo test`).
 func classifyCallApproval(ix proto.Interaction) int {
 	if requiresScreenConfirm(ix) || ix.OutwardWrite || ix.MessagePreview != nil || ix.Secret || len(ix.Fields) > 0 ||
 		ix.DecisionClass.Valid() || ix.Private || ix.OwnerProposal || ix.ApprovalBatchID != "" {
@@ -178,13 +178,8 @@ func classifyCallApproval(ix proto.Interaction) int {
 			return tierLow
 		}
 		return tierHigh
-	case proto.IxScreen, proto.IxElicitation:
+	case proto.IxScreen, proto.IxElicitation, proto.IxPlan:
 		return tierHigh
-	case proto.IxPlan:
-		if strings.TrimSpace(ix.Plan) == "" || highRiskPlanRe.MatchString(ix.Plan) || highRiskPlanRe.MatchString(ix.Summary) {
-			return tierHigh
-		}
-		return tierMedium
 	case proto.IxPermission:
 		tool := strings.ToLower(strings.TrimSpace(ix.ToolName))
 		if ix.ReadOnlyCommand {
@@ -198,11 +193,9 @@ func classifyCallApproval(ix proto.Interaction) int {
 		}
 		switch tool {
 		case "edit", "write", "notebookedit", "multiedit":
-			p := extractToolPath(ix.ToolInput)
-			if p == "" || !pathWithinWorkspace(ix.Cwd, p) {
-				return tierHigh
-			}
-			return tierMedium
+			// All file writes stay on screen: the hub cannot verify node-side symlink realpaths,
+			// and spoken read-back only names the path without the file contents.
+			return tierHigh
 		case "bash", "shell", "exec", "command":
 			cmd := extractToolCommand(ix.ToolInput)
 			if isSafeLocalTestOrBuildCommand(cmd) {
@@ -264,9 +257,47 @@ func pathWithinWorkspace(cwd, target string) bool {
 	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
+// isSafeWorkspaceWritePath rejects workspace escapes, any dot-prefixed path segment
+// (.git, .claude, .codex, .cursor, .vscode, .idea, .husky, .github, .envrc, .npmrc, .pypirc, etc.),
+// and build/task control files (Makefile, package.json, build.rs, *.gradle, Package.swift).
+func isSafeWorkspaceWritePath(cwd, target string) bool {
+	if !pathWithinWorkspace(cwd, target) {
+		return false
+	}
+	cleanTarget := filepath.Clean(strings.TrimSpace(target))
+	rel := cleanTarget
+	if cwd != "" {
+		cleanCwd := filepath.Clean(cwd)
+		resolved := cleanTarget
+		if !filepath.IsAbs(resolved) {
+			resolved = filepath.Join(cleanCwd, resolved)
+		}
+		var err error
+		rel, err = filepath.Rel(cleanCwd, resolved)
+		if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return false
+		}
+	}
+	slash := filepath.ToSlash(rel)
+	for _, seg := range strings.Split(slash, "/") {
+		if seg == "" || seg == "." || seg == ".." || strings.HasPrefix(seg, ".") {
+			return false
+		}
+	}
+	base := strings.ToLower(filepath.Base(slash))
+	switch base {
+	case "makefile", "gnumakefile", "package.json", "build.rs", "package.swift":
+		return false
+	}
+	if strings.HasSuffix(base, ".gradle") || strings.HasSuffix(base, ".gradle.kts") {
+		return false
+	}
+	return true
+}
+
 // isSafeLocalTestOrBuildCommand parses cmd with the POSIX shell AST parser and allows ONLY
 // a single simple command (no pipes, chains, redirects, subshells, or expansions) from a strict
-// local test/build/lint whitelist.
+// exact-argv local test whitelist.
 func isSafeLocalTestOrBuildCommand(cmd string) bool {
 	cmd = strings.TrimSpace(cmd)
 	if cmd == "" || utf8.RuneCountInString(cmd) > maxVoiceShellCommandRunes {
@@ -324,75 +355,107 @@ func staticShellWord(w *syntax.Word) (string, bool) {
 	return b.String(), true
 }
 
+// matchesLocalTestOrBuildArgv allows ONLY:
+//   - `go test` with in-workspace package paths and the tiny safe flag set (-run, -count, -v, -race, -short, -timeout, -cover),
+//     rejecting all double-dash flags (--...), all path-bearing flag values, and all other flags (-toolexec, -exec, -vettool, -overlay, -o, ...);
+//   - zero-argument `npm test`, `make test`, `cargo test`.
 func matchesLocalTestOrBuildArgv(argv []string) bool {
-	if len(argv) == 0 {
+	if len(argv) < 2 {
 		return false
 	}
-	bin := argv[0]
-	switch bin {
+	switch argv[0] {
+	case "npm", "make", "cargo":
+		return len(argv) == 2 && argv[1] == "test"
 	case "go":
-		if len(argv) < 2 {
+		if argv[1] != "test" {
 			return false
 		}
-		switch argv[1] {
-		case "test", "build", "vet":
-			for _, a := range argv[2:] {
-				if a == "-exec" || strings.HasPrefix(a, "-exec=") {
+		return matchGoTestArgs(argv[2:])
+	default:
+		return false
+	}
+}
+
+func matchGoTestArgs(args []string) bool {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "" {
+			return false
+		}
+		if strings.HasPrefix(a, "--") {
+			return false
+		}
+		if strings.HasPrefix(a, "-") {
+			name, val, hasEq := strings.Cut(a, "=")
+			switch name {
+			case "-v", "-race", "-short", "-cover":
+				if hasEq {
 					return false
 				}
+			case "-run", "-count", "-timeout":
+				if !hasEq {
+					if i+1 >= len(args) {
+						return false
+					}
+					i++
+					val = args[i]
+				}
+				if !validGoTestFlagValue(name, val) {
+					return false
+				}
+			default:
+				return false
 			}
-			return true
+			continue
 		}
-	case "npm":
-		if len(argv) == 2 && argv[1] == "test" {
-			return true
-		}
-		if len(argv) >= 3 && argv[1] == "run" {
-			switch argv[2] {
-			case "test", "lint", "typecheck", "build", "check":
-				return true
-			}
-		}
-	case "npx":
-		if len(argv) >= 2 {
-			switch argv[1] {
-			case "vitest", "jest", "tsc", "eslint":
-				return true
-			}
-		}
-	case "vitest", "jest", "pytest", "tsc", "eslint":
-		return true
-	case "python", "python3":
-		if len(argv) >= 3 && argv[1] == "-m" {
-			return argv[2] == "pytest" || argv[2] == "unittest"
-		}
-	case "cargo":
-		if len(argv) >= 2 {
-			switch argv[1] {
-			case "test", "check", "build", "clippy":
-				return true
-			}
-		}
-	case "make":
-		if len(argv) == 2 {
-			switch argv[1] {
-			case "test", "check", "lint", "build", "unit-test":
-				return true
-			}
-		}
-	case "swift":
-		if len(argv) >= 2 && (argv[1] == "test" || argv[1] == "build") {
-			return true
-		}
-	case "gradle", "./gradlew", "gradlew":
-		if len(argv) >= 2 {
-			switch argv[1] {
-			case "test", "check", "lint", "assembleDebug", "compileDebugKotlin":
-				return true
-			}
+		if !isSafeGoTestPackageArg(a) {
+			return false
 		}
 	}
-	return false
+	return true
+}
+
+func validGoTestFlagValue(name, val string) bool {
+	if val == "" || strings.ContainsAny(val, "/\\\x00\n\r") || strings.Contains(val, "..") {
+		return false
+	}
+	switch name {
+	case "-count":
+		n, err := strconv.Atoi(val)
+		return err == nil && n >= 1 && n <= 100
+	case "-timeout":
+		d, err := time.ParseDuration(val)
+		return err == nil && d > 0 && d <= time.Hour
+	case "-run":
+		return !strings.HasPrefix(val, "-")
+	default:
+		return false
+	}
+}
+
+func isSafeGoTestPackageArg(pkg string) bool {
+	if pkg == "" || strings.ContainsAny(pkg, "\\\x00\n\r") || strings.HasPrefix(pkg, "/") || strings.HasPrefix(pkg, "~") || filepath.IsAbs(pkg) {
+		return false
+	}
+	if pkg == "." || pkg == "..." || pkg == "./..." {
+		return true
+	}
+	trimmed := strings.TrimPrefix(pkg, "./")
+	if trimmed == "" || strings.HasPrefix(trimmed, "/") {
+		return false
+	}
+	for _, seg := range strings.Split(trimmed, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return false
+		}
+		if seg == "..." {
+			continue
+		}
+		if strings.HasPrefix(seg, ".") {
+			return false
+		}
+	}
+	return true
 }
 
 // approvalTargetSummary builds a verbatim, server-generated target description from the actual tool input

@@ -304,25 +304,83 @@ func (c *Component) FormatRulesSummary(ctx context.Context) (string, error) {
 	return b.String(), nil
 }
 
-// EditRules validates and persists a rule-list mutation in CallSettings.
-func (c *Component) EditRules(ctx context.Context, edit func([]Rule) ([]Rule, error), done string) (string, error) {
+// mutateSettings performs a safe read-modify-write on SettingsKey using SettingWithRevision + CompareSettingRevision
+// CAS when supported so concurrent rule edits, auto-tightening, and Settings PUTs never overwrite each other (R10).
+func (c *Component) mutateSettings(ctx context.Context, edit func(*CallSettings) (bool, error)) (CallSettings, error) {
+	c.settingsMu.Lock()
+	defer c.settingsMu.Unlock()
 	st := c.host.Store()
 	if st == nil {
-		return "", errors.New("no database on this hub")
+		return CallSettings{}, errors.New("no database on this hub")
 	}
-	set, err := c.Settings(ctx)
+	revStore, hasCAS := st.(revisionedSettingStore)
+	for {
+		if err := ctx.Err(); err != nil {
+			return CallSettings{}, err
+		}
+		set := defaultSettings()
+		var rev int64
+		if hasCAS {
+			var stored CallSettings
+			r, found, err := revStore.SettingWithRevision(ctx, SettingsKey, &stored)
+			if err != nil {
+				return CallSettings{}, err
+			}
+			rev = r
+			if found && stored.Check() == nil {
+				set = stored
+			}
+		} else {
+			var stored CallSettings
+			found, err := st.Setting(ctx, SettingsKey, &stored)
+			if err != nil {
+				return CallSettings{}, err
+			}
+			if found && stored.Check() == nil {
+				set = stored
+			}
+		}
+		changed, err := edit(&set)
+		if err != nil {
+			return CallSettings{}, err
+		}
+		if !changed {
+			return set, nil
+		}
+		if err := set.Check(); err != nil {
+			return CallSettings{}, err
+		}
+		if hasCAS {
+			_, swapped, cerr := revStore.CompareSettingRevision(ctx, SettingsKey, rev, set)
+			if cerr != nil {
+				return CallSettings{}, cerr
+			}
+			if swapped {
+				return set, nil
+			}
+			continue
+		}
+		if err := st.PutSetting(ctx, SettingsKey, set); err != nil {
+			return CallSettings{}, err
+		}
+		return set, nil
+	}
+}
+
+// EditRules validates and persists a rule-list mutation in CallSettings using revision CAS.
+func (c *Component) EditRules(ctx context.Context, edit func([]Rule) ([]Rule, error), done string) (string, error) {
+	_, err := c.mutateSettings(ctx, func(set *CallSettings) (bool, error) {
+		rules, err := edit(slices.Clone(set.Rules))
+		if err != nil {
+			return false, err
+		}
+		set.Rules = rules
+		if err := set.Check(); err != nil {
+			return false, errors.New("the rule list would not be valid")
+		}
+		return true, nil
+	})
 	if err != nil {
-		return "", err
-	}
-	rules, err := edit(slices.Clone(set.Rules))
-	if err != nil {
-		return "", err
-	}
-	set.Rules = rules
-	if err := set.Check(); err != nil {
-		return "", errors.New("the rule list would not be valid")
-	}
-	if err := st.PutSetting(ctx, SettingsKey, set); err != nil {
 		return "", err
 	}
 	return done, nil
@@ -466,26 +524,32 @@ func (c *Component) putUrgentSettings(w http.ResponseWriter, r *http.Request) {
 		urgentErr(w, 400, "invalid")
 		return
 	}
-	before, _ := c.Settings(r.Context())
-	if set.RingComputers == nil {
-		set.RingComputers = before.RingComputers // a client that does not know it keeps what was saved
-	}
-	if set.Triggers == nil {
-		set.Triggers = before.Triggers
-		set.OncallP0BreakQuiet = before.OncallP0BreakQuiet
-	}
-	// Auto-tightenings are managed only by auto-tighten and undo-tighten so PUT never wipes undo records silently (S7).
-	set.AutoTightenings = before.AutoTightenings
-	if err := st.PutSetting(r.Context(), SettingsKey, set); err != nil {
+	var beforeEnabled bool
+	saved, err := c.mutateSettings(r.Context(), func(cur *CallSettings) (bool, error) {
+		beforeEnabled = cur.Enabled
+		next := set
+		if next.RingComputers == nil {
+			next.RingComputers = cur.RingComputers // a client that does not know it keeps what was saved
+		}
+		if next.Triggers == nil {
+			next.Triggers = cur.Triggers
+			next.OncallP0BreakQuiet = cur.OncallP0BreakQuiet
+		}
+		// Auto-tightenings are managed only by auto-tighten and undo-tighten so PUT never wipes undo records silently (S7).
+		next.AutoTightenings = cur.AutoTightenings
+		*cur = next
+		return true, nil
+	})
+	if err != nil {
 		urgentErr(w, 503, "store")
 		return
 	}
-	if before.Enabled != set.Enabled {
+	if beforeEnabled != saved.Enabled {
 		c.host.ToolsChanged() // the urgent_call tool comes and goes with the switch
 	}
 	// The rules are in the assistant's instructions: instructionsLoop writes them within a minute, and the node starts
 	// the conversation again with them (and the tool list) on its next idle message.
-	c.writeUrgentSettings(w, r, set)
+	c.writeUrgentSettings(w, r, saved)
 }
 
 // urgentCallView is a call as the phone and the conversation's record row show it.

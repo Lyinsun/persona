@@ -3,6 +3,7 @@ package larkcli
 import (
 	"context"
 	"encoding/json"
+	"sort"
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/connectorwire"
@@ -27,8 +28,10 @@ var (
 	oncallSeverityFieldRe = lazyre.New(`(?i)^(?:severity|priority|alert[- ]?level|incident[- ]?level|告警级别|故障等级|事件等级|严重程度|优先级)\s*[:：]\s*(?:【|\[)?\s*(P[0-3]|SEV[- ]?[0-3]|S[0-3])\s*(?:\]|】)?\s*$`) // i18n-ignore
 	// Ticket or incident reference field inside an interactive card.
 	oncallTicketFieldRe = lazyre.New(`(?i)^(?:ticket|incident|case|oncall(?:\s+id)?|工单(?:号|编号)?|事件编号)\s*[:：]\s*([A-Za-z0-9#_-]{2,48})\b`) // i18n-ignore
-	// Recovery/resolved indicators in header or card status.
-	oncallResolvedRe = lazyre.New(`(?i)(?:\b(?:resolved|recovered|restored|auto[- ]?resolved)\b|^\s*(?:status|状态)\s*[:：]\s*(?:resolved|recovered|closed|restored|已恢复|已解决)\b|已恢复|已解决|恢复通知)`) // i18n-ignore
+	// Recovery/resolved indicators in header titles.
+	oncallHeaderResolvedRe = lazyre.New(`(?i)(?:\b(?:resolved|recovered|restored|auto[- ]?resolved)\b|已恢复|已解决|恢复通知)`) // i18n-ignore
+	// Recovery/resolved status field or standalone banner in card body (does not match prose like "Runbook: if not resolved in 10 min, escalate").
+	oncallBodyResolvedRe = lazyre.New(`(?i)(?:^\s*(?:status|state|alert[- ]?status|状态|当前状态)\s*[:：]\s*(?:resolved|recovered|closed|restored|auto[- ]?resolved|已恢复|已解决)\b|^\s*(?:【|\[)?\s*(?:resolved|recovered|restored|auto[- ]?resolved|已恢复|已解决|恢复通知)\s*(?:\]|】)?\s*$)`) // i18n-ignore
 )
 
 // SetOncallTrustedSources configures the explicit trusted oncall bot senders (app_id / bot open_id)
@@ -305,7 +308,7 @@ func parseInteractiveCardOncall(root any) (connectorwire.OncallSeverity, string)
 	// 1. Inspect interactive card header title first (header severity and recovery status take precedence).
 	if header, ok := m["header"].(map[string]any); ok {
 		if title := cardStringValue(header["title"]); title != "" {
-			if oncallResolvedRe.MatchString(title) {
+			if oncallHeaderResolvedRe.MatchString(title) {
 				return "", ""
 			}
 			if match := oncallHeaderSeverityRe.FindStringSubmatch(title); len(match) == 2 {
@@ -322,7 +325,7 @@ func parseInteractiveCardOncall(root any) (connectorwire.OncallSeverity, string)
 		return "", ""
 	}
 
-	// 2. Walk structured card elements for recovery status, ticket ref, and (if header had none) standalone severity field.
+	// 2. Walk structured card elements in sorted key order so severity parsing never depends on Go map iteration order (R8).
 	bodyHadSeverity := false
 	var walk func(v any)
 	walk = func(v any) {
@@ -336,11 +339,15 @@ func parseInteractiveCardOncall(root any) (connectorwire.OncallSeverity, string)
 					scanStructuredCardLines(s, headerHadSeverity, &bodyHadSeverity, &sev, &ticket, &resolved)
 				}
 			}
-			for k, child := range x {
-				if k == "header" {
-					continue
+			keys := make([]string, 0, len(x))
+			for k := range x {
+				if k != "header" {
+					keys = append(keys, k)
 				}
-				walk(child)
+			}
+			sort.Strings(keys)
+			for _, k := range keys {
+				walk(x[k])
 			}
 		case []any:
 			for _, item := range x {
@@ -378,7 +385,7 @@ func scanStructuredCardLines(text string, headerHadSeverity bool, bodyHadSeverit
 		if line == "" {
 			continue
 		}
-		if oncallResolvedRe.MatchString(line) {
+		if oncallBodyResolvedRe.MatchString(line) {
 			*resolved = true
 			return
 		}
