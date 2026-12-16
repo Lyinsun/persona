@@ -6,12 +6,12 @@ import (
 	"encoding/json"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/hooks/hookwire"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -82,12 +82,8 @@ func newRestoreEnv(t *testing.T, lines ...string) *rsEnv {
 	fh.mu.Lock()
 	fh.model = map[string]any{"launcher": "claude", "model": "configured-model"}
 	fh.mu.Unlock()
-	path := filepath.Join(t.TempDir(), rsID+".jsonl")
-	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	n.mu.Lock()
-	n.paths[rsID] = path
+	path := writeRefusalTranscript(t, n, rsID, lines...)
 	n.mu.Unlock()
 	return &rsEnv{n: n, fh: fh, path: path}
 }
@@ -267,7 +263,7 @@ func TestRestoreModelWaitsOutPermissionRequest(t *testing.T) {
 	}
 	e.fh.mu.Unlock()
 	raw, _ := json.Marshal(hookInput{HookEventName: "PermissionRequest", SessionID: rsID, ToolName: "Bash",
-		ToolUseID: "toolu_synthetic", ToolInput: json.RawMessage(`{"command":"true"}`)})
+		ToolUseID: "toolu_synthetic", ToolInput: hookwire.Payload(`{"command":"true"}`)})
 	done := make(chan error, 1)
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -543,6 +539,7 @@ func TestRestoreModelCancelledDuringReads(t *testing.T) {
 // compactIdle leaves a process a send, a restore or the user's compaction holds, and one no longer listed.
 func TestCompactIdleTakesTurns(t *testing.T) {
 	e := newRestoreEnv(t, rsUser)
+	e.n.state.put(rsID, sessionState{IsMain: true})
 	p, c := rsProc(rsID)
 	e.setProc(p)
 	unlock := e.n.assistantLife.lock(rsID)

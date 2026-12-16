@@ -2529,6 +2529,7 @@ extension AssistantSidebar {
         let preview = s.lastText.map { Fmt.plain($0).replacingOccurrences(of: "\n", with: " ") } ?? ""
         let isDirection = model.assistantLeaders.contains(s.sessionID)
         let directionMarkVisible = DirectionRowIndicator.isVisible(in: model, isDirection: isDirection && !isMain)
+        let directionRole = DirectionRowIndicator.accessibilityRoleLabel(in: model, isDirection: isDirection && !isMain)
         let direction = isDirection ? model.directionTree?.leader(s.sessionID) : nil
         let conversationCounts = conversationNode.map(SidebarConversationTaskPresentation.countsWithLooseRequests)
         let counts = conversationCounts.flatMap(SidebarConversationTaskPresentation.attentionLabel) ?? direction?.counts.label
@@ -2596,7 +2597,7 @@ extension AssistantSidebar {
         .buttonStyle(.plain)
         .tag(s.key)
         // a row a search found by a message says the manager's whole snippet in the last message's place (#6284)
-        .sourceLabel([title, directionMarkVisible ? String(localized: "Direction [Direction Membership]") : nil,
+        .sourceLabel([title, directionRole,
                       counts, isMain && s.title != title ? s.title : nil], source: source, opener: opener,
                      [stateWord(s, under: leadWorking), backgroundActivity, said?.snippet ?? (preview.isEmpty ? nil : preview)],
                      separator: String(localized: ", ", comment: "Separator between parts of an accessibility label"))

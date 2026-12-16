@@ -271,13 +271,13 @@ func literalLarkLoopCommands(cmd string, gates []proto.CommandGate, safePath fun
 }
 
 // larkCLILoopBindingUnsafe rejects loop-variable bindings in lark-cli subcommand words, api HTTP methods, flag names,
-// bare positional arguments after flags, and sensitive flags (--as, --method, -X, --request, --profile, --dry-run,
+// bare positional arguments after flags, and sensitive flags (--as, --method, -X, --request, --dry-run,
 // --help, --version). Ordinary flag values and api GET/HEAD paths may still be bound from a literal for-list (#16755).
 func larkCLILoopBindingUnsafe(args, origArgs []string, bound []bool) bool {
 	i := 0
 	for i < len(args) && strings.HasPrefix(args[i], "-") {
 		key, _, inline := strings.Cut(args[i], "=")
-		if !strings.Contains(" --as --format -q --jq -o --output ", " "+key+" ") {
+		if !strings.Contains(" --as --profile --format -q --jq -o --output ", " "+key+" ") {
 			break
 		}
 		origKey, _, _ := strings.Cut(origArgs[i], "=")
@@ -579,7 +579,7 @@ func larkFileReadLoop(n *syntax.ForClause, list *syntax.WordIter, risk larkRisk)
 	if n.Select || list.Name == nil || len(list.Items) != 1 || len(n.Do) == 0 {
 		return false
 	}
-	if name := list.Name.Value; name == "IFS" || name == larkProfileEnvName || larkExecutableEnv[name] {
+	if name := list.Name.Value; name == "IFS" || larkExecutableEnv[name] {
 		return false
 	}
 	item := list.Items[0]
@@ -757,15 +757,19 @@ func larkLoopFilter(call *syntax.CallExpr, piped bool) bool {
 	case dynamic:
 		return false
 	case name == "sed":
-		// `sed [-n|-E|-r…] SCRIPT` or `… -e SCRIPT` and nothing more: another word and sed reads (or, -i, edits) a file.
-		rest := words[1:]
-		for len(rest) > 0 && (rest[0] == "-n" || rest[0] == "-E" || rest[0] == "-r") {
-			rest = rest[1:]
+		if !piped {
+			return false
 		}
-		if len(rest) == 2 && rest[0] == "-e" {
-			rest = rest[1:]
+		scripts, hasFiles, ok := larkgateport.SedScripts(words[1:])
+		if !ok || hasFiles {
+			return false
 		}
-		return piped && len(rest) == 1 && !strings.HasPrefix(rest[0], "-") && sedScriptReadsOnly(rest[0])
+		for _, code := range scripts {
+			if !larkgateport.SedScriptReadsOnly(code) {
+				return false
+			}
+		}
+		return true
 	default:
 		return isLarkFilter(words) && name != "cd"
 	}
@@ -792,9 +796,9 @@ func larkPrintfAssignsVar(words []string, args []*syntax.Word) bool {
 	return false
 }
 
-// larkLoopSensitiveFlags never take a loop's word: who the call acts as, its method, its profile, where its output
+// larkLoopSensitiveFlags never take a loop's word: who the call acts as, its method, where its output
 // goes and the program that formats it.
-var larkLoopSensitiveFlags = map[string]bool{"--as": true, "--method": true, "--request": true, "--profile": true,
+var larkLoopSensitiveFlags = map[string]bool{"--as": true, "--method": true, "--request": true,
 	"--output": true, "--jq": true, "--format": true, "--dry-run": true, "--help": true}
 
 // larkLoopCLIRead: a lark-cli call, alone or under `timeout [options] DURATION`, that only reads (cliRead, larkRead,

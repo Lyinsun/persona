@@ -7,6 +7,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/node/orcahost"
+	localws "github.com/nwverse/persona/server/internal/taskworkspace/local"
 )
 
 func (h orcaLocal) TaskWorkspace(ctx context.Context) string {
@@ -17,7 +18,7 @@ func (h orcaLocal) TaskWorkspace(ctx context.Context) string {
 }
 
 func (orcaLocal) TypingPane(ctx context.Context) string  { return startTypingOf(ctx) }
-func (orcaLocal) BackendLaunch(ctx context.Context) bool { return backendLaunchFrom(ctx) != nil }
+func (orcaLocal) BackendLaunch(ctx context.Context) bool { return localws.LaunchFrom(ctx) != nil }
 
 func (orcaLocal) WindowsShell() (string, error) { return windowsLoginShell() }
 func (orcaLocal) DirectoryCommand(dir, command string) string {

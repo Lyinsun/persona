@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/herdr"
+	"github.com/nwverse/persona/server/internal/localpath"
 	"github.com/nwverse/persona/server/internal/osproc"
 )
 
@@ -49,7 +50,7 @@ func launchHerdrServerWith(ctx context.Context, bin, sock string, ops herdrLaunc
 		}
 		argv = append(unit, argv...)
 	}
-	logDir, err := privateCacheDir("herdr")
+	logDir, err := localpath.PrivateCacheDir("herdr")
 	if err != nil {
 		return nil, fmt.Errorf("herdr server log: %w", err)
 	}

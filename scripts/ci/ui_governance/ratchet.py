@@ -7,7 +7,7 @@ import re
 import sys
 
 import ratchet_base
-from . import parity, slots
+from . import pages, parity, slots
 from .parity import PlacementError
 from .lexical import ARRAY, ID, closing_tokens, object_fields, source_without_comments, tokens
 
@@ -171,6 +171,9 @@ def check_parity(root):
 def check(root, base_ref=None, update=False):
     baseline = parse_baseline((root / BASELINE_REL).read_text(encoding="utf-8"))
     catalog = slots.Catalog((root / slots.PATH).read_bytes())
+    for path in pages.parse((root / pages.PATH).read_bytes(), catalog.source_paths):
+        file = root / path
+        pages.check_source(path, file.read_bytes() if file.is_file() and file.resolve() == root.resolve() / path else None)
     actual = scan(root)
     limits = dict(baseline)
     problems = check_parity(root)

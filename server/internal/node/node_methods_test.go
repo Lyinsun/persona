@@ -16,6 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	localws "github.com/nwverse/persona/server/internal/taskworkspace/local"
 )
 
 // Bind decodes a call's params into the method's own type once: a field the type does not have (a newer
@@ -156,7 +157,7 @@ func TestMethodsMovedToTheTableAnswerAsBefore(t *testing.T) {
 		{"sessions.history", `{"since":`, plain,
 			func(n *Node, ctx context.Context, p json.RawMessage) (any, error) { return n.sessionsHistory(ctx, p) },
 			"sessions.history: malformed params"},
-		{"workspace.naming.resolve", `{`, plain, (*Node).resolveWorkspaceNaming, "unexpected end of JSON input"},
+		{"workspace.naming.resolve", `{`, plain, localRPC((*localws.Service).ResolveWorkspaceNaming), "unexpected end of JSON input"},
 		{"node.doctor", `{"fix":"yes"}`, plain,
 			func(n *Node, ctx context.Context, p json.RawMessage) (any, error) { return n.doctor(ctx, p, false) },
 			"bad node.doctor params"},

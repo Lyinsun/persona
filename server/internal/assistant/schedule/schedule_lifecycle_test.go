@@ -225,11 +225,15 @@ func TestRunHistoryMixedVersions(t *testing.T) {
 		if err := json.Unmarshal([]byte(`[{"id":"pending","phase":"`+tc.phase+`","status":"ok"},{"id":"legacy","status":"ok"}]`), &rows); err != nil {
 			t.Fatal(err)
 		}
+		rows[0].WatchExtendedUntil, rows[1].WatchExtendedUntil = time.Now(), time.Now()
 		reply := historyResponse(rows)
 		legacy := reply["runs"].([]ScheduleRun)
 		full := reply["run_states"].([]ScheduleRun)
 		if len(legacy) != 1 || legacy[0].ID != "legacy" || len(full) != 2 || string(full[0].Phase) != tc.want {
 			t.Fatal(reply)
+		}
+		if !legacy[0].WatchExtendedUntil.IsZero() || !full[0].WatchExtendedUntil.IsZero() {
+			t.Fatal("schedule history exposed the internal watch cutoff")
 		}
 		if Counted(full[0]) {
 			t.Fatalf("%s changed the failure streak", tc.phase)

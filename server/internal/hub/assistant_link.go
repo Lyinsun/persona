@@ -211,13 +211,8 @@ var storedTerminalTexts = []string{
 	"PUT /api/v1/kb/docs/{id}/content",
 }
 
-// startConversationOnce relays a new conversation's start (its first message) with an operation receipt (#1349): an app
-// whose answer was lost asks again with the same X-Persona-Op-Id and gets the first answer instead of a second
-// conversation. An accepted start finishes even if the caller went away. Offline nothing reached the assistant, and
-// answered that its node got nothing (node_unreachable, delivered "none") nothing started, so no receipt is kept (the
-// same op id tries again once they are back, clientOpRetry). Cut off on the way (assistant_in_doubt), a capable
-// manager deduplicates POST /api/v1/assistant/conversations by X-Persona-Op-Id (#23538), so no receipt is kept and the
-// same op id reconciles on retry; an older manager without CapabilityAssistantStartOpID keeps the receipt as unknown.
+// Bind the receipt and the relay to the same manager. A replacement connection must advertise its own
+// deduplication support before it can reconcile a lost reply with the original operation ID.
 func (h *Hub) startConversationOnce() http.HandlerFunc {
 	receipt := h.withClientOp("assistant_start", func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("X-Persona-Op-Id") != "" {
@@ -240,15 +235,23 @@ func (h *Hub) startConversationOnce() http.HandlerFunc {
 				r = withShareTurnStartProof(r, proof)
 			}
 		}
-		if h.busConnOf(id) == nil {
+		h.bus.mu.Lock()
+		c := h.bus.current[id]
+		if c == nil || c.replaced {
+			h.bus.mu.Unlock()
 			writeErrCode(w, http.StatusServiceUnavailable, assistantwire.CodeAssistantOffline, errAssistantOffline)
 			return
 		}
+		caps := c.presence.Capabilities
+		target := managerHTTPConnection{conn: c, bodyStream: slices.Contains(caps, assistantwire.CapabilityHTTPBodyStream)}
+		canReconcile := slices.Contains(caps, assistantwire.CapabilityAssistantStartOpID)
+		h.bus.mu.Unlock()
 		if !h.checkAssistantStartServiceTier(w, r, id) {
 			return
 		}
-		if h.archiveManagerHas(id, assistantwire.CapabilityAssistantStartOpID) == http.StatusOK {
-			r = withAssistantStartOpID(r)
+		if r.Header.Get("X-Persona-Op-Id") != "" {
+			r = withManagerHTTPConnection(r, target)
+			r = r.WithContext(context.WithValue(r.Context(), assistantStartOpIDKey{}, canReconcile))
 		}
 		receipt(w, r)
 	}

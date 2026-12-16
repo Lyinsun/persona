@@ -57,12 +57,20 @@ func writeCursorPaneChat(t *testing.T, root, cwd, native, title string, created 
 	return path
 }
 
-func cursorHook(t *testing.T, n *Node, pane, event, conv string, extra map[string]any) {
+type cursorHookExtra struct {
+	TranscriptPath *string `json:"transcript_path"`
+	Command        string  `json:"command,omitempty"`
+	Status         string  `json:"status,omitempty"`
+}
+
+func cursorHook(t *testing.T, n *Node, pane, event, conv string, extra *cursorHookExtra) {
 	t.Helper()
-	in := map[string]any{"conversation_id": conv, "session_id": conv, "hook_event_name": event}
-	for k, v := range extra {
-		in[k] = v
-	}
+	in := struct {
+		Conversation string `json:"conversation_id"`
+		Session      string `json:"session_id"`
+		Event        string `json:"hook_event_name"`
+		*cursorHookExtra
+	}{conv, conv, event, extra}
 	b, _ := json.Marshal(in)
 	body, ok := nodeclient.CursorReportJSON(event, b)
 	if !ok {
@@ -104,7 +112,7 @@ func TestCursorPaneReadsTheHookedConversation(t *testing.T) {
 		t.Fatalf("an unlinked pane (started by the person, no hooks) reads as a notice: %+v", page)
 	}
 
-	cursorHook(t, n, cursorPane, "sessionStart", cursorPaneConv, map[string]any{"transcript_path": nil})
+	cursorHook(t, n, cursorPane, "sessionStart", cursorPaneConv, &cursorHookExtra{})
 	native, got, ok := n.cursorPaneLink(id, a)
 	if !ok || native != cursorPaneConv || got != path {
 		t.Fatalf("link = %q %q %v, want the transcript found by its id", native, got, ok)
@@ -149,7 +157,7 @@ func TestCursorPaneReadsTheHookedConversation(t *testing.T) {
 		t.Fatalf("after /new: %q", native)
 	}
 	// A subagent's tool events do not move it.
-	cursorHook(t, n, cursorPane, "beforeShellExecution", cursorPaneConv, map[string]any{"command": "ls"})
+	cursorHook(t, n, cursorPane, "beforeShellExecution", cursorPaneConv, &cursorHookExtra{Command: "ls"})
 	if native, _, _ := n.cursorPaneLink(id, a); native != cursorPaneOther {
 		t.Fatalf("a tool event of another conversation moved the link: %q", native)
 	}
@@ -245,7 +253,7 @@ func TestCursorPaneStatusFollowsTheTurn(t *testing.T) {
 		t.Fatalf("after turn_ended: %s", got)
 	}
 	cursorHook(t, n, cursorPane, "beforeSubmitPrompt", cursorPaneConv, nil)
-	cursorHook(t, n, cursorPane, "stop", cursorPaneConv, map[string]any{"status": "completed"})
+	cursorHook(t, n, cursorPane, "stop", cursorPaneConv, &cursorHookExtra{Status: "completed"})
 	if got := n.cursorStatus(id, idle, time.Now()); got != proto.StatusIdle {
 		t.Fatalf("after stop: %s", got)
 	}
@@ -274,8 +282,7 @@ func TestCursorPaneStatusFromTheTranscriptAlone(t *testing.T) {
 func TestCursorHookKindRejectsForeignPaths(t *testing.T) {
 	n, _ := testNode(t)
 	t.Setenv("PERSONA_CURSOR_HOME", "")
-	cursorHook(t, n, cursorPane, "beforeShellExecution", cursorPaneConv, map[string]any{
-		"transcript_path": "/etc/" + cursorPaneConv + ".jsonl", "command": "git status"})
+	cursorHook(t, n, cursorPane, "beforeShellExecution", cursorPaneConv, &cursorHookExtra{TranscriptPath: new("/etc/" + cursorPaneConv + ".jsonl"), Command: "git status"})
 	r, ok := n.cursorPanes.report(cursorPane)
 	if !ok || r.path != "" || r.command != "git status" {
 		t.Fatalf("report = %+v", r)

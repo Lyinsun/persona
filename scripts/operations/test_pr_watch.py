@@ -1659,7 +1659,9 @@ class WatcherTests(unittest.TestCase):
             self.assertTrue(prompt.startswith(pr_watch_review.SYSTEM_PROMPT + "\n\nReview the exact checked-out commit"))
         trusted = prompts[0].split("Review the exact checked-out commit", 1)[0]
         self.assertIn("Persona Core UI", trusted)
-        self.assertIn("exclude pages maintained by plugins or extensions", trusted)
+        self.assertIn("spec/ui-governance/page-exemptions.json", trusted)
+        self.assertIn("ConversationContent", trusted)
+        self.assertNotIn("exclude pages maintained by plugins or extensions", trusted)
         self.assertIn("behavior-preserving edits", trusted)
         self.assertIn("data-dependent links", trusted)
         questions = re.findall(r"^\d+\. (.+\?)$", trusted, re.MULTILINE)

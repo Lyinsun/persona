@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/hooks/hookwire"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/modelhttp"
@@ -825,16 +826,16 @@ func TestGuestRuntimeGuardsRound5Regressions(t *testing.T) {
 	// P1-1: Claude hook isolation & mode guards for corrupted guests (st.Guest == nil in guestDir).
 	corruptGuestID := "33333333-4444-5555-6666-777777777777"
 	n.state.put(corruptGuestID, sessionState{Launcher: "claude", Cwd: guestDir})
-	if n.ownWorkspaceCall(hookInput{SessionID: corruptGuestID, Cwd: guestDir, ToolName: "Read", ToolInput: json.RawMessage(`{"file_path":"` + filepath.Join(guestDir, "a.txt") + `"}`)}) {
+	if n.ownWorkspaceCall(hookInput{SessionID: hookwire.SessionID(corruptGuestID), Cwd: guestDir, ToolName: "Read", ToolInput: hookwire.Payload(`{"file_path":"` + filepath.Join(guestDir, "a.txt") + `"}`)}) {
 		t.Fatal("ownWorkspaceCall returned true for corrupted guest")
 	}
-	if n.readOutsideCall(hookInput{SessionID: corruptGuestID, Cwd: guestDir, ToolName: "Read", ToolInput: json.RawMessage(`{"file_path":"/tmp/x.txt"}`)}) {
+	if n.readOutsideCall(hookInput{SessionID: hookwire.SessionID(corruptGuestID), Cwd: guestDir, ToolName: "Read", ToolInput: hookwire.Payload(`{"file_path":"/tmp/x.txt"}`)}) {
 		t.Fatal("readOutsideCall returned true for corrupted guest")
 	}
-	if out := n.compactRecoveryStart(context.Background(), sockRequest{}, hookInput{HookEventName: "SessionStart", Source: "compact", SessionID: corruptGuestID, Cwd: guestDir}); out != nil {
+	if out := n.compactRecoveryStart(context.Background(), sockRequest{}, hookInput{HookEventName: "SessionStart", Source: "compact", SessionID: hookwire.SessionID(corruptGuestID), Cwd: guestDir}); out != nil {
 		t.Fatalf("compactRecoveryStart returned %+v for corrupted guest, want nil", out)
 	}
-	if resp, err := n.handleHook(context.Background(), sockRequest{Input: marshalTestJSON(t, hookInput{HookEventName: "PermissionRequest", ToolName: "ExitPlanMode", SessionID: corruptGuestID, Cwd: guestDir})}); err != nil || resp == nil {
+	if resp, err := n.handleHook(context.Background(), sockRequest{Input: marshalTestJSON(t, hookInput{HookEventName: "PermissionRequest", ToolName: "ExitPlanMode", SessionID: hookwire.SessionID(corruptGuestID), Cwd: guestDir})}); err != nil || resp == nil {
 		t.Fatalf("handleHook(ExitPlanMode, guest) = (%+v, %v), want deny decision", resp, err)
 	} else if !strings.Contains(string(marshalTestJSON(t, resp)), `"deny"`) {
 		t.Fatalf("handleHook(ExitPlanMode, guest) = %s, want deny", string(marshalTestJSON(t, resp)))

@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/hooks"
 	"github.com/nwverse/persona/server/internal/nodeclient"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -419,7 +420,7 @@ func TestAttachHookEventsDoNotWaitForAResume(t *testing.T) {
 	r := startResidentAttach(t)
 	cctx, ccancel := context.WithTimeout(r.ctx, time.Minute)
 	defer ccancel()
-	if took := sendHook(t, "Stop", hookSessionID(0)); took > hookEventWait {
+	if took := sendHook(t, "Stop", hookSessionID(0)); took > hooks.EventWait {
 		t.Fatalf("a hook on a working connection took %v", took)
 	}
 	waitFor(t, "the first event", func() bool { return len(r.hooks.all()) == 1 })
@@ -427,7 +428,7 @@ func TestAttachHookEventsDoNotWaitForAResume(t *testing.T) {
 	r.first.Close()
 	<-r.lost
 	for i := 1; i <= 3; i++ {
-		if took := sendHook(t, "Stop", hookSessionID(i)); took > hookEventWait+time.Second/2 {
+		if took := sendHook(t, "Stop", hookSessionID(i)); took > hooks.EventWait+time.Second/2 {
 			t.Fatalf("hook %d waited %v for the transport", i, took)
 		}
 	}
@@ -445,12 +446,12 @@ func TestAttachHookEventsDoNotWaitForAResume(t *testing.T) {
 	m2.Close()
 	<-r.lost
 	for i := 4; i <= 5; i++ {
-		if took := sendHook(t, "Stop", hookSessionID(i)); took > hookEventWait+time.Second/2 {
+		if took := sendHook(t, "Stop", hookSessionID(i)); took > hooks.EventWait+time.Second/2 {
 			t.Fatalf("hook %d waited %v for the transport", i, took)
 		}
 	}
 	// The events are kept only once the window runs out: waitFor's time counts from there, not from the loss.
-	waitWithin(t, resumeWindow+5*time.Second, "the kept events", func() bool { return len(openSpool(SpoolPath()).load()) == 2 })
+	waitWithin(t, resumeWindow+5*time.Second, "the kept events", func() bool { return len(hooks.OpenSpool(hooks.SpoolPath()).Load()) == 2 })
 	m3, n3 := net.Pipe()
 	r.extra <- n3
 	next := rpc.New("h2", m3)

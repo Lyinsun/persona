@@ -2,7 +2,6 @@ package node
 
 import (
 	"fmt"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -534,16 +533,6 @@ func TestCodexAppChatWithoutReadableHistoryHasNoTranscript(t *testing.T) {
 	}
 }
 
-func TestCodexHistoryDBPathTakesTheNewest(t *testing.T) {
-	home := t.TempDir()
-	for _, name := range []string{"thread_history_1.sqlite", "thread_history_3.sqlite", "thread_history_x.sqlite", "state_5.sqlite"} {
-		os.WriteFile(filepath.Join(home, name), nil, 0o600)
-	}
-	if got := codexHistoryDBPath(home); !strings.HasSuffix(got, "thread_history_3.sqlite") {
-		t.Fatalf("db = %s", got)
-	}
-}
-
 // A turn that failed keeps the App's error, as a rollout's task_complete does; a chat with only a running turn has no
 // transcript yet.
 func TestCodexAppChatFailedTurnAndRunningOnly(t *testing.T) {
@@ -556,7 +545,8 @@ func TestCodexAppChatFailedTurnAndRunningOnly(t *testing.T) {
 		{thread: appChat, id: "t0", status: "completed", ordinal: 0, items: [][2]string{userItem("u0", "hello")}},
 		{thread: appChat, id: "t1", status: "failed", ordinal: 1, errJSON: `{"message":"Selected model is at capacity.","codexErrorInfo":"serverOverloaded"}`,
 			items: [][2]string{userItem("u1", "again")}},
-		{thread: appOld, id: "r0", status: "inProgress", ordinal: 0, items: [][2]string{userItem("r0", "working on it")}},
+		{thread: appOld, id: "r0", status: "inProgress", ordinal: 0,
+			items: [][2]string{userItem("r0", "Please check"), answerItem("a0", "Checking it now")}},
 	})
 	ids := map[string]string{}
 	for _, s := range n.codexSessions(map[string]bool{}) {
@@ -575,6 +565,14 @@ func TestCodexAppChatFailedTurnAndRunningOnly(t *testing.T) {
 	if _, err := n.file(ids[appOld]); err == nil {
 		t.Fatal("a transcript for a chat whose only turn still runs")
 	}
+	hub := withHub(t, n)
+	if err := n.watch(ids[appOld], 0); err != nil {
+		t.Fatal(err)
+	}
+	defer n.unwatch(ids[appOld])
+	waitFor(t, "live text before the first transcript exists", func() bool {
+		return slices.Contains(hub.liveTextEvents(), "Checking it now")
+	})
 }
 
 // readChat lists the chats and reads one's transcript afresh.
@@ -684,27 +682,44 @@ func TestCodexAppChatHistoryLockAndPrune(t *testing.T) {
 	}
 }
 
-// A watched App chat with no rollout: the turns the App finishes are pushed as they would be from a rollout.
-func TestAWatchedCodexAppChatGetsItsNewTurns(t *testing.T) {
+func TestWatchedCodexAppHistoryShowsTheLatestActiveReply(t *testing.T) {
 	n := remoteTestNode(t)
-	home := n.codexHome()
-	project := t.TempDir()
-	updated := time.Now().Add(-time.Hour).Truncate(time.Millisecond)
-	writeCodexApp(t, home, project, codexAppSchema+codexAppRow(appChat, "", project, "Alpha chat", updated, 0))
-	turns := []historyTurn{{thread: appChat, id: "t0", status: "completed", ordinal: 0, items: [][2]string{userItem("u0", "first")}}}
+	home, project := n.codexHome(), t.TempDir()
+	base := writeAppRollout(t, home, appChat, project, time.Now().Add(-time.Hour))
+	const segmentID = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+	segment := strings.TrimSuffix(base, ".jsonl") + "_" + segmentID + ".jsonl"
+	header := fmt.Sprintf(`{"type":"session_meta","payload":{"id":%q,"history_base":{"thread_id":%q,"end_ordinal_exclusive":1}}}`+"\n", appChat, appChat)
+	writeFile(t, segment, header)
+	writeCodexApp(t, home, project, codexAppSchema+
+		codexAppRow(appChat, segment, project, "Desktop conversation", time.Now(), 0)+
+		`ALTER TABLE threads ADD COLUMN history_mode TEXT DEFAULT 'paginated';`)
+	turns := []historyTurn{
+		{thread: appChat, id: "old", status: "completed", ordinal: 0, items: [][2]string{answerItem("old", "Previous reply")}},
+		{thread: appChat, id: "abandoned", status: "inProgress", ordinal: 1, items: [][2]string{answerItem("abandoned", "Abandoned reply")}},
+		{thread: segmentID, id: "current", status: "inProgress", ordinal: 2, items: [][2]string{userItem("input", "Please check"), answerItem("first", "Checking the details")}},
+	}
 	writeCodexHistory(t, home, turns)
-	id, _ := readChat(t, n, appChat)
+	id := n.registerCodex(home, appChat, segment)
 	hub := withHub(t, n)
 	if err := n.watch(id, 0); err != nil {
 		t.Fatal(err)
 	}
 	defer n.unwatch(id)
-	turns = append(turns, historyTurn{thread: appChat, id: "t1", status: "completed", ordinal: 1,
-		items: [][2]string{userItem("u1", "second"), answerItem("a1", "the App's answer")}})
+	first := "Checking the details"
+	waitFor(t, "the stored live reply", func() bool {
+		return slices.Contains(hub.liveTextEvents(), first) && !strings.Contains(historyText(hub.got()), first)
+	})
+
+	second := "The details look right"
+	turns[2].items = append(turns[2].items, answerItem("second", second),
+		[2]string{"reasoning", `{"id":"thinking","summary":["Private reasoning"]}`})
 	writeCodexHistory(t, home, turns)
-	writeCodexApp(t, home, project, "DELETE FROM threads;"+codexAppRow(appChat, "", project, "Alpha chat", updated.Add(time.Minute), 0))
-	waitFor(t, "the App's new turn", func() bool {
-		return slices.ContainsFunc(hub.got(), func(it proto.Item) bool { return it.Text == "the App's answer" })
+	waitFor(t, "the replacement live reply", func() bool { return slices.Contains(hub.liveTextEvents(), second) })
+
+	turns[2].status = "completed"
+	writeCodexHistory(t, home, turns)
+	waitFor(t, "the final transcript and cleared preview", func() bool {
+		return strings.Contains(historyText(hub.got()), second) && slices.Equal(hub.liveTextEvents(), []string{first, second, ""})
 	})
 }
 
@@ -738,35 +753,6 @@ func TestCodexAppChatsReadWhileTheAppHasItsDatabasesClosed(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(home, "state_5.sqlite"+ext)); err == nil {
 			t.Fatalf("reading made the App's %s", ext)
 		}
-	}
-}
-
-// A database the App has open (its -shm is there), or one not in WAL mode, is opened by its path.
-func TestCodexDBTargetIsThePathUnlessClosedInWALMode(t *testing.T) {
-	dir := t.TempDir()
-	db := filepath.Join(dir, "a b.sqlite")
-	if out, err := exec.Command(sqlite3WithJSON(t), db, "CREATE TABLE x(a);").CombinedOutput(); err != nil {
-		t.Fatalf("sqlite3: %v: %s", err, out)
-	}
-	if got := codexDBTarget(db); got != db {
-		t.Fatalf("rollback journal: %q", got)
-	}
-	closeLikeTheApp(t, db)
-	target := codexDBTarget(db)
-	u, err := url.Parse(target)
-	if err != nil || u.Scheme != "file" || u.Host != "" || u.Query().Get("immutable") != "1" ||
-		strings.TrimPrefix(u.Path, "/") != strings.TrimPrefix(filepath.ToSlash(db), "/") {
-		t.Fatalf("closed: %q is not the immutable URI for %q: %v", target, db, err)
-	}
-	if out, err := exec.Command(sqlite3WithJSON(t), "-readonly", target, "SELECT count(*) FROM x;").CombinedOutput(); err != nil || strings.TrimSpace(string(out)) != "0" {
-		t.Fatalf("closed database is not readable: %v: %s", err, out)
-	}
-	os.WriteFile(db+"-shm", nil, 0o600)
-	if got := codexDBTarget(db); got != db {
-		t.Fatalf("open: %q", got)
-	}
-	if got := codexDBTarget(filepath.Join(dir, "missing.sqlite")); got != filepath.Join(dir, "missing.sqlite") {
-		t.Fatalf("missing: %q", got)
 	}
 }
 

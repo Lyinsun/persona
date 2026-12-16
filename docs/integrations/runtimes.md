@@ -1507,6 +1507,12 @@ settings still match. For requests that need fresh context or authorization, inc
 policy, use Edit to return each input to the composer and resend it with the current settings from the node.
 For several such inputs, take them back and resend them in order, then use Send Now once all are refreshed.
 
+A turn failure or interrupt notice the companion records for a prompt is also written to a bounded, atomic
+`.persona-prompt-notices` receipt in the conversation's brain directory (mode 0600). Each entry keys the notice to the
+explicit input ordinal, start time and prompt digest. The companion and the node's local transcript reader reload the
+receipt after a restart and emit the notice at the tail of that turn, after its tool work and before the next
+non-steered user input, so the client keeps it with the exchange instead of reporting an empty response.
+
 Before writing a queued prompt to ACP, including a steer into a running turn, the companion saves a dispatch
 marker. If delivery is uncertain, the input stays visible for review. Its zero-based index in `Session.queued`
 appears in `queued_unconfirmed`. Send Now and automatic handoff skip these inputs. Check the conversation before

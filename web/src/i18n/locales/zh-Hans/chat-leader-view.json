@@ -6,5 +6,8 @@
   "folded_count_other": "已折叠 {count} 条自动化事件",
   "attention_count_other": "显示 {count} 条需关注事件",
   "showing_count_other": "显示全部 {count} 条自动化事件",
-  "only_folded_hint": "当前仅展示核心对话，可展开下方汇总条或切到完整日志查看自动化记录。"
+  "only_folded_hint": "当前仅展示核心对话，可展开下方汇总条或切到完整日志查看自动化记录。",
+  "dismiss_bar": "关闭视图切换栏",
+  "show_bar": "显示顶部视图栏",
+  "hide_bar": "隐藏顶部视图栏"
 }

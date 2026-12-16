@@ -1,18 +1,17 @@
 package node
 
 import (
-	"bufio"
 	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"os"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/compaction"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/node/compactbeforeinput"
@@ -710,7 +709,7 @@ func (n *Node) assistantHandoff(ctx context.Context, id string, skipBackground b
 	if err != nil {
 		return Handoff{}, err
 	}
-	summary, at := lastCompactSummary(r)
+	summary, at := compaction.LastSummary(r)
 	r.Close()
 	f, err := n.file(id)
 	if err != nil {
@@ -719,19 +718,6 @@ func (n *Node) assistantHandoff(ctx context.Context, id string, skipBackground b
 	n.refresh(id, f)
 	page, _, _ := f.Page(0, handoffPageLimit)
 	return Handoff{Summary: textfmt.ClipHandoffSummaryBytes(summary, textfmt.HandoffSummaryMaxBytes), Recent: recentTurns(page, at, skipBackground)}, nil
-}
-
-// lastCompactSummary is the summary of a transcript's last compaction (Claude Code's JSONL or a Codex rollout) and
-// its line (1-based; 0 when it was never compacted).
-func lastCompactSummary(r io.Reader) (summary string, at int) {
-	sc := bufio.NewScanner(r)
-	sc.Buffer(make([]byte, 64*1024), 64*1024*1024)
-	for seq := 1; sc.Scan(); seq++ {
-		if s, ok := compactSummary(sc.Bytes()); ok {
-			summary, at = s, seq
-		}
-	}
-	return summary, at
 }
 
 // recentTurns are the text of the user's and the assistant's messages after line `after`, the newest last, within
@@ -765,46 +751,6 @@ func recentTurns(items []proto.Item, after int, skipBackground bool) []HandoffTu
 		}
 	}
 	return out
-}
-
-// compactSummary is the summary a transcript line carries: Claude Code's user line with isCompactSummary, or a
-// Codex rollout's compacted line.
-func compactSummary(line []byte) (string, bool) {
-	var e struct {
-		Type             string `json:"type"`
-		IsCompactSummary bool   `json:"isCompactSummary"`
-		Message          *struct {
-			Content json.RawMessage `json:"content"`
-		} `json:"message"`
-		Payload struct {
-			Message string `json:"message"`
-		} `json:"payload"`
-	}
-	if json.Unmarshal(line, &e) != nil {
-		return "", false
-	}
-	switch {
-	case e.Type == "user" && e.IsCompactSummary && e.Message != nil:
-		var s string
-		if json.Unmarshal(e.Message.Content, &s) == nil {
-			return strings.TrimSpace(s), true
-		}
-		var blocks []struct {
-			Type string `json:"type"`
-			Text string `json:"text"`
-		}
-		_ = json.Unmarshal(e.Message.Content, &blocks)
-		var b strings.Builder
-		for _, bl := range blocks {
-			if bl.Type == "text" {
-				b.WriteString(bl.Text)
-			}
-		}
-		return strings.TrimSpace(b.String()), true
-	case e.Type == "compacted" && strings.TrimSpace(e.Payload.Message) != "":
-		return strings.TrimSpace(e.Payload.Message), true
-	}
-	return "", false
 }
 
 // clipHandoff clips one recent message turn in runes. Compaction summaries use the shared byte ceiling in

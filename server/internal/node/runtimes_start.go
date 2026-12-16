@@ -12,6 +12,7 @@ import (
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	localws "github.com/nwverse/persona/server/internal/taskworkspace/local"
 )
 
 // runtimeOf is the runtime that runs launcher name in a terminal host's start: the one offering it, unless the login
@@ -196,17 +197,17 @@ func (n *Node) runtimeStartOn(ctx context.Context, h *runtimeConn, p runtimeStar
 		Session json.RawMessage     `json:"session"`
 		Instead *proto.StartInstead `json:"instead"`
 	}
-	if b := backendLaunchFrom(ctx); b != nil {
+	if b := localws.LaunchFrom(ctx); b != nil {
 		h.mu.Lock()
 		supported := h.hello.Caps.BackendWorkspaceRoot
 		h.mu.Unlock()
-		if !supported && !b.taskDispatch {
+		if !supported && !b.TaskDispatch() {
 			return nil, nil, refusal("backend_workspace_unsupported", "This runtime cannot start in a prepared task directory.", nil)
 		}
 		if supported {
 			params["backend_workspace_root"] = true
 		}
-		if err := b.beforeDispatch(p.SessionID); err != nil {
+		if err := b.BeforeDispatch(p.SessionID); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -236,7 +237,7 @@ func (n *Node) runtimeStartOn(ctx context.Context, h *runtimeConn, p runtimeStar
 	// A workspace retry relies on the durable launch receipt. Keep its lock
 	// briefly after cancellation so a crossed success or refusal can settle it.
 	var grace time.Duration
-	if backendLaunchFrom(ctx) != nil {
+	if localws.LaunchFrom(ctx) != nil {
 		grace = 2 * time.Second
 	}
 	if err := h.peer.CallWithCancelGrace(ctx, "session.start", params, &res, grace); err != nil {

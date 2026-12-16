@@ -226,6 +226,7 @@ struct AutoConversationsView: View {
     private func row(_ s: Session, among: [String]?) -> some View {
         let isDirection = model.assistantLeaders.contains(s.sessionID)
         let directionMarkVisible = DirectionRowIndicator.isVisible(in: model, isDirection: isDirection)
+        let directionRole = DirectionRowIndicator.accessibilityRoleLabel(in: model, isDirection: isDirection)
         let named = isDirection ? model.directionNames[s.sessionID].flatMap { $0.isEmpty ? nil : $0 } : nil
         let title = named ?? (s.title.isEmpty || s.title == "Claude Code" ? String(localized: "New Chat [Quick Actions ea4b29]") : s.title)
         let from = AutoConversations.source(of: s, tasks: taskChats.known(on: model.api))
@@ -259,7 +260,7 @@ struct AutoConversationsView: View {
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .sourceLabel([title, directionMarkVisible ? String(localized: "Direction [Direction Membership]") : nil],
+        .sourceLabel([title, directionRole],
                      source: filter == .all ? nil : from, opener: opener, [detail.isEmpty ? nil : detail],
                      separator: String(localized: ", ", comment: "Separator between the parts of a VoiceOver label"))
         .accessibilityIdentifier("auto-conversation")

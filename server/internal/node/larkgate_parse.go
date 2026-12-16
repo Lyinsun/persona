@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/nwverse/persona/server/internal/execpolicy"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/node/larkgateport"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -162,10 +163,6 @@ func classifyLarkAt(cmd string, gates []proto.CommandGate, cwd string, risk lark
 		} else {
 			v.deny = "不要读取进程的环境变量（/proc/*/environ）：里面有凭据。"
 		}
-		return v
-	}
-	if larkProfileEnv.MatchString(larkProfileRead.ReplaceAllString(cmd, "")) && larkCLIRe.MatchString(cmd) {
-		v.deny = "lark-cli 的配置档由管理者定（manager.json 的 lark.cli.profile），不要自己设或清 LARKSUITE_CLI_PROFILE。"
 		return v
 	}
 	if larkgateport.MentionsConfigPath(cmd) {
@@ -1659,7 +1656,7 @@ func parseGateCall(g proto.CommandGate, args []string, vars map[string]string, e
 	method := strings.ToUpper(args[0])
 	path, resolved := expand(args[1])
 	path, _, _ = strings.Cut(path, "#") // curl never sends a URL fragment, including one after a raw path query.
-	route, _, _ := strings.Cut(path, "?")
+	route, query, _ := strings.Cut(path, "?")
 	if strings.Contains(route, "$") || strings.Contains(path, "$(") || strings.Contains(path, "`") || !resolved && method != "GET" {
 		return larkCall{}, "", false
 	}
@@ -1671,14 +1668,7 @@ func parseGateCall(g proto.CommandGate, args []string, vars map[string]string, e
 	if _, err := validateGateProxyPath(strings.TrimPrefix(route, "/")); err != nil {
 		return larkCall{}, "", false
 	}
-	c := larkCall{Method: method}
-	if g.PathPrefix != "" {
-		path = strings.TrimPrefix(path, g.PathPrefix)
-	}
-	if !strings.HasPrefix(path, "/") {
-		path = "/" + path
-	}
-	c.Path, c.Query, _ = strings.Cut(path, "?")
+	c := larkCall{Method: method, Path: execpolicy.GateRelativePath(route, g.PathPrefix), Query: query}
 	queryFlagSeen, queryFragment, get, hasData := false, false, false, false
 	accountHeader := gateAgentAccountHeader(g)
 	accountHeaderValue := ""
@@ -1893,8 +1883,10 @@ func isLarkFilter(words []string) bool {
 	case "head":
 		// Gate projections also accept a leading plus in a head count.
 		return shellread.StdinHeadTailArgs(words[1:])
-	case "sed", "awk", "cat", "jq", "grep":
+	case "sed", "awk", "cat", "jq", "grep", "fgrep":
 		return shellread.StreamFilter(words)
+	case "yq":
+		return shellread.YqQuery(words)
 	}
 	// rg can search the working tree without a file operand. Leave it to the
 	// local read policy, which also checks the command supplying its input.

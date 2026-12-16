@@ -1,15 +1,10 @@
 package node
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"html"
-	"io"
-	"net"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -23,7 +18,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/host"
-	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/localport"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -51,15 +46,6 @@ const (
 	// is a new process that starts listening seconds later; a port an older process opens later waits until the last
 	// listing is portSweep old.
 	portQuiet = 30 * time.Second
-	// portProbeWait: a dev server compiling its first page (next dev) takes seconds to answer; one that accepted the
-	// connection and said nothing by then is listed without a title and asked again next time.
-	portProbeWait = 3 * time.Second
-	maxPortTitle  = 60 // characters
-	// portProbeAgent is the User-Agent of the probe's GET /: a server can tell it from its real clients (the tests'
-	// servers do, as a node on the machine probes them too). A node installed before the Persona-only rename (#6079)
-	// sends its original User-Agent until it is replaced, so what recognizes the probe has to accept both (the tests'
-	// portProbeAgents). Renaming it again leaves every installed node's probe unrecognized the same way.
-	portProbeAgent = "persona-ports"
 )
 
 type portState struct {
@@ -148,10 +134,8 @@ func (r paneRoots) reuse(procs map[int]proc) (kept paneRoots, ok bool) {
 }
 
 type portProbe struct {
-	http    bool // it answered HTTP, or accepted the connection and has not answered yet (pending)
-	pending bool
-	title   string
-	tries   int // probes so far
+	localport.Result
+	tries int
 }
 
 // listener is one listening TCP socket.
@@ -385,101 +369,26 @@ func (n *Node) httpPorts(ctx context.Context, ls []listener, live map[string]boo
 		}
 		pr, ok := n.ports.probes[key]
 		n.ports.mu.Unlock()
-		if !ok || (pr.pending && pr.tries < 5) {
-			got := probePort(ctx, l.port, l.addr)
+		if !ok || (pr.Pending() && pr.tries < 5) {
+			got := portProbe{Result: localport.Probe(ctx, l.port, l.addr)}
 			got.tries = pr.tries + 1
 			pr = got
 			n.ports.mu.Lock()
 			n.ports.probes[key] = pr
 			n.ports.mu.Unlock()
 		}
-		if !pr.http {
+		if !pr.HTTP() {
 			continue
 		}
 		seen[l.port] = true
-		out = append(out, proto.Port{Port: l.port, Addr: l.addr, PID: l.pid, Process: l.cmd, Title: pr.title})
+		out = append(out, proto.Port{Port: l.port, Addr: l.addr, PID: l.pid, Process: l.cmd, Title: pr.Title()})
 	}
 	slices.SortFunc(out, func(a, b proto.Port) int { return a.Port - b.Port })
 	return out
 }
 
-// dialTargets are the addresses to reach a listener bound to addr, from this machine.
-func dialTargets(port int, addr string) []string {
-	p := strconv.Itoa(port)
-	switch addr {
-	case "", "0.0.0.0", "*":
-		return []string{"127.0.0.1:" + p, "[::1]:" + p}
-	case "::", "[::]":
-		return []string{"[::1]:" + p, "127.0.0.1:" + p}
-	}
-	return []string{net.JoinHostPort(strings.Trim(addr, "[]"), p)}
-}
-
 // portDialer is how port.dial reaches a port here; a variable for tests, which stand in for Screen Sharing.
-var portDialer = dialPort
-
-func dialPort(ctx context.Context, port int, addr string) (net.Conn, error) {
-	var d net.Dialer
-	var err error
-	for _, a := range dialTargets(port, addr) {
-		var c net.Conn
-		if c, err = d.DialContext(ctx, "tcp", a); err == nil {
-			return c, nil
-		}
-	}
-	return nil, err
-}
-
-var titleRe = lazyre.New(`(?is)<title[^>]*>(.*?)</title>`)
-
-// probePort asks GET / of a listener as a browser on this machine would (Host localhost:port, which dev servers'
-// host checks accept) and reads the page's title.
-func probePort(ctx context.Context, port int, addr string) portProbe {
-	ctx, cancel := context.WithTimeout(ctx, portProbeWait)
-	defer cancel()
-	conn, err := dialPort(ctx, port, addr)
-	if err != nil {
-		return portProbe{}
-	}
-	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(portProbeWait))
-	host := "localhost:" + strconv.Itoa(port)
-	fmt.Fprintf(conn, "GET / HTTP/1.1\r\nHost: %s\r\nUser-Agent: %s\r\nAccept: text/html\r\nConnection: close\r\n\r\n", host, portProbeAgent)
-	br := bufio.NewReader(conn)
-	head, err := br.Peek(5)
-	if err != nil {
-		var ne net.Error
-		if errors.As(err, &ne) && ne.Timeout() && len(head) == 0 {
-			return portProbe{http: true, pending: true} // accepted, still working on it
-		}
-		return portProbe{}
-	}
-	if string(head) != "HTTP/" {
-		return portProbe{}
-	}
-	res, err := http.ReadResponse(br, nil)
-	if err != nil {
-		return portProbe{http: true}
-	}
-	defer res.Body.Close()
-	if !strings.Contains(res.Header.Get("Content-Type"), "html") {
-		return portProbe{http: true}
-	}
-	body, _ := io.ReadAll(io.LimitReader(res.Body, 64<<10))
-	return portProbe{http: true, title: pageTitle(string(body))}
-}
-
-func pageTitle(page string) string {
-	m := titleRe.FindStringSubmatch(page)
-	if m == nil {
-		return ""
-	}
-	t := strings.Join(strings.Fields(html.UnescapeString(m[1])), " ")
-	if r := []rune(t); len(r) > maxPortTitle {
-		t = strings.TrimSpace(string(r[:maxPortTitle])) + "…"
-	}
-	return t
-}
+var portDialer = localport.Dial
 
 // listProcs reads the process table: in-process on Linux (/proc), macOS (the kern.proc sysctl; ps if that fails) and
 // Windows (a Toolhelp snapshot), with ps elsewhere.
@@ -797,9 +706,16 @@ func (n *Node) portDial(ctx context.Context, params json.RawMessage) (any, error
 		}
 	}
 	if link {
-		relay := n.screenLinks().Open(p.Pair, c) // the session owns Screen Sharing's connection from here
-		n.streams.Start(p.ID, relay)
-		return map[string]any{"link": 1}, nil
+		// The hub can disable sessions while the TCP dial is in flight.
+		n.linksMu.Lock()
+		links := n.screenLinks()
+		if links != nil {
+			relay := links.Open(p.Pair, c)
+			n.linksMu.Unlock()
+			n.streams.Start(p.ID, relay)
+			return map[string]any{"link": 1}, nil
+		}
+		n.linksMu.Unlock()
 	}
 	if tcp, ok := c.(streams.HalfCloseConn); ok && p.StreamVersion == devicewire.PortStreamHalfCloseV1 {
 		n.streams.StartHalfClose(p.ID, tcp, true)
@@ -813,7 +729,7 @@ func (n *Node) portDial(ctx context.Context, params json.RawMessage) (any, error
 // its current video channel. Nothing is dialed or started; the relay must send the session's token first. session_gone
 // when there is no such session (or no live video in it): the phone starts over.
 func (n *Node) reattachScreen(id, pair string, video bool) (any, error) {
-	s := n.screenLinks().Get(pair)
+	s := n.screenSession(pair)
 	if s == nil || (video && !s.HasVideo()) {
 		return nil, &rpc.Error{Code: "session_gone", Message: "no live screen session for this pair"}
 	}
@@ -841,16 +757,16 @@ func (n *Node) portProbeRPC(ctx context.Context, params json.RawMessage) (any, e
 	if l, ok := n.listedPort(p.Port); ok {
 		addr = l.Addr
 	}
-	pr := probePort(ctx, p.Port, addr)
-	if !pr.http && pr.title == "" {
+	pr := localport.Probe(ctx, p.Port, addr)
+	if !pr.HTTP() && pr.Title() == "" {
 		// Not HTTP, or nothing there: tell them apart by connecting.
 		dctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-		c, err := dialPort(dctx, p.Port, addr)
+		c, err := localport.Dial(dctx, p.Port, addr)
 		cancel()
 		if err != nil {
 			return map[string]any{"port": p.Port, "listening": false}, nil
 		}
 		_ = c.Close()
 	}
-	return map[string]any{"port": p.Port, "listening": true, "http": pr.http, "title": pr.title}, nil
+	return map[string]any{"port": p.Port, "listening": true, "http": pr.HTTP(), "title": pr.Title()}, nil
 }

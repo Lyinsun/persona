@@ -8,6 +8,23 @@ CONTROLS = {'Button', 'Menu', 'MenuItem', 'Toggle', 'Switch', 'Segments', 'Picke
             'SwitchRow', 'PermissionRow', 'NavItem', 'onTap', 'onChange'}
 
 
+def row_symbols(source, hosts):
+    """A caller can turn the existing symbol into a badge without adding a view."""
+    w = source.words
+    helpers = {w[i + 1]: source.ends[i + 2] + 2 for i, word in enumerate(w[:-2])
+               if word == 'func' and w[i + 2] == '(' and w[source.ends[i + 2] + 1] == '='}
+    for i, name in enumerate(w[:-1]):
+        if name not in hosts or w[i - 1] == 'component' or w[i + 1] != '(':
+            continue
+        symbol = source.fields(i + 1).get('symbol', [])
+        if symbol and symbol[0] in helpers:
+            start = helpers[symbol[0]]
+            end = next(j for j in range(start, len(w)) if w[j] in ('?', 'func', 'component'))
+            symbol = w[start:end + 1]
+        predicate = ''.join(symbol[:symbol.index('?')]) if '?' in symbol else ''
+        yield name, 'symbol', predicate
+
+
 def dispatch(source, body):
     """Loom uses emit(event, ...) and app operations. The first argument can be a route."""
     w = source.words

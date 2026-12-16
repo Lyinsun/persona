@@ -155,7 +155,7 @@ func TestCodexWriteBoundaryPreToolSocket(t *testing.T) {
 		t.Fatalf("another thread used the main write hook: %+v", got)
 	}
 	n.mu.Lock()
-	n.larkCfg.WriteBoundary.Mode = proto.AssistantWriteConfirm
+	n.editPolicy(func(c *proto.AssistantLark) { c.WriteBoundary.Mode = proto.AssistantWriteConfirm })
 	n.mu.Unlock()
 	fh.mu.Lock()
 	fh.answer = func(proto.Interaction) proto.Resolution { return proto.Resolution{Allow: proto.Bool(true)} }
@@ -183,7 +183,7 @@ func TestCodexWriteBoundaryPreToolSocket(t *testing.T) {
 		t.Fatalf("wanted one-time cards for two original requests: %+v", cards)
 	}
 	n.mu.Lock()
-	n.larkCfg.WriteBoundary.Mode = proto.AssistantWriteOff
+	n.editPolicy(func(c *proto.AssistantLark) { c.WriteBoundary.Mode = proto.AssistantWriteOff })
 	n.mu.Unlock()
 	if got := call(testThread, "Bash", "after-rollback", "git commit -m test"); !got.Known() || !got.Allowed() {
 		t.Fatalf("old hook did not pass through after rollback: %+v", got)

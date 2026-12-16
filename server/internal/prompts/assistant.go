@@ -148,9 +148,6 @@ func UrgentRuleBuiltinIn(id, language string) string {
 }
 
 func RenderAssistantClaudeMD(d AssistantClaudeMD) string {
-	if d.Direct {
-		return render("assistant/direct_claude_md", d)
-	}
 	// Callers that build the struct directly (tests, other render paths) get the historical 4 KB clause; the
 	// assistant service always supplies the configured clause explicitly (#32648).
 	if d.CompactMode == "" {
@@ -159,15 +156,19 @@ func RenderAssistantClaudeMD(d AssistantClaudeMD) string {
 	if d.CompactMode == CompactModeDefault && d.CompactSizeClause == "" {
 		d.CompactSizeClause = CompactSizeClause(d.Language, DefaultCompactMaxBytes)
 	}
+	if d.Direct {
+		return render("assistant/direct_claude_md", d)
+	}
 	return render("assistant/claude_md", d)
 }
 
 // AssistantHealthClaudeMD is the health space's CLAUDE.md (docs/assistant/health.md).
 type AssistantHealthClaudeMD struct {
-	Owner     string // "" is "user"
-	Assistant string // what the owner calls the assistant; "" is Persona
-	Notes     string // Settings › Assistant › About me, trimmed
-	StateDir  string
+	AutoCompact AutoCompact
+	Owner       string // "" is "user"
+	Assistant   string // what the owner calls the assistant; "" is Persona
+	Notes       string // Settings › Assistant › About me, trimmed
+	StateDir    string
 	// HealthDir is the health space's directory name in StateDir: "" is the built-in manager's "health", another's
 	// "health-<id>" (identity.HealthDirName).
 	HealthDir      string
@@ -182,6 +183,7 @@ type AssistantHealthClaudeMD struct {
 }
 
 func RenderAssistantHealthClaudeMD(d AssistantHealthClaudeMD) string {
+	d.AutoCompact.defaults(d.Language)
 	return render("assistant/health_claude_md", d)
 }
 

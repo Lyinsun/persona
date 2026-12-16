@@ -334,14 +334,14 @@ func (n *Node) beginUltracodeProcess(id string, resume, own bool, now time.Time)
 
 func (n *Node) ultracodeHook(req sockRequest, in hookInput) {
 	if req.Resume || in.AgentID != "" || in.HookEventName != "SessionStart" ||
-		(in.Source != "startup" && in.Source != "resume") || !validID(in.SessionID) {
+		(in.Source != "startup" && in.Source != "resume") || !validID(string(in.SessionID)) {
 		return
 	}
 	n.rememberTranscript(in)
-	if n.isAssistantSession(in.SessionID) {
+	if n.isAssistantSession(string(in.SessionID)) {
 		return
 	}
-	n.beginUltracodeProcess(in.SessionID, in.Source == "resume", false, time.Now())
+	n.beginUltracodeProcess(string(in.SessionID), in.Source == "resume", false, time.Now())
 }
 
 // ultracodeRow fills a Claude row's ultracode fields and runs a queued switch once its turn is over. Only a running

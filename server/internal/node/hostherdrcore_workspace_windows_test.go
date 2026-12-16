@@ -51,7 +51,7 @@ func TestHerdrCoreNativeBackendWorkspaceLaunch(t *testing.T) {
 			if acquired := workspaceCall(t, n, "acquire", req); acquired.Error != nil {
 				t.Fatal(acquired.Error)
 			}
-			control, err := n.workspaceControlDir("task-workspaces")
+			control, err := n.localWorkspace().ControlDir("task-workspaces")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -115,7 +115,7 @@ func TestHerdrCoreNativeBackendWorkspaceLaunch(t *testing.T) {
 				if recorded.Launch == nil || recorded.Launch.SessionID != startID {
 					t.Errorf("missing session receipt: %+v", recorded.Launch)
 				}
-				index, err := n.backendSessionIndex(startID)
+				index, err := n.localWorkspace().BackendSessionIndex(startID)
 				if err != nil {
 					t.Fatal(err)
 				}

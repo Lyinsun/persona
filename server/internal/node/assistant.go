@@ -21,6 +21,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantskills"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/compat"
+	"github.com/nwverse/persona/server/internal/execpolicy"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/node/codexspare"
@@ -340,7 +341,7 @@ func (n *Node) detachReaped(p *assistantProc, id, key string, ownsRecovery func(
 			owner.keeper.mu.Unlock()
 		}
 		delete(owner.procs, id)
-		owner.writeLaunchKept = keptWriteLaunchPolicy(owner.writeLaunchKept, p) // a crash keeps it too (launchWritePolicy)
+		keepLaunch(&owner.policy, p) // a crash keeps it too (launchWritePolicy)
 		if ownsRecovery == nil || ownsRecovery() {
 			recovery = owner.recoveries[id]
 		}
@@ -1524,7 +1525,7 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 	writePolicyStale := false
 	if p != nil && (p.agent == "claude" || p.agent == "codex") {
 		launchPolicy, policyKnown, policyCurrent := n.assistantWriteLaunchPolicyCurrent(ctx, execution)
-		if !policyKnown && launchPolicy.IsZero() || !policyCurrent && sandboxKeptWhileUnverified(p.writeLaunchPolicy, launchPolicy) {
+		if !policyKnown && launchPolicy.IsZero() || !policyCurrent && execpolicy.KeepSandbox(p.writeLaunchPolicy, launchPolicy) {
 			// No policy to go by (none fetched, or invalidated), or one that cannot be verified and would drop its OS
 			// sandbox: the process keeps the boundary it was started with, never restarted without it (a replacement
 			// started for another reason gets it through launchWritePolicy).

@@ -18,6 +18,7 @@ import (
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
+	"github.com/nwverse/persona/server/internal/localpath"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
@@ -816,7 +817,7 @@ type codexListPass struct {
 	liveRows         map[string]proto.Session // healthy live Codex pane rows observed on this pass, for stall fallback
 	real             map[string]string        // path → realPath
 	links            map[string]listPathLinks
-	storedNames      map[storedNameKey]storedName // (on-disk parent, typed component) → first result for this pass, including misses (workspaceDiskCaseIn)
+	diskNames        localpath.DiskNames
 	evalPath         func(string) (string, error)
 	stats            map[string]codexStat // exact path → file metadata or lookup error for this pass
 	statPath         func(string) (os.FileInfo, error)

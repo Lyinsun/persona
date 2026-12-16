@@ -95,6 +95,7 @@ func TestSweepAssistantsDoesNotReapAfterConcurrentActivity(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			n := assistantNode(t)
+			n.state.put(compactID, sessionState{IsMain: true})
 			pCompact, compactIn := reapTestProc(compactID, assistantIdleTimeout+time.Minute)
 			pCompact.context = 100000
 			pCompact.compactIdleAt = 100000

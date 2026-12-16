@@ -12,6 +12,7 @@ import (
 
 	repository "github.com/nwverse/persona/server/internal/repositorywire"
 	"github.com/nwverse/persona/server/internal/taskworkspace"
+	localws "github.com/nwverse/persona/server/internal/taskworkspace/local"
 	"github.com/nwverse/persona/server/internal/workspacenaming"
 )
 
@@ -42,10 +43,10 @@ func TestBackendWorkspaceSharesStoreAcrossConcurrentTasks(t *testing.T) {
 				fetches.Add(1)
 				return nil
 			}
-			n := &Node{home: home, dir: dir, repoMirrors: repoMirrorManager{beforeFetch: countFetch}}
+			n := &Node{home: home, dir: dir, workspaceState: localws.MirrorState(nil, countFetch)}
 			other := n
 			if separateNodes {
-				other = &Node{home: home, dir: dir, repoMirrors: repoMirrorManager{beforeFetch: countFetch}}
+				other = &Node{home: home, dir: dir, workspaceState: localws.MirrorState(nil, countFetch)}
 			}
 			nodes := []*Node{n, other}
 			reqs := []taskworkspace.Request{
@@ -86,7 +87,7 @@ func TestBackendWorkspaceSharesStoreAcrossConcurrentTasks(t *testing.T) {
 			if got := strings.TrimSpace(workspaceGit(t, wantStore, "config", "remote.origin.fetch")); got != "+refs/heads/*:refs/remotes/origin/*" {
 				t.Fatalf("tracking refspec = %q", got)
 			}
-			if err := n.guardBackendDeletion(wantStore); err == nil {
+			if err := n.localWorkspace().GuardBackendDeletion(wantStore); err == nil {
 				t.Fatal("generic workspace deletion could target the shared store")
 			}
 		})
@@ -164,9 +165,7 @@ func TestBackendWorkspaceAdoptionPinsExistingCheckoutUnderNewOperation(t *testin
 
 func TestBackendWorkspaceMirrorFailureRecordsUpstreamSeed(t *testing.T) {
 	home, upstream := workspaceTemp(t), workspaceRemote(t, "trunk")
-	n := &Node{home: home, dir: filepath.Join(home, ".persona"), repoMirrors: repoMirrorManager{
-		beforeFetch: func(context.Context, string) error { return errors.New("mirror unavailable") },
-	}}
+	n := &Node{home: home, dir: filepath.Join(home, ".persona"), workspaceState: localws.MirrorState(nil, func(context.Context, string) error { return errors.New("mirror unavailable") })}
 	req := sharedStoreRequest(t, home, upstream, "fallback", "")
 	req.MirrorRepos = []string{"web"}
 	result := workspaceCall(t, n, "prepare", req)
@@ -193,7 +192,7 @@ func TestBackendWorkspaceKeepsLegacyPrivateCommonDir(t *testing.T) {
 	r := &journal.Repositories[0]
 	// Older Nodes wrote neither seed provenance nor an explicit origin.
 	r.SeedKind, r.SeedSource = "", ""
-	if err := workspaceWrite(receipt, &journal); err != nil {
+	if err := localws.WriteReceipt(receipt, &journal); err != nil {
 		t.Fatal(err)
 	}
 	common := filepath.Join(filepath.Dir(receipt), "git", taskworkspace.Hash("web")+".git")
@@ -273,7 +272,7 @@ func seedLegacyWorkspace(t *testing.T, n *Node, req taskworkspace.Request, ident
 		})
 	}
 	receipt := filepath.Join(storage, "receipt.json")
-	if err := workspaceWrite(receipt, &j); err != nil {
+	if err := localws.WriteReceipt(receipt, &j); err != nil {
 		t.Fatal(err)
 	}
 	return receipt

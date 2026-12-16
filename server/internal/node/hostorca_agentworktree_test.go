@@ -12,6 +12,7 @@ import (
 	"github.com/nwverse/persona/server/internal/node/orcahost"
 	"github.com/nwverse/persona/server/internal/orcart/orcarttest"
 	"github.com/nwverse/persona/server/internal/proto"
+	localws "github.com/nwverse/persona/server/internal/taskworkspace/local"
 )
 
 // A new Agent's own worktree on Orca (#17050): Orca makes it as a child of the worktree the folder is, Orca takes it
@@ -207,8 +208,8 @@ func TestOrcaAgentWorktreeRemovedThroughOrca(t *testing.T) {
 		p["runHooks"] != true || p["waitForBackgroundRemoval"] != true {
 		t.Fatalf("worktree.rm %v", p)
 	}
-	if _, err := os.Stat(a.Path); !os.IsNotExist(err) || !branchExists(ctx, w.repo, a.Branch) {
-		t.Fatalf("after: %v, branch kept %v", err, branchExists(ctx, w.repo, a.Branch))
+	if _, err := os.Stat(a.Path); !os.IsNotExist(err) || !localws.BranchExists(ctx, w.repo, a.Branch) {
+		t.Fatalf("after: %v, branch kept %v", err, localws.BranchExists(ctx, w.repo, a.Branch))
 	}
 	if inv := w.o.Invalid(); len(inv) != 0 {
 		t.Fatalf("params Orca would refuse: %v", inv)
@@ -250,8 +251,8 @@ func TestOrcaFolderProjectAgentWorktreeRemovedByGit(t *testing.T) {
 	if err != nil || !r.Removed || r.BranchDeleted {
 		t.Fatalf("remove: %+v %v", r, err)
 	}
-	if _, err := os.Stat(a.Path); !os.IsNotExist(err) || !branchExists(ctx, w.repo, a.Branch) {
-		t.Fatalf("after: %v, branch kept %v", err, branchExists(ctx, w.repo, a.Branch))
+	if _, err := os.Stat(a.Path); !os.IsNotExist(err) || !localws.BranchExists(ctx, w.repo, a.Branch) {
+		t.Fatalf("after: %v, branch kept %v", err, localws.BranchExists(ctx, w.repo, a.Branch))
 	}
 	if got := w.o.Params("repo.rm"); len(got) != 1 || got[0]["repo"] != "id:added1" || w.o.Count("worktree.rm") != 0 {
 		t.Fatalf("repo.rm %v, worktree.rm %d", got, w.o.Count("worktree.rm"))
@@ -265,7 +266,7 @@ func TestOrcaFolderProjectAgentWorktreeRemovedByGit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r, err := w.n.worktreeRemove(ctx, "", b.Path, true, false); err != nil || !r.Removed || !r.BranchDeleted || branchExists(ctx, w.repo, b.Branch) {
+	if r, err := w.n.worktreeRemove(ctx, "", b.Path, true, false); err != nil || !r.Removed || !r.BranchDeleted || localws.BranchExists(ctx, w.repo, b.Branch) {
 		t.Fatalf("with its branch: %+v %v", r, err)
 	}
 	if inv := w.o.Invalid(); len(inv) != 0 {

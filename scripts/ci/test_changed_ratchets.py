@@ -24,7 +24,7 @@ import sleep_ratchet  # noqa: E402
 import ui_placement_ratchet as placement
 import web_font_ratchet  # noqa: E402
 import wire_types_ratchet  # noqa: E402
-from ui_governance import discovery, native_host_guard as native, registry, slots, web_host_guard as web
+from ui_governance import discovery, native_host_guard as native, pages, registry, slots, web_host_guard as web
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # scripts/, for host_bash
 import host_bash  # noqa: E402
@@ -68,7 +68,7 @@ class RepositoryCase(unittest.TestCase):
         self.write(WEB, tsx(2))
         self.write(placement.BASELINE_REL, "{}")
         self.write(slots.PATH, (ROOT / slots.PATH).read_text(encoding="utf-8"))
-        for path in (discovery.CLASSIFICATION, web.LOCK):
+        for path in (discovery.CLASSIFICATION, web.LOCK, pages.PATH):
             self.write(path, (ROOT / path).read_text(encoding="utf-8"))
         self.baselines(sleeps={GO: 1}, fonts={WEB: 2})
         self.commit("main")
@@ -952,6 +952,144 @@ class CoreUIGovernanceTests(CommandCase):
         self.write(web.LOCK, (ROOT / web.LOCK).read_text(encoding="utf-8"))
 
     @unittest.skipUnless(WEB_TS.is_file(), "requires the trusted Web TypeScript install")
+    def test_conversation_row_marks_in_the_merge_tree(self):
+        hosts = {
+            "web/src/views/SidebarRows.tsx": 'function SessionRow() { const link = <RowTag>{title}%s</RowTag>; return link }',
+            "web/src/views/assistant/AllChatsPopover.tsx":
+                'function AllChatsPopover() { return <a role="option">{title}%s</a> }',
+        }
+        binding = "web/src/views/sidebar-placements.ts"
+        placement_id = "NAV_CONVERSATION_ROW_DIRECTION_BADGE"
+        mark = '<span><Icon name="target" /></span>'
+        registered = mark.replace("<span>", f"<span data-ui-placement={{{placement_id}}}>")
+
+        def render(content):
+            for path, row in hosts.items():
+                prefix = ".." if "/assistant/" in path else "."
+                self.write(path, f'import {{ {placement_id} }} from "{prefix}/sidebar-placements";\n' + row % content)
+
+        def seed():
+            for path in (binding, placement.parity.WEB):
+                self.write(path, (ROOT / path).read_text(encoding="utf-8"))
+            render("")
+
+        self.on_main(seed)
+        self.git("merge", "-q", "main")
+        for valid in (registered, '<PriorityBadge data-ui-placement="core/navigation.conversation-row-direction-badge" />'):
+            render("{rowDisplay.directionBadge && " + valid + "}")
+            self.commit("Bind one mark per conversation row")
+            code, _, error = self.ui()
+            self.assertEqual(code, 0, error)
+        for extra in (mark, "{isLeader && " + mark + "}", "<PrioritySignal />", "<PriorityBadge />",
+                      registered.replace(placement_id, "UNKNOWN"), registered):
+            with self.subTest(extra=extra):
+                render("{rowDisplay.directionBadge && " + registered + "}" + extra)
+                self.commit("Add another row mark")
+                code, _, error = self.ui()
+                self.assertEqual(code, 1, error)
+                for path in hosts:
+                    self.assertIn(path + ":", error)
+
+    @unittest.skipUnless(WEB_TS.is_file(), "requires the trusted Web TypeScript install")
+    def test_registered_text_marks_keep_their_binding_and_visibility(self):
+        path = "web/src/views/SidebarRows.tsx"
+        source = (ROOT / path).read_text(encoding="utf-8")
+
+        def seed():
+            for file in (path, web.SIDEBAR, placement.parity.WEB):
+                self.write(file, (ROOT / file).read_text(encoding="utf-8"))
+
+        self.on_main(seed)
+        self.git("merge", "-q", "main")
+        self.write(path, source.replace("{unarchivedCount}</span>", "<strong>{unarchivedCount}</strong></span>"))
+        self.commit("Restyle the text of a conversation count")
+        code, _, error = self.ui()
+        self.assertEqual(code, 0, error)
+        for removed in ("rowDisplay.machineBadge && ", "rowDisplay.secondaryHints && ",
+                        "data-ui-placement={NAV_CONVERSATION_ROW_MACHINE}",
+                        "data-ui-placement={NAV_CONVERSATION_ROW_SECONDARY_HINTS}"):
+            with self.subTest(removed=removed):
+                self.assertIn(removed, source)
+                self.write(path, source.replace(removed, "", 1))
+                self.commit("Remove a text mark binding or its display condition")
+                code, _, error = self.ui()
+                self.assertEqual(code, 1, error)
+                self.assertIn("row mark", error)
+
+    @unittest.skipUnless(WEB_TS.is_file(), "requires the trusted Web TypeScript install")
+    def test_moved_row_mark_must_still_import_the_sidebar_placement(self):
+        old = "web/src/views/assistant/AllChatsPopover.tsx"
+        new = "web/src/views/assistant/history/AllChatsPopover.tsx"
+        source = '''import { NAV_CONVERSATION_ROW_DIRECTION_BADGE as mark } from "../sidebar-placements";
+            function AllChatsPopover() {
+              return <a role="option">{visible && <span data-ui-placement={mark}><Icon /></span>}</a>
+            }'''
+
+        def seed():
+            self.write(old, source)
+            for path in (web.SIDEBAR, placement.parity.WEB):
+                self.write(path, (ROOT / path).read_text(encoding="utf-8"))
+            self.write("web/src/views/assistant/sidebar-placements.ts",
+                       'export const NAV_CONVERSATION_ROW_DIRECTION_BADGE = "unrelated";')
+
+        self.on_main(seed)
+        self.git("merge", "-q", "main")
+        data = json.loads((ROOT / slots.PATH).read_text(encoding="utf-8").replace(old, new))
+        data["migrations"] = [{"from": old, "to": new}]
+        self.write(slots.PATH, json.dumps(data))
+        (self.repo / old).unlink()
+        self.write(new, source.replace("../sidebar-placements", "../../sidebar-placements"))
+        self.commit("Move the conversation renderer and update its relative import")
+        code, _, error = self.ui()
+        self.assertEqual(code, 0, error)
+        self.write(new, source)
+        self.commit("Point the mark at an unrelated binding after the move")
+        code, _, error = self.ui()
+        self.assertEqual(code, 1, error)
+        self.assertIn("row mark", error)
+
+    @unittest.skipUnless(WEB_TS.is_file(), "requires the trusted Web TypeScript install")
+    def test_live_conversation_rows_accept_style_edits_but_reject_visibility_bypasses(self):
+        swift = native.VIEWS + "Assistant/"
+        web_gate = ("rowDisplay.directionBadge && ", "")
+        cases = {
+            "web/src/views/SidebarRows.tsx": web_gate,
+            "web/src/views/assistant/AllChatsPopover.tsx": web_gate,
+            swift + "AssistantSidebar.swift": ("if directionMarkVisible {", "if isDirection {"),
+            swift + "AutoConversationsView.swift":
+                ("DirectionRowIndicator.isVisible(in: model, isDirection: isDirection)", "isDirection"),
+            "apple/Mac/Sources/PersonaMacLoom/Screens/sidebar.loom":
+                ('displaySymbol(row, "pin")', 'row.isDirection == true ? "compass" : "pin"'),
+            "android/feature/assistant/src/main/kotlin/persona/feature/assistant/AssistantScreen.kt":
+                ("if (showDirectionMark) {", "if (leader) {"),
+            "harmony/entry/src/main/ets/components/AssistantChatMarks.ets": ("this.showDirectionBadges && ", ""),
+            "harmony/entry/src/main/ets/components/SidebarDirectionEntry.ets": ("this.showsDirectionBadge ?", "true ?"),
+        }
+
+        def seed():
+            for path in (*cases, web.SIDEBAR, placement.parity.WEB):
+                self.write(path, (ROOT / path).read_text(encoding="utf-8"))
+
+        self.on_main(seed)
+        self.git("merge", "-q", "main")
+        for path in cases:
+            source = (ROOT / path).read_text(encoding="utf-8")
+            self.write(path, "// Row presentation\n" + source.replace("spacing: 6", "spacing: 8")
+                       .replace("size={11}", "size={10}").replace("Theme.Space.m)", "Theme.Space.s)")
+                       .replace("Tokens.Size.markS", "Tokens.Size.markM").replace("Colors.link", "Colors.ink"))
+        self.commit("Restyle the shipped rows")
+        code, _, error = self.ui()
+        self.assertEqual(code, 0, error)
+        for path, (old, new) in cases.items():
+            self.edit(path, old, new)
+        self.commit("Bypass each row projection")
+        code, _, error = self.ui()
+        self.assertEqual(code, 1, error)
+        for path in cases:
+            self.assertTrue(any(line.startswith(path + ":") and "conversation-row" in line
+                                for line in error.splitlines()), error)
+
+    @unittest.skipUnless(WEB_TS.is_file(), "requires the trusted Web TypeScript install")
     def test_client_specific_and_unregistered_entries_in_a_sparse_merge(self):
         paths = {
             "desktop/src/tray-menu.ts": 'const menu = [{label: name, click: run.details}]',
@@ -990,7 +1128,8 @@ class CoreUIGovernanceTests(CommandCase):
         self.assertEqual(code, 1, error)
         self.assertIn("Panel", error)
 
-    def test_ownership_and_test_sources_are_not_blanket_core(self):
+    @unittest.skipUnless(WEB_TS.is_file(), "requires the trusted Web TypeScript install")
+    def test_modules_settings_and_page_suffixes_are_governed_but_tests_are_not(self):
         modules = sorted(p.name for p in (ROOT / "web/src/modules").iterdir() if p.is_dir())
         self.assertGreaterEqual(len(modules), 11)
         for name in modules:
@@ -1003,8 +1142,17 @@ class CoreUIGovernanceTests(CommandCase):
         self.write("apple/PersonaTests/Test.swift", 'Button(action: inspect) {}')
         self.write("android/module/voice/src/main/kotlin/Controls.kt", 'IconButton(onClick = inspect) {}')
         self.write("integrations/guacamole-rdp/viewer/index.html", '<button id="viewer">View</button>')
-        self.commit("Keep module and settings internals private to their owners")
-        self.assertEqual(self.ui()[0], 0)
+        self.commit("Expose controls under module and settings paths")
+        code, _, error = self.ui()
+        self.assertEqual(code, 1, error)
+        for name in modules:
+            self.assertIn(f"web/src/modules/{name}/pages/Panel.tsx", error)
+        for directory in ("Views/Knowledge", "Glasses", "Recording", "Voice"):
+            self.assertIn(f"apple/Persona/{directory}/Detail/View.swift", error)
+        for name in ("General.tsx", "AutomationPage.tsx", "Labs.tsx", "Controls.kt"):
+            self.assertIn(name, error)
+        for name in ("Composer.test.tsx", "Test.swift", "integrations/"):
+            self.assertNotIn(name, error)
 
     def test_extension_popup_and_manifest_entry_changes(self):
         popup = "browser-extension/popup.html"
@@ -1309,10 +1457,19 @@ class CoreUIGovernanceTests(CommandCase):
             self.assertEqual(self.ui()[0], 0)
         self.assertEqual(self.run_main("--head", "change")[0], 1)
 
+    @unittest.skipUnless(WEB_TS.is_file(), "requires the trusted Web TypeScript install")
+    def test_settings_experiment_copy_does_not_add_a_control(self):
+        path = "web/src/views/settings/Labs.tsx"
+        source = (ROOT / path).read_text(encoding="utf-8")
+        self.on_main(lambda: self.write(path, source))
+        self.git("merge", "-q", "main")
+        self.edit(path, "badge(TERMINAL_LABS_ID,", 'badge("new_trial",')
+        self.commit("Edit the experiment identifier on an existing page")
+        self.assertEqual(self.ui()[0], 0)
+
     def test_content_and_experiment_changes_need_no_slot_registration(self):
         for path, old, new in (
             ("web/src/lib/labs-catalog.ts", "ASSISTANT_LABS = [", 'ASSISTANT_LABS = ["new_trial", '),
-            ("web/src/views/settings/Labs.tsx", "badge(TERMINAL_LABS_ID,", 'badge("new_trial",'),
             ("server/internal/assistantwire/ui_labs.go", "return LabUnset", "return LabOn"),
             ("web/src/lib/labs-review-report.ts", "default: false", "default: true"),
         ):
@@ -1325,8 +1482,7 @@ class CoreUIGovernanceTests(CommandCase):
             self.assertEqual(result[0], 0, result)
 
     def test_conflicts_in_governance_inputs_require_retry_in_both_modes(self):
-        for path in (placement.BASELINE_REL, slots.PATH,
-                     WEB, placement.parity.WEB):
+        for path in (placement.BASELINE_REL, slots.PATH, pages.PATH, WEB, placement.parity.WEB):
             with self.subTest(path=path):
                 self.write(path, "candidate\n")
                 self.commit("Edit the candidate")
@@ -1414,9 +1570,11 @@ class CoreUIGovernanceTests(CommandCase):
         chat = placement.parity.CATALOG + "recommendation_chat.go"
         header = placement.parity.ANDROID_HEADER
         catalog, android = ((self.repo / path).read_text(encoding="utf-8") for path in (chat, header))
-        self.write("scripts/ci/ui_governance/policy.py", "raise SystemExit(0)\n")
+        guard = "scripts/ci/ui_governance/policy.py"
         for default in ("hidden", "more", "pinned"):
             with self.subTest(default=default):
+                if default != "hidden":
+                    self.write(guard, "raise SystemExit(0)\n")
                 self.write(chat, catalog.replace('web(ConversationTasks, pinned),',
                            f'web(ConversationTasks, pinned),\n hostedPlacement("core/conversation.example", {default}, "android"),'))
                 self.write(header, android.replace('Find("find",', 'Example("example", R.string.example, PersonaIcons.info, '
@@ -1429,7 +1587,8 @@ class CoreUIGovernanceTests(CommandCase):
                 self.git("sparse-checkout", "disable")
                 self.assertEqual(code, 0 if default == "hidden" else 1, error)
                 if default != "hidden":
-                    self.assertEqual(len(error.splitlines()), 3, error)
+                    self.assertIn(guard, error)
+                    self.assertEqual(len(error.splitlines()), 4, error)
                     self.assertIn(f"{header}: default must be hidden", error)
                     for size in ("compact", "regular"):
                         self.assertIn(f"android:{size} core/conversation.header: core/conversation.example", error)
@@ -1531,6 +1690,64 @@ class CoreUIGovernanceTests(CommandCase):
         self.assertEqual(code, 1)
         self.assertIn(guard, output)
         self.assertIn("new Button", error)
+
+    def test_protect_the_entire_guard_package_and_future_placement_checks(self):
+        nested = "scripts/ci/ui_governance/adapters/next.py"
+        future = "scripts/ci/ui_placement_next.py"
+        paths = [nested, future, "scripts/ci/ui_governance/__init__.py", "scripts/ci/ui_governance/pages.py",
+                 "scripts/ci/ui_governance/web_ast.mjs", ".github/workflows/ui-governance.yml"]
+
+        def seed():
+            self.seed_parity()
+            for path in paths:
+                self.write(path, "def check(): return True" if path in (nested, future)
+                           else (ROOT / path).read_text(encoding="utf-8"))
+
+        self.on_main(seed)
+        self.git("merge", "-q", "main")
+        for path in paths:
+            (self.repo / path).unlink()
+        self.commit("Remove old and newly introduced guards")
+        code, _, error = self.ui()
+        self.assertEqual(code, 1, error)
+        for path in paths:
+            self.assertIn(path, error)
+
+    def test_removing_an_enforcement_step_fails_even_without_a_client_edit(self):
+        self.on_main(self.seed_parity)
+        self.git("merge", "-q", "main")
+        checker = "scripts/ci/changed_ratchets.py"
+        workflow = ".github/workflows/ui-governance.yml"
+        for path, old, new in (
+            (checker, '"scripts/ci/ui_governance/"', '"scripts/ci/unrelated/"'),
+            (checker, '"spec/ui-governance/page-exemptions.json"', '"unrelated.json"'),
+            (checker, "exempt = ui_pages(change, inputs, catalogs, failures)", "exempt = set()"),
+            (checker, "native_host_guard.check(", "unrelated.check("),
+            ("scripts/ci/ui_governance/integrity.py", '"policy.failures"', '"irrelevant"'),
+            (workflow, '"$base:scripts/ci"', '"HEAD:scripts/ci"'),
+            (workflow, '--base "$base" --head HEAD', '--base HEAD --head HEAD'),
+        ):
+            with self.subTest(path=path, old=old):
+                original = (ROOT / path).read_text(encoding="utf-8")
+                self.assertIn(old, original)
+                self.write(path, original.replace(old, new))
+                self.commit("Drop a trusted check")
+                code, _, error = self.ui()
+                self.assertEqual(code, 1, error)
+                self.assertIn(path, error)
+                self.git("reset", "-q", "--hard", "HEAD^")
+
+    def test_syntax_valid_no_op_and_symlink_are_not_guard_replacements(self):
+        self.on_main(self.seed_parity)
+        self.git("merge", "-q", "main")
+        guard = "scripts/ci/ui_placement_ratchet.py"
+        self.write(guard, "raise SystemExit(0)\n")
+        self.commit("Replace a guard without changing production code")
+        self.assertIn(guard, self.ui()[2])
+        (self.repo / guard).unlink()
+        (self.repo / guard).symlink_to("other.py")
+        self.commit("Redirect a guard")
+        self.assertIn(guard, self.ui()[2])
 
     def seed_workflow_guards(self):
         for script in (ROOT / "scripts/ci").rglob("*.py"):
@@ -1656,6 +1873,12 @@ class CoreUIGovernanceTests(CommandCase):
                                     encoding="utf-8", timeout=30)
             self.assertFalse((checkout / "web").exists())
             self.assertFalse((checkout / slots.PATH).exists())
+            self.assertFalse((checkout / pages.PATH).exists())
+            if result.returncode in (0, 1):
+                for path in (slots.PATH, pages.PATH, "scripts/ci/ui_governance/pages.py",
+                             "scripts/ci/ui_governance/integrity.py"):
+                    self.assertEqual((Path(runner) / path).read_text(encoding="utf-8").strip(),
+                                     self.git("show", "HEAD^1:" + path))
             objects = self.git("-C", str(checkout), "rev-list", "--objects", "--missing=print", "HEAD")
             for oid in unrelated:
                 self.assertIn("?" + oid, objects.splitlines(), "the gate downloaded an unrelated blob")

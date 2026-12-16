@@ -27,7 +27,7 @@ func commandGateUsageNode(t *testing.T) (*Node, *fakeHub, string) {
 	cwd := filepath.Join(n.dir, "assistant")
 	n.procs[testThread] = &assistantProc{id: testThread, agent: "claude", cwd: cwd, exited: make(chan struct{})}
 	n.noteModes(testThread, proto.ModeBypass, "")
-	n.larkCfg, n.larkCfgAt = proto.AssistantLark{Gates: []proto.CommandGate{
+	n.setPolicy(proto.AssistantLark{Gates: []proto.CommandGate{
 		{
 			Command: "ats", Script: "tasks/scripts/api.sh", Title: "ATS",
 			Auth: &proto.GateAuth{Header: "Authorization", Value: "Bearer ${ATS_TOKEN}"},
@@ -41,9 +41,9 @@ func commandGateUsageNode(t *testing.T) (*Node, *fakeHub, string) {
 			Tool: &proto.GateTool{Name: "task_queue"},
 		},
 		exampleGate(""),
-	}}, time.Now().Add(time.Hour)
+	}}, time.Now().Add(time.Hour))
 	// The fixture script marks every invocation. There is no upstream address, so wrapper setup opens no listener.
-	for _, g := range n.larkCfg.Gates {
+	for _, g := range n.policyConfig().Gates {
 		script := filepath.Join(cwd, ".claude", "skills", g.Script)
 		if err := os.MkdirAll(filepath.Dir(script), 0o700); err != nil {
 			t.Fatal(err)
@@ -154,7 +154,7 @@ func TestCommandGateUsageWrapper(t *testing.T) {
 func TestCommandGateUsageLeavesProxyWritesUnapproved(t *testing.T) {
 	n, fh, cwd := commandGateUsageNode(t)
 	// A relayed fixture exercises ServeHTTP directly with no listening socket and no upstream network.
-	n.larkCfg.Gates[0].Relay = true
+	n.editPolicy(func(c *proto.AssistantLark) { c.Gates[0].Relay = true })
 	ix := proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)}
 	decision, reason, err := n.larkCheck(context.Background(), testThread, cwd, "ats --help", ix)
 	if err != nil || decision != "allow" || len(fh.interactions()) != 0 {
@@ -186,7 +186,7 @@ func TestCommandGateUsageLeavesProxyWritesUnapproved(t *testing.T) {
 func TestCommandGateUsageRuntimeTool(t *testing.T) {
 	n, fh, cwd := commandGateUsageNode(t)
 	n.state.put(testThread, sessionState{Cwd: cwd})
-	res := n.assistantGateTool(context.Background(), &n.larkCfg.Gates[0], testThread, json.RawMessage(`{"args":["--help"]}`))
+	res := n.assistantGateTool(context.Background(), &n.policyConfig().Gates[0], testThread, json.RawMessage(`{"args":["--help"]}`))
 	if out := resultText(res); !strings.HasPrefix(out, "usage: ats METHOD PATH") || strings.Contains(out, "script argument") || len(fh.interactions()) != 0 {
 		t.Fatalf("result=%q cards=%d, want usage without running the skill or asking for permission", out, len(fh.interactions()))
 	}

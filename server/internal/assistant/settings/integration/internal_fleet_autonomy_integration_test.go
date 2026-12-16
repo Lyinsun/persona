@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant"
+	"github.com/nwverse/persona/server/internal/assistant/autonomy"
 	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
 	"github.com/nwverse/persona/server/internal/assistant/kernel"
 	"github.com/nwverse/persona/server/internal/assistant/models"
@@ -338,6 +339,7 @@ type fleetTestHub struct {
 	launchers     map[string][]proto.Launcher
 	retired       []string
 	started       []string
+	items         map[string][]proto.Item // session.items answers: a patrol turn makes its caller unattended
 }
 
 func newFleetTestHub(fleetAutonomy bool, devices ...assistant.Device) *fleetTestHub {
@@ -387,6 +389,22 @@ func (h *fleetTestHub) DeviceCall(ctx context.Context, call assistant.DeviceCall
 		ls := slices.Clone(h.launchers[call.Device])
 		h.mu.Unlock()
 		return json.Marshal(map[string]any{"launchers": ls})
+	case assistant.DeviceSessionItems: // a test's own items first (a patrol turn), else a known session's owner turn
+		var p struct {
+			SessionID string `json:"session_id"`
+		}
+		_ = json.Unmarshal(call.Params, &p)
+		h.mu.Lock()
+		items, own := h.items[p.SessionID]
+		known := slices.ContainsFunc(h.sessions[call.Device], func(s proto.Session) bool { return s.SessionID == p.SessionID })
+		h.mu.Unlock()
+		if own {
+			return json.Marshal(map[string]any{"items": slices.Clone(items)})
+		}
+		if !known {
+			return json.RawMessage(`{"items":[]}`), nil
+		}
+		return json.RawMessage(`{"items":[{"role":"user","kind":"text","text":"Run the tests"}]}`), nil
 	case "session.retire", "session.retire_guarded":
 		var p struct {
 			SessionID string `json:"session_id"`
@@ -405,18 +423,6 @@ func (h *fleetTestHub) DeviceCall(ctx context.Context, call assistant.DeviceCall
 		h.started = append(h.started, call.Device+":"+p.Cwd)
 		h.mu.Unlock()
 		return json.RawMessage(`{"session_id":"agent_started_1"}`), nil
-	case "session.items":
-		var p struct {
-			SessionID string `json:"session_id"`
-		}
-		_ = json.Unmarshal(call.Params, &p)
-		h.mu.Lock()
-		known := slices.ContainsFunc(h.sessions[call.Device], func(s proto.Session) bool { return s.SessionID == p.SessionID })
-		h.mu.Unlock()
-		if !known {
-			return json.RawMessage(`{"items":[]}`), nil
-		}
-		return json.RawMessage(`{"items":[{"role":"user","kind":"text","text":"Run the tests"}]}`), nil
 	default:
 		return h.batchTestHub.DeviceCall(ctx, call)
 	}
@@ -640,7 +646,13 @@ func newFleetHarness(t *testing.T, on bool) (*assistant.Service, *fleetTestHub, 
 
 func runToolWithCardDeny(t *testing.T, s *assistant.Service, hub *fleetTestHub, call assistant.ToolCall) (proto.ToolResult, proto.Interaction, bool) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	return runToolWithCardDenyIn(t, t.Context(), s, hub, call)
+}
+
+// runToolWithCardDenyIn is runToolWithCardDeny in the turn parent stands for (one that read outside content, say).
+func runToolWithCardDenyIn(t *testing.T, parent context.Context, s *assistant.Service, hub *fleetTestHub, call assistant.ToolCall) (proto.ToolResult, proto.Interaction, bool) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 	defer cancel()
 	done := make(chan proto.ToolResult, 1)
 	go func() {
@@ -685,6 +697,7 @@ func seedGuidedOwner(t *testing.T, store interface {
 
 func TestGuidedTier1WithoutFleetSwitch(t *testing.T) {
 	s, hub, store, _, _, _ := newFleetHarness(t, false)
+	seedGuidedOwner(t, store, "chat-1") // the user's own conversation: a trusted internal caller
 	res, card, gotCard := runToolWithCardDeny(t, s, hub, assistant.ToolCall{
 		Name:      "persona_settings",
 		MachineID: "server",
@@ -694,15 +707,15 @@ func TestGuidedTier1WithoutFleetSwitch(t *testing.T) {
 	if res.IsError || gotCard || store.auditCount() != 1 {
 		t.Fatalf("expected audited internal note, got %v %v", res, card)
 	}
-	// Non-chain idle agent close still requires card.
-	_, card, gotCard = runToolWithCardDeny(t, s, hub, assistant.ToolCall{
+	// A non-chain idle agent close needs no switch either: audited, no card (TestArchiveCloseOutsideChainWithoutFleetSwitch).
+	res, card, gotCard = runToolWithCardDeny(t, s, hub, assistant.ToolCall{
 		Name:      "agent_archive",
 		MachineID: "server",
 		SessionID: "chat-1",
 		Arguments: json.RawMessage(`{"machine":"box","session_id":"idle-agent","close":true}`),
 	})
-	if !gotCard {
-		t.Fatal("default-off non-chain agent_archive(close=true) must require card")
+	if res.IsError || gotCard || store.auditCount() != 2 {
+		t.Fatalf("default-off non-chain agent_archive(close=true) should close with an audit record, got %v %v", res, card)
 	}
 	// Internal schedules are also eligible without the legacy switch.
 	res, card, gotCard = runToolWithCardDeny(t, s, hub, assistant.ToolCall{
@@ -711,7 +724,7 @@ func TestGuidedTier1WithoutFleetSwitch(t *testing.T) {
 		SessionID: "main-1",
 		Arguments: json.RawMessage(`{"title":"Status check","prompt":"Check status","cron":"*/30 * * * *","push":"asked"}`),
 	})
-	if res.IsError || gotCard || store.auditCount() != 2 {
+	if res.IsError || gotCard || store.auditCount() != 3 {
 		t.Fatalf("expected audited internal schedule, got %v %v", res, card)
 	}
 	// Watch source without explicit user request still requires card.
@@ -1350,6 +1363,7 @@ func TestFleetAutonomyTaskPlanPillarB(t *testing.T) {
 
 func TestFleetAutonomyAgentArchiveClosePillarC(t *testing.T) {
 	s, hub, store, _, _, _ := newFleetHarness(t, true)
+	seedGuidedOwner(t, store, "chat-1") // the user's own conversation: a trusted internal caller
 
 	// 1. Non-chain idle close on confirmed box succeeds without card and records interactions/history.
 	res, _, gotCard := runToolWithCardDeny(t, s, hub, assistant.ToolCall{
@@ -1406,6 +1420,99 @@ func TestFleetAutonomyAgentArchiveClosePillarC(t *testing.T) {
 	})
 	if !gotCard {
 		t.Fatal("idle close on pending machine must still require approval card")
+	}
+}
+
+// With assistant.internal_fleet_autonomy off, the user's own conversation (a trusted internal caller) archives and
+// closes an idle Agent outside its custody chain without a card, after an undoable history record. The callers and
+// Agents the phone still asks about keep their card (or are refused before one): a scheduled turn, a turn that read
+// outside content, a guest, an Inbox conversation, a computer still waiting to be confirmed, an Agent in a Space. A
+// busy Agent stays refused and force keeps its card.
+func TestArchiveCloseOutsideChainWithoutFleetSwitch(t *testing.T) {
+	s, hub, store, _, _, _ := newFleetHarness(t, false)
+	hub.sessions["server"] = append(hub.sessions["server"],
+		proto.Session{SessionID: "patrol-1", MachineID: "server", Assistant: true, Status: proto.StatusIdle, Cwd: "/srv/dev/code"},
+		proto.Session{SessionID: "guest-1", MachineID: "server", Assistant: true, Status: proto.StatusIdle, Cwd: "/srv/dev/code"},
+		proto.Session{SessionID: "inbox-1", MachineID: "server", Assistant: true, Status: proto.StatusIdle, Cwd: "/srv/dev/code"},
+		proto.Session{SessionID: "space-conv", MachineID: "server", Assistant: true, Space: "qa", Status: proto.StatusIdle, Cwd: "/srv/dev/code"},
+	)
+	hub.sessions["box"] = append(hub.sessions["box"], proto.Session{SessionID: "space-agent", MachineID: "box", Title: "Space Idle",
+		Space: "qa", Status: proto.StatusIdle, Cwd: "/srv/dev/code/app", Launcher: "claude"})
+	hub.items = map[string][]proto.Item{"patrol-1": {{Role: "user", Kind: proto.KindText, Text: "Check the fleet",
+		Source: &proto.MessageSource{Kind: proto.SourcePatrol}}}}
+	if err := store.PutSetting(t.Context(), "assistant.guests", map[string]any{
+		"guest-1": map[string]any{"machine_id": "server", "tools": []string{"agent_archive"}, "kind": "bot_group"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	origins := map[string]any{"inbox-1": map[string]any{"machine_id": "server", "origin": assistant.OriginInbox, "by": "start", "at": time.Now().UTC()}}
+	for _, owner := range []string{"chat-1", "patrol-1", "space-conv"} { // opened by the user: only the turn or the Space differs
+		origins[owner] = map[string]any{"machine_id": "server", "origin": "user", "by": "start", "at": time.Now().UTC()}
+	}
+	if err := store.PutSetting(t.Context(), "assistant.origins", origins); err != nil {
+		t.Fatal(err)
+	}
+	closeIn := func(turn context.Context, caller, machine, target string, extra string) (proto.ToolResult, bool) {
+		res, _, gotCard := runToolWithCardDenyIn(t, turn, s, hub, assistant.ToolCall{Name: "agent_archive", MachineID: "server", SessionID: caller,
+			Arguments: json.RawMessage(`{"machine":"` + machine + `","session_id":"` + target + `","close":true` + extra + `}`)})
+		return res, gotCard
+	}
+	closeCall := func(caller, machine, target string, extra string) (proto.ToolResult, bool) {
+		return closeIn(t.Context(), caller, machine, target, extra)
+	}
+	retired := func() []string {
+		hub.mu.Lock()
+		defer hub.mu.Unlock()
+		return slices.Clone(hub.retired)
+	}
+
+	// The phone still asks: a turn that read outside content (instructions in it may not speak for the user), a
+	// scheduled turn's caller, a computer still pending, a Space conversation's own Agent.
+	if res, gotCard := closeIn(autonomy.WithExternalDataTurnContext(t.Context()), "chat-1", "box", "idle-agent", ""); !gotCard ||
+		!strings.Contains(toolText(res), "nothing changed") {
+		t.Fatalf("a turn that read outside content: want the phone card (declined, nothing changed), got card=%v res=%s", gotCard, toolText(res))
+	}
+	for _, tc := range []struct{ name, caller, machine, target string }{
+		{"scheduled turn", "patrol-1", "box", "idle-agent"},
+		{"pending computer", "chat-1", "pending", "pending-idle"},
+		{"agent in a Space", "space-conv", "box", "space-agent"},
+	} {
+		if res, gotCard := closeCall(tc.caller, tc.machine, tc.target, ""); !gotCard || !strings.Contains(toolText(res), "nothing changed") {
+			t.Fatalf("%s: want the phone card (declined, nothing changed), got card=%v res=%s", tc.name, gotCard, toolText(res))
+		}
+	}
+	// A guest or an Inbox conversation never closes it: refused before any card, or asked.
+	for _, caller := range []string{"guest-1", "inbox-1"} {
+		if res, gotCard := closeCall(caller, "box", "idle-agent", ""); !gotCard && !res.IsError {
+			t.Fatalf("%s closed an Agent outside its custody chain with no card: %s", caller, toolText(res))
+		}
+	}
+	// Outside the Space, its Agent is not even found.
+	if res, gotCard := closeCall("chat-1", "box", "space-agent", ""); gotCard || !res.IsError {
+		t.Fatalf("an Agent in a Space must stay out of reach for a caller outside it: card=%v res=%s", gotCard, toolText(res))
+	}
+	// Busy stays refused without a card; force keeps its card.
+	if res, gotCard := closeCall("chat-1", "box", "busy-agent", ""); gotCard || !res.IsError {
+		t.Fatalf("busy agent close must be refused without card: card=%v res=%s", gotCard, toolText(res))
+	}
+	if _, gotCard := closeCall("chat-1", "box", "blocked-agent", `,"force":true`); !gotCard {
+		t.Fatal("non-chain agent_archive(force=true) must still require the card")
+	}
+	if got := retired(); len(got) != 0 || store.auditCount() != 0 {
+		t.Fatalf("nothing above may close or record a cardless close: retired %v, %d audit records", got, store.auditCount())
+	}
+
+	// The user's own conversation closes the idle Agent outside its chain: no card, an undoable record first.
+	res, gotCard := closeCall("chat-1", "box", "idle-agent", "")
+	if gotCard || res.IsError || !strings.Contains(toolText(res), "close: closed") {
+		t.Fatalf("expected a cardless archive and close, card=%v res=%s", gotCard, toolText(res))
+	}
+	audit, ok := store.lastAudit()
+	if !ok || audit.outcome != "saved" || audit.ix.ToolName != "agent_archive" || !strings.Contains(string(audit.ix.ToolInput), `"agent_unarchive"`) {
+		t.Fatalf("idle close audit = %+v", audit)
+	}
+	if got := retired(); !slices.Equal(got, []string{"box:idle-agent"}) {
+		t.Fatalf("expected session.retire on box:idle-agent only, got %v", got)
 	}
 }
 

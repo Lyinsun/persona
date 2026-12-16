@@ -43,7 +43,7 @@ func TestWholeCommandCardNamesOnlyWhatTheCommandShows(t *testing.T) {
 				cfg := olCfg()
 				cfg.CLI = &proto.LarkCLI{Bin: "/nonexistent/lark-cli"}
 				n.mu.Lock()
-				n.larkCfg, n.larkCfgAt = cfg, time.Now().Add(time.Hour)
+				n.setPolicy(cfg, time.Now().Add(time.Hour))
 				n.procs[sid] = &assistantProc{id: sid, agent: "claude", exited: make(chan struct{})}
 				n.mu.Unlock()
 				n.persistModes(sid, mode, "")
@@ -103,7 +103,7 @@ func TestCommandGateReadConfirmationIsNotAWriteOperation(t *testing.T) {
 	fh := withFakeHub(t, n)
 	const sid = "22222222-2222-4222-8222-222222222222"
 	n.mu.Lock()
-	n.larkCfg, n.larkCfgAt = olCfg(), time.Now().Add(time.Hour)
+	n.setPolicy(olCfg(), time.Now().Add(time.Hour))
 	n.procs[sid] = &assistantProc{id: sid, agent: "claude", exited: make(chan struct{})}
 	n.mu.Unlock()
 	n.persistModes(sid, "default", "")

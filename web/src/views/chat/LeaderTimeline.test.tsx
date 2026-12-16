@@ -409,20 +409,29 @@ describe("leader conversation grouping and Focused vs Full log toggle", () => {
     const folded = (count: number) => chatLines(Array.from({ length: count }, (_, i) => [supervisionItem(i * 10 + 1), answer(i * 10 + 2, "Routine")]).flat(), { background: true, leaderTimelineMode: "focused" });
     const attention = chatLines([extensionItem(1, "warning")], { background: true, leaderTimelineMode: "focused" });
 
-    for (const [lang, expectedFocused, expectedFull, expectedStatus] of [
-      ["zh-Hans", "精简视图", "完整日志", "已折叠 2 条自动化事件"],
-      ["en", "Focused", "Full log", "2 automated events folded"],
-      ["ja", "フォーカス", "全ログ", "自動イベント 2 件を折りたたみ"],
+    for (const [lang, expectedFocused, expectedFull, expectedStatus, expectedDismiss] of [
+      ["zh-Hans", "精简视图", "完整日志", "已折叠 2 条自动化事件", "关闭视图切换栏"],
+      ["en", "Focused", "Full log", "2 automated events folded", "Hide view bar"],
+      ["ja", "フォーカス", "全ログ", "自動イベント 2 件を折りたたみ", "表示切替バーを閉じる"],
     ] as const) {
       await initI18n(lang);
-      await mount(<LeaderTimelineBar lines={folded(2)} expanded={false} collapse={() => {}} expand={() => {}} />);
+      const onDismiss = vi.fn();
+      await mount(<LeaderTimelineBar lines={folded(2)} expanded={false} collapse={() => {}} expand={() => {}} onDismiss={onDismiss} />);
       expect(host.querySelector('[data-testid="leader-view-focused"]')?.textContent).toBe(expectedFocused);
       expect(host.querySelector('[data-testid="leader-view-full"]')?.textContent).toBe(expectedFull);
       expect(host.querySelector('[data-testid="leader-timeline-status"]')?.textContent).toBe(expectedStatus);
+      const close = host.querySelector<HTMLButtonElement>('[data-testid="leader-timeline-dismiss"]');
+      expect(close).not.toBeNull();
+      expect(close?.getAttribute("aria-label")).toBe(expectedDismiss);
+      expect(close?.getAttribute("title")).toBe(expectedDismiss);
+      expect(close?.classList.contains("touch-hit")).toBe(true);
+      await act(async () => { close!.click(); });
+      expect(onDismiss).toHaveBeenCalledTimes(1);
     }
 
     await initI18n("en");
     await mount(<LeaderTimelineBar lines={folded(1)} expanded={false} collapse={() => {}} expand={() => {}} />);
+    expect(host.querySelector('[data-testid="leader-timeline-dismiss"]')).toBeNull();
     expect(host.querySelector('[data-testid="leader-timeline-status"]')?.textContent).toBe("1 automated event folded");
     await mount(<LeaderTimelineBar lines={attention} expanded={false} collapse={() => {}} expand={() => {}} />);
     expect(host.querySelector('[data-testid="leader-timeline-status"]')?.textContent).toBe("Showing 1 attention event");

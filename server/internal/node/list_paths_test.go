@@ -419,8 +419,8 @@ func TestListPassGuestDirCanFork(t *testing.T) {
 		}
 	}
 	// The clean walk stops at Alias. Only the resolved walk reaches First/Work.
-	for _, key := range []storedNameKey{{guestRoot, "Alias"}, {filepath.Dir(first), filepath.Base(first)}} {
-		if !pass.storedNames[key].exists {
+	for _, key := range []struct{ dir, part string }{{guestRoot, "Alias"}, {filepath.Dir(first), filepath.Base(first)}} {
+		if !pass.diskNames.Cached(key.dir, key.part) {
 			t.Errorf("list pass did not memoize %q in %q", key.part, key.dir)
 		}
 	}

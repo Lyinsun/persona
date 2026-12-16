@@ -788,6 +788,56 @@ it("reads only valid Persona dispatch envelopes and keeps the original call avai
   }
 });
 
+describe("queued supervision absorption in leader full log", () => {
+  const allSegments = (lines: ReturnType<typeof chatLines>): Extract<ReturnType<typeof chatLines>[number], { kind: "segment" }>["seg"][] =>
+    lines.flatMap((line) => line.kind === "segment" ? [line.seg] : line.kind === "supervision" ? allSegments(line.lines) : []);
+  const supervisor = (seq: number, extra: Partial<Item> = {}): Item =>
+    u(seq, "Check the fictional release task.", { source: { kind: "supervision" }, ...extra });
+
+  it("clears emptyResponse on the absorbed owner segment when leaderFullLog is true", () => {
+    const items = [
+      u(1, "Summarize the fictional report", { client_msg_id: "owner-request" }),
+      tool(2, "call-read"),
+      res(3, "call-read"),
+      supervisor(4, { queued: true }),
+      a(5, "The fictional report has three sections."),
+    ];
+    const full = chatLines(items, { background: true, leaderTimelineMode: "full" });
+    expect(full.map((line) => line.kind)).toEqual(["segment", "segment"]);
+    expect(full[0].kind === "segment" && full[0].seg.emptyResponse).toBeUndefined();
+    expect(full[1].kind === "segment" && full[1].seg.answer?.text).toBe("The fictional report has three sections.");
+    // Focused view keeps the same absorption behavior.
+    const focused = chatLines(items, { background: true, leaderTimelineMode: "focused" });
+    expect(allSegments(focused).some((seg) => seg.emptyResponse)).toBe(false);
+  });
+
+  it("walks back past queued own segments, consecutive queued supervision, notices and recaps", () => {
+    const items: Item[] = [
+      u(1, "Owner request"),
+      tool(2, "call-read"),
+      res(3, "call-read"),
+      u(4, "Queued follow-up", { queued: true }),
+      supervisor(5, { queued: true }),
+      { id: "n6#0", seq: 6, role: "system", kind: "notice", text: "API Error: 503 Service Unavailable" },
+      { id: "rc7#0", seq: 7, role: "system", kind: "recap", text: "Fictional recap between automated rounds." },
+      supervisor(8, { queued: true }),
+      supervisor(9, { queued: true }),
+      a(10, "Final answer."),
+    ];
+    for (const opts of [
+      { background: true, leaderTimelineMode: "full" } as const,
+      { background: true, leaderTimelineMode: "focused" } as const,
+      { background: true, main: true, pushGrading: true },
+    ] as const) {
+      const lines = chatLines(items, opts);
+      expect(allSegments(lines).some((seg) => seg.emptyResponse)).toBe(false);
+      const owner = allSegments(lines).find((seg) => seg.user?.text === "Owner request");
+      expect(owner?.answer).toBeUndefined();
+      expect(owner?.emptyResponse).toBeUndefined();
+    }
+  });
+});
+
 describe("withSessionTurnError", () => {
   const baseSession: Pick<Session, "turn_error" | "turn_error_kind" | "turn_error_code" | "updated_at" | "state_since"> = {};
 

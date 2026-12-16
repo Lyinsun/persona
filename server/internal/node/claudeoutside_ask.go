@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/hooks/hookwire"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/screen"
@@ -186,11 +187,11 @@ func (n *Node) outsideAskCard(c claudeProc) (proto.Interaction, bool) {
 		return proto.Interaction{}, false
 	}
 	call := n.pendingOutsideAsk(c)
-	if call == nil || n.activeAsks.coversAsk(id, call.ToolUseID) || n.ccPlugins.coversAsk(id, call.ToolUseID) {
+	if call == nil || n.activeAsks.CoversAsk(id, call.ToolUseID) || n.ccPlugins.coversAsk(id, call.ToolUseID) {
 		return proto.Interaction{}, false
 	}
 	var ix proto.Interaction
-	if !questionInteraction(hookInput{ToolInput: call.ToolInput}, &ix) || proto.HasDuplicateQuestionText(ix.Questions) {
+	if !questionInteraction(hookInput{ToolInput: hookwire.Payload(call.ToolInput)}, &ix) || proto.HasDuplicateQuestionText(ix.Questions) {
 		return proto.Interaction{}, false // answers go by question text: alike-worded ones are answered with a reply
 	}
 	for i, q := range ix.Questions {

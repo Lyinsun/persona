@@ -16,6 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantskills"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/identity"
+	"github.com/nwverse/persona/server/internal/nodecmd/localrpc"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -34,7 +35,10 @@ import (
 const ancestorsMost = 64
 
 // errNoPeer: this system does not tell the process at the other end of a socket (peer_other.go).
-var errNoPeer = errors.New("the process at the other end of a socket is not known on this system")
+var errNoPeer = localrpc.ErrNoPeer
+
+func peerPID(c net.Conn) (int, error) { return localrpc.PeerPID(c) }
+func peerSameUser(c net.Conn) bool    { return localrpc.SameUser(c) }
 
 // assistantCaller is the assistant conversation whose process is c's peer or an ancestor of it.
 func (n *Node) assistantCaller(c net.Conn) (string, bool) {

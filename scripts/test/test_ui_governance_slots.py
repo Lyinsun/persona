@@ -195,6 +195,94 @@ class MigrationTests(CommandCase):
     def ui(self):
         return self.run_main("--head", "change", "--ui-only")
 
+    def move_host(self, old, new, source):
+        text = (self.repo / slots.PATH).read_text(encoding="utf-8")
+        data = json.loads(text.replace(json.dumps(old), json.dumps(new)))
+        data["migrations"] = [{"from": old, "to": new}]
+        self.write(slots.PATH, json.dumps(data))
+        self.write(new, source)
+        self.commit("Move the registered host and its bindings")
+        code, _, error = self.ui()
+        self.assertEqual(code, 0, error)
+
+    def test_html_roles_are_element_ids_only(self):
+        old, new = "browser-extension/popup.html", "browser-extension/shell/popup.html"
+        source = (ROOT / old).read_text(encoding="utf-8")
+        self.seed(old, source)
+        self.move_host(old, new, source.replace('id="pick-element-btn"', "id='pick-element-btn'"))
+        for attr in ('id="pick-element-btn-extra"', 'class="pick-element-btn"'):
+            self.write(new, source.replace('id="pick-element-btn"', attr) + '<!-- <button id="pick-element-btn"> -->')
+            self.commit("Remove a required popup id")
+            self.assertIn("missing source bindings ['pick-element-btn']", self.ui()[2])
+
+    @unittest.skipUnless(WEB_TS.is_file(), "requires the trusted Web TypeScript install")
+    def test_shell_header_and_caller_move_once_and_keep_distinct_surfaces(self):
+        old, new = "web/src/views/PersonaAssistant.tsx", "web/src/views/AssistantShell.tsx"
+        source = '''import {ChatView} from "./chat/ChatView";
+            function Starter() { return <header><ShellHeaderSlots end={<button onClick={share} />} /></header> }
+            function Pane() { return <ChatView headerActions={<button onClick={publish} />} /> }'''
+        self.on_main(lambda: self.write(HEADER_PATH, HEADER))
+        self.seed(old, source)
+        self.move_host(old, new, source)
+        for action in ("share", "publish"):
+            self.write(new, source.replace(action, "other"))
+            self.commit("Change a supplied action during the move")
+            self.assertIn("migration loses", self.ui()[2])
+
+    @unittest.skipUnless(WEB_TS.is_file(), "requires the trusted Web TypeScript install")
+    def test_cross_directory_move_resolves_the_same_child_and_checks_its_actions(self):
+        child = "web/src/views/chat/Tools.tsx"
+        tools = "export default function Tools() { return <button onClick={share} /> }"
+        source = 'import Tools from "./Tools";' + HEADER.replace("</header>", "<Tools /></header>")
+        new = "web/src/views/chat/shell/ChatView.tsx"
+        self.on_main(lambda: self.write(child, tools))
+        self.seed(HEADER_PATH, source)
+        self.move_host(HEADER_PATH, new, source.replace("./Tools", "../Tools"))
+        extra = "<><button onClick={share} /><button onClick={publish} /></>"
+        for button, message in (("null", "migration loses"), (extra, "publish")):
+            self.write(child, tools.replace("<button onClick={share} />", button))
+            self.commit("Change a nested control while moving its parent")
+            self.assertIn(message, self.ui()[2])
+
+    @unittest.skipUnless(WEB_TS.is_file(), "requires the trusted Web TypeScript install")
+    def test_renamed_host_preserves_supplied_actions_and_checks_later_callers(self):
+        caller = "web/src/views/tasks/TaskSessionPane.tsx"
+        source = ('import Panel, {Header as Bar} from "../chat/ChatView";'
+                  'function TaskPane() { return <><Bar actions={<button onClick={share} />} />'
+                  '<Panel headerActions={<button onClick={save} />} /></> }')
+        new = "web/src/views/chat/AssistantShell.tsx"
+        updated = source.replace("chat/ChatView", "chat/AssistantShell")
+        self.on_main(lambda: self.write(caller, source))
+        self.seed(HEADER_PATH, HEADER)
+        self.write(caller, updated)
+        self.move_host(HEADER_PATH, new, HEADER)
+        renamed = self.git("rev-parse", "HEAD")
+        for action in ("share", "save"):
+            self.write(caller, updated.replace("<button onClick={" + action + "} />", "null"))
+            self.commit("Drop a supplied action during the rename")
+            self.assertIn("migration loses", self.ui()[2])
+
+        # A later edit outside the registered callers still reaches the renamed host.
+        self.git("branch", "-f", "main", renamed)
+        self.write(caller, updated)
+        self.write("web/src/views/Another.tsx", updated.replace("../chat", "./chat"))
+        self.commit("Expose the existing action on a new caller")
+        self.assertIn("toolbar from web/src/views/Another.tsx", self.ui()[2])
+
+    @unittest.skipUnless(WEB_TS.is_file(), "requires the trusted Web TypeScript install")
+    def test_callers_follow_a_moved_header_only_through_the_new_import(self):
+        caller = "web/src/views/tasks/TaskSessionPane.tsx"
+        source = ('import {Header} from "../chat/ChatView";'
+                  'function TaskPane() { return <Header actions={<button onClick={share} />} /> }')
+        header = HEADER.replace("</header>", "<button onClick={publish} /></header>")
+        self.on_main(lambda: self.write(caller, source))
+        self.seed(HEADER_PATH, header)
+        self.write(caller, source.replace("chat/ChatView", "chat/shell/ChatView"))
+        self.move_host(HEADER_PATH, "web/src/views/chat/shell/ChatView.tsx", header)
+        self.write(caller, source)
+        self.commit("Leave a caller pointing to the retired path")
+        self.assertIn("migration loses", self.ui()[2])
+
     def test_move_a_real_action_in_a_sparse_merge_then_drop_the_record(self):
         self.seed(data=catalog(OLD))
         self.write(slots.PATH, catalog(NEW, [MOVE]))

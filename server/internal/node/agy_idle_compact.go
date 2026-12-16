@@ -543,7 +543,7 @@ func (n *Node) agySessionSafeIdleCheck(h *runtimeConn, row proto.Session, checkG
 	if n.runtimes != nil && n.runtimes.compacting(id) {
 		return false
 	}
-	if n.activeAsks.active(id) || n.hasPendingInteraction(id) {
+	if n.activeAsks.Active(id) || n.hasPendingInteraction(id) {
 		return false
 	}
 	if n.state != nil {

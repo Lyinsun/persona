@@ -15,6 +15,8 @@ public enum ConversationSidebar {
     @concurrent
     public static func decode(_ data: Data) async throws -> sending Value { try ValueJSON.value(data: data) }
 
+    public static let directionBadgeUnavailableReasonKey = "Layout.DirectionBadgeUnavailable"
+
     /// The manager's roster also includes idle logical chats absent from the machine's kept list,
     /// plus ordinary conversation pins and direction leader identities (#31269).
     public struct AssistantRoster {
@@ -27,6 +29,8 @@ public enum ConversationSidebar {
         fileprivate let conversationPinsSupported: Bool
         fileprivate let conversationPinsOrthogonal: Bool
         fileprivate let pinnedConversations: [(id: String, machineID: String?)]
+
+        public var supportsOrthogonalConversationPins: Bool { conversationPinsOrthogonal }
 
         public init(_ value: Value) {
             let fields = value.sidebarFields

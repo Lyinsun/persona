@@ -2,12 +2,9 @@ package node
 
 import (
 	"context"
-	"slices"
-	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/buswire"
-	"github.com/nwverse/persona/server/internal/proto"
 )
 
 func init() {
@@ -16,42 +13,14 @@ func init() {
 
 func (n *Node) invalidateAssistantLark(ctx context.Context, _ buswire.None) (buswire.None, error) {
 	_, _ = n.invalidateToolVisibility(ctx, struct{}{})
-	n.mu.Lock()
-	n.invalidateAssistantLarkLocked()
-	n.mu.Unlock()
+	n.policy.Invalidate()
 	if n.runtimeWriteProfilesConnected() {
 		go n.assistantLark(context.WithoutCancel(ctx))
 	}
 	return buswire.None{}, nil
 }
 
-// invalidateAssistantLarkLocked replaces the cache with command metadata and deny-only rules. Keeping the command names
-// lets the hook refuse known calls explicitly instead of letting an empty configuration fall back to ordinary Bash
-// permissions. No old allow rule remains usable while a fresh configuration is unavailable.
-func (n *Node) invalidateAssistantLarkLocked() {
-	n.larkCfgGen++
-	n.larkCfgAt = time.Time{}
-	n.larkCfgTryAt = time.Time{}
-	n.larkCfgInvalid = n.larkCfgFetched || !n.writeSeed.active // only a boundary read from the record, never fetched: nothing to invalidate
-	n.larkCfg = denyAssistantLark(n.larkCfg)
-}
-
-func denyAssistantLark(cfg proto.AssistantLark) proto.AssistantLark {
-	deny := []proto.LarkRule{{Method: "*", Path: "**", Action: "deny"}}
-	cfg.Rules = deny
-	cfg.Policy = proto.CommandGatePolicy{}
-	cfg.Gates = slices.Clone(cfg.Gates)
-	for i := range cfg.Gates {
-		cfg.Gates[i].Rules = deny
-	}
-	return cfg
-}
-
-func (n *Node) assistantLarkInvalid() bool {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	return n.larkCfgInvalid
-}
+func (n *Node) assistantLarkInvalid() bool { return n.policy.Snapshot().Invalid() }
 
 // observeAssistantLarkTransport invalidates on a transport replacement or loss, including a resident connection resumed
 // in place. The first observation only establishes the baseline; a new Node already starts with no cached rules.
@@ -68,7 +37,7 @@ func (n *Node) observeAssistantLarkTransportState(epoch uint64, live bool) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if n.larkCfgTransportSeen && (n.larkCfgTransport != epoch || n.larkCfgTransportLive != live) {
-		n.invalidateAssistantLarkLocked()
+		n.policy.Invalidate()
 	}
 	n.larkCfgTransport = epoch
 	n.larkCfgTransportLive = live

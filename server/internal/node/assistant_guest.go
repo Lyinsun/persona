@@ -18,6 +18,7 @@ import (
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/localpath"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -1341,4 +1342,11 @@ func (n *Node) customDataDir() bool {
 	}
 	d := filepath.Clean(n.dir)
 	return d != filepath.Join(n.home, ".persona") && d != filepath.Join(n.home, compat.StateDir)
+}
+
+func workspaceDiskCaseIn(path string, pass *codexListPass) string {
+	if pass == nil {
+		return localpath.DiskCase(path)
+	}
+	return localpath.DiskCaseIn(path, &pass.diskNames)
 }

@@ -38,7 +38,7 @@ func TestCursorApprovalCardAndAnswer(t *testing.T) {
 	t.Cleanup(func() { cursorApprovalWait = old })
 
 	// The hook said which command; the card carries it.
-	cursorHook(t, n, pane, "beforeShellExecution", cursorPaneConv, map[string]any{"command": "git status"})
+	cursorHook(t, n, pane, "beforeShellExecution", cursorPaneConv, &cursorHookExtra{Command: "git status"})
 	cards := n.cursorApprovalCards(context.Background())
 	if len(cards) != 1 {
 		t.Fatalf("cards = %+v", cards)

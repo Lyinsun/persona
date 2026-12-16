@@ -518,3 +518,7 @@ against the proposed deletion. The PR workflow uses the base revision of that ch
 A host move changes the source path in both the catalog and the action comparison. Pair the old and
 new blobs under each catalog's path. Otherwise an existing button looks new at the destination and
 a removed binding can go unnoticed at the source. Test a real control in both directions (#33394).
+
+A filename check once dropped callers after a Web host rename. Resolve the JSX import in each
+tree before comparing supplied actions. Test the rename, a lost action and a new caller after
+the move. A same-name move between folders misses this failure.

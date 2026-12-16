@@ -224,7 +224,7 @@ def regions(path, source, builders):
         if word not in candidates:
             continue
         previous = words[index - 1] if index else ''
-        if word in builders and (previous in ('struct', 'enum', 'func', 'fun', 'var', 'get', 'function') or
+        if word in builders and (previous in ('struct', 'enum', 'func', 'fun', 'var', 'get', 'function', 'component') or
                                  previous == '.' and index >= 3 and words[index - 3] == 'fun' or
                                  language == 'ets' and previous != '.' and words[index + 1] == '('):
             if word == 'navigationItems':
@@ -334,8 +334,6 @@ POSITIONAL_ACTIONS = {'hoverDeckPill': (2, 3), 'shortcut': (1, 4), 'setOnClickPe
                       'CapsuleControl': (1, 2)}
 HOST_CONTROLS = {'MenuRow', 'SidebarPageEntry', 'SidebarPageRow', 'SidebarMoreToggleRow', 'JMenu',
                  'selectable', 'AssistPickerChip', 'startActivityAndCollapse', 'setContentIntent', 'addAction'}
-# Count icon mounts only in registered conversation rows. Artwork and tint are presentation details.
-ROW_ICONS = {'ConversationRow': 'JIcon', 'AssistantChatTitle': 'SymbolGlyph', 'SidebarConversationLabel': 'SymbolGlyph'}
 
 
 def actions(path, source, start, end, scope, binding=''):
@@ -429,8 +427,6 @@ def actions(path, source, start, end, scope, binding=''):
             key, target = POSITIONAL_ACTIONS[word]
             if len(args) > max(key, target):
                 yield scope, word, identity(args[key]), operation(args[target])
-        elif word == ROW_ICONS.get(scope):
-            yield scope, word, '', binding
         elif word in CONTROLS:
             index, name = control(source, index)
             if name is not None:
@@ -586,7 +582,7 @@ def message_filter(source, start):
         index += 1
 
 
-def projections(path, source):
+def projections(path, source, *, row_host=False):
     """Keep the provenance of a display filter even when its action count stays constant."""
     w = source.words
     for i, word in enumerate(w[:-1]):
@@ -612,6 +608,8 @@ def projections(path, source):
             if w[i - 2:i + 2] == ['ordered', '.', 'filter', '(']:
                 predicate = w[i + 2:source.ends[i + 1]]
                 yield 'filter', 'ordered switch' if 'switch' in predicate else 'ordered'
+        if row_host and w[i:i + 3] == ['pinned', '(', 'SecondaryAction']:
+            yield 'secondary placement', identity(w[i + 2:source.ends[i + 1]])
         if word in ('showDirectionBadges', 'showDirectionMark', 'showsDirectionBadge',
                     'shows', 'headerVisibility', 'deviceVisibility', 'messageMore', 'choice', 'nativeActionOrder',
                     'pinnedDeviceEntries', 'placedChatMenuActions', 'guardConversationLayoutActions') or (
@@ -666,6 +664,65 @@ def page_actions(source, covered):
             yield 'page', word, name, ' && '.join(g for _, g in guards)
 
 
+def row_marks(source, block, visibility, condition=''):
+    """Count leaf views in a row builder. Skip arguments, layout wrappers and styling modifiers."""
+    w = source.words
+    guards = {}
+    for i in source.direct(block):
+        word = w[i]
+        guard = guards.get(i, condition)
+        if word == 'if':
+            body = source.after(i + 1, '(')
+            if body == i + 1:  # Swift and Loom use an unparenthesized condition.
+                body = w.index('{', body, source.ends[block])
+            predicate = ''.join(w[i + 1:body])
+            predicate = visibility.get(predicate, predicate)
+            guards[body] = ' && '.join(filter(None, (guard, predicate)))
+            # The next branch runs only if every earlier test in this chain failed.
+            following = source.after(body, '{') if w[body] == '{' else source.after(body + 1, '(')
+            if w[following] == 'else':
+                guards[following + 1] = ' && '.join(filter(None, (guard, f'!({predicate})')))
+        elif word == '{':
+            if w[i - 2:i] != ['.', 'background']:
+                yield from row_marks(source, i, visibility, guard)
+        elif word[0].isupper() and w[i + 1] == '(' and w[i - 1] not in ('.', '='):
+            end = source.ends[i + 1]
+            # Named Compose slots live inside the row call's argument list.
+            for first, last in source.arguments(i + 1):
+                if (w[first] in ('accessory', 'titleAccessory', 'leading', 'trailing', 'trailingAccessory')
+                        and w[first + 1:first + 3] == ['=', '{']):
+                    yield from row_marks(source, first + 2, visibility, guard)
+                if w[first:first + 2] == ['symbol', ':'] or source.language == 'ets' and first == i + 2:
+                    if '?' in w[first:last]:
+                        guard += ''.join(w[first:w.index('?', first, last)])
+            if w[end + 1] == '{' or word in ('Text', 'Span', 'Spacer', 'EmptyView', 'Divider') or word in CONTROLS:
+                continue
+            yield word, guard
+
+
+def row_entries(path, source, hosts):
+    w = source.words
+    for start, _, name in regions(path, source, hosts):
+        if name not in hosts:
+            continue
+        block = start - 1
+        visibility = {}
+        if source.language == 'swift':
+            # A SwiftUI Button's label contains the whole row. Its action and menus are separate.
+            for i in source.direct(block):
+                if w[i] == 'let' and w[i + 2] == '=' and w[i + 4:i + 7] == ['.', 'isVisible', '(']:
+                    visibility[w[i + 1]] = ''.join(w[i + 3:source.ends[i + 6] + 1])
+                if w[i - 2:i + 1] == ['label', ':', '{']:
+                    block = i
+                    break
+        elif source.language == 'ets':
+            block = next((source.body(i) for i in source.direct(block) if w[i] == 'build'), block)
+        for view, guard in row_marks(source, block, visibility):
+            yield name, view, guard
+    if source.language == 'loom':
+        yield from loom.row_symbols(source, hosts)
+
+
 def snapshot(files, catalog, parse, discover):
     entries = Counter()
     hidden = set()
@@ -677,6 +734,9 @@ def snapshot(files, catalog, parse, discover):
         platform = next((client for client, hosts in consumers.items() if path in hosts), None)
         try:
             source = parse(files[path], path.rsplit('.', 1)[1])
+            if path in catalog.row_hosts:
+                for owner, view, guard in row_entries(path, source, set(catalog.row_hosts[path])):
+                    entries[path, catalog.location(path, owner), 'row mark', view, guard] += 1
             if source.language == 'loom':
                 for kind, name in loom.actions(source):
                     entries[path, 'macos/screen/loom', kind, name, ''] += 1
@@ -757,8 +817,9 @@ def compare(base, head, catalog=None, discover=None, *, moved=()):
             for row, target in new - old:
                 if row in changed:
                     failures.append(f'{path}: {row} changed menu target to {target}')
-        before = Counter(projections(path, parse(base[path], lang)))
-        after = Counter(projections(path, parse(head[path], lang)))
+        row_host = path in catalog.row_hosts
+        before = Counter(projections(path, parse(base[path], lang), row_host=row_host))
+        after = Counter(projections(path, parse(head[path], lang), row_host=row_host))
         for name, key in before - after:
             # A shared candidate filter can replace the per-group attachment checks.
             if name == 'inMore' and ('choice.placed filter', 'layout') in after - before:

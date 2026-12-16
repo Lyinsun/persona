@@ -10,12 +10,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/startfailure"
 	"github.com/nwverse/persona/server/internal/assistant/usagelimit"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
-	"github.com/nwverse/persona/server/internal/taskworkspace"
 	"github.com/nwverse/persona/server/internal/textfmt"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
@@ -99,9 +99,9 @@ func SameReset(a, b *time.Time) bool { return a == b || a != nil && b != nil && 
 
 // HealthResult is one check's or start's outcome.
 type HealthResult struct {
-	NotLoggedIn    bool   `json:"-"`
-	code           string // Optional native RPC error code.
-	Ok             bool   `json:"-"`
+	NotLoggedIn    bool              `json:"-"`
+	failure        startfailure.Fact // A start can supply a cause even when the wire kind is "other".
+	Ok             bool              `json:"-"`
 	manual         bool
 	quotaRefreshed bool
 	Agent, Model   string `json:"-"`
@@ -124,7 +124,7 @@ type HealthResult struct {
 // SignInChecked reports whether r is an explicit sign-in check's "signed out": the node's sign-in pre-check (a check's
 // not_logged_in flag) or a start the node refused for it by code, not a failure whose words merely say so.
 func (r HealthResult) SignInChecked() bool {
-	return !r.Ok && (r.NotLoggedIn || r.code == proto.CodeClaudeNotLoggedIn || r.code == proto.CodeCodexNotLoggedIn)
+	return !r.Ok && r.NotLoggedIn
 }
 
 // Where a result comes from (LauncherHealth.Source).
@@ -249,9 +249,10 @@ func (c *Component) RecordHealth(ctx context.Context, machine, launcher string, 
 	nativeNotLoggedIn := false
 	if !r.Ok {
 		if kind = r.Kind; kind == "" {
-			kind = ClassifyLauncherError(cleanErr)
+			r.failure = startfailure.Classify(startfailure.Observe(nil, nil, cleanErr))
+			kind = launcherErrorKind(r.failure)
 		}
-		if target.channelKind == proto.ChannelNative && isNativeNotLoggedIn(cleanErr, kind, r.code, r.NotLoggedIn) {
+		if target.channelKind == proto.ChannelNative && (r.NotLoggedIn || kind == ErrKindNotLoggedIn || r.failure.SuggestsSignIn()) {
 			nativeNotLoggedIn = true
 			kind = ErrKindNotLoggedIn
 		}
@@ -312,7 +313,7 @@ func (c *Component) RecordHealth(ctx context.Context, machine, launcher string, 
 	if limited && !r.Ok && kind != ErrKindUsageLimit {
 		return keep(false)
 	}
-	if !r.Ok && r.Kind == "" && kind == ErrKindOther && isTransientRateLimitError(cleanErr) {
+	if !r.Ok && !nativeNotLoggedIn && r.failure.Is(startfailure.KindRateLimited()) {
 		out := keep(false)
 		c.host.Logf("launcher health: %s on %s: transient 429 rate limit (%s); keeping current health state", launcher, machine, textfmt.Clip(textfmt.OneLine(cleanErr), 160))
 		return out
@@ -452,7 +453,7 @@ func (c *Component) RecordHealth(ctx context.Context, machine, launcher string, 
 				ep.State = prevState
 			}
 			rec.Fails++
-			if c.host.MissingCode(cleanErr) == proto.CodeClaudeMissing {
+			if r.failure.Is(startfailure.KindClaudeMissing()) {
 				rec.MissingFails++
 			} else {
 				rec.MissingFails = 0
@@ -484,7 +485,7 @@ func (c *Component) RecordHealth(ctx context.Context, machine, launcher string, 
 		rec.Repair = nil
 	} else {
 		rec.Fails++
-		if c.host.MissingCode(cleanErr) == proto.CodeClaudeMissing {
+		if r.failure.Is(startfailure.KindClaudeMissing()) {
 			rec.MissingFails++
 		} else {
 			rec.MissingFails = 0
@@ -620,34 +621,34 @@ func (c *Component) healthChanged(ctx context.Context, r LauncherHealth, before 
 // blink from a broken launcher. A terminal-shell failure (errKindNotInTerminal) skips the check: the login shell is
 // where the launcher already works.
 func (c *Component) RecordStartFailure(ctx context.Context, machine, launcher string, err error) {
-	if err == nil || launcher == "" || proto.IsExternalLauncher(launcher) || c.host.TransientStartErr(err) || errors.Is(err, assistantwire.ErrNoDevice) || StartRefused(err) || StartStalled(err) {
+	if err != nil {
+		c.recordStartFailure(ctx, machine, launcher, err.Error(), startfailure.Observe(err, nil, ""))
+	}
+}
+
+func (c *Component) recordStartFailure(ctx context.Context, machine, launcher, text string, o startfailure.Observation) {
+	if launcher == "" || proto.IsExternalLauncher(launcher) {
 		return
 	}
-	if p, ok := errors.AsType[*taskworkspace.Problem](err); ok && p.Code == "operation_unknown" {
-		// The workspace launch may have committed, but its receipt could not be reconciled. That uncertainty belongs
-		// to the workspace operation; it is not evidence that the launcher itself is unhealthy.
-		c.host.Logf("launcher health: %s on %s: workspace start result is unknown; not counted against the launcher", launcher, machine)
+	f := startfailure.Classify(o)
+	// Keep upstream pool outages visible for routing. An unrecognized failure
+	// still gets a generic record and a probe, even on an older node.
+	var ignore, signedOut bool
+	f.Accept(func(k startfailure.Kind, _ startfailure.Scope, p startfailure.Persistence,
+		e startfailure.EvidenceLevel, cmd startfailure.Command, _ startfailure.CommandProblem) {
+		ignore = p == startfailure.AttemptOnly() || p == startfailure.Transient() && k != startfailure.KindUpstreamUnavailable()
+		signedOut = k == startfailure.KindSignedOut() && e == startfailure.EvidenceStructured() &&
+			(cmd == startfailure.CommandClaude() || cmd == startfailure.CommandCodex())
+	})
+	if ignore {
 		return
 	}
-	if StartWaitEnded(err) {
-		// A failing record here would stand until someone rechecked by hand, and refuse every fixed-machine start.
-		c.host.Logf("launcher health: %s on %s: start ended without an answer (%v); not counted against the launcher", launcher, machine, err)
+	c.RecordHealth(ctx, machine, launcher, HealthResult{
+		Err: text, Source: HealthSourceStart, failure: f, Kind: launcherErrorKind(f), NotLoggedIn: signedOut,
+	})
+	if f.Is(startfailure.KindTerminalMissing()) {
 		return
 	}
-	if isTransientRateLimitError(textfmt.LauncherErrorSummary(err.Error(), 400)) {
-		c.host.Logf("launcher health: %s on %s: transient 429 rate limit (%v); not counted against the launcher", launcher, machine, err)
-		return
-	}
-	if TerminalMissing(err) {
-		c.RecordHealth(ctx, machine, launcher, HealthResult{Err: err.Error(), Source: HealthSourceStart, Kind: ErrKindNotInTerminal})
-		return
-	}
-	var errCode string
-	var re *rpc.Error
-	if errors.As(err, &re) {
-		errCode = re.Code
-	}
-	c.RecordHealth(ctx, machine, launcher, HealthResult{Err: err.Error(), code: errCode, Source: HealthSourceStart, Kind: CodedLauncherErrorKind(err)})
 	// Reserve before launching the goroutine: a task's immediate detour must join this check, even before it runs.
 	if rc, run := c.claimHealthRecheck(ctx, machine, launcher); run {
 		go c.runHealthRecheck(context.WithoutCancel(ctx), machine, launcher, rc, true)

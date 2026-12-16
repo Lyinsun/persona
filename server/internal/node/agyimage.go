@@ -5,11 +5,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
-	"runtime"
-	"strings"
 
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -43,42 +40,6 @@ func (media agyMedia) image(brain *os.Root) (*proto.Image, error) {
 		return nil, fmt.Errorf("Antigravity image unavailable")
 	}
 	return &proto.Image{Mime: media.Mime, Data: base64.StdEncoding.EncodeToString(data)}, nil
-}
-
-func agyImagePath(ref string) string {
-	name := ref
-	if strings.HasPrefix(strings.ToLower(ref), "file://") {
-		parsed, err := url.Parse(ref)
-		if err != nil || parsed.User != nil || (parsed.Host != "" && !strings.EqualFold(parsed.Host, "localhost")) ||
-			strings.ContainsAny(ref, "?#\\") || strings.Contains(strings.ToLower(parsed.EscapedPath()), "%2f") {
-			return ""
-		}
-		name = parsed.Path
-		if runtime.GOOS == "windows" {
-			if strings.Contains(strings.ToLower(parsed.EscapedPath()), "%5c") {
-				return ""
-			}
-			name = strings.TrimPrefix(name, "/")
-		}
-		if !filepath.IsAbs(name) {
-			return ""
-		}
-	}
-	name = filepath.FromSlash(name)
-	if name == "" || strings.ContainsRune(name, 0) || strings.HasPrefix(filepath.ToSlash(name), "//") || strings.HasPrefix(name, `\\`) ||
-		(!filepath.IsAbs(name) && !filepath.IsLocal(name)) {
-		return ""
-	}
-	if runtime.GOOS == "windows" {
-		if volume := filepath.VolumeName(name); volume != "" && !filepath.IsLocal(strings.TrimLeft(name[len(volume):], `\`)) {
-			return ""
-		}
-	} else if first, _, _ := strings.Cut(name, "/"); strings.ContainsRune(first, ':') {
-		if parsed, err := url.Parse(first); err == nil && parsed.Scheme != "" {
-			return ""
-		}
-	}
-	return filepath.Clean(name)
 }
 
 func agyReadImageFile(brain *os.Root, ref string) ([]byte, error) {

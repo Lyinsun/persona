@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"strconv"
 	"strings"
@@ -68,21 +69,100 @@ func DecodeToolArgs(raw json.RawMessage) (map[string]any, bool) {
 	return args, true
 }
 
+const maxArgMatchDepth = 64
+
+func matchesStringOrTruncation(compactStr, target string) bool {
+	return compactStr == target || MatchingFullText(compactStr, target) || MatchingTailTruncation(compactStr, target)
+}
+
+func compactRawJSON(raw json.RawMessage) (string, bool) {
+	if len(raw) == 0 {
+		return "", false
+	}
+	var buf bytes.Buffer
+	if json.Compact(&buf, raw) != nil {
+		return "", false
+	}
+	return buf.String(), true
+}
+
+func decodeSingleJSON(s string) (any, bool) {
+	dec := json.NewDecoder(strings.NewReader(s))
+	dec.UseNumber()
+	var val any
+	if err := dec.Decode(&val); err != nil {
+		return nil, false
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		return nil, false
+	}
+	return val, true
+}
+
 // MatchingFullArg says a compact argument value matches its full-export value,
 // including through a truncation marker or a fuller JSON encoding.
 func MatchingFullArg(compactVal, fullVal any) bool {
-	if compactStr, ok := compactVal.(string); ok {
-		if fullStr, ok := fullVal.(string); ok {
-			if compactStr == fullStr || MatchingFullText(compactStr, fullStr) || MatchingTailTruncation(compactStr, fullStr) {
-				return true
-			}
+	return matchingFullArg(compactVal, fullVal, nil, true, 0)
+}
+
+func matchingFullArg(compactVal, fullVal any, rawFull json.RawMessage, allowStringJSON bool, depth int) bool {
+	if depth > maxArgMatchDepth {
+		return false
+	}
+	switch cv := compactVal.(type) {
+	case string:
+		if fullStr, ok := fullVal.(string); ok && matchesStringOrTruncation(cv, fullStr) {
+			return true
 		}
-		if fullJSON, ok := MarshalArg(fullVal); ok {
-			if compactStr == fullJSON || MatchingFullText(compactStr, fullJSON) || MatchingTailTruncation(compactStr, fullJSON) {
-				return true
+		if !allowStringJSON {
+			return false
+		}
+		if rawCompact, ok := compactRawJSON(rawFull); ok && matchesStringOrTruncation(cv, rawCompact) {
+			return true
+		}
+		if rawTrimmed := strings.TrimSpace(string(rawFull)); rawTrimmed != "" && matchesStringOrTruncation(cv, rawTrimmed) {
+			return true
+		}
+		fullJSON, hasFullJSON := MarshalArg(fullVal)
+		if hasFullJSON && matchesStringOrTruncation(cv, fullJSON) {
+			return true
+		}
+		if decoded, ok := decodeSingleJSON(cv); ok {
+			if hasFullJSON {
+				if decodedJSON, ok := MarshalArg(decoded); ok && decodedJSON == fullJSON {
+					return true
+				}
+			}
+			switch decoded.(type) {
+			case map[string]any, []any:
+				return matchingFullArg(decoded, fullVal, rawFull, false, depth+1)
 			}
 		}
 		return false
+	case []any:
+		fSlice, ok := fullVal.([]any)
+		if !ok || len(cv) != len(fSlice) {
+			return false
+		}
+		for i := range cv {
+			if !matchingFullArg(cv[i], fSlice[i], nil, false, depth+1) {
+				return false
+			}
+		}
+		return true
+	case map[string]any:
+		fMap, ok := fullVal.(map[string]any)
+		if !ok || len(cv) != len(fMap) {
+			return false
+		}
+		for k, val := range cv {
+			fv, ok := fMap[k]
+			if !ok || !matchingFullArg(val, fv, nil, false, depth+1) {
+				return false
+			}
+		}
+		return true
 	}
 	compactJSON, ok1 := MarshalArg(compactVal)
 	fullJSON, ok2 := MarshalArg(fullVal)
@@ -132,9 +212,11 @@ func MatchingFullToolCalls(compact, full []ToolCall) bool {
 		if len(cArgs) != len(fArgs) {
 			return false
 		}
+		var fRaw map[string]json.RawMessage
+		_ = json.Unmarshal(f.args, &fRaw)
 		for k, cv := range cArgs {
 			fv, ok := fArgs[k]
-			if !ok || !MatchingFullArg(cv, fv) {
+			if !ok || !matchingFullArg(cv, fv, fRaw[k], true, 0) {
 				return false
 			}
 		}

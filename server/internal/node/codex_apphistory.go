@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/link"
+	"github.com/nwverse/persona/server/internal/node/codexdesktop"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
@@ -87,15 +88,7 @@ func codexHistoryDBPath(home string) string {
 var codexNumberedDBGlob = filepath.Glob
 
 func codexNumberedDB(home, prefix string) string {
-	paths, _ := codexNumberedDBGlob(filepath.Join(home, prefix+"*.sqlite"))
-	best, bestN := "", -1
-	for _, p := range paths {
-		n, err := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(filepath.Base(p), prefix), ".sqlite"))
-		if err == nil && n > bestN {
-			best, bestN = p, n
-		}
-	}
-	return best
+	return codexdesktop.LatestDatabase(home, prefix, codexNumberedDBGlob)
 }
 
 func codexHomeTag(home string) string { return nodekit.CodexHomeTag(home) }
@@ -241,29 +234,11 @@ func writeCodexHistoryMark(p string, m codexHistoryMark) error {
 	return os.WriteFile(p+".mark", b, 0o600)
 }
 
-// pruneCodexAppHistory removes the files of home's chats the App no longer lists, and temporary files a stopped write left
-// behind.
 func pruneCodexAppHistory(dir, tag string, live map[string]codexAppThread) {
-	entries, _ := os.ReadDir(dir)
-	for _, e := range entries {
-		name := e.Name()
-		if strings.HasPrefix(name, ".write-") {
-			if info, err := e.Info(); err == nil && time.Since(info.ModTime()) > time.Hour {
-				os.Remove(filepath.Join(dir, name))
-			}
-			continue
-		}
-		if live == nil || !strings.HasPrefix(name, tag+"-") {
-			continue
-		}
-		thread := strings.TrimPrefix(name, tag+"-")
-		for _, ext := range []string{".lock", ".mark", ".jsonl"} {
-			thread = strings.TrimSuffix(thread, ext)
-		}
-		if _, ok := live[thread]; !ok {
-			os.Remove(filepath.Join(dir, name))
-		}
-	}
+	codexdesktop.PruneHistory(dir, tag, func(thread string) bool {
+		_, ok := live[thread]
+		return live == nil || ok
+	})
 }
 
 // errCodexHistoryChanged: a turn the file has is not in the database as it was (the App rolled the chat back).
@@ -488,4 +463,40 @@ func writeCodexAppHistory(ctx context.Context, db string, t codexAppThread, path
 		return res, nil
 	}
 	return res, os.Rename(file.Name(), path)
+}
+
+func (n *Node) pollCodexHistoryReply(w *watch) {
+	if w.ctx.Err() != nil || n.codexHistoryHasLiveSource(w.id) {
+		w.historyReply = codexdesktop.HistoryReply{}
+		return
+	}
+	src, thread, ok := n.codexAppHistoryChat(w.id)
+	if !ok || thread.includeRunning || !n.codexAppHistoryWritable(src) {
+		return
+	}
+	// A continuation's active turn belongs to the leaf, never an earlier segment. Its filename
+	// carries the physical database ID even though the watch uses the public conversation ID.
+	leaf := src.thread
+	if codexContinuationPath(thread.RolloutPath) {
+		name, _ := stripCodexRolloutExt(thread.RolloutPath)
+		leaf = name[len(name)-36:]
+	}
+	reply, changed := w.historyReply.Poll(w.ctx, codexHistoryDBPath(src.home), leaf, querySQLite)
+	if !changed {
+		return
+	}
+
+	n.deltaMu.Lock()
+	defer n.deltaMu.Unlock()
+	// The app-server may have taken over while SQLite was reading. Give it the live-text channel.
+	if w.ctx.Err() != nil || n.codexHistoryHasLiveSource(w.id) {
+		w.historyReply = codexdesktop.HistoryReply{}
+		return
+	}
+	n.notifyDelta(w.id, reply)
+}
+
+func (n *Node) codexHistoryHasLiveSource(id string) bool {
+	_, thread, err := n.codexOwner(id)
+	return thread.joined || err != nil && !errors.Is(err, errCodexNoOwner)
 }

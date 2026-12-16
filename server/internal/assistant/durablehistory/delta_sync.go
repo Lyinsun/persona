@@ -7,9 +7,11 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/histguard"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/textfmt"
 )
 
 const (
@@ -35,13 +37,14 @@ const (
 )
 
 type deltaResult struct {
-	kind     int
-	updated  *db.ConversationHistory
-	err      error
-	change   uint64
-	revision int64
-	end      int
-	page     Page
+	kind           int
+	updated        *db.ConversationHistory
+	err            error
+	change         uint64
+	revision       int64
+	end            int
+	page           Page
+	summaryPending bool
 }
 
 // newestHistoryRead says whether p asks for the newest page of a conversation (the folded transcript view), which
@@ -149,58 +152,123 @@ func (c *Component) runHistoryDelta(ctx context.Context, st PageStore, machine, 
 	}
 	fromSeq, toSeq := tail, through
 	merged := Page{Items: items, History: h.History, FromSeq: &fromSeq, ToSeq: &toSeq}
-	updated, kind, err := c.persistHistoryDelta(ctx, st, machine, sid, h, merged, revision)
+	updated, kind, summaryPending, err := c.persistHistoryDelta(ctx, st, machine, sid, h, merged, revision)
 	if kind != deltaPersisted {
 		return deltaResult{kind: kind, err: err}
 	}
-	return deltaResult{kind: deltaPersisted, updated: updated, change: change, revision: revision, end: through, page: merged}
+	return deltaResult{kind: deltaPersisted, updated: updated, change: change, revision: revision, end: through,
+		page: merged, summaryPending: summaryPending}
 }
 
 // persistHistoryDelta stores the small forward delta as it arrived, without the full-text item upgrades of a full
 // page store: a newest-page reader gets its folded page from Postgres promptly, and truncated items upgrade behind it.
-func (c *Component) persistHistoryDelta(ctx context.Context, st PageStore, machine, sid string, h *db.ConversationHistory, page Page, revision int64) (*db.ConversationHistory, int, error) {
+func (c *Component) persistHistoryDelta(ctx context.Context, st PageStore, machine, sid string, h *db.ConversationHistory, page Page, revision int64) (*db.ConversationHistory, int, bool, error) {
 	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), historyPersistTimeout)
 	defer cancel()
 	if run := c.host.RunCtx(); run != nil && run.Done() != nil {
 		if err := run.Err(); err != nil {
-			return nil, deltaPersistError, err
+			return nil, deltaPersistError, false, err
 		}
 		stop := context.AfterFunc(run, cancel)
 		defer stop()
 	}
 	if err := c.host.ConversationAvailable(persistCtx, machine, sid); err != nil {
 		if errors.Is(err, db.ErrConversationDeleted) {
-			return nil, deltaFallback, err
+			return nil, deltaFallback, false, err
 		}
-		return nil, deltaPersistError, err
+		return nil, deltaPersistError, false, err
 	}
 	items := append([]proto.Item(nil), page.Items...)
 	for i := range items {
 		if items[i].ID == "" {
-			return nil, deltaFallback, errors.New("source item has no stable identity")
+			return nil, deltaFallback, false, errors.New("source item has no stable identity")
 		}
 	}
+	release, ok := c.history.persisting.TryAcquire(searchKey{machine, sid})
+	if !ok {
+		return nil, deltaFallback, false, nil
+	}
+	defer release(c.Wake)
 	from, through := *page.FromSeq, *page.ToSeq
-	err := st.PutConversationPage(persistCtx, db.ConversationPage{
+	latest, err := st.ConversationHistory(persistCtx, machine, sid)
+	if err != nil {
+		c.host.Logf("assistant: read durable history before delta: %v", err)
+		return nil, deltaFallback, false, err
+	}
+	if latest == nil || latest.History != h.History {
+		return nil, deltaFallback, false, nil
+	}
+	if latest.TailSeq != nil && *latest.TailSeq > through {
+		return nil, deltaFallback, false, nil // a concurrent writer already moved further; never lower the stored tail
+	}
+	err = st.PutConversationPage(persistCtx, db.ConversationPage{
 		MachineID: machine, SessionID: sid, History: h.History, ExpectedHistory: h.History,
 		Revision: revision, FromSeq: from, ThroughSeq: through, Tail: true, Items: items,
 	})
 	if err != nil {
 		if errors.Is(err, db.ErrConversationHistoryChanged) {
-			return nil, deltaFallback, err
+			return nil, deltaFallback, false, err
 		}
 		c.host.Logf("assistant: persist history delta: %v", err)
-		return nil, deltaPersistError, err
+		return nil, deltaPersistError, false, err
 	}
 	updated, err := st.ConversationHistory(persistCtx, machine, sid)
 	if err != nil {
 		c.host.Logf("assistant: read durable history after delta: %v", err)
-		return nil, deltaFallback, err
+		return nil, deltaFallback, false, err
 	}
 	if updated == nil || updated.History != h.History || updated.TailSeq == nil || updated.Revision != revision {
-		return nil, deltaFallback, nil
+		return nil, deltaFallback, false, nil
 	}
-	return updated, deltaPersisted, nil
+	summaryPending := false
+	if err := c.refreshDeltaSummary(persistCtx, st, machine, sid, page); err != nil {
+		// The delta is committed; an optional summary refresh must not discard it. Leave dirty/probe state
+		// untouched and wake the background sync so a later Sync can rebuild the summary.
+		c.host.Logf("assistant: refresh durable history summary after delta: %v", err)
+		summaryPending = true
+	}
+	return updated, deltaPersisted, summaryPending, nil
+}
+
+// refreshDeltaSummary rebuilds the handoff summary when this delta invalidated it with a compaction boundary, as the
+// full page sync does. Without it a compact delta clears summary_known, then the cleared dirty/probe state lets the
+// next Sync take its complete-history early exit and leave handoffs on the live source until a later probe.
+func (c *Component) refreshDeltaSummary(ctx context.Context, st PageStore, machine, sid string, page Page) error {
+	compact := false
+	for _, it := range page.Items {
+		if it.Compact != nil {
+			compact = true
+			break
+		}
+	}
+	if !compact {
+		return nil
+	}
+	fresh, err := st.ConversationHistory(ctx, machine, sid)
+	if err != nil || fresh == nil {
+		return err
+	}
+	if fresh.SummaryKnown {
+		return nil
+	}
+	var handoff historyHandoffAnswer
+	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	err = c.Source(cctx, machine, assistantwire.DeviceAssistantHandoff, map[string]any{"session_id": sid}, &handoff)
+	cancel()
+	if err != nil {
+		return err
+	}
+	// The summary is read separately; fence a rewrite between the page and summary reads.
+	cctx, cancel = context.WithTimeout(ctx, 10*time.Second)
+	generation, verifyErr := c.Generation(cctx, machine, sid, intValue(fresh.TailSeq))
+	cancel()
+	if verifyErr != nil {
+		return verifyErr
+	}
+	if generation != fresh.History {
+		return db.ErrConversationHistoryChanged
+	}
+	return putHistorySummary(ctx, st, machine, sid, fresh.History, fresh.Revision, fresh.TailSeq, textfmt.ClipHandoffSummaryBytes(handoff.Summary, textfmt.HandoffSummaryMaxBytes))
 }
 
 // noteDeltaSynced clears the dirty changes observed by a successful delta without erasing changes that arrived while
@@ -224,24 +292,32 @@ func (c *Component) noteDeltaSynced(k searchKey, change uint64, revision int64) 
 	c.history.mu.Unlock()
 }
 
-func deltaNeedsUpgrade(items []proto.Item) bool {
-	for _, it := range items {
-		if (it.FullSize > 0 && it.FullSize <= logwire.MaxItemBytes) || (it.FullSize == 0 && isIncompleteExternalToolRow(it)) {
-			return true
-		}
-	}
-	return false
+func deltaItemNeedsUpgrade(it proto.Item) bool {
+	return (it.FullSize > 0 && it.FullSize <= logwire.MaxItemBytes) || (it.FullSize == 0 && isIncompleteExternalToolRow(it))
 }
 
 // startDeltaUpgrade completes truncated delta items behind the answer, through the same single store per
 // conversation and pressure guard as any other background page store.
 func (c *Component) startDeltaUpgrade(ctx context.Context, st PageStore, machine, sid string, updated *db.ConversationHistory, res deltaResult) {
-	if updated == nil || !deltaNeedsUpgrade(res.page.Items) {
+	if updated == nil {
+		return
+	}
+	// Replay only the payloads that actually need upgrading. Replaying a compact boundary would clear the handoff
+	// summary that the delta path just refreshed.
+	upgradeItems := make([]proto.Item, 0, len(res.page.Items))
+	for _, it := range res.page.Items {
+		if it.Compact != nil || !deltaItemNeedsUpgrade(it) {
+			continue
+		}
+		upgradeItems = append(upgradeItems, it)
+	}
+	if len(upgradeItems) == 0 {
 		return
 	}
 	// The delta was already stored with the new tail. Mark this payload-only store as not proving the end, so a
 	// concurrent newer delta's tail can never be moved backwards by an older upgrade.
 	page := res.page
+	page.Items = upgradeItems
 	page.MoreAfter = true
 	_ = c.historyRememberLater(ctx, st, machine, sid, updated, Params{SessionID: sid, LazyImages: true}, page, res.revision)
 }
@@ -378,12 +454,7 @@ func (c *Component) syncActiveConversationDelta(k searchKey) {
 	if c.history.pressure.Holding(c.historyNow()) {
 		return
 	}
-	release, ok := c.history.persisting.TryAcquire(k)
-	if !ok {
-		return
-	}
 	res := c.catchUpHistoryDelta(ctx, st, k.machine, k.session, h)
-	release(c.Wake)
 	switch res.kind {
 	case deltaPersisted:
 		if res.updated == nil {
@@ -395,7 +466,11 @@ func (c *Component) syncActiveConversationDelta(k searchKey) {
 			c.Wake()
 			return
 		}
-		c.noteDeltaSynced(k, res.change, res.revision)
+		if res.summaryPending {
+			c.Wake()
+		} else {
+			c.noteDeltaSynced(k, res.change, res.revision)
+		}
 		c.startDeltaUpgrade(ctx, st, k.machine, k.session, res.updated, res)
 		if hook, ok := c.host.(interface {
 			AfterHistorySync(context.Context, PageStore, string, proto.Session)

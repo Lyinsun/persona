@@ -881,7 +881,7 @@ var larkZshIntegerSpecials = map[string]bool{
 // larkSafeExportName accepts only ordinary shell identifiers that cannot redirect executable lookup,
 // dynamic linking, field splitting, shell-managed state, zsh arithmetic specials, or gate config/credentials.
 func larkSafeExportName(name string, gates []proto.CommandGate) bool {
-	if !isPlainShellIdent(name) || name == "IFS" || name == "HOME" || name == larkProfileEnvName ||
+	if !isPlainShellIdent(name) || name == "IFS" || name == "HOME" ||
 		larkExecutableEnv[name] || strings.HasPrefix(name, "LD_") || strings.HasPrefix(name, "DYLD_") ||
 		larkShellManaged(name) || larkZshIntegerSpecials[name] {
 		return false

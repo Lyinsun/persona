@@ -583,6 +583,7 @@ func (s *Service) relayChainCard(ctx context.Context, ix proto.Interaction, to, 
 	}
 	// A rung on a turn sees it in its next tool call (a2aAttachInTurn), rather than once the turn ends.
 	s.a2aInTurn.Hold(to, "card:"+ix.ID, time.Now(), inTurnNote{card: ix.ID, at: msg.At, text: msg.Text, relayed: true})
+	s.signalInTurn(ctx, machine, to)
 	s.drainAfter(machine, to, 0)
 	s.publish(ctx)
 }
@@ -688,13 +689,6 @@ func (s *Service) chainCardDelivered(to, id string, at time.Time) {
 	if p := s.fleet.interactions[id]; (relayMsg{Card: id, At: at, CardRouted: true}).pendingCardWakeAt(p, to, now) {
 		p.route.delivered, p.route.since = true, now
 	}
-}
-
-// cardShownInTurn marks card id, held at rung to since at, as shown there in its turn (a2aAttachInTurn): its hold
-// starts now. False when it was shown there already, was answered or moved on.
-func (s *Service) cardShownInTurn(to, id string, at time.Time) bool {
-	_, _, ok := s.cardShownInTurnWithPrev(to, id, at, false)
-	return ok
 }
 
 func (s *Service) cardShownInTurnWithPrev(to, id string, at time.Time, forWake bool) (prevSince, prevInTurn time.Time, ok bool) {

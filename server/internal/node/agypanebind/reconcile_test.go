@@ -269,6 +269,78 @@ func TestReconcileReports(t *testing.T) {
 	}
 }
 
+func TestReconcileReportsWarmForeignSubagent(t *testing.T) {
+	const (
+		parentA         = "11111111-7777-4444-8555-666666666660"
+		parentB         = "22222222-7777-4444-8555-666666666660"
+		unwrittenB      = "33333333-7777-4444-8555-666666666660"
+		subOfA          = "aaaaaaaa-7777-4444-8555-666666666661"
+		subNoSender     = "aaaaaaaa-7777-4444-8555-666666666662"
+		subOfB1         = "bbbbbbbb-7777-4444-8555-666666666661"
+		subOfB2         = "bbbbbbbb-7777-4444-8555-666666666662"
+		subOfUnwrittenB = "cccccccc-7777-4444-8555-666666666661"
+	)
+	root := t.TempDir()
+	writeTestTranscript(t, root, parentA, TranscriptPath, `{"step_index":0,"type":"USER_INPUT","source":"USER_EXPLICIT","content":"Parent A"}`+"\n")
+	writeTestTranscript(t, root, parentB, TranscriptPath, `{"step_index":0,"type":"USER_INPUT","source":"USER_EXPLICIT","content":"Parent B"}`+"\n")
+	writeTestTranscript(t, root, subOfA, TranscriptPath, fmt.Sprintf(`{"step_index":0,"type":"SYSTEM_MESSAGE","source":"SYSTEM","content":"[Message] sender=%s"}`+"\n", parentA))
+	writeTestTranscript(t, root, subNoSender, TranscriptPath, `{"step_index":0,"type":"SYSTEM_MESSAGE","source":"SYSTEM","content":"Sender-less subagent"}`+"\n")
+	writeTestTranscript(t, root, subOfB1, TranscriptPath, fmt.Sprintf(`{"step_index":0,"type":"SYSTEM_MESSAGE","source":"SYSTEM","content":"[Message] sender=%s"}`+"\n", parentB))
+	writeTestTranscript(t, root, subOfB2, TranscriptPath, fmt.Sprintf(`{"step_index":0,"type":"SYSTEM_MESSAGE","source":"SYSTEM","content":"[Message] sender=%s"}`+"\n", parentB))
+	writeTestTranscript(t, root, subOfUnwrittenB, TranscriptPath, fmt.Sprintf(`{"step_index":0,"type":"SYSTEM_MESSAGE","source":"SYSTEM","content":"[Message] sender=%s"}`+"\n", unwrittenB))
+
+	env := NewEnv(
+		func(string) string { return root },
+		func(_, parent string) (bool, map[string]bool) {
+			if parent == parentA {
+				return true, map[string]bool{subOfA: true}
+			}
+			if parent == parentB {
+				return true, map[string]bool{subOfB1: true, subOfB2: true}
+			}
+			return false, nil
+		},
+		openTestBrain,
+	)
+	boundA := NewBinding(parentA, true, RawReports{})
+
+	// 1. Single reporter reporting parentB's subagent switches warm pane from parentA to parentB.
+	singleRep := NewRawReports(subOfB1, "")
+	next, result, keep := env.ReconcileReports(singleRep, boundA, nil)
+	if result != parentB || keep || !next.Verified() || next.VerifiedFor() != singleRep {
+		t.Fatalf("warm single subOfB1 = (%+v, %q, keep=%v), want parentB verified without keepBound", next, result, keep)
+	}
+
+	// 2. Both reporters reporting sibling subagents of parentB switch warm pane to parentB.
+	sibRep := NewRawReports(subOfB1, subOfB2)
+	next, result, keep = env.ReconcileReports(sibRep, boundA, nil)
+	if result != parentB || keep || !next.Verified() || next.VerifiedFor() != sibRep {
+		t.Fatalf("warm sibling subOfB1/subOfB2 = (%+v, %q, keep=%v), want parentB verified without keepBound", next, result, keep)
+	}
+
+	// 3. Genuine disagreement: herdr reports subagent of parentB while hook reports parentA -> unbinds (matches cold bind).
+	disRep := NewRawReports(subOfB1, parentA)
+	next, result, keep = env.ReconcileReports(disRep, boundA, nil)
+	if result != "" || keep || next.Conversation() != "" || next.VerifiedFor() != (RawReports{}) {
+		t.Fatalf("warm disagreement subOfB1 vs parentA = (%+v, %q, keep=%v), want empty unbind", next, result, keep)
+	}
+
+	// 4. Unresolved foreign-sender subagent (parent not on disk yet) does not cache VerifiedFor.
+	unresRep := NewRawReports(subOfUnwrittenB, "")
+	next, result, keep = env.ReconcileReports(unresRep, boundA, nil)
+	if result != parentA || !keep || next.VerifiedFor() != (RawReports{}) {
+		t.Fatalf("unresolved foreign sender = (%+v, %q, keep=%v), want unconfirmed keepBound on parentA", next, result, keep)
+	}
+
+	// 5. Own subagent and sender-less subagent stay confirmed on parentA.
+	for _, rep := range []RawReports{NewRawReports(subOfA, ""), NewRawReports(subNoSender, "")} {
+		next, result, keep = env.ReconcileReports(rep, boundA, nil)
+		if result != parentA || !keep || !next.Verified() || next.VerifiedFor() != rep {
+			t.Fatalf("own/senderless subagent (%+v) = (%+v, %q, keep=%v), want confirmed parentA", rep, next, result, keep)
+		}
+	}
+}
+
 func TestInspectAndDecideSubagentHook(t *testing.T) {
 	const (
 		parentID    = "11111111-6666-4444-8555-666666666660"

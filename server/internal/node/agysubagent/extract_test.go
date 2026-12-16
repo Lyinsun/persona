@@ -400,7 +400,7 @@ func TestExtractFailedSendMessageRestoresRunningState(t *testing.T) {
 				NewToolCall("send_message", json.RawMessage(`{"Recipient":"`+subIdle+`","Message":"second"}`)),
 			},
 		},
-		Step{seq: 9, index: idx(8), typ: "GENERIC", status: "DONE", createdAt: "2026-12-15T19:03:01Z", content: "delivered"},
+		Step{seq: 9, index: idx(8), typ: "GENERIC", status: "DONE", createdAt: "2026-12-15T19:03:01Z", content: `Message sent to "` + subIdle + `".`},
 		Step{seq: 10, index: idx(9), typ: "GENERIC", status: "ERROR", createdAt: "2026-12-15T19:03:02Z", errText: "second failed"},
 	)
 	mixedRes := Extract(parentID, mixed, nil, now)
@@ -410,5 +410,411 @@ func TestExtractFailedSendMessageRestoresRunningState(t *testing.T) {
 	}
 	if !mixedRunning[subIdle] {
 		t.Fatalf("sibling send_message failure clobbered succeeded send_message: %+v", mixedRes.Subagents())
+	}
+}
+
+func TestExtractSendMessageDoneErrorReceiptsAndChildrenBroadcast(t *testing.T) {
+	const (
+		parentID = "11111111-1111-4111-8111-111111111111"
+		sub1     = "22222222-2222-4222-8222-222222222222"
+		sub2     = "33333333-3333-4333-8333-333333333333"
+		other    = "44444444-4444-4444-8444-444444444444"
+	)
+	now := time.Date(2026, 12, 15, 19, 10, 0, 0, time.UTC)
+	idx := func(n int) *int { return &n }
+
+	base := []Step{
+		{
+			seq: 1, index: idx(0), typ: "PLANNER_RESPONSE", createdAt: "2026-12-15T19:00:00Z", key: "1",
+			toolCalls: []*ToolCall{
+				NewToolCall("invoke_subagent", json.RawMessage(`{"Role":"Worker 1"}`)),
+				NewToolCall("invoke_subagent", json.RawMessage(`{"Role":"Worker 2"}`)),
+			},
+		},
+		{seq: 2, index: idx(1), typ: "GENERIC", status: "DONE", createdAt: "2026-12-15T19:00:01Z", content: `{"conversationId":"` + sub1 + `"}`},
+		{seq: 3, index: idx(2), typ: "GENERIC", status: "DONE", createdAt: "2026-12-15T19:00:02Z", content: `{"conversationId":"` + sub2 + `"}`},
+		{
+			seq: 4, index: idx(3), typ: "SYSTEM_MESSAGE", createdAt: "2026-12-15T19:01:00Z",
+			content: "<SYSTEM_MESSAGE>\nSubagent " + sub1 + " has gone idle.\nSubagent " + sub2 + " has gone idle.\n</SYSTEM_MESSAGE>",
+		},
+	}
+
+	// DONE status with error body or recipient mismatch must roll back Running and UpdatedAt.
+	for _, tc := range []struct {
+		name    string
+		content string
+	}{
+		{"not found error body", "Created At: 2026-12-15T19:02:00Z\r\nCompleted At: 2026-12-15T19:02:01Z\r\nOutput:\r\nError: subagent \"" + sub1 + "\" not found"},
+		{"recipient mismatch", `Message sent to "` + other + `".`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			steps := append(append([]Step(nil), base...),
+				Step{
+					seq: 5, index: idx(4), typ: "PLANNER_RESPONSE", createdAt: "2026-12-15T19:02:00Z", key: "5",
+					toolCalls: []*ToolCall{NewToolCall("send_message", json.RawMessage(`{"Recipient":"`+sub1+`","Message":"wake"}`))},
+				},
+				Step{seq: 6, index: idx(5), typ: "GENERIC", status: "DONE", createdAt: "2026-12-15T19:02:01Z", content: tc.content},
+			)
+			res := Extract(parentID, steps, nil, now)
+			for _, s := range res.Subagents() {
+				if s.ID == sub1 {
+					if s.Running {
+						t.Fatalf("sub1 remained running on %s: %+v", tc.name, s)
+					}
+					wantAt := time.Date(2026, 12, 15, 19, 1, 0, 0, time.UTC)
+					if !s.UpdatedAt.Equal(wantAt) {
+						t.Fatalf("sub1 UpdatedAt = %v, want restored %v", s.UpdatedAt, wantAt)
+					}
+				}
+			}
+		})
+	}
+
+	// Lowercase "recipient" arg with valid unquoted receipt wakes sub1.
+	t.Run("lowercase recipient valid receipt", func(t *testing.T) {
+		steps := append(append([]Step(nil), base...),
+			Step{
+				seq: 5, index: idx(4), typ: "PLANNER_RESPONSE", createdAt: "2026-12-15T19:02:00Z", key: "5",
+				toolCalls: []*ToolCall{NewToolCall("send_message", json.RawMessage(`{"recipient":"`+sub1+`","Message":"wake"}`))},
+			},
+			Step{seq: 6, index: idx(5), typ: "GENERIC", status: "DONE", createdAt: "2026-12-15T19:02:01Z", content: "Message sent to " + sub1},
+		)
+		res := Extract(parentID, steps, nil, now)
+		for _, s := range res.Subagents() {
+			if s.ID == sub1 && !s.Running {
+				t.Fatalf("lowercase recipient valid receipt did not wake sub1: %+v", s)
+			}
+		}
+	})
+
+	// Valid @children broadcast wakes only delivered children and ignores Failed to deliver tail + parent UUID.
+	broadcastSteps := append(append([]Step(nil), base...),
+		Step{
+			seq: 5, index: idx(4), typ: "PLANNER_RESPONSE", createdAt: "2026-12-15T19:02:00Z", key: "5",
+			toolCalls: []*ToolCall{NewToolCall("send_message", json.RawMessage(`{"Recipient":"\"@children\"","Message":"resume"}`))},
+		},
+		Step{
+			seq: 6, index: idx(5), typ: "GENERIC", status: "DONE", createdAt: "2026-12-15T19:02:01Z",
+			content: "Created At: 2026-12-15T19:02:00Z\r\nCompleted At: 2026-12-15T19:02:01Z\r\nMessage sent to 1 of 2 subagents: " + sub1 + ", " + parentID + `. Failed to deliver to "` + sub2 + `": subagent stopped.`,
+		},
+	)
+	bRes := Extract(parentID, broadcastSteps, nil, now)
+	if bRes.Children()[parentID] {
+		t.Fatalf("parent UUID leaked into Children: %+v", bRes.Children())
+	}
+	bRun := map[string]bool{}
+	for _, s := range bRes.Subagents() {
+		bRun[s.ID] = s.Running
+	}
+	if !bRun[sub1] || bRun[sub2] {
+		t.Fatalf("@children partial delivery running=%v, want sub1=true sub2=false", bRun)
+	}
+
+	// Zero-count or error @children broadcast must not wake anyone.
+	for _, receipt := range []string{
+		"Message sent to 0 subagents.",
+		"Message sent to 0 of 2 subagents: " + sub1 + ".",
+		"No active subagents to message.",
+	} {
+		zeroSteps := append(append([]Step(nil), base...),
+			Step{
+				seq: 5, index: idx(4), typ: "PLANNER_RESPONSE", createdAt: "2026-12-15T19:02:00Z", key: "5",
+				toolCalls: []*ToolCall{NewToolCall("send_message", json.RawMessage(`{"Recipient":"@children","Message":"resume"}`))},
+			},
+			Step{seq: 6, index: idx(5), typ: "GENERIC", status: "DONE", createdAt: "2026-12-15T19:02:01Z", content: receipt},
+		)
+		zRes := Extract(parentID, zeroSteps, nil, now)
+		for _, s := range zRes.Subagents() {
+			if s.Running {
+				t.Fatalf("@children receipt %q falsely woke %+v", receipt, s)
+			}
+		}
+	}
+}
+
+func TestExtractManageSubagentsNonEmptyListReconciliation(t *testing.T) {
+	const (
+		parentID = "11111111-1111-4111-8111-111111111111"
+		sub1     = "22222222-2222-4222-8222-222222222222"
+		sub2     = "33333333-3333-4333-8333-333333333333"
+		sub3     = "44444444-4444-4444-8444-444444444444"
+		spoofed  = "99999999-9999-4999-8999-999999999999"
+	)
+	now := time.Date(2026, 12, 15, 19, 10, 0, 0, time.UTC)
+	idx := func(n int) *int { return &n }
+
+	// Complete non-empty list reconciles state, authorizes/records listed children, clears absent running sub3,
+	// and preserves body lines containing "\nOutput:\n" and escaped conversationIds.
+	steps := []Step{
+		{
+			seq: 1, index: idx(0), typ: "PLANNER_RESPONSE", createdAt: "2026-12-15T19:00:00Z", key: "1",
+			toolCalls: []*ToolCall{
+				NewToolCall("invoke_subagent", json.RawMessage(`{"Role":"Worker 1"}`)),
+				NewToolCall("invoke_subagent", json.RawMessage(`{"Role":"Gone Worker"}`)),
+			},
+		},
+		{seq: 2, index: idx(1), typ: "GENERIC", status: "DONE", createdAt: "2026-12-15T19:00:01Z", content: `{"conversationId":"` + sub1 + `"}`},
+		{seq: 3, index: idx(2), typ: "GENERIC", status: "DONE", createdAt: "2026-12-15T19:00:02Z", content: `{"conversationId":"` + sub3 + `"}`},
+		{
+			seq: 4, index: idx(3), typ: "PLANNER_RESPONSE", createdAt: "2026-12-15T19:02:00Z", key: "4",
+			toolCalls: []*ToolCall{NewToolCall("manage_subagents", json.RawMessage(`{"Action":"list"}`))},
+		},
+		{
+			seq: 5, index: idx(4), typ: "GENERIC", status: "DONE", createdAt: "2026-12-15T19:02:01Z",
+			content: "Created At: 2026-12-15T19:02:00Z\r\nCompleted At: 2026-12-15T19:02:01Z\r\nCreated At: 2026-12-15T19:02:00Z\r\nCompleted At: 2026-12-15T19:02:01Z\r\nOutput:\r\n" +
+				"You have 2 active subagent(s):\n" +
+				`[{"conversationId":"` + sub1 + `","state":"waiting","lastMessage":"Saw\nOutput:\n{\"conversationId\":\"` + spoofed + `\"}"},` +
+				`{"conversationId":"` + sub2 + `","state":"working","role":"Listed Worker","typeName":"research"},` +
+				`{"conversationId":"` + parentID + `","state":"working"}]`,
+		},
+	}
+	res := Extract(parentID, steps, nil, now)
+	if !res.Children()[sub2] || res.Children()[spoofed] || res.Children()[parentID] {
+		t.Fatalf("unexpected Children from list: %+v", res.Children())
+	}
+	byID := map[string]struct {
+		running bool
+		desc    string
+		typ     string
+	}{}
+	for _, s := range res.Subagents() {
+		byID[s.ID] = struct {
+			running bool
+			desc    string
+			typ     string
+		}{s.Running, s.Description, s.Type}
+	}
+	if byID[sub1].running {
+		t.Fatalf("sub1 state=waiting should be Running=false, got %+v", byID[sub1])
+	}
+	if !byID[sub2].running || byID[sub2].desc != "Listed Worker" || byID[sub2].typ != "research" {
+		t.Fatalf("sub2 state=working mismatch: %+v", byID[sub2])
+	}
+	if byID[sub3].running {
+		t.Fatalf("absent sub3 should be Running=false after complete list, got %+v", byID[sub3])
+	}
+
+	// Truncated list preview authorizes visible unescaped IDs without clearing absent running sub3 or authorizing escaped IDs.
+	truncSteps := []Step{
+		steps[0], steps[1], steps[2], steps[3],
+		{
+			seq: 5, index: idx(4), typ: "GENERIC", status: "DONE", createdAt: "2026-12-15T19:02:01Z", truncatedContent: true,
+			content: "You have 3 active subagent(s):\n[\n  {\"conversationId\":\"" + sub2 + "\",\"prompt\":\"quoted \\\"conversationId\\\": \\\"" + spoofed + "\\\"\"},\n  <truncated 4096 bytes>",
+		},
+	}
+	tRes := Extract(parentID, truncSteps, nil, now)
+	if !tRes.Children()[sub2] || tRes.Children()[spoofed] {
+		t.Fatalf("truncated list Children=%+v, want sub2 and no spoofed", tRes.Children())
+	}
+	tRun := map[string]bool{}
+	for _, s := range tRes.Subagents() {
+		tRun[s.ID] = s.Running
+	}
+	if !tRun[sub3] {
+		t.Fatalf("truncated list must not clear absent running sub3: %+v", tRes.Subagents())
+	}
+
+	// Parallel [manage_subagents(list), send_message(sub1)] in one PLANNER_RESPONSE keeps sub1 running when send succeeds,
+	// and clears sub1 when send fails after list reported waiting.
+	parallelOK := append(append([]Step(nil), steps[:3]...),
+		Step{
+			seq: 4, index: idx(3), typ: "PLANNER_RESPONSE", createdAt: "2026-12-15T19:02:00Z", key: "4",
+			toolCalls: []*ToolCall{
+				NewToolCall("manage_subagents", json.RawMessage(`{"Action":"list"}`)),
+				NewToolCall("send_message", json.RawMessage(`{"Recipient":"`+sub1+`","Message":"wake"}`)),
+			},
+		},
+		Step{seq: 5, index: idx(4), typ: "GENERIC", status: "DONE", createdAt: "2026-12-15T19:02:01Z", content: `[{"conversationId":"` + sub1 + `","state":"waiting"}]`},
+		Step{seq: 6, index: idx(5), typ: "GENERIC", status: "DONE", createdAt: "2026-12-15T19:02:02Z", content: `Message sent to "` + sub1 + `".`},
+	)
+	pOK := Extract(parentID, parallelOK, nil, now)
+	pOKRun := map[string]bool{}
+	for _, s := range pOK.Subagents() {
+		pOKRun[s.ID] = s.Running
+	}
+	if !pOKRun[sub1] || pOKRun[sub3] {
+		t.Fatalf("parallel [list, send OK] running=%v, want sub1=true sub3=false", pOKRun)
+	}
+
+	parallelFail := append(append([]Step(nil), parallelOK[:len(parallelOK)-1]...),
+		Step{seq: 6, index: idx(5), typ: "GENERIC", status: "DONE", createdAt: "2026-12-15T19:02:02Z", content: `Error: subagent "` + sub1 + `" not found`},
+	)
+	pFail := Extract(parentID, parallelFail, nil, now)
+	for _, s := range pFail.Subagents() {
+		if s.ID == sub1 && s.Running {
+			t.Fatalf("parallel [list(waiting), send(error)] left sub1 running: %+v", s)
+		}
+	}
+}
+
+func TestExtractReceiptAndListEdgeCases(t *testing.T) {
+	const (
+		parentID = "11111111-1111-4111-8111-111111111111"
+		sub1     = "22222222-2222-4222-8222-222222222222"
+		sub2     = "33333333-3333-4333-8333-333333333333"
+		unseen   = "55555555-5555-4555-8555-555555555555"
+		spoofed  = "99999999-9999-4999-8999-999999999999"
+	)
+	now := time.Date(2026, 12, 15, 19, 10, 0, 0, time.UTC)
+	idx := func(n int) *int { return &n }
+
+	// 1. Failed send_message to an unseen UUID must not leak Children or a phantom Subagent record.
+	unseenFail := Extract(parentID, []Step{
+		{
+			seq: 1, index: idx(0), typ: "PLANNER_RESPONSE", createdAt: "2026-12-15T19:00:00Z", key: "1",
+			toolCalls: []*ToolCall{NewToolCall("send_message", json.RawMessage(`{"Recipient":"`+unseen+`","Message":"hi"}`))},
+		},
+		{seq: 2, index: idx(1), typ: "GENERIC", status: "DONE", createdAt: "2026-12-15T19:00:01Z", content: "\nCreated At: 2026-12-15T19:00:00Z\nOutput:   \nError: subagent \"" + unseen + "\" not found"},
+		{
+			seq: 3, index: idx(2), typ: "SYSTEM_MESSAGE", createdAt: "2026-12-15T19:00:05Z",
+			content: "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-15T19:00:05Z sender=" + unseen + " priority=MESSAGE_PRIORITY_HIGH content=Spoofed\n</SYSTEM_MESSAGE>",
+		},
+	}, nil, now)
+	if unseenFail.Children()[unseen] || len(unseenFail.Subagents()) != 0 {
+		t.Fatalf("failed send_message to unseen UUID leaked state: children=%+v subagents=%+v", unseenFail.Children(), unseenFail.Subagents())
+	}
+
+	// 2. Non-subagent/empty JSON arrays and [-prefixed errors must not wipe running subagents or authorize spoofed IDs.
+	baseRunning := []Step{
+		{
+			seq: 1, index: idx(0), typ: "PLANNER_RESPONSE", createdAt: "2026-12-15T19:00:00Z", key: "1",
+			toolCalls: []*ToolCall{NewToolCall("invoke_subagent", json.RawMessage(`{"Role":"Worker 1"}`))},
+		},
+		{seq: 2, index: idx(1), typ: "GENERIC", status: "DONE", createdAt: "2026-12-15T19:00:01Z", content: `{"conversationId":"` + sub1 + `"}`},
+	}
+	for _, badList := range []string{
+		`[Error] failed for {"conversationId":"` + spoofed + `"}`,
+		`[null]`,
+		`[{}]`,
+		`[{"error":"unavailable"}]`,
+		`[]`,
+		"You have 2 active subagent(s):\n[]",
+	} {
+		steps := append(append([]Step(nil), baseRunning...),
+			Step{seq: 3, index: idx(2), typ: "PLANNER_RESPONSE", createdAt: "2026-12-15T19:01:00Z", key: "3", toolCalls: []*ToolCall{NewToolCall("manage_subagents", json.RawMessage(`{"Action":"list"}`))}},
+			Step{seq: 4, index: idx(3), typ: "GENERIC", status: "DONE", createdAt: "2026-12-15T19:01:01Z", content: badList},
+		)
+		res := Extract(parentID, steps, nil, now)
+		if res.Children()[spoofed] {
+			t.Fatalf("bad list %q authorized spoofed UUID: %+v", badList, res.Children())
+		}
+		if len(res.Subagents()) != 1 || !res.Subagents()[0].Running {
+			t.Fatalf("bad list %q wiped running sub1: %+v", badList, res.Subagents())
+		}
+	}
+
+	// 3. Parallel [manage_subagents(list -> working), send_message(sub1 -> error)] preserves Running=true.
+	idleBase := append(append([]Step(nil), baseRunning...), Step{
+		seq: 3, index: idx(2), typ: "SYSTEM_MESSAGE", createdAt: "2026-12-15T19:01:00Z",
+		content: "<SYSTEM_MESSAGE>\nSubagent " + sub1 + " has gone idle.\n</SYSTEM_MESSAGE>",
+	})
+	parWorking := append(append([]Step(nil), idleBase...),
+		Step{
+			seq: 4, index: idx(3), typ: "PLANNER_RESPONSE", createdAt: "2026-12-15T19:02:00Z", key: "4",
+			toolCalls: []*ToolCall{
+				NewToolCall("manage_subagents", json.RawMessage(`{"Action":"list"}`)),
+				NewToolCall("send_message", json.RawMessage(`{"Recipient":"`+sub1+`","Message":"ping"}`)),
+			},
+		},
+		Step{seq: 5, index: idx(4), typ: "GENERIC", status: "DONE", createdAt: "2026-12-15T19:02:01Z", content: `[{"conversationId":"` + sub1 + `","state":"working"}]`},
+		Step{seq: 6, index: idx(5), typ: "GENERIC", status: "DONE", createdAt: "2026-12-15T19:02:02Z", content: `Error: busy`},
+	)
+	if res := Extract(parentID, parWorking, nil, now); len(res.Subagents()) != 1 || !res.Subagents()[0].Running {
+		t.Fatalf("parallel [list(working), send(error)] cleared running sub1: %+v", res.Subagents())
+	}
+
+	// 4. Truncated single send_message without readExternal rolls back; spilled @children resolves via readExternal.
+	truncSend := append(append([]Step(nil), idleBase...),
+		Step{
+			seq: 4, index: idx(3), typ: "PLANNER_RESPONSE", createdAt: "2026-12-15T19:02:00Z", key: "4",
+			toolCalls: []*ToolCall{NewToolCall("send_message", json.RawMessage(`{"Recipient":"`+sub1+`","Message":"ping"}`))},
+		},
+		Step{seq: 5, index: idx(4), typ: "GENERIC", status: "DONE", createdAt: "2026-12-15T19:02:01Z", truncatedContent: true, content: `Message sent to "` + sub1 + `".`},
+	)
+	if res := Extract(parentID, truncSend, nil, now); len(res.Subagents()) != 1 || res.Subagents()[0].Running {
+		t.Fatalf("truncated single send_message without external file should not wake sub1: %+v", res.Subagents())
+	}
+	spilledBroadcast := append(append([]Step(nil), idleBase...),
+		Step{
+			seq: 4, index: idx(3), typ: "PLANNER_RESPONSE", createdAt: "2026-12-15T19:02:00Z", key: "4",
+			toolCalls: []*ToolCall{NewToolCall("send_message", json.RawMessage(`{"Recipient":"@children","Message":"resume"}`))},
+		},
+		Step{seq: 5, index: idx(4), typ: "GENERIC", status: "DONE", createdAt: "2026-12-15T19:02:01Z", content: "The tool's output was truncated. See output.txt"},
+	)
+	spilledRes := Extract(parentID, spilledBroadcast, func(stepNum int) string {
+		if stepNum == 4 {
+			return "Message sent to 1 subagent: " + sub1 + "."
+		}
+		return ""
+	}, now)
+	if len(spilledRes.Subagents()) != 1 || !spilledRes.Subagents()[0].Running {
+		t.Fatalf("spilled @children resolved via readExternal did not wake sub1: %+v", spilledRes.Subagents())
+	}
+
+	// 5. Quoted truncation phrase inside list payload must not disable absent-subagent clearing, and State/Status fallback works.
+	quotedTruncSteps := append(append([]Step(nil), baseRunning...),
+		Step{
+			seq: 3, index: idx(2), typ: "PLANNER_RESPONSE", createdAt: "2026-12-15T19:01:00Z", key: "3",
+			toolCalls: []*ToolCall{NewToolCall("manage_subagents", json.RawMessage(`{"Action":"list"}`))},
+		},
+		Step{
+			seq: 4, index: idx(3), typ: "GENERIC", status: "DONE", createdAt: "2026-12-15T19:01:01Z",
+			content: `[{"conversationId":"` + sub2 + `","state":"active","status":"idle","lastMessage":"The tool's output was truncated"}]`,
+		},
+	)
+	qtRes := Extract(parentID, quotedTruncSteps, nil, now)
+	qtRun := map[string]bool{}
+	for _, s := range qtRes.Subagents() {
+		qtRun[s.ID] = s.Running
+	}
+	if qtRun[sub1] || qtRun[sub2] {
+		t.Fatalf("quoted truncation phrase / status fallback mismatch: running=%v, want sub1=false sub2=false", qtRun)
+	}
+
+	// 6. manage_subagents(kill / kill_all) with DONE-status error body must not clear running subagents.
+	for _, tc := range []struct {
+		args    string
+		content string
+	}{
+		{`{"Action":"kill","ConversationIds":["` + sub1 + `"]}`, "Failed to kill subagent " + sub1},
+		{`{"Action":"kill_all"}`, "Error: permission denied"},
+	} {
+		killErrSteps := append(append([]Step(nil), baseRunning...),
+			Step{seq: 3, index: idx(2), typ: "PLANNER_RESPONSE", createdAt: "2026-12-15T19:01:00Z", key: "3", toolCalls: []*ToolCall{NewToolCall("manage_subagents", json.RawMessage(tc.args))}},
+			Step{seq: 4, index: idx(3), typ: "GENERIC", status: "DONE", createdAt: "2026-12-15T19:01:01Z", content: tc.content},
+		)
+		if res := Extract(parentID, killErrSteps, nil, now); len(res.Subagents()) != 1 || !res.Subagents()[0].Running {
+			t.Fatalf("kill DONE error %q falsely cleared running sub1: %+v", tc.content, res.Subagents())
+		}
+	}
+
+	// 7. Failed send_message to a stale-running subagent must restore UpdatedAt so the 20m cutoff is not reset.
+	staleSteps := []Step{
+		{
+			seq: 1, index: idx(0), typ: "PLANNER_RESPONSE", createdAt: "2026-12-15T18:30:00Z", key: "1",
+			toolCalls: []*ToolCall{NewToolCall("invoke_subagent", json.RawMessage(`{"Role":"Stale Worker"}`))},
+		},
+		{seq: 2, index: idx(1), typ: "GENERIC", status: "DONE", createdAt: "2026-12-15T18:30:01Z", content: `{"conversationId":"` + sub1 + `"}`},
+		{
+			seq: 3, index: idx(2), typ: "PLANNER_RESPONSE", createdAt: "2026-12-15T19:09:00Z", key: "3",
+			toolCalls: []*ToolCall{NewToolCall("send_message", json.RawMessage(`{"Recipient":"`+sub1+`","Message":"ping"}`))},
+		},
+		{seq: 4, index: idx(3), typ: "GENERIC", status: "DONE", createdAt: "2026-12-15T19:09:01Z", content: `Error: subagent "` + sub1 + `" not found`},
+	}
+	staleRes := Extract(parentID, staleSteps, nil, now)
+	if len(staleRes.Subagents()) != 1 || staleRes.Subagents()[0].Running || !staleRes.Subagents()[0].UpdatedAt.Equal(time.Date(2026, 12, 15, 18, 30, 1, 0, time.UTC)) {
+		t.Fatalf("failed send_message reset stale-running cutoff: %+v", staleRes.Subagents())
+	}
+
+	// 8. CRLF truncated preview banner (\r\n\r\n) strips cleanly so visible list IDs are still authorized.
+	crlfPreview := append(append([]Step(nil), baseRunning...),
+		Step{seq: 3, index: idx(2), typ: "PLANNER_RESPONSE", createdAt: "2026-12-15T19:01:00Z", key: "3", toolCalls: []*ToolCall{NewToolCall("manage_subagents", json.RawMessage(`{"Action":"list"}`))}},
+		Step{
+			seq: 4, index: idx(3), typ: "GENERIC", status: "DONE", createdAt: "2026-12-15T19:01:01Z", truncatedContent: true,
+			content: "The tool's output was truncated.\r\n\r\nHere is a preview:\r\nYou have 2 active subagent(s):\r\n[{\"conversationId\":\"" + sub2 + "\"}, <truncated>",
+		},
+	)
+	if res := Extract(parentID, crlfPreview, nil, now); !res.Children()[sub2] {
+		t.Fatalf("CRLF truncated list preview missed sub2: %+v", res.Children())
 	}
 }

@@ -23,13 +23,20 @@ const (
 )
 
 var (
-	uuidExactRe       = lazyre.New(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
-	embeddedUUIDRe    = lazyre.New(`(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b`)
-	subagentIdleRe    = lazyre.New(`(?i)\bSubagent ([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}) has gone idle\b`)
-	msgBlockStartRe   = lazyre.New(`(?i)\[Message\]\s+(?:timestamp=[^\s]+\s+)?sender=`)
-	subagentMsgRe     = lazyre.New(`(?is)^\[Message\]\s+(?:timestamp=([^\s]+)\s+)?sender=([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\s+(?:priority=[^\s]+\s+)?content=(.*)`)
-	serverRestartRe   = lazyre.New(`(?i)All your subagents and background tasks have been stopped due to server restart\b`)
-	emptySubagentList = lazyre.New(`^You have 0 active subagent\(s\):(?:\s*\[\])?$`)
+	uuidExactRe        = lazyre.New(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+	embeddedUUIDRe     = lazyre.New(`(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b`)
+	subagentIdleRe     = lazyre.New(`(?i)\bSubagent ([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}) has gone idle\b`)
+	msgBlockStartRe    = lazyre.New(`(?i)\[Message\]\s+(?:timestamp=[^\s]+\s+)?sender=`)
+	subagentMsgRe      = lazyre.New(`(?is)^\[Message\]\s+(?:timestamp=([^\s]+)\s+)?sender=([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\s+(?:priority=[^\s]+\s+)?content=(.*)`)
+	serverRestartRe    = lazyre.New(`(?i)All your subagents and background tasks have been stopped due to server restart\b`)
+	emptySubagentList  = lazyre.New(`^You have 0 active subagent\(s\):(?:\s*\[\])?$`)
+	subagentListHeader = lazyre.New(`(?i)^You have [1-9][0-9]* active subagent\(s\):\s*`)
+	bareArrayStartRe   = lazyre.New(`^\[\s*\{`)
+	truncatedPreviewRe = lazyre.New(`(?i)^The tool's output was truncated[^\r\n]*(?:(?:\r?\n)+(?:Here is a preview[^\r\n]*:(?:\r?\n)+)?)?`)
+	doneErrorPrefixRe  = lazyre.New(`(?i)^(?:error:|failed to\b)`)
+	sentMessageRe      = lazyre.New(`(?i)^Message sent to (?:"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"|([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}))\.?$`)
+	sentChildrenRe     = lazyre.New(`(?is)^Message sent to [1-9][0-9]*(?: of [1-9][0-9]*)? subagents?:\s*([^.\r\n]+)(?:\.(?:\s+Failed to deliver to [\s\S]*)?)?$`)
+	convIDFieldRe      = lazyre.New(`(?i)"conversationId"\s*:\s*"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"`)
 )
 
 // ToolCall is the minimal tool call projection needed from an agyStep.
@@ -111,17 +118,22 @@ func SplitID(id string) (parent, subUUID string, ok bool) {
 }
 
 type pendingCall struct {
-	name            string
-	role            string
-	typeName        string
-	toolUseID       string
-	action          string
-	targetIDs       []string
-	sendRecipient   string
-	sendPrevRunning bool
-	sendOK          bool
-	calledAt        time.Time
-	used            bool
+	name              string
+	role              string
+	typeName          string
+	toolUseID         string
+	action            string
+	targetIDs         []string
+	sendRecipient     string
+	sendChildren      bool
+	sendPrevRunning   bool
+	sendPrevUpdated   time.Time
+	sendExistedChild  bool
+	sendExistedRecord bool
+	sendOK            bool
+	deliveredIDs      []string
+	calledAt          time.Time
+	used              bool
 }
 
 type subRecord struct {
@@ -141,6 +153,7 @@ func Extract(parent string, steps []Step, readExternal func(stepSeq int) string,
 		if !uuidExactRe.MatchString(id) || strings.EqualFold(id, parent) {
 			return "", false
 		}
+		id = strings.Clone(id)
 		if res.children == nil {
 			res.children = make(map[string]bool)
 		}
@@ -220,25 +233,38 @@ func Extract(parent string, steps []Step, readExternal func(stepSeq int) string,
 					pc.role = firstNonEmpty(toolString(args["Role"]), toolString(args["toolSummary"]), pc.typeName)
 				case "send_message":
 					args := decodeArgs(tc.args)
-					if recipient := toolString(args["Recipient"]); recipient != "" {
+					if recipient := firstNonEmpty(toolString(args["Recipient"]), toolString(args["recipient"])); recipient != "" {
 						res.hasInvoke = true
-						if id, ok := addChild(recipient); ok {
+						if strings.EqualFold(recipient, "@children") {
+							pc.sendChildren = true
+						} else if norm := strings.ToLower(strings.TrimSpace(recipient)); uuidExactRe.MatchString(norm) && !strings.EqualFold(norm, parent) {
+							existedChild := res.children[norm]
+							existedRecord := records[norm] != nil
 							prevRunning := false
+							var prevUpdated time.Time
 							inherited := false
 							for j := range k {
-								if slots[j].sendRecipient == id {
+								if slots[j].sendRecipient == norm {
+									existedChild = slots[j].sendExistedChild
+									existedRecord = slots[j].sendExistedRecord
 									prevRunning = slots[j].sendPrevRunning
+									prevUpdated = slots[j].sendPrevUpdated
 									inherited = true
 									break
 								}
 							}
 							if !inherited {
-								if prevRec := records[id]; prevRec != nil {
+								if prevRec := records[norm]; prevRec != nil {
 									prevRunning = prevRec.sub.Running
+									prevUpdated = prevRec.sub.UpdatedAt
 								}
 							}
+							id, _ := addChild(norm)
 							pc.sendRecipient = id
 							pc.sendPrevRunning = prevRunning
+							pc.sendPrevUpdated = prevUpdated
+							pc.sendExistedChild = existedChild
+							pc.sendExistedRecord = existedRecord
 							rec := ensureRecord(id, stepAt, stepIdx)
 							rec.sub.Running = true
 						}
@@ -251,6 +277,7 @@ func Extract(parent string, steps []Step, readExternal func(stepSeq int) string,
 						for _, cid := range cids {
 							if id, ok := addChild(cid); ok {
 								pc.targetIDs = append(pc.targetIDs, id)
+								markConfirmedChild(slots[:k], id, false)
 							}
 						}
 					}
@@ -275,6 +302,7 @@ func Extract(parent string, steps []Step, readExternal func(stepSeq int) string,
 			for _, m := range idleMatches {
 				rawID := step.content[m[2]:m[3]]
 				if id, ok := addChild(rawID); ok {
+					markConfirmedChild(slots, id, true)
 					rec := ensureRecord(id, stepAt, stepIdx)
 					rec.sub.Running = false
 					end := nextNoticeBound(m[1], len(step.content), idleMatches, msgStarts)
@@ -319,7 +347,7 @@ func Extract(parent string, steps []Step, readExternal func(stepSeq int) string,
 			}
 			pc := &slots[slotIdx]
 			pc.used = true
-			failed := step.errText != "" || strings.EqualFold(step.status, "ERROR")
+			failed := step.errText != "" || isFailedStepStatus(step.status)
 			switch pc.name {
 			case "invoke_subagent":
 				text := step.content
@@ -333,6 +361,7 @@ func Extract(parent string, steps []Step, readExternal func(stepSeq int) string,
 					if !ok {
 						continue
 					}
+					markConfirmedChild(slots, id, true)
 					started := pc.calledAt
 					if started.IsZero() {
 						started = stepAt
@@ -353,34 +382,89 @@ func Extract(parent string, steps []Step, readExternal func(stepSeq int) string,
 					rec.sub.Running = !failed
 				}
 			case "send_message":
+				if pc.sendChildren {
+					if failed || isLiveStepStatus(step.status) {
+						continue
+					}
+					out, complete := resolveGenericOutput(step, curNum, readExternal)
+					if !complete {
+						continue
+					}
+					m := sentChildrenRe.FindStringSubmatch(out)
+					if m == nil {
+						continue
+					}
+					for _, rawID := range embeddedUUIDRe.FindAllString(m[1], -1) {
+						if id, ok := addChild(rawID); ok {
+							markConfirmedChild(slots, id, true)
+							rec := ensureRecord(id, stepAt, stepIdx)
+							rec.sub.Running = true
+							pc.deliveredIDs = append(pc.deliveredIDs, id)
+						}
+					}
+					continue
+				}
 				if pc.sendRecipient == "" {
 					continue
 				}
-				if !failed {
+				if isLiveStepStatus(step.status) && step.errText == "" {
 					pc.sendOK = true
 					continue
 				}
-				if pc.sendPrevRunning {
+				sendFailed := failed
+				if !sendFailed {
+					out, complete := resolveGenericOutput(step, curNum, readExternal)
+					if !complete {
+						sendFailed = true
+					} else if out != "" {
+						m := sentMessageRe.FindStringSubmatch(out)
+						if m == nil || !strings.EqualFold(firstNonEmpty(m[1], m[2]), pc.sendRecipient) {
+							sendFailed = true
+						}
+					}
+				}
+				if !sendFailed {
+					pc.sendOK = true
+					if rec := records[pc.sendRecipient]; rec != nil {
+						rec.sub.Running = true
+						if !stepAt.IsZero() && stepAt.After(rec.sub.UpdatedAt) {
+							rec.sub.UpdatedAt = stepAt
+						}
+					}
 					continue
 				}
-				keepRunning := false
-				for i := range slots {
-					if slots[i].sendRecipient == pc.sendRecipient && (slots[i].sendOK || !slots[i].used) {
-						keepRunning = true
-						break
+				if hasActiveSendSlot(slots, pc.sendRecipient) {
+					continue
+				}
+				if pc.sendPrevRunning {
+					if rec := records[pc.sendRecipient]; rec != nil && !pc.sendPrevUpdated.IsZero() && rec.sub.UpdatedAt.Equal(pc.calledAt) {
+						rec.sub.UpdatedAt = pc.sendPrevUpdated
+					}
+					continue
+				}
+				if !pc.sendExistedRecord {
+					if rec := records[pc.sendRecipient]; rec != nil {
+						delete(records, pc.sendRecipient)
+						ordered = slices.DeleteFunc(ordered, func(r *subRecord) bool { return r == rec })
+					}
+				} else if rec := records[pc.sendRecipient]; rec != nil {
+					rec.sub.Running = false
+					if !pc.sendPrevUpdated.IsZero() && rec.sub.UpdatedAt.Equal(pc.calledAt) {
+						rec.sub.UpdatedAt = pc.sendPrevUpdated
 					}
 				}
-				if !keepRunning {
-					if rec := records[pc.sendRecipient]; rec != nil {
-						rec.sub.Running = false
-					}
+				if !pc.sendExistedChild {
+					delete(res.children, pc.sendRecipient)
 				}
 			case "manage_subagents":
-				if failed {
+				if failed || isLiveStepStatus(step.status) {
 					continue
 				}
 				switch pc.action {
 				case "kill_all":
+					if out, _ := resolveGenericOutput(step, curNum, readExternal); doneErrorPrefixRe.MatchString(out) {
+						continue
+					}
 					for _, rec := range ordered {
 						rec.sub.Running = false
 						if !stepAt.IsZero() && stepAt.After(rec.sub.UpdatedAt) {
@@ -388,6 +472,9 @@ func Extract(parent string, steps []Step, readExternal func(stepSeq int) string,
 						}
 					}
 				case "kill":
+					if out, _ := resolveGenericOutput(step, curNum, readExternal); doneErrorPrefixRe.MatchString(out) {
+						continue
+					}
 					for _, id := range pc.targetIDs {
 						if rec := records[id]; rec != nil {
 							rec.sub.Running = false
@@ -397,10 +484,54 @@ func Extract(parent string, steps []Step, readExternal func(stepSeq int) string,
 						}
 					}
 				case "list":
-					out := strings.TrimSpace(stripGenericHeader(step.content))
-					if emptySubagentList.MatchString(out) {
+					out, complete := resolveGenericOutput(step, curNum, readExternal)
+					if complete && emptySubagentList.MatchString(out) {
 						for _, rec := range ordered {
-							rec.sub.Running = false
+							clearRunningUnlessActiveSend(slots, rec)
+						}
+						continue
+					}
+					items, fallbackIDs, parsedComplete := parseListedSubagents(out, complete)
+					listed := make(map[string]bool, len(items))
+					for _, item := range items {
+						id, ok := addChild(item.ConversationID)
+						if !ok {
+							continue
+						}
+						res.hasInvoke = true
+						listed[id] = true
+						markConfirmedChild(slots, id, true)
+						rec := ensureRecord(id, stepAt, stepIdx)
+						if rec.sub.Description == "" {
+							if role := strings.TrimSpace(item.Role); role != "" {
+								rec.sub.Description = strings.Clone(role)
+							}
+						}
+						if rec.sub.Type == "" {
+							if typ := firstNonEmpty(item.TypeName, item.Type); typ != "" {
+								rec.sub.Type = strings.Clone(typ)
+							}
+						}
+						switch classifySubagentState(item.State, item.Status) {
+						case 1:
+							rec.sub.Running = true
+							markRunningInPendingSends(slots, id)
+						case -1:
+							clearRunningUnlessActiveSend(slots, rec)
+						}
+					}
+					if parsedComplete {
+						for _, rec := range ordered {
+							if !listed[rec.sub.ID] {
+								clearRunningUnlessActiveSend(slots, rec)
+							}
+						}
+					}
+					for _, rawID := range fallbackIDs {
+						if id, ok := addChild(rawID); ok {
+							res.hasInvoke = true
+							markConfirmedChild(slots, id, true)
+							ensureRecord(id, stepAt, stepIdx)
 						}
 					}
 				}
@@ -551,18 +682,171 @@ func parseStepTime(created, updated string) time.Time {
 }
 
 func stripGenericHeader(content string) string {
-	if !strings.HasPrefix(content, "Created At:") {
+	rest := strings.TrimLeft(content, " \t\r\n")
+	if !strings.HasPrefix(rest, "Created At:") {
 		return content
 	}
-	if idx := strings.Index(content, "\nOutput:\n"); idx >= 0 {
-		return content[idx+len("\nOutput:\n"):]
+	for {
+		line, after, hasNL := strings.Cut(rest, "\n")
+		trimmed := strings.TrimSuffix(line, "\r")
+		if strings.HasPrefix(trimmed, "Created At:") || strings.HasPrefix(trimmed, "Completed At:") {
+			if !hasNL {
+				return ""
+			}
+			rest = after
+			continue
+		}
+		if strings.TrimRight(trimmed, " \t") == "Output:" {
+			if !hasNL {
+				return ""
+			}
+			rest = after
+		}
+		return rest
 	}
-	lines := strings.Split(content, "\n")
-	i := 0
-	for i < len(lines) && (strings.HasPrefix(lines[i], "Created At:") || strings.HasPrefix(lines[i], "Completed At:")) {
-		i++
+}
+
+func resolveGenericOutput(step Step, curNum int, readExternal func(int) string) (out string, complete bool) {
+	out = strings.TrimSpace(stripGenericHeader(step.content))
+	truncated := step.truncatedContent || truncatedPreviewRe.MatchString(out)
+	if truncated && readExternal != nil {
+		if extra := readExternal(curNum); extra != "" {
+			out = strings.TrimSpace(stripGenericHeader(extra))
+			truncated = truncatedPreviewRe.MatchString(out)
+		}
 	}
-	return strings.Join(lines[i:], "\n")
+	if loc := truncatedPreviewRe.FindStringIndex(out); loc != nil {
+		truncated = true
+		out = strings.TrimSpace(stripGenericHeader(strings.TrimSpace(out[loc[1]:])))
+	}
+	return out, !truncated
+}
+
+func isLiveStepStatus(status string) bool {
+	switch strings.ToUpper(strings.TrimSpace(status)) {
+	case "RUNNING", "PENDING", "IN_PROGRESS", "QUEUED":
+		return true
+	}
+	return false
+}
+
+func isFailedStepStatus(status string) bool {
+	switch strings.ToUpper(strings.TrimSpace(status)) {
+	case "ERROR", "FAILED", "CANCELED", "CANCELLED", "KILLED", "STOPPED":
+		return true
+	}
+	return false
+}
+
+func hasActiveSendSlot(slots []pendingCall, id string) bool {
+	for i := range slots {
+		if slots[i].sendRecipient == id && (slots[i].sendOK || !slots[i].used) {
+			return true
+		}
+		if slices.Contains(slots[i].deliveredIDs, id) {
+			return true
+		}
+	}
+	return false
+}
+
+func markConfirmedChild(slots []pendingCall, id string, withRecord bool) {
+	for i := range slots {
+		if slots[i].sendRecipient == id {
+			slots[i].sendExistedChild = true
+			if withRecord {
+				slots[i].sendExistedRecord = true
+			}
+		}
+	}
+}
+
+func markRunningInPendingSends(slots []pendingCall, id string) {
+	for i := range slots {
+		if slots[i].sendRecipient == id && !slots[i].used {
+			slots[i].sendPrevRunning = true
+			slots[i].sendPrevUpdated = time.Time{}
+		}
+	}
+}
+
+func classifySubagentState(values ...string) int {
+	for _, raw := range values {
+		switch strings.ToLower(strings.TrimSpace(raw)) {
+		case "running", "working", "in_progress", "pending", "queued":
+			return 1
+		case "waiting", "idle", "stopped", "killed", "done", "completed", "finished", "failed", "error", "canceled", "cancelled":
+			return -1
+		}
+	}
+	return 0
+}
+
+func clearRunningUnlessActiveSend(slots []pendingCall, rec *subRecord) {
+	active := false
+	for i := range slots {
+		if slots[i].sendRecipient == rec.sub.ID {
+			if !slots[i].used {
+				slots[i].sendPrevRunning = false
+				active = true
+			} else if slots[i].sendOK {
+				active = true
+			}
+		}
+		if slices.Contains(slots[i].deliveredIDs, rec.sub.ID) {
+			active = true
+		}
+	}
+	if !active {
+		rec.sub.Running = false
+	}
+}
+
+type listedSubagent struct {
+	ConversationID string `json:"conversationId"`
+	State          string `json:"state"`
+	Status         string `json:"status"`
+	Role           string `json:"role"`
+	TypeName       string `json:"typeName"`
+	Type           string `json:"type"`
+}
+
+func parseListedSubagents(output string, complete bool) (items []listedSubagent, fallbackIDs []string, parsedComplete bool) {
+	body := output
+	hasHeader := false
+	if loc := subagentListHeader.FindStringIndex(body); loc != nil {
+		hasHeader = true
+		body = strings.TrimSpace(body[loc[1]:])
+	}
+	if !hasHeader && !bareArrayStartRe.MatchString(body) {
+		return nil, nil, false
+	}
+	if strings.HasPrefix(body, "[") {
+		var parsed []listedSubagent
+		if json.Unmarshal([]byte(body), &parsed) == nil {
+			validCount := 0
+			for _, item := range parsed {
+				if uuidExactRe.MatchString(strings.TrimSpace(item.ConversationID)) {
+					validCount++
+				}
+			}
+			if validCount == 0 {
+				return nil, nil, false
+			}
+			return parsed, nil, complete && validCount == len(parsed)
+		}
+	}
+	for _, m := range convIDFieldRe.FindAllStringSubmatchIndex(body, -1) {
+		bs := 0
+		for i := m[0] - 1; i >= 0 && body[i] == '\\'; i-- {
+			bs++
+		}
+		if bs%2 == 1 {
+			continue
+		}
+		fallbackIDs = append(fallbackIDs, body[m[2]:m[3]])
+	}
+	return nil, fallbackIDs, false
 }
 
 func nextNoticeBound(after, total int, lists ...[][]int) int {

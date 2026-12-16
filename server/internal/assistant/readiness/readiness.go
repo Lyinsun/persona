@@ -13,6 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/requestrole"
+	"github.com/nwverse/persona/server/internal/assistant/startfailure"
 	"github.com/nwverse/persona/server/internal/assistant/usagelimit"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/compat"
@@ -20,7 +21,6 @@ import (
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 // The main conversation's readiness (docs/assistant/onboarding.md 4.4, 5.1): whether it can answer now and, when not, the first
@@ -275,25 +275,21 @@ func (c *Component) RecordNow(ctx context.Context) Record {
 // StartRefused: a start on machine with launcher was refused with err (nil: it went). A coded refusal that says
 // Claude Code or the launcher is missing is remembered for the claude step; a start that went clears it.
 func (c *Component) StartRefused(ctx context.Context, machine, launcher string, err error) {
-	var re *rpc.Error
-	coded := errors.As(err, &re) && (re.Code == proto.CodeClaudeMissing || re.Code == proto.CodeLauncherMissing)
-	if err != nil && !coded {
-		return
-	}
-	if coded && re.Code == proto.CodeLauncherMissing {
-		c.host.Models().InvalidateLauncherListCache(machine)
-	}
-	cur := c.RecordNow(ctx).Start
-	if err == nil && (cur == nil || cur.Machine != machine || cur.Launcher != launcher) {
+	var start *readinessStart
+	if err != nil {
+		code := missingCode(startfailure.Classify(startfailure.Observe(err, nil, "")), true)
+		if code == "" {
+			return
+		}
+		if code == proto.CodeLauncherMissing {
+			c.host.Models().InvalidateLauncherListCache(machine)
+		}
+		start = &readinessStart{Machine: machine, Launcher: launcher, Code: code, At: time.Now().UTC()}
+	} else if cur := c.RecordNow(ctx).Start; cur == nil || cur.Machine != machine || cur.Launcher != launcher {
 		return // nothing to clear: no write on every start
 	}
-	if uerr := c.Update(ctx, func(r *Record) {
-		r.Start = nil
-		if coded {
-			r.Start = &readinessStart{Machine: machine, Launcher: launcher, Code: re.Code, Detail: re.Message, At: time.Now().UTC()}
-		}
-	}); uerr != nil {
-		c.host.Logf("assistant: readiness: %v", uerr)
+	if err := c.Update(ctx, func(r *Record) { r.Start = start }); err != nil {
+		c.host.Logf("assistant: readiness: %v", err)
 	}
 }
 
@@ -560,7 +556,22 @@ func (c *Component) readinessModel(ctx, rpcCtx context.Context, lang i18n.Lang, 
 		case time.Since(h.CheckedAt) >= models.HealthStale:
 		case h.State == models.HealthOK:
 			ev = append(ev, readinessEvidence{at: h.CheckedAt, ok: true})
-		case MissingCode(h.Error) == "": // a start that found no claude is the claude step's
+		case h.Source == models.HealthSourceStart:
+			// A start's words may contradict its code. Use the recorded class,
+			// including when this manager did not understand a newer refusal.
+			var code string
+			switch h.Kind {
+			case models.ErrKindAuth:
+				code = proto.TurnErrorAuthFailed
+			case models.ErrKindModelRoute:
+				code = proto.TurnErrorModelRoute
+			case models.ErrKindUpstream:
+				code = proto.TurnErrorUpstreamUnavailable
+			}
+			if code != "" {
+				ev = append(ev, readinessEvidence{at: h.CheckedAt, code: code})
+			}
+		case MissingCode(h.Error) == "": // a check that found no claude is the claude step's
 			ev = append(ev, readinessEvidence{at: h.CheckedAt, text: h.Error})
 		}
 	}
@@ -706,7 +717,15 @@ func (c *Component) readinessClaude(ctx, rpcCtx context.Context, lang i18n.Lang,
 	}
 	plain := launcher == "" || launcher == "claude"
 	if h, ok := c.host.Models().LauncherUnusable(ctx, d.ID, launcher); ok && !modelOK && h.Kind != models.ErrKindNotInTerminal {
-		switch MissingCode(h.Error) { // the launcher's health record: its start or check found no such command
+		// Starts record missing Claude separately. The selected launcher's
+		// absence is confirmed by its own refusal above or the inventory below.
+		var missing string
+		if h.MissingFails > 0 {
+			missing = proto.CodeClaudeMissing
+		} else if h.Source != models.HealthSourceStart {
+			missing = MissingCode(h.Error)
+		}
+		switch missing {
 		case proto.CodeClaudeMissing:
 			// One miss, from a node that found Claude Code on this connection, can be a check caught in Claude Code's
 			// npm self-update (the case below): the node's self-check decides. A second miss in a row stands. Only
@@ -1183,13 +1202,23 @@ var doctorVersion = lazyre.New(`^\s*v?(\d+\.\d+\.\d+[0-9A-Za-z.+-]*)`)
 
 // MissingCode is the start refusal's code a launcher error reads as (Claude Code or the command missing), "" else.
 func MissingCode(text string) string {
-	t := strings.ToLower(text)
-	switch {
-	case strings.Contains(t, "command not found: claude") || strings.Contains(t, "claude: command not found") ||
-		strings.Contains(t, "claude not found"):
-		return proto.CodeClaudeMissing
-	case strings.Contains(t, "command not found"):
-		return proto.CodeLauncherMissing
-	}
-	return ""
+	return missingCode(startfailure.Classify(startfailure.Observe(nil, nil, text)), false)
+}
+
+// Only a coded refusal can set the durable prerequisite. A check may also
+// report a missing command in words. A terminal-only miss affects neither.
+func missingCode(f startfailure.Fact, requireCode bool) (code string) {
+	f.Accept(func(k startfailure.Kind, _ startfailure.Scope, _ startfailure.Persistence,
+		e startfailure.EvidenceLevel, _ startfailure.Command, _ startfailure.CommandProblem) {
+		if requireCode && e != startfailure.EvidenceStructured() {
+			return
+		}
+		switch k {
+		case startfailure.KindClaudeMissing():
+			code = proto.CodeClaudeMissing
+		case startfailure.KindLauncherMissing():
+			code = proto.CodeLauncherMissing
+		}
+	})
+	return code
 }

@@ -449,7 +449,7 @@ func TestLarkBypassScriptPolicyMatrix(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				n, fh, _, work := newBypassScriptPolicyTestNode(t, proto.CommandGatePolicy{RelaxNonGatedBypassScripts: true}, proto.ModeBypass, tc.authProxy, extraRules...)
 				if len(tc.cliRules) > 0 {
-					n.larkCfg.Rules = tc.cliRules
+					n.editPolicy(func(c *proto.AssistantLark) { c.Rules = tc.cliRules })
 				}
 				res, err := n.larkCheckOutcome(context.Background(), testThread, work, tc.cmd,
 					proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)})

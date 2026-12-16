@@ -10,11 +10,11 @@ PATH = "spec/ui-governance/slots.json"
 ROLES = {"containers", "builders", "bindings"}
 
 
-def unique(pairs):
+def unique(pairs, path=PATH):
     result = {}
     for key, value in pairs:
         if key in result:
-            raise ValueError(f"{PATH}: duplicate key {key}")
+            raise ValueError(f"{path}: duplicate key {key}")
         result[key] = value
     return result
 
@@ -90,6 +90,7 @@ class Catalog:
         self.entries = set()
         self.web = None
         self.roles = {}
+        self.row_hosts = {}
         self.placements = {}
         self.locations = {}
         data = json.loads(text, object_pairs_hook=unique)
@@ -122,6 +123,8 @@ class Catalog:
                             continue
                         self.locations.setdefault((path, name), set()).add((*prefix, role))
                         self.roles.setdefault(path, {}).setdefault(role, set()).add(name)
+                        if surface == "conversation-row":
+                            self.row_hosts.setdefault(path, {})[name] = role
         if self.roles.keys() & set(self.placements.values()):
             raise ValueError(f"{PATH}: ambiguous placement binding")
         self.migrations = migrations(data.get("migrations", []), self.source_paths)
@@ -139,7 +142,7 @@ class Catalog:
     def builders(self):
         """Symbols used for lexical lookup only. Coverage keeps all three roles."""
         return {path: set().union(*roles.values()) for path, roles in self.roles.items()
-                if native_source(path)}
+                if native_source(path) or discovery.loom_screen(path)}
 
     @property
     def native_paths(self):
@@ -187,9 +190,16 @@ class Catalog:
                 problems.append(f"{label} expected a source move to a new file")
             else:
                 # A comment or a longer identifier cannot stand in for a named role.
-                symbols = {part for token in tokens(source.decode()) for part in token[0].split(".")}
-                missing = {name for group in self.roles.get(old, {}).values() for name in group
-                           if not symbols.issuperset(name.split("."))}
+                names = {name for group in self.roles.get(old, {}).values() for name in group}
+                if new.endswith(".html"):
+                    markup = discovery.Markup(new)
+                    markup.feed(source.decode())
+                    markup.close()
+                    symbols = markup.ids
+                    missing = names - symbols
+                else:
+                    symbols = {part for token in tokens(source.decode()) for part in token[0].split(".")}
+                    missing = {name for name in names if not symbols.issuperset(name.split("."))}
                 if not symbols or missing:
                     problems.append(f"{label} missing source bindings {sorted(missing)}")
                     continue

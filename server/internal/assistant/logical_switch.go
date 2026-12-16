@@ -287,6 +287,10 @@ func (s *Service) conversationSwitchBlocked(machine, id string, row proto.Sessio
 }
 
 func (s *Service) beginLogicalSwitch(ctx context.Context, machine, id string, p logicalSwitchRequest) (any, error) {
+	return s.beginLogicalSwitchWithBinding(ctx, machine, id, p, nil)
+}
+
+func (s *Service) beginLogicalSwitchWithBinding(ctx context.Context, machine, id string, p logicalSwitchRequest, binding *models.BindingSnapshot) (any, error) {
 	st, ok := s.store().(logicalSwitchStore)
 	if !ok {
 		return nil, logicalRefusal(ctx, "unavailable")
@@ -404,6 +408,11 @@ func (s *Service) beginLogicalSwitch(ctx context.Context, machine, id string, p 
 	a, ok := c.Active()
 	if !ok {
 		return nil, logicalRefusal(ctx, "unavailable")
+	}
+	if binding != nil {
+		if err := s.models().CheckBinding(ctx, *binding); err != nil {
+			return nil, err
+		}
 	}
 	if err = st.BeginConversationSwitch(ctx, machine, id, db.ConversationSwitch{OperationID: p.OperationID, ExpectedEpoch: p.ExpectedEpoch, SourceSegment: a.ID, Request: request}); err != nil {
 		if errors.Is(err, db.ErrConversationSwitchBusy) {

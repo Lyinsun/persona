@@ -10,8 +10,8 @@ import (
 
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/node/managedworkspace"
 	"github.com/nwverse/persona/server/internal/orcart"
+	"github.com/nwverse/persona/server/internal/taskworkspace/local/managedworkspace"
 )
 
 // "New worktree…" on Orca (docs/integrations/terminal.md): Orca makes the checkout itself (worktree.create), so the new worktree is
@@ -84,7 +84,7 @@ func (h *Host) createWorktree(ctx context.Context, space, branch, path, parent s
 		return nil, h.local.WorktreeError(ctx, "project_missing")
 	}
 	if !automatic {
-		if at, err := BranchCheckedOutAt(ctx, src.Path, branch, h.local.Git); err != nil {
+		if at, err := managedworkspace.BranchCheckedOutAt(ctx, src.Path, branch, h.local.Git); err != nil {
 			return nil, h.local.WorktreeError(ctx, "worktree_list_unreadable", i18n.Args{"reason": err.Error()})
 		} else if at != "" {
 			return nil, h.local.WorktreeError(ctx, "branch_taken", i18n.Args{"branch": branch, "path": at})
@@ -233,24 +233,6 @@ func isUUID(s string) bool {
 		}
 	}
 	return true
-}
-
-// BranchCheckedOutAt is the worktree of dir's repository that has branch checked out, "" when none does, in the
-// host's native form (Git for Windows lists C:/…, #32967).
-func BranchCheckedOutAt(ctx context.Context, dir, branch string, git func(context.Context, string, ...string) (string, error)) (string, error) {
-	out, err := git(ctx, dir, "worktree", "list", "--porcelain")
-	if err != nil {
-		return "", err
-	}
-	var at string
-	for _, line := range strings.Split(out, "\n") {
-		if p, ok := strings.CutPrefix(line, "worktree "); ok {
-			at = managedworkspace.GitPath(p)
-		} else if line == "branch refs/heads/"+branch {
-			return at, nil
-		}
-	}
-	return "", nil
 }
 
 // terminalIn is the local terminal Orca opened in worktree, waiting up to WorktreeTerminalWait for it; nil when

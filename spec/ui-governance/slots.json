@@ -205,6 +205,15 @@
     },
     {
       "client": "web",
+      "surface": "conversation-row",
+      "adapter": "react",
+      "binding": {
+        "web/src/views/SidebarRows.tsx": {"bindings": ["SessionRow", "AgentRow", "PersonaRow"]},
+        "web/src/views/assistant/AllChatsPopover.tsx": {"containers": ["AllChatsPopover"]}
+      }
+    },
+    {
+      "client": "web",
       "surface": "row-actions",
       "adapter": "react",
       "binding": {
@@ -301,6 +310,15 @@
         "web/src/views/palette/FilesSection.tsx": {"bindings": ["FileResultRow"]},
         "web/src/views/TodoRequestGraph.tsx": {"bindings": ["TreeLine"]},
         "web/src/views/TodosLinkPages.tsx": {"bindings": ["TodoLinkList"]}
+      }
+    },
+    {
+      "client": "apple",
+      "surface": "conversation-row",
+      "adapter": "swiftui",
+      "binding": {
+        "apple/Persona/Views/Assistant/AssistantSidebar.swift": {"bindings": ["row"]},
+        "apple/Persona/Views/Assistant/AutoConversationsView.swift": {"bindings": ["row"]}
       }
     },
     {
@@ -414,6 +432,14 @@
         },
         "apple/Persona/Views/Chat/ComposerParts.swift": {"containers": ["ComposerRow"]},
         "apple/Persona/Views/Chat/SessionReviewMenu.swift": {"containers": ["SessionReviewMenu"]}
+      }
+    },
+    {
+      "client": "macos",
+      "surface": "conversation-row",
+      "adapter": "loom",
+      "binding": {
+        "apple/Mac/Sources/PersonaMacLoom/Screens/sidebar.loom": {"bindings": ["ConversationRow"]}
       }
     },
     {
@@ -540,6 +566,14 @@
       "adapter": "swiftui",
       "binding": {
         "apple/PersonaShare/ShareViewController.swift": {"builders": ["targets"], "bindings": ["ShareTargetRow"]}
+      }
+    },
+    {
+      "client": "android",
+      "surface": "conversation-row",
+      "adapter": "compose",
+      "binding": {
+        "android/feature/assistant/src/main/kotlin/persona/feature/assistant/AssistantScreen.kt": {"bindings": ["ConversationRow"]}
       }
     },
     {
@@ -726,6 +760,15 @@
         "android/spacepro/src/main/kotlin/persona/spacepro/ui/SpatialDictationBar.kt": {"bindings": ["SpatialDictationMicButton"]},
         "android/spacepro/src/main/kotlin/persona/spacepro/ui/RemoteScreenWindow.kt": {"containers": ["RemoteScreenWindow"], "bindings": ["ChordButton"]},
         "android/spacepro/src/main/kotlin/persona/spacepro/ui/VoiceOrbVolumeWindow.kt": {"containers": ["VoiceOrbVolumeWindow"]}
+      }
+    },
+    {
+      "client": "harmony",
+      "surface": "conversation-row",
+      "adapter": "arkui",
+      "binding": {
+        "harmony/entry/src/main/ets/components/AssistantChatMarks.ets": {"bindings": ["AssistantChatTitle"]},
+        "harmony/entry/src/main/ets/components/SidebarDirectionEntry.ets": {"bindings": ["SidebarConversationLabel"]}
       }
     },
     {

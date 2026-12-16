@@ -15,6 +15,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/proto"
+	localws "github.com/nwverse/persona/server/internal/taskworkspace/local"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
@@ -123,7 +124,7 @@ func (n *Node) listPanes(ctx context.Context) (proto.PanesResponse, error) {
 			c.Control = ct.CanControl()
 		}
 		_, c.NewTab = h.(host.Launcher)
-		c.Worktree = canWorktree(h)
+		c.Worktree = localws.CanWorktree(h)
 		c.Abilities = n.paneAbilities(h)
 		caps[h.Kind()] = c
 	}

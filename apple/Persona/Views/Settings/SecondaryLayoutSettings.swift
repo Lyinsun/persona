@@ -55,6 +55,22 @@ struct SecondaryLayoutPageView: View {
     }
 }
 
+enum DirectionBadgeSettingsState {
+    static func unavailableReason(orthogonalPinsAvailable: Bool) -> String? {
+        orthogonalPinsAvailable
+            ? nil
+            : String(localized: "Update the Persona server to mix directions into Pinned and Recent chats. Until then, directions stay in their own section and this badge is unavailable. [Direction Badge Settings]")
+    }
+
+    @MainActor
+    static func showsBadge(reader: UIPlacementReader?, defaultVisibility: UIPlacementVisibility) -> Bool {
+        let editor = reader?.editor(for: SidebarConversationPlacement.directionBadge.id,
+                                    in: SidebarConversationPlacement.region.id)
+        let visibility = editor?.hasOverride == true ? (editor?.visibility ?? defaultVisibility) : defaultVisibility
+        return visibility == .pinned
+    }
+}
+
 struct SecondaryLayoutRegionView: View {
     @Environment(AppModel.self) private var model
     let region: SecondaryPlacementRegion
@@ -63,18 +79,34 @@ struct SecondaryLayoutRegionView: View {
         let reader = model.hub?.uiPlacementEditor
         let editor = reader?.editor(in: region.id)
         let scope = HubLink.placementScope
+        let orthogonalPinsAvailable = model.conversationPinsOrthogonal
         SettingsForm {
             Section("Visibility [Interface Layout]") {
                 LayoutPlacementStatus(editor: editor, id: "interface-layout-status")
                 ForEach(region.rows, id: \.id) { row in
+                    let isDirectionBadge = row.id == SidebarConversationPlacement.directionBadge.id
+                    let prerequisiteReason = isDirectionBadge
+                        ? DirectionBadgeSettingsState.unavailableReason(orthogonalPinsAvailable: orthogonalPinsAvailable)
+                        : nil
                     LayoutPlacementRow(title: String(localized: row.title), id: row.id, reader: reader,
                                        defaultVisibility: row.defaultVisibility(on: scope), region: region.id,
                                        showsDeviceChoice: region == .sidebarConversations, fixedPosition: region == .sidebarConversations,
                                        showsNativeDefault: region != .sidebarConversations,
+                                       unavailableReason: prerequisiteReason,
                                        isCurrent: { model.hub?.uiPlacementEditor === reader })
+                    if isDirectionBadge {
+                        DirectionBadgeSettingsPreview(
+                            showsBadge: DirectionBadgeSettingsState.showsBadge(
+                                reader: reader,
+                                defaultVisibility: row.defaultVisibility(on: scope)
+                            ),
+                            available: orthogonalPinsAvailable
+                        )
+                    }
                 }
             }
-            LayoutRegionActions(reader: reader, region: region.id, title: region.title)
+            LayoutRegionActions(reader: reader, region: region.id, title: region.title,
+                                disabled: region == .sidebarConversations && !orthogonalPinsAvailable)
         }
         .themedGroupedPage()
         .detailTitle(String(localized: region.title))

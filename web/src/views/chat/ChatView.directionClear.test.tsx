@@ -212,8 +212,8 @@ describe("ChatView direction clear error banner", () => {
   });
 
   it("prunes failed outbox entries older than a completed direction clear floor", async () => {
-    const clearFloorAt = "2026-12-16T10:00:00Z";
-    const floor = Date.parse(clearFloorAt);
+    const floor = Date.now() - 60_000;
+    const clearFloorAt = new Date(floor).toISOString();
     const key = outboxKey("hub", "dir-1");
     for (const chat of Object.keys(getState().outbox)) setOutbox(chat, []);
     const refusal = () => new ApiError(409, "refused", { error: "refused", delivered: "none" });

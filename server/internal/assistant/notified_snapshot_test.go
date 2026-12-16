@@ -106,7 +106,7 @@ func TestNotifiedSourceIsAnAllowList(t *testing.T) {
 			t.Errorf("routine source %q is not listed", source)
 		}
 	}
-	for _, source := range []string{"", cardExternalWatch, "phone_notify", cardUntagged, cardAgentDone, cardAskUser, cardPageAlert, "something_new"} {
+	for _, source := range []string{"", cardExternalWatch, cardExternalReceipt, "phone_notify", cardUntagged, cardAgentDone, cardAskUser, cardPageAlert, "something_new"} {
 		if notifiedSource(assistantwire.NotificationKindNotifyUser, source) || notifiedSource(assistantwire.NotificationKindRoutinePush, source) {
 			t.Errorf("source %q is listed", source)
 		}

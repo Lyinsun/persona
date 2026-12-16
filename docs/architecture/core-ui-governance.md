@@ -16,21 +16,48 @@ conditional controls, system integrations and features available on a single cli
 its container, the builders that supply it and the final display or binding. Include caller props, menus,
 attachments and fallback renderers. One filtered occurrence cannot authorize a second copy.
 
-Only these changes are outside optional-entry review.
+All production UI starts governed, including unclassified files in the Web, Apple, Android, HarmonyOS,
+desktop and browser extension roots. Review optional entries in Settings, Labs and modules too. Keep
+top-level Settings categories registered and check the route groups and recovery destination together.
+[Module classification](../../schema/module-classification.txt) identifies owners for migrations and
+launchers. It grants no exception.
 
-- Ordinary configuration rows and Labs internals. Keep top-level Settings categories registered and check
-  the route groups and recovery destination together.
-- Business pages owned by plugins or extensions. Use the
-  [module classification](../../schema/module-classification.txt) to establish ownership.
-  The Web extensions view is Core. A directory name alone gives no exemption.
-- Optional business module internals, including the eleven Web modules and Apple Knowledge, Glasses,
-  Recording and Voice. The most specific classification wins. A launcher contributed to a Core shell
-  or attachment surface stays governed even when its implementation lives in a module.
+In the Web layout workbench, selecting a sample in the chat preview edits an existing placement.
+Check the selection handler, visibility gate, region and item ID together. A duplicate sample or
+a button that runs another action still counts as a new control.
+
+The following operations fall outside optional-entry review.
+
 - Atomic confirmation, cancellation, dismissal, form input, expand or collapse, plain copy, Back and Retry.
   Check what the control actually does. A switch that chooses a different delivery mode is a feature.
 - Copy, color, icon or accessibility edits and equivalent refactors that preserve reachability and targets.
 - Required host paths for sending, necessary stopping and approvals, pairing, recovery and opening Settings.
   Keep these paths reachable. A shortcut to an individual setting has its own exposure decision.
+
+### Auditing a standalone page
+
+Only the isolated body of a standalone business page can appear in
+[page-exemptions.json](../../spec/ui-governance/page-exemptions.json). The initial list is empty.
+Ask the Core owners to check the entire file and explain what keeps it separate from shared UI. An
+audit is a separate change to the manifest, after the production file exists. For example, an entry
+in the `pages` array would look like this.
+
+```json
+{"client": "web", "path": "web/src/modules/audio/Editor.tsx", "rationale": "Standalone audio editor body. The launch button lives in the library."}
+```
+
+Use exactly these three nonempty fields. The client is the production root name (`web`, `apple`,
+`android`, `harmony`, `desktop` or `browser-extension`). Use one canonical repository-relative path
+per regular, nonempty page source. Duplicate keys or paths, patterns, traversal, tests, missing files
+and symbolic links fail validation. A `modules/` or `settings/` directory and a `Page` suffix grant no exemption.
+The exemption applies only to local controls in that file. It never passes to imported components,
+siblings, subdirectories, launchers or callers supplying controls to a shell. Split shared components
+into their own files before requesting an audit.
+
+**ConversationContent stays governed permanently.** This includes ChatView, conversation timelines,
+message streams and their shells. Navigation, root shells and every host in either slot catalog are
+also ineligible. A new exemption takes effect only after merge. Removing it restores checking in the
+same change. Reviewers must verify that an edited page still serves only its audited purpose.
 
 ## Upgrade decisions
 
@@ -70,7 +97,7 @@ review checks use the same comparison. There are **zero historical control exemp
 existing entries incur no new finding. The separate [legacy exposure baseline](../../scripts/ci/ui_placement_baseline.json)
 for older sidebar, Overview and manifest defaults can only decrease.
 
-1. **Declared slots.** [slots.json](../../spec/ui-governance/slots.json) is the only static directory.
+1. **Declared slots.** [slots.json](../../spec/ui-governance/slots.json) lists the shared hosts.
    The checker compares both trees under both catalogs. Removing a declaration fails, and a new supplier
    is checked on the PR that registers it. Compare stable IDs, operations, selector targets, display
    positions, visibility sources and multiplicity. Check for missing filters, unbound actions, direct
@@ -81,6 +108,13 @@ for older sidebar, Overview and manifest defaults can only decrease.
    mounts, links, functional badges, menu and filter collections, conditional appends and wider visibility.
    TypeScript syntax trees and native tokens describe local structure. Reviewers follow indirect dispatch
    and runtime conditions that static analysis cannot prove.
+
+The `conversation-row` surface also covers marks without a click handler. Register each row renderer
+as a binding. A Web container with a listbox contributes only its options. A Web mark can use the
+registered row placement on the mark or its wrapper. Each renderer can mount it once. The native
+check compares view calls and their visibility conditions inside the declared row, including SwiftUI
+button labels. On Mac, also check the condition that selects the row symbol. Changing the artwork
+alone preserves the entry.
 
 The catalog requires a nonempty `slots` array. Each record must specify the client,
 surface, adapter and binding. This example registers a watchOS supplier.
@@ -108,6 +142,22 @@ for the conversation header, including its named arrays, callers and renderers. 
 entry IDs directly with their bindings. Never ship governance metadata in the Web bundle or change the
 [wire schema](../../schema/wire/ui-placements.schema.json) to carry it.
 
+### Protecting the checker
+
+The workflow checks a two-parent merge and verifies the second parent against the PR head. It extracts
+the complete CI package, classification helpers and governance manifests from the first parent outside
+the sparse checkout. The parent reads candidate sources and policy as Git data. It never imports or runs
+candidate guards. A parent predating the page manifest grants zero exemptions.
+
+The [change checker](../../scripts/ci/changed_ratchets.py) protects itself, the whole
+[governance package](../../scripts/ci/ui_governance/), placement scripts and baseline, the two
+manifests, classification readers, ratchet helper, CI and merge entry points, review guidance, verifier
+and workflow. Guard edits trigger trusted placement parity. The manifests also have dedicated checks
+for slot losses, host moves and page eligibility. Deleting, blanking or redirecting a guard fails.
+The [integrity checks](../../scripts/ci/ui_governance/integrity.py) reject a smaller protection list,
+missing enforcement calls and lost runner steps. These structural checks cannot prove arbitrary code
+equivalent. Core owners review the behavior of the proposed checker and each new page audit.
+
 ### Moving a registered host
 
 Move the production file and all its slot references together. For the example above, update the binding
@@ -123,13 +173,16 @@ adapter. Keep the platform, ownership, actions, supported scopes, defaults and p
 A copy, an existing destination or a missing source fails. A guard tied to a specific source path
 must learn the new location before the host moves.
 
+When a Web host changes filename, update caller imports in the same move. Both snapshots resolve
+the supplied component through its import, including an alias. Preserve each caller's actions.
+
 Remove the record in a later change. An inherited record grants no exemption. Keep product changes
 separate from the move so reviewers can verify the same controls remain reachable.
 
 ## Maintaining a change
 
 1. Identify the audience, owner, affected clients and surfaces. If claiming an exclusion, name the exact
-   operation or classification. For a new optional entry, bind a stable ID to the existing authority,
+   operation or audited page path. For a new optional entry, bind a stable ID to the existing authority,
    register the supplier and final renderer, and show how a user can enable it. Keep labels, icons and
    test selectors out of identity.
 2. When a runtime adds a device scope, explicitly map it to its own declaration reader in

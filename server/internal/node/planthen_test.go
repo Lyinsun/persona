@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/hooks/hookwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -35,7 +36,7 @@ func TestPlanThenCardApprovalUsesRecordedMode(t *testing.T) {
 				return proto.Resolution{Approve: &approve, Mode: tc.clientMode}
 			}
 			out, _ := runPermissionHook(t, n, hookInput{HookEventName: "PermissionRequest", SessionID: decidedSession,
-				PermissionMode: "plan", ToolName: "ExitPlanMode", ToolInput: json.RawMessage(`{"plan":"Ship the fix."}`)})
+				PermissionMode: "plan", ToolName: "ExitPlanMode", ToolInput: hookwire.Payload(`{"plan":"Ship the fix."}`)})
 			raw, err := json.Marshal(out)
 			if err != nil {
 				t.Fatal(err)

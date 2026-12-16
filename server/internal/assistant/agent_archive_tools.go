@@ -19,8 +19,8 @@ import (
 //
 // Archiving/restoring is reversible and needs no confirmation (like conversation_archive). Closing the agent goes
 // through custody.Release(close): callers on the target's custody chain (dispatching conversation, Space lead,
-// ancestor, main conversation) close directly with no phone card; only outside-chain callers confirm, and a busy
-// agent is refused before the card. The reply states what the tool did (native archive) and whether the agent closed.
+// ancestor, main conversation) close directly with no phone card, and so do most outside it (custodyReleaseClose); a
+// busy agent is refused before any card. The reply states what the tool did (native archive) and whether it closed.
 
 func (s *Service) toolAgentArchive(ctx context.Context, machine, self string, args json.RawMessage, archived bool) (string, error) {
 	var a struct {
@@ -106,7 +106,7 @@ func (s *Service) toolAgentArchive(ctx context.Context, machine, self string, ar
 	s.logf("agent_archive %s on %s (from %s)", short(c.SessionID), am.ID, short(self))
 	still := ""
 	if c.Status != proto.StatusOffline {
-		still = " Its agent was not closed: it is still open on the computer (agent_archive with close closes it directly for an agent you dispatched or supervise; closing an agent outside your custody chain asks the user on the phone)."
+		still = " Its agent was not closed: it is still open on the computer (agent_archive with close closes it; outside your custody chain the user may be asked on the phone first)."
 	}
 	return fmt.Sprintf("Archived %s: it left the Agents list and is under Archived in the app; nothing was deleted, and agent_unarchive "+
 		"brings it back. New activity in it brings it back by itself.%s%s", who, still,
@@ -114,7 +114,7 @@ func (s *Service) toolAgentArchive(ctx context.Context, machine, self string, ar
 }
 
 // archiveAndCloseTool translates agent_archive with close into custody.Release(close): custody ancestors, the space
-// lead, and main close directly without a card; callers outside the target's custody chain confirm on the phone.
+// lead, and main close directly without a card; callers outside the chain too, unless custodyReleaseClose asks first.
 func (s *Service) archiveAndCloseTool(ctx context.Context, machine, self string, am Device, c proto.Session, who string, args json.RawMessage) (string, error) {
 	rel, err := s.custodyRelease(ctx, custodyReleaseRequest{
 		CallerMachine: machine,

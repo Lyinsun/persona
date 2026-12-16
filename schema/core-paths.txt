@@ -142,6 +142,13 @@ guard scripts/test/test_core_references_no_module.py
 guard scripts/ci/module-e2e.py
 guard scripts/ci/core-only-smoke.py
 guard scripts/ci/web_module_boundary_ratchet.py
+guard scripts/ci/changed_ratchets.py
+guard scripts/ci/ui_governance
+guard scripts/ci/ui_placement_parity.py
+guard scripts/ci/ui_placement_ratchet.py
+guard scripts/ci/ui_placement_baseline.json
+guard spec/ui-governance
+guard .github/workflows/ui-governance.yml
 guard scripts/hooks/merge-pr.sh
 guard scripts/hooks/core-change-check.py
 guard scripts/hooks/codeowners.py

@@ -2,6 +2,7 @@
 
 # BEGIN persona-core (generated from schema/core-paths.txt by scripts/hooks/codeowners.py; do not edit)
 /.github/CODEOWNERS @chyroc @szupzj18
+/.github/workflows/ui-governance.yml @chyroc @szupzj18
 /android/module-guard-baseline.txt @chyroc @szupzj18
 /android/core/contracts/ @chyroc @szupzj18
 /android/core/data/ @chyroc @szupzj18
@@ -31,9 +32,14 @@
 /schema/module.schema.json @chyroc @szupzj18
 /schema/wire/hub-upgrade.schema.json @chyroc @szupzj18
 /schema/wire/model-inheritance.schema.json @chyroc @szupzj18
+/scripts/ci/changed_ratchets.py @chyroc @szupzj18
 /scripts/ci/core-only-smoke.py @chyroc @szupzj18
 /scripts/ci/module-e2e.py @chyroc @szupzj18
+/scripts/ci/ui_placement_baseline.json @chyroc @szupzj18
+/scripts/ci/ui_placement_parity.py @chyroc @szupzj18
+/scripts/ci/ui_placement_ratchet.py @chyroc @szupzj18
 /scripts/ci/web_module_boundary_ratchet.py @chyroc @szupzj18
+/scripts/ci/ui_governance/ @chyroc @szupzj18
 /scripts/hooks/codeowners.py @chyroc @szupzj18
 /scripts/hooks/core-change-check.py @chyroc @szupzj18
 /scripts/hooks/merge-pr.sh @chyroc @szupzj18
@@ -88,6 +94,7 @@
 /server/internal/modules/task-workspace/
 /server/internal/modules/voice/
 /server/scripts/transcribelive/
+/spec/ui-governance/ @chyroc @szupzj18
 /web/eslint.modules.config.mjs @chyroc @szupzj18
 /web/src/core/module-boundary.lint.test.ts @chyroc @szupzj18
 /web/src/core/module-flags.ts @chyroc @szupzj18

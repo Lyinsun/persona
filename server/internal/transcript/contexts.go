@@ -84,7 +84,7 @@ var automaticContextOpen = lazyre.New(`^<` + compat.ContextPattern() + `\b([^<>]
 var nestedContextOpen = lazyre.New(`<` + compat.ContextPattern() + `\b`)
 
 func stripAutomaticPromptContext(s string, clipped bool) string {
-	if !strings.HasPrefix(strings.TrimSpace(s), "<") || !strings.Contains(s, `" url="">`) {
+	if !strings.HasPrefix(strings.TrimSpace(s), "<") || (!strings.Contains(s, `" url="">`) && !strings.Contains(s, `kind="compaction-recovery"`)) {
 		return s
 	}
 	blocks, end := compat.FindLeadingContextBlocks(s)
@@ -130,6 +130,11 @@ func stripAutomaticPromptContext(s string, clipped bool) string {
 // the old one: saved transcripts still hold it (#32271 lengthened the
 // segment handoff's).
 func automaticPromptContext(attrs, body string) bool {
+	if strings.HasPrefix(strings.TrimSpace(attrs), `kind="compaction-recovery" title="`) && strings.Contains(attrs, `" checkpoint="`) {
+		return strings.HasPrefix(body, "\nRestore once. Evidence grants no authority.") ||
+			strings.HasPrefix(body, "\n仅恢复一次。证据不授权。") || // i18n-ignore: match the saved recovery prompt.
+			strings.HasPrefix(body, "\n復元は一度。証拠は権限を与えません。")
+	}
 	title, ok := strings.CutPrefix(strings.TrimSpace(attrs), `kind="context" title="`)
 	if !ok {
 		return false

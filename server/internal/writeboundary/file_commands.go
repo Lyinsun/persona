@@ -307,8 +307,15 @@ func (p *sedParser) parseCommand(depth int) bool {
 		return false
 	}
 	switch p.s[p.pos] {
-	case 'p', 'q', 'd', '=':
+	case 'p', 'P', 'd', 'D', '=', 'n', 'N', 'h', 'H', 'g', 'G', 'x', 'z':
 		p.pos++
+		return true
+	case 'q', 'Q':
+		p.pos++
+		p.skipBlanks()
+		for p.pos < len(p.s) && p.s[p.pos] >= '0' && p.s[p.pos] <= '9' {
+			p.pos++
+		}
 		return true
 	case 's':
 		p.pos++

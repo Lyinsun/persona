@@ -43,7 +43,7 @@ func newSpaceRig(t *testing.T, user ...proto.LarkRule) *spaceRig {
 	n := hub.n
 	n.mu.Lock()
 	n.dir = t.TempDir()
-	n.larkCfg, n.larkCfgAt = proto.AssistantLark{Gates: []proto.CommandGate{proxiedGate(api.URL, user...)}}, time.Now()
+	n.setPolicy(proto.AssistantLark{Gates: []proto.CommandGate{proxiedGate(api.URL, user...)}}, time.Now())
 	n.mu.Unlock()
 	t.Cleanup(func() { n.gates().close() })
 	return &spaceRig{t: t, n: n, api: api, hub: hub, state: filepath.Join(t.TempDir(), ".persona")}
@@ -53,7 +53,7 @@ func newSpaceRig(t *testing.T, user ...proto.LarkRule) *spaceRig {
 func (r *spaceRig) skillIn(cwd string) {
 	r.t.Helper()
 	r.n.mu.Lock()
-	gates := append([]proto.CommandGate(nil), r.n.larkCfg.Gates...)
+	gates := append([]proto.CommandGate(nil), r.n.policyConfig().Gates...)
 	r.n.mu.Unlock()
 	for _, g := range gates {
 		script := filepath.Join(cwd, ".claude", "skills", filepath.FromSlash(g.Script))
@@ -70,7 +70,7 @@ func (r *spaceRig) skillIn(cwd string) {
 func (r *spaceRig) addGate(g proto.CommandGate) {
 	r.n.mu.Lock()
 	defer r.n.mu.Unlock()
-	r.n.larkCfg.Gates = append(r.n.larkCfg.Gates, g)
+	r.n.editPolicy(func(c *proto.AssistantLark) { c.Gates = append(c.Gates, g) })
 }
 
 // processIn starts an assistant process for session in cwd, which has the gates' skills; base is its own address at
@@ -298,14 +298,14 @@ func TestKeptHealthConversationStillNeedsTheCardThroughTheNextConnection(t *test
 	keeper := newAssistantKeeper()
 	r.n.keeper = keeper // before the first use of the proxy, which is the keeper's then
 	base := r.processIn(filepath.Join(r.state, identity.SpaceHealth), "h1")
-	next := &Node{dir: t.TempDir(), keeper: keeper, larkCfgAt: time.Now(), logger: log.New(io.Discard, "", 0),
-		larkCfg: proto.AssistantLark{Gates: []proto.CommandGate{proxiedGate(r.api.URL, sendAllowed)}}}
+	next := &Node{dir: t.TempDir(), keeper: keeper, logger: log.New(io.Discard, "", 0)}
+	next.setPolicy(proto.AssistantLark{Gates: []proto.CommandGate{proxiedGate(r.api.URL, sendAllowed)}}, time.Now())
 	next.gates() // the proxy goes by the next connection's config from now on
 	url := base + "/api/v1/conversations/7123/messages"
 	if code, _ := send(t, "POST", url, `{"text":"hi"}`); code != http.StatusForbidden {
 		t.Fatalf("a write no card confirmed, after the connection changed: %d", code)
 	}
-	next.grantGateCalls(next.larkCfg, "h1", []larkCall{{Gate: 0, Method: "POST", Path: "/conversations/7123/messages", Body: `{"text":"hi"}`}},
+	next.grantGateCalls(next.policy.Snapshot(), next.policyConfig(), "h1", []larkCall{{Gate: 0, Method: "POST", Path: "/conversations/7123/messages", Body: `{"text":"hi"}`}},
 		proto.LarkLetThrough{Kind: proto.LarkThroughCard})
 	if code, _ := send(t, "POST", url, `{"text":"hi"}`); code != http.StatusOK {
 		t.Fatalf("the write the next connection's phone confirmed: %d", code)

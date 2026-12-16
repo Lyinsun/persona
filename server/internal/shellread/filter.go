@@ -550,9 +550,19 @@ func isSafeSedFilterScript(s string) bool {
 		case '{':
 			depth++
 			i++
-		case 'p', 'P', 'd', 'D', 'q', 'Q', '=', 'n', 'N', 'h', 'H', 'g', 'G', 'x', 'z':
+		case 'p', 'P', 'd', 'D', '=', 'n', 'N', 'h', 'H', 'g', 'G', 'x', 'z':
 			cmdCount++
 			i = skipWS(i + 1)
+			if i < len(s) && s[i] != ';' && s[i] != '}' {
+				return false
+			}
+		case 'q', 'Q':
+			cmdCount++
+			i = skipWS(i + 1)
+			for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+				i++
+			}
+			i = skipWS(i)
 			if i < len(s) && s[i] != ';' && s[i] != '}' {
 				return false
 			}

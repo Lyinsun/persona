@@ -1388,6 +1388,21 @@ function turnLines(t: Turn, live: boolean, results?: ReadonlyMap<string, Item>, 
   return out;
 }
 
+/** The unanswered owner segment a queued supervision/background round continues, walking back past notices, recaps,
+ *  folded supervision rounds and other queued segments absorbed into the same run. */
+function absorbedOwnerSegment(out: ChatLine[]): Segment | undefined {
+  for (let i = out.length - 1; i >= 0; i--) {
+    const line = out[i];
+    if (line.kind === "notice" || line.kind === "recaps" || line.kind === "compact" || line.kind === "supervision") continue;
+    if (line.kind === "apiError") return undefined;
+    const seg = line.seg;
+    if (seg.user?.queued) continue;
+    if (seg.user && isOwnMessage(seg.user) && !seg.answer && !seg.cut) return seg;
+    return undefined;
+  }
+  return undefined;
+}
+
 /** The chat as lines (iOS ChatLines.lines): exchanges, the notices that opened or closed them, recaps, API errors as cards. */
 export function chatLines(items: Item[], opts: ChatLinesOptions = {}): ChatLine[] {
   const attached = attachedAgentNotices(items);
@@ -1476,17 +1491,15 @@ export function chatLines(items: Item[], opts: ChatLinesOptions = {}): ChatLine[
   for (const b of blocks) {
     if (b.kind === "turn" && b.turn.users.length) {
       flush(b.turn.users[0]?.ts);
-      const supervision = !leaderFullLog && b.turn.users.some(isSupervisionInput);
-      const source = !leaderFullLog && !supervision && background
-        ? (fullFold ? fullFoldSource(b.turn.users[0]) : backgroundSource(b.turn.users[0]))
+      const supervision = b.turn.users.some(isSupervisionInput);
+      const source = !supervision && background
+        ? (fullFold || leaderFullLog ? fullFoldSource(b.turn.users[0]) : backgroundSource(b.turn.users[0]))
         : undefined;
-      if (supervision || source) {
-        // Taken in mid-turn right after the owner's unanswered message: that exchange went on in this round, so it is
-        // not the turn's end and never "No response returned" (a queued message of the owner's is treated the same).
-        const prev = out.at(-1);
-        const owner = b.turn.users[0].queued && prev?.kind === "segment" && prev.seg.user && isOwnMessage(prev.seg.user) &&
-          !prev.seg.answer && !prev.seg.cut ? prev.seg : undefined;
-        if (owner) delete owner.emptyResponse;
+      // Taken in mid-turn after the owner's unanswered message: that exchange went on in this round, so it is
+      // not the turn's end and never "No response returned" (a queued message of the owner's is treated the same).
+      const owner = b.turn.users[0].queued && (supervision || source) ? absorbedOwnerSegment(out) : undefined;
+      if (owner) delete owner.emptyResponse;
+      if (!leaderFullLog && (supervision || source)) {
         const ownerVisible = ownerVisibleBackgroundRound({ items: b.turn.users, source });
         round = { lines: [], ordered: [], live: false, source, absorbed: !!owner, ownerVisible };
       }

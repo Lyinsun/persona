@@ -1,4 +1,5 @@
 import PersonaModuleAPI
+import PersonaWire
 import SwiftUI
 
 /// Pure selection and submission rules for the unified 3-state Direction membership sheet (#32533).
@@ -56,10 +57,44 @@ nonisolated enum DirectionMembershipLogic {
 
 /// Restrained direction badge rendered inline on direction rows in orthogonal mode (`Pinned`, `Recent`, and `All Chats`).
 struct DirectionRowIndicator: View {
+    /// visionOS has no native Interface Layout settings page and shares the regular-width `.mac` placement scope,
+    /// so it keeps showing orthogonal direction badges by default instead of gating them behind a hidden default.
+    static var usesPlacementGate: Bool {
+        #if os(visionOS)
+        false
+        #else
+        true
+        #endif
+    }
+
+    static func isVisible(
+        isDirection: Bool,
+        orthogonal: Bool,
+        projection: UIPlacementProjection?,
+        usesPlacementGate: Bool = usesPlacementGate
+    ) -> Bool {
+        guard isDirection, orthogonal else { return false }
+        guard usesPlacementGate else { return true }
+        return SidebarConversationPlacement.directionBadge.shows(in: projection)
+    }
+
     static func isVisible(in model: AppModel, isDirection: Bool) -> Bool {
-        guard isDirection, model.conversationPinsOrthogonal else { return false }
-        return SidebarConversationPlacement.directionBadge.shows(
-            in: model.hub?.uiPlacementProjection(in: SidebarConversationPlacement.region.id))
+        isVisible(
+            isDirection: isDirection,
+            orthogonal: model.conversationPinsOrthogonal,
+            projection: model.hub?.uiPlacementProjection(in: SidebarConversationPlacement.region.id)
+        )
+    }
+
+    /// Spoken role for orthogonal direction rows mixed into Pinned, Recent, and All Chats lists.
+    /// Remains independent of the visual badge visibility so VoiceOver keeps structural identity when the badge is hidden.
+    static func accessibilityRoleLabel(isDirection: Bool, orthogonal: Bool) -> String? {
+        guard isDirection, orthogonal else { return nil }
+        return String(localized: "Direction [Direction Membership]")
+    }
+
+    static func accessibilityRoleLabel(in model: AppModel, isDirection: Bool) -> String? {
+        accessibilityRoleLabel(isDirection: isDirection, orthogonal: model.conversationPinsOrthogonal)
     }
 
     var tinted: Bool = false

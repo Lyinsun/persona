@@ -49,7 +49,7 @@ func TestSessionListIdleClaudeSharesListPass(t *testing.T) {
 		pathsAt: map[string]time.Time{}, agents: map[string]host.Agent{}, panes: map[string]string{},
 		metas: map[string]quickMeta{}, bgScans: map[string]*bgScan{}, panePIDs: map[string]panePID{},
 		modes: map[string]sessionModes{}, driving: map[string]bool{}, cdirs: newClaudeDirs(),
-		hooks: &hookTurns{}, runtimes: newRuntimeRegistry(), state: &stateFile{Sessions: map[string]sessionState{}},
+		hooks: newHookTurns(), runtimes: newRuntimeRegistry(), state: &stateFile{Sessions: map[string]sessionState{}},
 	}
 	n.cdirs.scan = func() map[int]procEnv { return nil }
 	var roots []string
