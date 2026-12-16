@@ -67,7 +67,9 @@ func (s *Service) capabilityDecide(ctx context.Context, ix proto.Interaction) (p
 		}
 		safe = readonlycmd.Safe(ix.ToolInput, ix.Cwd)
 	}
-	rule := capabilityadapt.Rule(level, ix.Kind, tool, persona, safe)
+	sess, ok := s.nodeSession(s.canonical(ix.MachineID), ix.SessionID)
+	verified := ok && ix.WorkspaceWriteVerified && sess.PermissionMode != proto.ModePlan && sess.Cwd != "" && sess.Cwd == ix.Cwd
+	rule := capabilityadapt.VerifiedRule(level, ix.Kind, tool, persona, safe, verified)
 	var r proto.Resolution
 	switch {
 	case rule.Verdict == "allow":
@@ -116,9 +118,7 @@ func (s *Service) directSessionLevel(ctx context.Context, ix proto.Interaction) 
 	if !ok || s.listedAssistant(machine, ix.SessionID) {
 		return "", nil
 	}
-	lvl := func(capability, legacyMode string) string {
-		return capabilityadapt.ResolvedLevel(capability, legacyMode).Level
-	}
+	lvl := capabilityadapt.LevelName
 	if st := s.custodyStore(); st != nil {
 		if row, err := st.Custody(ctx, machine, ix.SessionID); err == nil && row != nil && dispatchcap.CustodyRowPromotesReadonly(row.Origin, row.ResolvedLaunch, lvl) {
 			return capabilityadapt.Level(true, "").Level, nil

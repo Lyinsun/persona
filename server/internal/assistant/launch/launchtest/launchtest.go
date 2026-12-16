@@ -699,9 +699,10 @@ func readOutbound(o launch.Outbound) string {
 
 type legacyPermWord struct{ s string }
 
-func (w *legacyPermWord) VisitLegacyPlan()    { w.s = "plan" }
-func (w *legacyPermWord) VisitLegacyDefault() { w.s = "default" }
-func (w *legacyPermWord) VisitLegacyBypass()  { w.s = "bypassPermissions" }
+func (w *legacyPermWord) VisitLegacyPlan()        { w.s = "plan" }
+func (w *legacyPermWord) VisitLegacyAcceptEdits() { w.s = "acceptEdits" }
+func (w *legacyPermWord) VisitLegacyDefault()     { w.s = "default" }
+func (w *legacyPermWord) VisitLegacyBypass()      { w.s = "bypassPermissions" }
 
 func readLegacyPermission(p launch.LegacyPermission) string {
 	var w legacyPermWord

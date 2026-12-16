@@ -1,6 +1,19 @@
 package dispatchcap
 
-import "testing"
+import (
+	"github.com/nwverse/persona/server/internal/assistantwire"
+	"testing"
+)
+
+func TestWorkspaceReceipt(t *testing.T) {
+	r := &assistantwire.ResolvedLaunchWire{Capability: "workspace", LegacyMode: "acceptEdits"}
+	if got := EchoTask(r, ""); got != Echo("workspace", "acceptEdits") {
+		t.Fatal(got)
+	}
+	if got := EchoTask(r, "plan"); got != Echo("workspace", "plan") {
+		t.Fatal(got)
+	}
+}
 
 func TestEcho(t *testing.T) {
 	cases := []struct {

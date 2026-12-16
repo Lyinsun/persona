@@ -212,7 +212,16 @@ func matchUnderStateDir(clean string, stateDirs []StateDirName, rel string) (str
 }
 
 func isAssistantRootDir(clean, dataClean string, stateDirs []StateDirName) bool {
-	return isManagerDirName(pathBase(clean), assistantBase) && isStateRoot(pathDir(clean), dataClean, stateDirs)
+	for dir := clean; ; dir = pathDir(dir) {
+		parent := pathDir(dir)
+		if parent == dir {
+			return false
+		}
+		name := strings.ToLower(pathBase(dir))
+		if (name == assistantBase || strings.HasPrefix(name, assistantBase+"-m-")) && isStateRoot(parent, dataClean, stateDirs) {
+			return true
+		}
+	}
 }
 
 func findDefaultSpaceDir(clean, dataClean string, stateDirs []StateDirName) (spaceDir, slug string, ok bool) {

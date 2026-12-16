@@ -5,6 +5,14 @@ import (
 	"testing"
 )
 
+func TestFixedLoopSyntax(t *testing.T) {
+	for line, want := range map[string]bool{`for f in a b; do cat "$f"; done`: true, `for f in a; do cat ${f:-b}; done`: false, `for f in a; do cat $f > out; done`: false, `for f in a; do cat $(id); done`: false, `for f in a; do cat "$f"; done &`: false} {
+		if Command(line) != want {
+			t.Errorf("unexpected verdict for %s", line)
+		}
+	}
+}
+
 func TestCommandReadOnly(t *testing.T) {
 	for _, line := range []string{
 		// An Agent's inspection, exactly as run: a pipeline and a sequence, a glob under a home-relative directory.
@@ -122,7 +130,7 @@ func TestCommandNotReadOnly(t *testing.T) {
 		"(ls)",
 		"{ ls; }",
 		"if true; then ls; fi",
-		"for f in a; do cat $f; done",
+		"for f in a; do cat $other; done",
 		"while true; do ls; done",
 		"[[ -f x ]] && ls",
 		// Globs that could expand to an option, braces, here-documents, paths to programs.

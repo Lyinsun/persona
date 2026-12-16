@@ -40,7 +40,7 @@ func (policy scope) evaluate(raw json.RawMessage, cwd string, external ExternalC
 	if !ok || json.Unmarshal(value, &line) != nil {
 		return syntax
 	}
-	segments, ok := shellread.SplitPipeline(line, stdinStage)
+	segments, ok := shellread.CheckedPipeline(line, stdinStage, func(file string) bool { return workspaceFile(file, cwd) })
 	if !ok {
 		return syntax
 	}

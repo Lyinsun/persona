@@ -120,7 +120,7 @@ func (n *Node) assistantLarkEnvWithLease(cwd, session string, sessionScoped bool
 		if !fileExists(script) || !strings.HasPrefix(filepath.Clean(script), filepath.Clean(skills)+string(os.PathSeparator)) {
 			continue
 		}
-		wrapper := gateCommandWrapper(g.Command, script)
+		wrapper := gateCommandWrapper(g, script)
 		_ = os.WriteFile(filepath.Join(bin, g.Command), []byte(wrapper), 0o755)
 		wrote[g.Command] = true
 		held := map[string]bool{} // credentials the proxy adds: not for the assistant's process

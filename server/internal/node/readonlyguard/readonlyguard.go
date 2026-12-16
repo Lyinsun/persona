@@ -61,3 +61,13 @@ func GateUsageAllowed(valid, local bool, launch, fallback string, hasWrapper fun
 	}
 	return launch != "" && hasWrapper(launch)
 }
+
+// WorkspaceWrite requires a positive writable mode at the hook, even if
+// the manager's last session snapshot has not yet entered plan mode.
+func WorkspaceWrite(mode, tool string, raw json.RawMessage, cwd string) bool {
+	switch mode {
+	case proto.ModeDefault, "acceptEdits", "auto":
+		return readonlycmd.WorkspaceTool(tool, raw, cwd)
+	}
+	return false
+}

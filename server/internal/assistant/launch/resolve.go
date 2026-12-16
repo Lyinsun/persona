@@ -579,7 +579,7 @@ func Resolve(draft LaunchDraft, facts LaunchFacts) (out outcome.Of[ResolvedLaunc
 		outbound:       finalOutbound,
 		planThen:       finalPlanThen,
 		legacyLauncher: legacyLauncher,
-		legacyMode:     legacyModeOf(finalCap),
+		legacyMode:     legacyModeOf(finalCap, rtDecl.name, capSrc),
 		parent:         facts.caller.parent,
 		todo:           draft.work.todo,
 		preset:         merged.preset,

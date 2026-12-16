@@ -51,3 +51,12 @@ func TestCapabilityPlanThenIsANodePermissionMode(t *testing.T) {
 		t.Fatalf("PlanThenFlags(plan, bypassPermissions) = %q", got)
 	}
 }
+
+func TestWorkspaceWriteMode(t *testing.T) {
+	cwd := t.TempDir()
+	for mode, want := range map[string]bool{"": false, "plan": false, "readonly": false, "acceptEdits": true, "default": true} {
+		if WorkspaceWrite(mode, "Edit", json.RawMessage(`{"file_path":"note"}`), cwd) != want {
+			t.Errorf("unexpected edit decision for %q", mode)
+		}
+	}
+}

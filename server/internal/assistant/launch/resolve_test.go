@@ -1574,3 +1574,15 @@ func TestPinnedDimensionIgnoresConflictingDefault(t *testing.T) {
 		}
 	}
 }
+
+func TestExplicitWorkspaceLauncherMode(t *testing.T) {
+	facts := syntheticFacts(t, launch.CapabilityWorkspace(), launch.PromptReadonlyDenied())
+	for alias, want := range map[string]string{"gw-claude": "acceptEdits", "gw-codex": "default"} {
+		exec := domaintest.Ok(t, launch.NewExecutionDraftBuilder().WithLauncher(mustAlias(t, alias)).Build())
+		draft := domaintest.Ok(t, launch.NewLaunchDraftBuilder().WithPlacement(launch.NewPlacementMachine(mustMachine(t, "alpha"))).WithExecution(exec).WithCapability(launch.NewCapabilityDraft(opt.Some(launch.CapabilityWorkspace()), opt.None[launch.Outbound](), opt.None[launch.Capability]())).Build())
+		got := launchtest.ReadResolved(domaintest.Ok(t, launch.Resolve(draft, facts)))
+		if got.LegacyMode != want {
+			t.Errorf("%s received %q, want %q", alias, got.LegacyMode, want)
+		}
+	}
+}

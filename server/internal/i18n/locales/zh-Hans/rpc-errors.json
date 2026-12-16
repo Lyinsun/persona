@@ -183,7 +183,7 @@
   "turn_over_background": "这一轮已经结束了，没有中断任何内容。后台任务还在运行，要结束它请到那台电脑的终端里操作。",
   "omp_stopped": "这个 omp 会话已停止，没有这个操作：发一条消息会在电脑上接着它运行。",
   "conversation_retired": "此会话已不再运行该对话。",
-  "agent_assistant_workspace": "不能在助手工作区派出 Agent。请选择项目目录或独立的 worktree；尚未启动 Agent。",
+  "agent_assistant_workspace": "无法在助手工作区内启动智能体。请选择托管临时工作区（scratch）或空间的托管工作目录。",
   "codex_writable_symlink": "无法以 workspace-write 模式启动 Codex：可写根目录下的 {name} 是符号链接，沙箱无法保护该只读路径。请改用项目目录作为 cwd，或选择只读模式。尚未启动，也未修改符号链接。",
   "agy_in_terminal": "这个 Antigravity 对话正在那台电脑终端里的 agy 中打开，Persona 连不到那个 agy，所以没有发送。请在终端里回复。想从这里发过去：在 shell 配置里写上 alias agy=\"$HOME/.persona/bin/persona-node agy\"（原来套着的代理等包装照留，只把里面的 agy 换成这条），再开一个新终端重新启动 agy。",
   "effort_input_draft": "终端的输入框里有还没发出的文字（「{draft}」），思考强度没有改，也没有输入任何内容。在电脑上清掉后再试。",
