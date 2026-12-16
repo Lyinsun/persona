@@ -353,7 +353,10 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 			t.Effort = caller.Effort
 		}
 		t.Speed = caller.Speed
-		t.Permission, t.Ultracode, t.AgyMode = caller.Permission, models.CopyBool(caller.Ultracode), models.CopyString(caller.AgyMode)
+		if !t.preservePermission {
+			t.Permission = caller.Permission
+		}
+		t.Ultracode, t.AgyMode = models.CopyBool(caller.Ultracode), models.CopyString(caller.AgyMode)
 		t.Resolved = nil
 	}
 	t.startFilled, t.startNamed = models.StartFill{}, models.StartNamed{}
@@ -509,7 +512,7 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 			keepSettled = t.RetryFromAgent == fit.Agent && !t.RetryFromAllowAll
 		}
 		if keepSettled {
-			t.Permission, t.preservePermission = settledPermission, !t.Readonly
+			t.Permission = settledPermission
 		} else {
 			t.Permission = *t.CallerPermission // a different runtime settles from the caller's value, not an earlier try's mode
 			t.normalizeReadonlyPermission(readonlyModeOf(s.settings(ctx)))
