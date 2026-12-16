@@ -480,6 +480,10 @@ if [ "\${MOCK_SSH_FAIL_MV:-0}" = "1" ] && [[ "\$cmd" == *"mv -f"*"personad.new"*
     for f in "$envdir/ph/backup-fork/"*/dbs_backed; do
       [ -f "\$f" ] && : > "\$f"
     done
+  elif [ "\${MOCK_TRUNCATE_DBS_BACKED_TO_PERSONA:-0}" = "1" ]; then
+    for f in "$envdir/ph/backup-fork/"*/dbs_backed; do
+      [ -f "\$f" ] && printf 'persona\n' > "\$f"
+    done
   fi
   exit 1
 fi
@@ -820,27 +824,41 @@ else
   fail "mock rollback snapshot collision" "rc=$rc svc=$(cat "$e_col_rb/service.state") keep_exists=$([ -f "$e_col_rb/ph/backup-fork/pre-rollback-fixed-collide/keep.txt" ] && echo yes || echo no)"
 fi
 
-# 5w. 预检通过后、进入 rollback_from_dir 恢复阶段 dbs_backed 不可读 -> 恢复引擎拒跑且零 pg_restore（R5-02）
+# 5w. 预检通过后、进入 rollback_from_dir 恢复阶段 dbs_backed 不可读/被清空 -> 恢复引擎拒跑且零 pg_restore（R5-02）
 e_rb_dbs=$(setup_mock_env "rb-engine-empty-dbs")
 rc=0; MOCK_SSH_FAIL_MV=1 MOCK_CORRUPT_DBS_BACKED_ON_CUTOVER=1 run_mock_deploy "$e_rb_dbs" "$e_rb_dbs/out.txt" --deploy --confirm-manual || rc=$?
 restore_exec_cnt=$(grep -c '^rollback_pg_restore:' "$e_rb_dbs/logs/pg.log" || true)
 if [ "$rc" -ne 0 ] && [ "$restore_exec_cnt" -eq 0 ] && [ "$(cat "$e_rb_dbs/service.state")" = "stopped" ] && \
-   grep -q '无法读取有效恢复清单' "$e_rb_dbs/out.txt"; then
+   grep -q '恢复前快照完整性复检失败\|无法读取有效恢复清单' "$e_rb_dbs/out.txt"; then
   pass "mock rollback_from_dir directly rejects unreadable/empty dbs_backed with 0 pg_restore and stops service (R5-02)"
 else
   fail "mock rollback_from_dir empty dbs_backed" "rc=$rc restores=$restore_exec_cnt svc=$(cat "$e_rb_dbs/service.state") out=$(cat "$e_rb_dbs/out.txt")"
 fi
 
-# 5p. 完整快照手工 --rollback 成功 -> 建 pre-rollback 恢复点、保留未知库不改名、成功恢复旧版本
+# 5x. 预检通过后、进入 rollback_from_dir 时 dbs_backed 部分截断为仅剩 persona -> 拒跑、零 pg_restore、终态停服（R6-01）
+e_rb_trunc=$(setup_mock_env "rb-engine-partial-trunc")
+rc=0; MOCK_SSH_FAIL_MV=1 MOCK_TRUNCATE_DBS_BACKED_TO_PERSONA=1 run_mock_deploy "$e_rb_trunc" "$e_rb_trunc/out.txt" --deploy --confirm-manual || rc=$?
+trunc_restore_cnt=$(grep -c '^rollback_pg_restore:' "$e_rb_trunc/logs/pg.log" || true)
+trunc_drop_cnt=$(grep -c '^dropdb ' "$e_rb_trunc/logs/pg.log" || true)
+if [ "$rc" -ne 0 ] && [ "$trunc_restore_cnt" -eq 0 ] && [ "$trunc_drop_cnt" -eq 0 ] && \
+   [ "$(cat "$e_rb_trunc/service.state")" = "stopped" ] && \
+   grep -q '恢复前快照完整性复检失败\|独立可信基准' "$e_rb_trunc/out.txt"; then
+  pass "mock rollback_from_dir rejects partially truncated dbs_backed (only persona) with 0 DB changes and stops service (R6-01)"
+else
+  fail "mock rollback_from_dir partial trunc" "rc=$rc restores=$trunc_restore_cnt drops=$trunc_drop_cnt svc=$(cat "$e_rb_trunc/service.state") out=$(cat "$e_rb_trunc/out.txt")"
+fi
+
+# 5p. 完整快照手工 --rollback 成功 -> 断言新增带 COMPLETE 的 pre-rollback 恢复点、保留未知库、成功恢复旧版本（R6-02）
 e="$TMP_ROOT/mock-deploy-ok"
 old_v=$(cat "$e/old.ver")
+pre_rb_before=$(find "$e/ph/backup-fork" -maxdepth 2 -path "$e/ph/backup-fork/pre-rollback-*/COMPLETE" 2>/dev/null | wc -l | tr -d '[:space:]')
 rc=0; MOCK_EXTRA_DB=1 run_mock_deploy "$e" "$e/rb-ok.out" --rollback "$bk_valid" --confirm-manual || rc=$?
 cur_v=$("$e/ph/bin/personad" --version)
-pre_rb_cnt=$(find "$e/ph/backup-fork" -maxdepth 1 -name 'pre-rollback-*' -type d | wc -l | tr -d '[:space:]')
-if [ "$rc" -eq 0 ] && [ "$cur_v" = "$old_v" ] && [ "$pre_rb_cnt" -ge 1 ] && [ ! -f "$e/logs/pg_rename.log" ]; then
-  pass "mock manual --rollback creates pre-rollback snapshot, preserves unknown DBs, restores $old_v"
+pre_rb_after=$(find "$e/ph/backup-fork" -maxdepth 2 -path "$e/ph/backup-fork/pre-rollback-*/COMPLETE" 2>/dev/null | wc -l | tr -d '[:space:]')
+if [ "$rc" -eq 0 ] && [ "$cur_v" = "$old_v" ] && [ "$pre_rb_after" -eq "$((pre_rb_before + 1))" ] && [ ! -f "$e/logs/pg_rename.log" ]; then
+  pass "mock manual --rollback creates new COMPLETE pre-rollback snapshot (+1), preserves unknown DBs, restores $old_v (R6-02)"
 else
-  fail "mock manual --rollback ok" "rc=$rc cur=$cur_v want=$old_v pre_rb=$pre_rb_cnt"
+  fail "mock manual --rollback ok" "rc=$rc cur=$cur_v want=$old_v pre_rb_before=$pre_rb_before pre_rb_after=$pre_rb_after"
 fi
 
 echo "=== 6. E2E 脱敏、身份强校验、隔离 Go 环境、Docker 清理失败与多级进程清理测试 ==="

@@ -775,19 +775,36 @@ PY
   return 0
 }
 
-# ---------- 统一回滚引擎（调用方负责包裹关键保护区，R3-01 & R3-03） ----------
+# ---------- 统一回滚引擎（调用方负责包裹关键保护区，R3-01/R3-03/R6-01） ----------
+# 参数：bk reason restore_web rename_unknown_dbs [expected_dbs_space_sep]
 RB_ERR=()
 rollback_from_dir() {
-  local bk=$1 why=$2 restore_web=${3:-1} rename_unknown_dbs=${4:-0}
+  local bk=$1 why=$2 restore_web=${3:-1} rename_unknown_dbs=${4:-0} expected_dbs_str=${5:-}
   log "rollback_from_dir: bk=$bk reason=$why restore_web=$restore_web rename_unknown=$rename_unknown_dbs"
   RB_ERR=()
 
-  # R4-01：在动任何线上文件或数据库前，显式检查 dbs_backed 可读、非空且含核心库 persona
+  # R4-01 & R6-01：动任何文件或数据库前，重跑全量快照校验（含 SHA256SUMS --strict 与 MANIFEST 交叉检查）
+  # 并校验读取的 dbs_backed 与调用方保存的独立内存可信库集合严格一致
+  if ! validate_backup_dir "$bk" 1 >/dev/null 2>&1; then
+    RB_ERR+=("恢复前快照完整性复检失败（$bk 可能损坏或被部分截断），未改动文件与数据库")
+    return 1
+  fi
+
   local rb_dbs=()
   if ! mapfile -t rb_dbs < "$bk/dbs_backed" || [ "${#rb_dbs[@]}" -eq 0 ] || \
      ! printf '%s\n' "${rb_dbs[@]}" | grep -qx "persona"; then
     RB_ERR+=("无法读取有效恢复清单 $bk/dbs_backed（为空或缺少核心库 persona），未改动文件与数据库")
     return 1
+  fi
+
+  if [ -n "$expected_dbs_str" ]; then
+    local exp_arr=()
+    read -r -a exp_arr <<<"$expected_dbs_str"
+    if [ "${#rb_dbs[@]}" -ne "${#exp_arr[@]}" ] || \
+       [ "$(printf '%s\n' "${rb_dbs[@]}" | sort)" != "$(printf '%s\n' "${exp_arr[@]}" | sort)" ]; then
+      RB_ERR+=("快照清单(${rb_dbs[*]})与独立可信基准(${exp_arr[*]})不一致，未改动文件与数据库")
+      return 1
+    fi
   fi
 
   if ! stop_and_confirm_stopped; then
@@ -948,7 +965,7 @@ recover_deploy_rollback() {
   enter_critical_section
   local restore_web=0
   [ "$WEB_STAGE" -ge 1 ] && restore_web=1
-  if rollback_from_dir "$BK" "$why" "$restore_web" 1 && verify_live "$CUR"; then
+  if rollback_from_dir "$BK" "$why" "$restore_web" 1 "${BACKED[*]:-}" && verify_live "$CUR"; then
     result "hub rolled_back: $why -> 已恢复到 $CUR"
     notify "Persona Fork（devbox1）手工部署失败并已回滚：$why。已恢复到 $CUR，校验通过。备份：$BK"
   else
@@ -968,7 +985,7 @@ recover_manual_rollback_failure() {
   log "recover_manual_rollback_failure: $why (pre_rb_bk=${PRE_RB_BK:-none})"
   if [ -n "$PRE_RB_BK" ] && [ -f "$PRE_RB_BK/COMPLETE" ] && [ -n "$CUR" ]; then
     log "attempting recovery to pre-rollback snapshot $PRE_RB_BK ($CUR)"
-    if rollback_from_dir "$PRE_RB_BK" "recover pre-rollback after: $why" 1 0 && verify_live "$CUR"; then
+    if rollback_from_dir "$PRE_RB_BK" "recover pre-rollback after: $why" 1 0 "${PRE_RB_BACKED[*]:-}" && verify_live "$CUR"; then
       result "rollback failed ($why); recovered to pre-rollback state $CUR ($PRE_RB_BK)"
       notify "Persona Fork（devbox1）手工回滚失败（$why），已自动恢复至回滚前状态 $CUR。恢复点：$PRE_RB_BK"
       leave_critical_section 0
@@ -1045,6 +1062,8 @@ if [ "$MODE" = "rollback" ]; then
 
   TARGET_VER=$(tr -d '[:space:]' < "$ROLLBACK_DIR/version")
   [ -n "$TARGET_VER" ] || fail_pre_cutover rollback "备份目录 version 文件为空"
+  mapfile -t TARGET_BACKED < "$ROLLBACK_DIR/dbs_backed"
+  PRE_RB_BACKED=()
   CUR=$(health_version 5 || true)
   if [ -z "$CUR" ]; then
     CUR=$("$PH/bin/personad" --version 2>/dev/null | head -n 1 || echo "unknown")
@@ -1065,12 +1084,13 @@ if [ "$MODE" = "rollback" ]; then
     TERMINATION_REASON="建立回滚前恢复点 $PRE_RB_BK 失败"
     exit 1
   fi
-  log "pre-rollback recovery snapshot ready: $PRE_RB_BK ($CUR)"
+  mapfile -t PRE_RB_BACKED < "$PRE_RB_BK/dbs_backed"
+  log "pre-rollback recovery snapshot ready: $PRE_RB_BK ($CUR dbs=${PRE_RB_BACKED[*]})"
 
   # R3-03：整个目标恢复 + 验活 + 失败时向 pre-rollback 恢复点交接全程处于同一连续保护区，绝不中途解除保护
   DEPLOY_PHASE="ROLLBACK_SWITCHING"
   enter_critical_section
-  if rollback_from_dir "$ROLLBACK_DIR" "manual rollback to $TARGET_VER" 1 0 && verify_live "$TARGET_VER"; then
+  if rollback_from_dir "$ROLLBACK_DIR" "manual rollback to $TARGET_VER" 1 0 "${TARGET_BACKED[*]}" && verify_live "$TARGET_VER"; then
     DEPLOY_PHASE="ROLLBACK_DONE"
     result "rollback ok -> $TARGET_VER (from $ROLLBACK_DIR; pre_rollback_snapshot=$PRE_RB_BK)"
     notify "Persona Fork（devbox1）手工回滚成功：已恢复到 $TARGET_VER。备份源：$ROLLBACK_DIR；回滚前恢复点：$PRE_RB_BK"
