@@ -121,7 +121,7 @@ func TestBlockedAgentDirClaudeHook(t *testing.T) {
 	n, hub := runtimeNode(t)
 	n.setBlockedAgentDirs([]string{"/w/bot"})
 	hook := func(sid, cwd string) (any, error) {
-		raw, _ := json.Marshal(hookInput{HookEventName: "PermissionRequest", SessionID: hookwire.SessionID(sid), Cwd: cwd, ToolName: "Bash",
+		raw, _ := json.Marshal(hookInput{HookEventName: "PermissionRequest", SessionID: hookwire.HookSessionID(sid), Cwd: cwd, ToolName: "Bash",
 			ToolInput: hookwire.Payload(`{"command":"rm -rf build"}`)})
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()

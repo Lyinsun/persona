@@ -1255,7 +1255,7 @@ func TestOrcaPollingCost(t *testing.T) {
 func TestOrcaHookPaneBinding(t *testing.T) {
 	n, _, _ := herdrNode(t)
 	_, _ = hubPipe(t, n), 0
-	in, _ := json.Marshal(hookInput{SessionID: hookwire.SessionID(sidA), HookEventName: "Notification"})
+	in, _ := json.Marshal(hookInput{SessionID: hookwire.HookSessionID(sidA), HookEventName: "Notification"})
 	_, _ = n.handleHook(context.Background(), sockRequest{Kind: "hook", Input: in, Pane: "orca:tab1:leaf1"})
 	n.mu.Lock()
 	_, bound := n.panes["orca:tab1:leaf1"]

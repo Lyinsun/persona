@@ -79,7 +79,7 @@ func TestFallbackReportFormSkipsStartupAndReturnsAfterContextReset(t *testing.T)
 }
 
 func startHook(sid string) hookInput {
-	return hookInput{HookEventName: "SessionStart", SessionID: hookwire.SessionID(sid), Cwd: "/code/app", Source: "startup"}
+	return hookInput{HookEventName: "SessionStart", SessionID: hookwire.HookSessionID(sid), Cwd: "/code/app", Source: "startup"}
 }
 
 // A starting session in a pane gets the manager's text as its additional context; the manager is asked once per

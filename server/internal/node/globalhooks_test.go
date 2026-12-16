@@ -435,7 +435,7 @@ func hookHub(t *testing.T, n *Node) *hookEvents {
 }
 
 func reportInput(event, sid, tool string) json.RawMessage {
-	b, _ := json.Marshal(hookInput{HookEventName: event, SessionID: hookwire.SessionID(sid), ToolName: tool, Cwd: "/work/project", TranscriptPath: "/work/t.jsonl", Message: "m"})
+	b, _ := json.Marshal(hookInput{HookEventName: event, SessionID: hookwire.HookSessionID(sid), ToolName: tool, Cwd: "/work/project", TranscriptPath: "/work/t.jsonl", Message: "m"})
 	return b
 }
 
@@ -520,7 +520,7 @@ func TestReportOnlyDrivesTheTurnCounters(t *testing.T) {
 	n.hooks = newHookTurns()
 	rec := hookHub(t, n)
 	report := func(sid, event, reply string) {
-		b, _ := json.Marshal(hookInput{HookEventName: event, SessionID: hookwire.SessionID(sid), LastAssistantMessage: reply})
+		b, _ := json.Marshal(hookInput{HookEventName: event, SessionID: hookwire.HookSessionID(sid), LastAssistantMessage: reply})
 		_, _ = n.handleHook(context.Background(), sockRequest{Kind: "hook", Pane: "p_1", ReportOnly: true, Input: b})
 	}
 

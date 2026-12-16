@@ -163,7 +163,7 @@ func TestBlockedHerdrSessionSkipsHooksAndOutsideClaudes(t *testing.T) {
 	sid := "0e000000-0000-4000-8000-0000000000dd"
 	in, _ := json.Marshal(hookInput{
 		HookEventName: "PermissionRequest",
-		SessionID:     hookwire.SessionID(sid),
+		SessionID:     hookwire.HookSessionID(sid),
 		Cwd:           "/work/repo",
 		ToolName:      "Bash",
 	})

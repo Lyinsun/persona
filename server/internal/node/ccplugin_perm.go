@@ -802,7 +802,7 @@ func (r *ccPluginRegistry) completePerm(req ccPluginPermDoneRequest, pid int) []
 	}
 	if len(matched) == 0 && req.ToolName != "" && req.ReqID == "" && len(req.ReqIDs) == 0 {
 		key := hooks.PermissionKey(hookInput{
-			SessionID: hookwire.SessionID(req.SessionID),
+			SessionID: hookwire.HookSessionID(req.SessionID),
 			AgentID:   hookwire.AgentID(req.AgentID),
 			ToolName:  req.ToolName,
 			ToolInput: hookwire.Payload(req.ToolInput),

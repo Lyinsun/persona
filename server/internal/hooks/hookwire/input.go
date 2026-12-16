@@ -5,7 +5,7 @@ package hookwire
 
 import "encoding/json"
 
-type SessionID string
+type HookSessionID string
 type AgentID string
 type ToolUseID string
 type PromptID string
@@ -23,7 +23,7 @@ func (p *Payload) UnmarshalJSON(b []byte) error { return (*json.RawMessage)(p).U
 type Input struct {
 	HookEventName        string    `json:"hook_event_name"`
 	Source               string    `json:"source"`
-	SessionID            SessionID `json:"session_id"`
+	SessionID            HookSessionID `json:"session_id"`
 	TranscriptPath       string    `json:"transcript_path"`
 	Cwd                  string    `json:"cwd"`
 	PermissionMode       string    `json:"permission_mode"`

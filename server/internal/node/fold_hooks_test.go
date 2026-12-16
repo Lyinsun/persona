@@ -25,7 +25,7 @@ const foldHookAssistantSession = "bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb"
 func foldHookInput(t *testing.T, session, toolName string, toolInput json.RawMessage, attempt string) sockRequest {
 	t.Helper()
 	raw, err := json.Marshal(hookInput{
-		HookEventName: "PermissionRequest", SessionID: hookwire.SessionID(session), ToolName: toolName,
+		HookEventName: "PermissionRequest", SessionID: hookwire.HookSessionID(session), ToolName: toolName,
 		ToolUseID: hookwire.ToolUseID("toolu_" + session[:4] + attempt), ToolInput: hookwire.Payload(toolInput),
 	})
 	if err != nil {
