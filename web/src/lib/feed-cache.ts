@@ -10,6 +10,11 @@ import { taskCalls } from "./task-association";
 const PREFIX = "persona.feedCache.v1:";
 export const FEED_CACHE_MAX_BYTES = 256 * 1024;
 export const FEED_CACHE_MAX_ITEMS = 200;
+/** Per-session budget for the in-memory mirror and IndexedDB pages; the store-wide LRU cap is 50 MiB. */
+export const FEED_CACHE_MAX_SESSION_BYTES = 4 * 1024 * 1024;
+export const FEED_CACHE_MAX_SESSION_ITEMS = 2000;
+/** Slack between a cached page's write time and a session's `updated_at` before it reads as materially newer. */
+export const FEED_CACHE_STALE_SLACK_MS = 1000;
 const DATA_IMAGE_URI = /data:image\/[^\s;,]+;base64,[^\s"'<>)]*/gi;
 const DATA_IMAGE_TEST = /data:image\/[^\s;,]+;base64,/i;
 const DATA_IMAGE_PREFIX = /data:image\//i;
@@ -47,20 +52,9 @@ export function feedCacheKey(hub: string, token: string, deviceID = "", epoch = 
   return `${PREFIX}${fingerprint(hub)}:${fingerprint(JSON.stringify(epoch ? [deviceID, token, epoch] : [deviceID, token]))}`;
 }
 
-interface OversizedMemo {
-  scope: string;
-  machineID: string;
-  sessionID: string;
-  manager: string | undefined;
-  history: string | undefined;
-  hasMore: boolean;
-  items: WeakRef<Item>[];
-}
-
 let generation = 0;
 let identity = "";
 let key: string | null = null;
-let oversized: OversizedMemo | null = null;
 
 /** Capture before starting a read. Its in-memory generation also fences logout followed by the same login. */
 export function feedCacheScope(): string | null {
@@ -72,7 +66,6 @@ export function feedCacheScope(): string | null {
     const now = JSON.stringify([hub, token, deviceID, epoch]);
     if (identity !== now) {
       if (identity) clearFeedCache();
-      oversized = null;
       identity = now;
       key = feedCacheKey(hub, token, deviceID, epoch);
     }
@@ -85,7 +78,6 @@ export function feedCacheScope(): string | null {
 /** Sign-out and credential replacement remove every cached feed of this origin, including other proxy prefixes. */
 export function clearFeedCache(): void {
   generation++;
-  oversized = null;
   clearMemoryPages();
   try {
     for (let i = localStorage.length - 1; i >= 0; i--) {
@@ -102,20 +94,12 @@ const storageKey = (scope: string) => scope.slice(0, scope.lastIndexOf("."));
  *  `scope` is not the current one: it starts with the feed's, so signing out or new credentials remove it too. */
 export const scopedKey = (scope: string | null, name: string) => (scope && scope === feedCacheScope() ? `${storageKey(scope)}:${name}` : null);
 
-export function discardFeedCache(scope: string | null): void {
+export function discardFeedCache(scope: string | null, mid?: string, sid?: string): void {
   if (!scope || scope !== feedCacheScope()) return;
-  oversized = null;
   let raw: string | null = null;
   try { raw = localStorage.getItem(storageKey(scope)); localStorage.removeItem(storageKey(scope)); } catch { /* Best effort. */ }
-  syncRun(1, scope, raw);
-}
-
-function discardStaleCache(scope: string): void {
-  const k = storageKey(scope);
-  try {
-    if (localStorage.getItem(k) === null) return;
-    localStorage.removeItem(k);
-  } catch { /* Best effort. */ }
+  if (mid && sid) memoryPages.delete(memoryKey(scope, mid, sid));
+  syncRun(1, scope, raw, mid, sid);
 }
 
 function exceedsMaxBytes(raw: string): boolean {
@@ -134,14 +118,6 @@ function exceedsTextFloor(items: Item[]): boolean {
     }
   }
   return false;
-}
-
-function matchesOversized(scope: string, value: FeedCache, hasMore: boolean, rawItems: Item[]): boolean {
-  if (!oversized || oversized.scope !== scope || oversized.machineID !== value.machineID || oversized.sessionID !== value.sessionID
-    || oversized.manager !== value.manager || oversized.history !== value.history || oversized.hasMore !== hasMore
-    || rawItems.length < oversized.items.length) return false;
-  for (let i = 0; i < oversized.items.length; i++) if (rawItems[i] !== oversized.items[i].deref()) return false;
-  return true;
 }
 
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
@@ -184,7 +160,36 @@ export function validItem(value: unknown): value is Item {
 export function validFeed(value: unknown): value is FeedCache {
   return object(value) && typeof value.machineID === "string" && !!value.machineID && typeof value.sessionID === "string" && !!value.sessionID
     && (value.manager === undefined || typeof value.manager === "string") && (value.history === undefined || typeof value.history === "string")
-    && typeof value.hasMore === "boolean" && Array.isArray(value.items) && value.items.length <= FEED_CACHE_MAX_ITEMS && value.items.every(validItem);
+    && typeof value.hasMore === "boolean" && Array.isArray(value.items) && value.items.length <= FEED_CACHE_MAX_ITEMS && value.items.every(validItem)
+    && numbers(value, ["clearFloorSeq", "coveredSeq", "rev", "updatedAt"]);
+}
+
+/** Live session metadata from the sidebar store compared with a cached page. */
+export interface FeedCacheLive {
+  rev?: number;
+  updatedAt?: string;
+  clearFloorSeq?: number;
+}
+
+/** True when the session list moved past the cached page: its rev advanced, `updated_at` is materially newer, or the
+ *  clear boundary advanced. Unknown live metadata never marks a page stale. */
+export function feedCacheStale(page: FeedCache, live: FeedCacheLive): boolean {
+  const liveRev = live.rev;
+  if (liveRev !== undefined && liveRev > 0 && (page.rev === undefined || page.rev < liveRev)) return true;
+  const updated = live.updatedAt ? Date.parse(live.updatedAt) : NaN;
+  if (Number.isFinite(updated) && (page.updatedAt === undefined ? page.rev === undefined : updated > page.updatedAt + FEED_CACHE_STALE_SLACK_MS)) return true;
+  return live.clearFloorSeq !== undefined && live.clearFloorSeq > (page.clearFloorSeq ?? 0);
+}
+
+/** Drops cached items at or before the clear boundary. Returns null when no post-clear cached item remains, so cleared
+ *  history is never shown. */
+export function feedCacheAfterClear(page: FeedCache, liveClearFloorSeq?: number): FeedCache | null {
+  const floors = [page.clearFloorSeq, liveClearFloorSeq].filter((floor): floor is number => floor !== undefined);
+  if (!floors.length) return page;
+  const floor = Math.max(...floors);
+  const items = page.items.filter((item) => item.seq > floor);
+  if (page.items.length > 0 && items.length === 0) return null;
+  return { ...page, items, clearFloorSeq: floor };
 }
 
 // Keep lazy image metadata, including dimensions, so the normal image component can load bytes from the hub.
@@ -259,16 +264,16 @@ export function containsCredential(raw: string): boolean {
   return !!token && [token, encodeURIComponent(token), JSON.stringify(token).slice(1, -1)].some((value) => raw.includes(value));
 }
 
-function newestTurnsSlice(items: Item[]): { start: number; items: Item[] } | null {
-  const userQuestion = (item: Item) => item.role === "user" && item.kind === "text" && !item.queued && !item.wake && !injectedOf(item);
-  let start = items.length, turns = 0;
-  const earliest = Math.max(0, items.length - FEED_CACHE_MAX_ITEMS);
-  while (start > 0 && turns < 2) {
-    if (start <= earliest) return null;
-    if (userQuestion(items[--start])) turns++;
-  }
-  // A retained report must not lose the earlier launch it belongs under. Extend the contiguous prefix, including
-  // that call's user turn, rather than caching a detached call that would break paging coverage.
+interface FeedWindow {
+  start: number;
+  items: Item[];
+}
+
+const userQuestion = (item: Item) => item.role === "user" && item.kind === "text" && !item.queued && !item.wake && !injectedOf(item);
+
+// A retained report must not lose the earlier launch it belongs under. Extend the contiguous prefix, including that
+// call's user turn, rather than caching a detached call that would break paging coverage.
+function extendReportStart(items: Item[], start: number, earliest: number): number | null {
   let calls: Map<string, string> | undefined;
   const needed = new Set<string>();
   for (let at = items.length - 1; at >= 0 && (at >= start || needed.size); at--) {
@@ -287,49 +292,117 @@ function newestTurnsSlice(items: Item[]): { start: number; items: Item[] } | nul
       }
     }
   }
-  while (start > 0 && items[start].seq === items[start - 1].seq) {
+  return start;
+}
+
+function finishWindow(items: Item[], start: number, earliest: number): FeedWindow | null {
+  while (start > 0 && start < items.length && items[start].seq === items[start - 1].seq) {
     if (start <= earliest) return null;
     start--;
   }
   return { start, items: items.slice(start) };
 }
 
+function newestTurnsSlice(items: Item[], turns: number, maxItems: number): FeedWindow | null {
+  const earliest = Math.max(0, items.length - maxItems);
+  let start = items.length, found = 0;
+  while (start > 0 && found < turns) {
+    if (start <= earliest) return null;
+    if (userQuestion(items[--start])) found++;
+  }
+  const extended = extendReportStart(items, start, earliest);
+  return extended === null ? null : finishWindow(items, extended, earliest);
+}
+
+function newestTailSlice(items: Item[], size: number, maxItems: number): FeedWindow | null {
+  if (!items.length || size <= 0) return null;
+  const earliest = Math.max(0, items.length - maxItems);
+  let start = Math.max(0, items.length - size);
+  while (start < items.length && start > 0 && items[start].seq === items[start - 1].seq) start++;
+  if (start >= items.length) return null;
+  const extended = extendReportStart(items, start, earliest);
+  return extended === null ? null : finishWindow(items, extended, earliest);
+}
+
+/** Newest two turns, then one turn, then progressively smaller newest item tails; whichever first fits the caller's
+ *  item count and byte budget is cached with `hasMore` set when older items were left out. */
+function feedCacheSlices(items: Item[], maxItems: number): FeedWindow[] {
+  const out: FeedWindow[] = [];
+  const add = (window: FeedWindow | null) => {
+    if (!window || window.items.length > maxItems || out.some((entry) => entry.start === window.start)) return;
+    out.push(window);
+  };
+  add(newestTurnsSlice(items, 2, maxItems));
+  add(newestTurnsSlice(items, 1, maxItems));
+  for (let size = Math.min(maxItems, items.length); size >= 1; size = size > 1 ? Math.floor(size / 2) : 0) {
+    add(newestTailSlice(items, size, maxItems));
+  }
+  return out;
+}
+
+export type FeedItemCleaner = (items: Item[]) => Item[] | null;
+
+function cleanCacheItems(items: Item[]): Item[] | null {
+  try {
+    return JSON.parse(JSON.stringify(items.map(publicRefusalItem), withoutImageBodies)) as Item[];
+  } catch {
+    return null;
+  }
+}
+
+/** Build the first cache page whose slice fits `fits`, degrading from two turns to one turn to a bounded item tail. */
+export function selectFeedCachePage(
+  value: FeedCache,
+  maxItems: number,
+  fits: (page: FeedCache) => boolean,
+  clean: FeedItemCleaner = (items) => items.map(publicRefusalItem),
+): FeedCache | null {
+  if (conversationDeleted(value.machineID, value.sessionID)) return null;
+  const rawItems = value.items;
+  const slices = rawItems.length ? feedCacheSlices(rawItems, maxItems) : [{ start: 0, items: [] }];
+  for (const slice of slices) {
+    const items = clean(slice.items);
+    if (!items) continue;
+    const page: FeedCache = {
+      machineID: value.machineID, sessionID: value.sessionID, manager: value.manager,
+      items, hasMore: value.hasMore || slice.start > 0, history: value.history,
+      clearFloorSeq: value.clearFloorSeq, coveredSeq: value.coveredSeq, rev: value.rev, updatedAt: value.updatedAt,
+    };
+    if (fits(page)) return page;
+  }
+  return null;
+}
+
 export function writeFeedCache(scope: string | null, value: FeedCache): boolean {
   if (conversationDeleted(value.machineID, value.sessionID)) return false;
   if (!scope || scope !== feedCacheScope()) return false;
   try {
-    const window = newestTurnsSlice(value.items);
-    if (!window) {
-      oversized = null;
-      discardStaleCache(scope);
+    const chosen: { raw?: string } = {};
+    const page = selectFeedCachePage(value, FEED_CACHE_MAX_ITEMS, (candidate) => {
+      if (exceedsTextFloor(candidate.items)) return false;
+      const raw = serializePage(candidate);
+      if (raw === null) return false;
+      chosen.raw = raw;
+      return true;
+    });
+    if (!page || chosen.raw === undefined) {
+      // Keep any existing valid snapshot when the replacement cannot be prepared; only a clear boundary advance
+      // invalidates it immediately.
+      if (value.clearFloorSeq !== undefined) {
+        try {
+          const raw = localStorage.getItem(storageKey(scope));
+          const existing = raw ? JSON.parse(raw) as FeedCache : null;
+          if (existing && (existing.clearFloorSeq === undefined || value.clearFloorSeq > existing.clearFloorSeq)) {
+            localStorage.removeItem(storageKey(scope));
+          }
+        } catch { /* Best effort. */ }
+      }
       return false;
     }
-    const { start, items: rawItems } = window;
-    const hasMore = value.hasMore || start > 0;
-    if (matchesOversized(scope, value, hasMore, rawItems)) {
-      discardStaleCache(scope);
-      return false;
-    }
-    const page: FeedCache = {
-      machineID: value.machineID, sessionID: value.sessionID, manager: value.manager,
-      items: rawItems.map(publicRefusalItem), hasMore, history: value.history,
-    };
-    const raw = exceedsTextFloor(page.items) ? null : serializePage(page);
-    if (raw === null) {
-      discardStaleCache(scope);
-      oversized = { scope, machineID: value.machineID, sessionID: value.sessionID, manager: value.manager, history: value.history, hasMore, items: rawItems.map(item => new WeakRef(item)) };
-      return false;
-    }
-    oversized = null;
-    if (!validFeed(page) || containsCredential(raw)) {
-      discardStaleCache(scope);
-      return false;
-    }
-    localStorage.setItem(storageKey(scope), raw);
+    if (!validFeed(page) || containsCredential(chosen.raw) || page.items.some(hasPrivateRefusal)) return false;
+    localStorage.setItem(storageKey(scope), chosen.raw);
     return true;
   } catch {
-    oversized = null;
-    discardStaleCache(scope);
     return false;
   }
 }
@@ -373,7 +446,7 @@ export function discardMemoryPage(scope: string | null, mid: string, sid: string
 }
 
 function fitsMemoryBudget(page: FeedCache): boolean {
-  let remaining = FEED_CACHE_MAX_BYTES;
+  let remaining = FEED_CACHE_MAX_SESSION_BYTES;
   function fits(value: unknown, depth: number): boolean {
     remaining -= 16 + (typeof value === "string" ? value.length * 2 : 0);
     if (remaining < 0 || depth > 32) return false;
@@ -388,20 +461,24 @@ function fitsMemoryBudget(page: FeedCache): boolean {
   return fits(page, 0);
 }
 
-/** An empty page is not kept: it would stand in for the loading state with nothing to show. */
+/** An empty page is not kept: it would stand in for the loading state with nothing to show. A replacement that
+ *  cannot be prepared leaves any existing valid snapshot in place. */
 export function writeMemoryPage(scope: string | null, value: FeedCache): void {
   if (conversationDeleted(value.machineID, value.sessionID)) return;
   if (!scope || scope !== feedCacheScope()) return;
   const key = memoryKey(scope, value.machineID, value.sessionID);
+  if (!value.items.length) {
+    memoryPages.delete(key);
+    return;
+  }
+  const page = selectFeedCachePage(value, FEED_CACHE_MAX_SESSION_ITEMS, fitsMemoryBudget, cleanCacheItems);
+  if (!page) {
+    const existing = memoryPages.get(key);
+    if (existing && value.clearFloorSeq !== undefined
+      && (existing.clearFloorSeq === undefined || value.clearFloorSeq > existing.clearFloorSeq)) memoryPages.delete(key);
+    return;
+  }
   memoryPages.delete(key);
-  if (!value.items.length) return;
-  const window = newestTurnsSlice(value.items);
-  if (!window) return;
-  const page: FeedCache = {
-    machineID: value.machineID, sessionID: value.sessionID, manager: value.manager, history: value.history,
-    items: window.items.map(publicRefusalItem), hasMore: value.hasMore || window.start > 0,
-  };
-  if (!fitsMemoryBudget(page)) return;
   memoryPages.set(key, page);
   if (memoryPages.size > MEMORY_PAGES) memoryPages.delete(memoryPages.keys().next().value!);
 }

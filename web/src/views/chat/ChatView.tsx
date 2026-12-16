@@ -591,7 +591,7 @@ export function ChatView(props: Parameters<typeof ActiveChatView>[0]) {
   return <ApprovalHostChat.Provider value={props}><ActiveChatView {...props} /></ApprovalHostChat.Provider>;
 }
 
-function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launching, onToggleSidebar, topCenter, inPage, embedded, embeddedPanel, panel: chrome, terminalAvailable, banner, offline, mainCache, onNewestItemsRequested, onFirstItemsRead, refreshError, onRefresh, headerActions, landAt: requestedAt, findSource, placeholder: askPlaceholder }: {
+function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launching, onToggleSidebar, topCenter, inPage, embedded, embeddedPanel, panel: chrome, terminalAvailable, banner, offline, mainCache, cache, onNewestItemsRequested, onFirstItemsRead, refreshError, onRefresh, headerActions, landAt: requestedAt, findSource, placeholder: askPlaceholder }: {
   mid: string;
   sid: string;
   assistant?: boolean;
@@ -620,6 +620,8 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   offline?: string;
   /** Only the main conversation keeps its latest page across browser loads. */
   mainCache?: { scope: string; manager?: string };
+  /** Unified multi-session page cache; main conversations also mirror to `mainCache`'s localStorage page. */
+  cache?: { scope: string; manager?: string; main?: boolean };
   onNewestItemsRequested?: () => void;
   onFirstItemsRead?: () => void;
   refreshError?: string;
@@ -788,7 +790,8 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     warmMarkdown();
   }, [onNewestItemsRequested]);
   const live = useTranscript(mid, sid, {
-    starting: Boolean(launching), updatedAt: session?.updated_at, rev: session?.rev, cache: mainCache, assistant,
+    starting: Boolean(launching), updatedAt: session?.updated_at, rev: session?.rev, clearFloorSeq: session?.clear_floor_seq,
+    cache: cache ?? (mainCache ? { ...mainCache, main: true } : undefined), assistant,
     idle: idle || state === "needs_you", pendingInput: () => previewInput.current,
     onNewestItemsRequested: isMain ? onMainNewestItemsRequested : onNewestItemsRequested, onFirstItemsRead, isFollowing,
   });
@@ -4983,6 +4986,9 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
             lower={Boolean(picked && !search.open)}
           />
         )}
+        {live.cacheRefreshing && !viewingHistory && !embedded && (
+          <CacheUpdatingPill lower={Boolean(picked && !search.open) || showNotLivePill} />
+        )}
       </div>
 
       <div
@@ -5325,6 +5331,20 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     <LinkManager.Provider value={session?.manager}>
       <ReviewSourceContext.Provider value={reviewSource}>{page}</ReviewSourceContext.Provider>
     </LinkManager.Provider>
+  );
+}
+
+/** Over the chat's top edge while a cached transcript is older than the session and the newest tail is still syncing. */
+export function CacheUpdatingPill({ lower }: { lower?: boolean }) {
+  return (
+    <div role="status" aria-live="polite" data-testid="chat-cache-updating" data-cache-refreshing="true"
+      className={lower ? "pointer-events-none absolute top-14 left-1/2 z-20 -translate-x-1/2" : "pointer-events-none absolute top-3 left-1/2 z-20 -translate-x-1/2"}
+      style={{ animation: "fade-up 150ms ease-out both" }}>
+      <div className="flex h-8 items-center gap-2 rounded-full border border-line bg-surface px-3 text-label leading-none whitespace-nowrap text-ink-2 shadow-raised">
+        <Icon name="history" size={12} className="shrink-0" />
+        <span>{t("chat-chatview.cache_updating")}</span>
+      </div>
+    </div>
   );
 }
 
