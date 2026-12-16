@@ -429,7 +429,8 @@ func agentState(sess proto.Session, seenAt time.Time) string {
 // supersededNeedYouKeys maps the in-memory to-do book onto fleetstate's pure
 // supersession rule: sessions whose stale needs-you wait a closed/cancelled to-do
 // or a hand-off has overtaken. Read-only and never loads the book, so the hot list
-// path stays side-effect free.
+// path stays side-effect free. Todo agent machine ids are stored canonical; call
+// sites canonicalize their own keys too.
 func (s *Service) supersededNeedYouKeys() map[[2]string]struct{} {
 	s.todos.mu.RLock()
 	tasks := make([]fleetstate.OwnedTask, 0, len(s.todos.todos))
@@ -444,12 +445,7 @@ func (s *Service) supersededNeedYouKeys() map[[2]string]struct{} {
 		tasks = append(tasks, task)
 	}
 	s.todos.mu.RUnlock()
-	keys := fleetstate.SupersededKeys(tasks)
-	out := make(map[[2]string]struct{}, len(keys))
-	for k := range keys {
-		out[[2]string{s.canonical(k[0]), k[1]}] = struct{}{}
-	}
-	return out
+	return fleetstate.SupersededKeys(tasks)
 }
 
 func (s *Service) supervisedWorkerLauncherFailure(ctx context.Context, sess proto.Session) bool {
