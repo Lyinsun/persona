@@ -166,20 +166,32 @@ value.
 
 `builtin` rules without `text` use the built-in wording in the owner's language; editing one stores its `text`. `quiet` is `{"start":"23:00","end":"07:00"}` in the owner's time zone, or null.
 
+Proactive Feishu oncall trigger settings and undoable automatic tightenings are declared server-side in `internal/assistant/settings` and `internal/assistant/settingsmeta` (with `en`, `zh-Hans`, and `ja` labels/descriptions via `persona_settings`, and stored in `assistant.urgent_call` with Postgres revision CAS):
+
+- `assistant.urgent_call.oncall.enabled` (`bool`, default `false`): per-trigger switch for Feishu oncall P0/P1 alerts (inactive until `trusted_senders` is non-empty).
+- `assistant.urgent_call.oncall.p0_break_quiet` (`bool`, default `false`): allow only oncall P0 notices to ring during quiet hours (P1 never breaks quiet hours).
+- `assistant.urgent_call.oncall.push_window_minutes` (`int` 2–5, default `3`): push-before-call wait window before escalating an unhandled card.
+- `assistant.urgent_call.oncall.min_severity` (`"P1"` or `"P0"`, default `"P1"`): minimum severity eligible to ring.
+- `assistant.urgent_call.oncall.trusted_senders` (`[]string`, default `[]`): Feishu bot `app_id` / `open_bot_id` whitelist (`get` also lists recently observed candidate bots from `oncall_candidates` and states why an empty list keeps the trigger inactive).
+- `assistant.urgent_call.oncall.trusted_chats` (`[]string`, default `[]`): optional Feishu `chat_id` filter.
+- `assistant.urgent_call.auto_tightenings` (`get` / `remove`): lists active automatic tightenings and undoes an entry by `id` or `rule_id`.
+
 ## Wire
 
 | Where | What |
 | --- | --- |
 | Tool `urgent_call` | `{title (≤ 30 characters, shown on the lock screen), why: "owner_asked" \| "rule", owner_quote?, rule?, happening?, interaction_id?, body?}` → text for the model: ringing (and when it rings again), or why it did not ring and that the matter went as a P0 notification |
 | `persona_settings` `urgent_call.rules` | get, and add `{text}` / update `{id, text}` / remove `{id}` through the owner's approval card |
+| `persona_settings` `assistant.urgent_call.*` | `oncall.enabled`, `oncall.p0_break_quiet`, `oncall.push_window_minutes`, `oncall.min_severity`, `oncall.trusted_senders`, `oncall.trusted_chats`, `auto_tightenings` (`get`/`set` or `get`/`remove` through the owner's approval card) |
 | A scheduled follow-up | Its run is a turn in the conversation that asked for it, so "call me at 7" is that turn's `urgent_call` with the owner's words |
 | Bus `call.ring` (manager → hub) | `{call: {id, title, conversation_id, interaction_id?, attempt, ttl, kind?}}` → `{devices, reason?}`; `kind` `review` for a review meeting's call, absent for an urgent one |
 | VoIP push (sealed) | `{"urgent_call": {"id", "title", "manager", "conversation_id", "attempt", "kind"?}, "iat", "hub_id"}` |
 | `POST /api/v1/devices` | adds `voip_token`, `voip_grant`, `voip_error` (relay registration with topic `<bundle id>.voip`) |
 | `GET /api/v1/assistant/calls?conversation=<id>` | The conversation's calls of the last 30 days, for its call rows |
-| `GET /api/v1/assistant/calls/{id}` | the matter: title, why, rule text, happening, the card, conversation; a review meeting's call adds `kind`, `review` and `max_seconds` |
+| `GET /api/v1/assistant/calls/{id}` | the matter: title, why, rule text, happening, the card, conversation, `context_packet`, `feedback`; a review meeting's call adds `kind`, `review` and `max_seconds` |
 | `POST /api/v1/assistant/calls/{id}/state` | `{state: "answered" \| "declined" \| "missed" \| "ended" \| "seen", seconds?, outcome?, transcript?}` |
-| `GET` / `PUT /api/v1/assistant/urgent-call`, `POST …/test` | The settings and how many matters rang today; a test call |
+| `POST /api/v1/assistant/calls/{id}/feedback` | `{verdict: "worth_it" \| "push_enough"}` (ended calls only, once per call; two consecutive `push_enough` tighten the rule) |
+| `GET` / `PUT /api/v1/assistant/urgent-call`, `POST …/test`, `POST …/undo-tighten` | The settings (`triggers`, `oncall_p0_break_quiet`, `auto_tightenings`), `oncall_candidates`, how many matters rang today; a test call; undo an automatic tightening by `id` or `rule_id` |
 | WebSocket `urgent_call` (ws.broadcast) | `{id, state, conversation}`: ends a ringing call handled elsewhere |
 | Voice `start` | `mode: "call"`, `call_id`; feature `call` |
 

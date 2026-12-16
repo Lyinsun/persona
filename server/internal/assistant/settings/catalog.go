@@ -41,6 +41,14 @@ const (
 	// TerminalCooldownKey is the terminal-model-unavailable cooldown document (#32524); the resolved config and
 	// validation live in internal/assistant/models.
 	TerminalCooldownKey = "assistant.model_terminal_cooldown"
+	// Urgent-call oncall trigger & auto-tightening settings declared in the manager settings catalog and settingsmeta.
+	UrgentCallOncallEnabledKey        = "assistant.urgent_call.oncall.enabled"
+	UrgentCallOncallP0BreakQuietKey   = "assistant.urgent_call.oncall.p0_break_quiet"
+	UrgentCallOncallPushWindowKey     = "assistant.urgent_call.oncall.push_window_minutes"
+	UrgentCallOncallMinSeverityKey    = "assistant.urgent_call.oncall.min_severity"
+	UrgentCallOncallTrustedSendersKey = "assistant.urgent_call.oncall.trusted_senders"
+	UrgentCallOncallTrustedChatsKey   = "assistant.urgent_call.oncall.trusted_chats"
+	UrgentCallAutoTighteningsKey      = "assistant.urgent_call.auto_tightenings"
 )
 
 // promptSlimTierNote ends the catalog entry of each prompt-slimming switch (autonomy.PromptSlimSetting).
@@ -105,9 +113,16 @@ var managerCatalog = sync.OnceValue(func() map[string]assistantwire.Setting {
 			About: "How long the woken supervisor may leave a watch stall unhandled before the main conversation receives the escalation once. 1-120; nil or an invalid value uses 30 minutes.",
 			Value: "integer minutes 1-120 (default 30)",
 		},
-		AgentNotesDispatchKey:      LocalizeAgentKnowledgeSetting(assistantwire.Setting{Key: AgentNotesDispatchKey}, i18n.En),
-		AgentNotesDispatchBytesKey: LocalizeAgentKnowledgeSetting(assistantwire.Setting{Key: AgentNotesDispatchBytesKey}, i18n.En),
-		AgentBackgroundSearchKey:   LocalizeAgentKnowledgeSetting(assistantwire.Setting{Key: AgentBackgroundSearchKey}, i18n.En),
+		AgentNotesDispatchKey:             LocalizeAgentKnowledgeSetting(assistantwire.Setting{Key: AgentNotesDispatchKey}, i18n.En),
+		AgentNotesDispatchBytesKey:        LocalizeAgentKnowledgeSetting(assistantwire.Setting{Key: AgentNotesDispatchBytesKey}, i18n.En),
+		AgentBackgroundSearchKey:          LocalizeAgentKnowledgeSetting(assistantwire.Setting{Key: AgentBackgroundSearchKey}, i18n.En),
+		UrgentCallOncallEnabledKey:        LocalizeAgentKnowledgeSetting(assistantwire.Setting{Key: UrgentCallOncallEnabledKey}, i18n.En),
+		UrgentCallOncallP0BreakQuietKey:   LocalizeAgentKnowledgeSetting(assistantwire.Setting{Key: UrgentCallOncallP0BreakQuietKey}, i18n.En),
+		UrgentCallOncallPushWindowKey:     LocalizeAgentKnowledgeSetting(assistantwire.Setting{Key: UrgentCallOncallPushWindowKey}, i18n.En),
+		UrgentCallOncallMinSeverityKey:    LocalizeAgentKnowledgeSetting(assistantwire.Setting{Key: UrgentCallOncallMinSeverityKey}, i18n.En),
+		UrgentCallOncallTrustedSendersKey: LocalizeAgentKnowledgeSetting(assistantwire.Setting{Key: UrgentCallOncallTrustedSendersKey}, i18n.En),
+		UrgentCallOncallTrustedChatsKey:   LocalizeAgentKnowledgeSetting(assistantwire.Setting{Key: UrgentCallOncallTrustedChatsKey}, i18n.En),
+		UrgentCallAutoTighteningsKey:      LocalizeAgentKnowledgeSetting(assistantwire.Setting{Key: UrgentCallAutoTighteningsKey}, i18n.En),
 		"assistant.space_local_review_enabled": {
 			Title: "Quick draft review in private spaces",
 			About: "off (the default): nothing changes. on: conversations inside an isolated space (the health space, or one whose information stays out of the knowledge base and is confirmed before it leaves) may ask the plan review model for one stateless, tool-free second look at a draft they pass, only in a turn the user sent; nothing else is sent, nothing is stored, and no outbound confirmation is raised because the draft never leaves the space",
@@ -1223,6 +1238,13 @@ var CardTitleKeys = map[string]string{
 	"assistant.admission":                           "title_admission",
 	"tasks.trust":                                   "title_task_trust",
 	"assistant.dashboards":                          "title_dashboards",
+	UrgentCallOncallEnabledKey:                      "title_urgent_call_oncall_enabled",
+	UrgentCallOncallP0BreakQuietKey:                 "title_urgent_call_oncall_p0_break_quiet",
+	UrgentCallOncallPushWindowKey:                   "title_urgent_call_oncall_push_window_minutes",
+	UrgentCallOncallMinSeverityKey:                  "title_urgent_call_oncall_min_severity",
+	UrgentCallOncallTrustedSendersKey:               "title_urgent_call_oncall_trusted_senders",
+	UrgentCallOncallTrustedChatsKey:                 "title_urgent_call_oncall_trusted_chats",
+	UrgentCallAutoTighteningsKey:                    "title_urgent_call_auto_tightenings",
 }
 
 func LocalizeAgentKnowledgeSetting(entry assistantwire.Setting, lang i18n.Lang) assistantwire.Setting {
@@ -1239,6 +1261,14 @@ func LocalizeAgentKnowledgeSetting(entry assistantwire.Setting, lang i18n.Lang) 
 	case AgentBackgroundSearchKey:
 		entry.Title = i18n.T(lang, prefix+"title_agent_background_search")
 		entry.About = i18n.T(lang, prefix+"about_agent_background_search")
+	case UrgentCallOncallEnabledKey, UrgentCallOncallP0BreakQuietKey, UrgentCallOncallPushWindowKey,
+		UrgentCallOncallMinSeverityKey, UrgentCallOncallTrustedSendersKey, UrgentCallOncallTrustedChatsKey,
+		UrgentCallAutoTighteningsKey:
+		suffix := strings.ReplaceAll(strings.TrimPrefix(entry.Key, "assistant."), ".", "_")
+		entry.Title = i18n.T(lang, prefix+"title_"+suffix)
+		entry.About = i18n.T(lang, prefix+"about_"+suffix)
+		entry.Value = i18n.T(lang, prefix+"value_"+suffix)
+		return entry
 	default:
 		return entry
 	}

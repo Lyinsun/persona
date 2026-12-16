@@ -673,8 +673,8 @@ func (s *Service) allOwnSettings() []ownSetting {
 			},
 			set: s.setMemoryHandoffStanding},
 		s.trustSetting(),
-		s.urgentRulesSetting(), // urgent_call_rules.go
 	}
+	settings = append(settings, urgentCallOwnSettings(s)...)
 	settings = append(settings, s.labsOwnSettings()...)
 	if s.managerIdentity() == assistantwire.AssistantID {
 		settings = append(settings, s.webFontSetting("sans"), s.webFontSetting("mono"))
