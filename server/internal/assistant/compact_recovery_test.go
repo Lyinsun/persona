@@ -113,13 +113,13 @@ func TestGoldenCompactRecoveryConfiguredSummaryLanguage(t *testing.T) {
 	for _, tc := range []struct{ locale, want string }{{"zh-Hans", "压缩摘要必须使用简体中文"}, {"en", "Write every compaction summary in English"}, {"ja", "圧縮要約は必ず日本語"}} {
 		f.hello.Locale = tc.locale
 		got := s.Context(context.Background(), ContextParams{SessionID: "ordinary", MachineID: "server"})
-		if !strings.Contains(got.CompactInstructions, tc.want) || got.Recovery != "" {
+		if got.CompactInstructions == nil || !strings.Contains(*got.CompactInstructions, tc.want) || got.Recovery != "" {
 			t.Fatalf("locale %s: %+v", tc.locale, got)
 		}
-		if !strings.Contains(s.claudeMD(context.Background(), "server", false), got.CompactInstructions) {
+		if !strings.Contains(s.claudeMD(context.Background(), "server", false), *got.CompactInstructions) {
 			t.Fatal("automatic Claude compaction lost the configured instructions")
 		}
-		golden(t, "compact_instructions."+tc.locale, got.CompactInstructions)
+		golden(t, "compact_instructions."+tc.locale, *got.CompactInstructions)
 	}
 }
 

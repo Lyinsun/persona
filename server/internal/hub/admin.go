@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/hub/httpauth"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/osproc"
@@ -217,25 +218,9 @@ func adminPath(p string) bool {
 // send it without a preflight, which nothing here answers; a plugin upload is application/octet-stream, which needs
 // one too), same-origin fetch metadata, an Origin of this host.
 func adminWriteCheck(r *http.Request) (string, error) {
-	ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
 	p := path.Clean(r.URL.Path)
-	upload := r.Method == http.MethodPost && (p == adminUploadPath || p == legacyAdminUploadPath) && strings.HasPrefix(ct, "application/octet-stream")
-	if !strings.HasPrefix(ct, "application/json") && !upload {
-		return "csrf", errors.New("writes must be application/json")
-	}
-	if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" && site != "none" {
-		return "csrf", errors.New("cross-site request")
-	}
-	if origin := r.Header.Get("Origin"); origin != "" {
-		host := origin
-		if i := strings.Index(host, "://"); i >= 0 {
-			host = host[i+3:]
-		}
-		if !strings.EqualFold(host, r.Host) {
-			return "csrf", errors.New("cross-origin request")
-		}
-	}
-	return "", nil
+	upload := r.Method == http.MethodPost && (p == adminUploadPath || p == legacyAdminUploadPath)
+	return httpauth.WriteCheck(r, upload)
 }
 
 // adminPage serves web/admin/ (the admin UI's own page, built from web/admin/index.html): files under it as they are,

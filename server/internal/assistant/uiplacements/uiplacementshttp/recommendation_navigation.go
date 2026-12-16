@@ -51,6 +51,7 @@ func globalNavigationBuckets() []assistantwire.UIPlacementBucket {
 				web("core/navigation.conversation-row-origin", pinned),
 				web("core/navigation.conversation-row-timestamp", pinned),
 				web("core/navigation.conversation-row-secondary-hints", pinned),
+				web("core/navigation.conversation-row-direction-badge", hidden),
 			},
 		},
 		{

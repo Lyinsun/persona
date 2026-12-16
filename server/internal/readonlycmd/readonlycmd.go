@@ -1862,7 +1862,7 @@ func stdinStage(w []string) bool {
 		return w[0] == "tr" || len(a) == 0
 	case "paste":
 		return len(a) == 3 && a[0] == "-sd" && a[2] == "-"
-	case "expand", "unexpand", "sort", "uniq", "cut", "nl":
+	case "expand", "unexpand", "sort", "uniq", "cut", "nl", "tac", "fold", "fmt":
 		return scope{stdinOnly: true}.safeReadonlySegment(w, "")
 	}
 	return shellread.StreamFilter(w)
@@ -1914,7 +1914,7 @@ func (policy scope) safeReadonlyDu(args []string, cwd string) bool {
 		if !afterEnd && strings.HasPrefix(a, "-") && len(a) > 1 {
 			for j := 1; j < len(a); j++ {
 				switch a[j] {
-				case 's', 'h', 'k', 'm', 'a', 'c', 'x':
+				case 's', 'h', 'k', 'm', 'g', 'b', 'a', 'c', 'x':
 				case 'd':
 					val := a[j+1:]
 					if val == "" {
@@ -1958,7 +1958,7 @@ func (policy scope) safeReadonlyDf(args []string, cwd string) bool {
 		}
 		if !afterEnd && strings.HasPrefix(a, "-") && len(a) > 1 {
 			for j := 1; j < len(a); j++ {
-				if strings.IndexByte("hTkmPi", a[j]) < 0 {
+				if strings.IndexByte("hTkmgPil", a[j]) < 0 {
 					return false
 				}
 			}

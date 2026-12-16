@@ -1157,6 +1157,9 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 				if err != nil {
 					return "", fmt.Errorf("the role pipeline is not valid; no agent was started: %w", err)
 				}
+				if preview.Stages[0].PersonalAgent != nil {
+					return "", errors.New("use a task plan or the task pipeline to start with a personal Agent; no terminal was started")
+				}
 				a.Prompt = preview.Stages[0].Prompt
 				rolePipeline = &in
 			}
@@ -1221,7 +1224,7 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 			return "", fmt.Errorf("%w; no agent was started", err)
 		}
 		a.Cwd = proto.ExpandHome(a.Cwd, am.Home)
-		if !dispatch.spaceWorkspace() && !dispatch.scratchWorkspace() && assistantWorkspace(am, a.Cwd) {
+		if !dispatch.spaceWorkspace() && !dispatch.scratchWorkspace() && s.agentWorkdirBlocked(ctx, am, a.Cwd) {
 			return "", i18n.Err("rpc-errors.agent_assistant_workspace")
 		}
 		if dispatch.spaceWorkspace() || dispatch.scratchWorkspace() {
@@ -1256,9 +1259,29 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		decision := newPlacement(am.ID, "enforce")
 		ctx = context.WithValue(ctx, placementKey{}, decision)
 		var fit models.StartAgent
-		resolved, tierChoice, err := s.models().ResolveLaunch(ctx, models.LaunchResolveReq{
+		req := models.LaunchResolveReq{
 			Draft: draftIn, DraftFn: launchadapt.DraftFromAgentStart, EntryPoint: "agent_start", DescribePreset: true, TaskDispatch: s.collaborationRolesEnabled(ctx), Space: callerSpace, DirectionID: s.callerDirection(ctx, self), Target: &am, OutAgent: &fit, RequireLauncher: a.Pool != "", FailClosedReadonly: true, Caller: assistantwire.LaunchCallerInput{Ceiling: callerCeiling, CeilingSource: callerCeilingSource, Outbound: "allowed"},
-		})
+		}
+		resolved, tierChoice, err := s.models().ResolveLaunch(ctx, req)
+		// Resolve a failed default on the actual destination before confirmation.
+		// Never use the failed pair itself when no suitable machine was found.
+		note := ""
+		if failed := models.HealthBlockedLauncher(err); failed != "" && draftIn.Launcher == "" && a.Pool == "" && !dispatch.spaceWorkspace() {
+			admCfg := s.admissionSettings(ctx)
+			if alt, why, moved := s.models().HealthDetour(ctx, am, failed, func(cand Device) bool {
+				if key, args, err := admissionline.CheckTaskDedicatedMachine(firstNonEmpty(cand.Name, cand.ID), admCfg, cand.ID, s.canonical, nil); err != nil {
+					s.placementHit(ctx, cand.ID, key, args)
+					return false
+				}
+				return true
+			}); moved {
+				decision.markPending(alt.ID)
+				a.Cwd, am, note = models.Rehome(a.Cwd, am, alt), alt, why
+				req.Draft.Machine, req.Draft.Workdir = am.ID, a.Cwd
+				resolved, tierChoice, err = s.models().ResolveLaunch(ctx, req)
+			}
+		}
+		decision.Reason = note
 		if err != nil {
 			if len(decision.candidate(am.ID).Hits) > 0 {
 				decision.ReasonKey = "launcher_missing"
@@ -1309,11 +1332,12 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		if a.AgyMode != "" && fit.Agent == agentprompt.Antigravity {
 			where += " · agy_mode=" + a.AgyMode
 		}
-		// A managed Space worker on the Space host stays inside that Space and inherits its categories: the owner's
+		// A Space worker on the Space host stays inside that Space and inherits its categories: the owner's
 		// current request is the confirmation, so do not ask again. Another computer, another Space and every outward
 		// send keep the existing boundary check.
-		internalSpaceStart := dispatch.spaceWorkspace() && callerSpace != "" && dispatch.Workspace != nil &&
-			dispatch.Workspace.Space == callerSpace && s.canonical(am.ID) == s.canonical(dispatch.Machine) &&
+		ownManaged := dispatch.spaceWorkspace() && dispatch.Workspace.Space == callerSpace
+		ownWorkdir := (dispatch.Workspace == nil || dispatch.Workspace.Mode == workspaceNone) && s.spaceSlugAt(ctx, am, a.Cwd) == callerSpace
+		internalSpaceStart := callerSpace != "" && (ownManaged || ownWorkdir) && s.canonical(am.ID) == s.canonical(dispatch.Machine) &&
 			s.canonical(am.ID) == s.canonical(machine) && s.verifiedOwnerRequestTurn(ctx, machine, self)
 		if !internalSpaceStart {
 			target := ""
@@ -1350,40 +1374,8 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		if a.Ultracode {
 			params["ultracode"] = true
 		}
-		// A launcher that failed its health check here runs on a machine where it works (launcher_health_check.go).
 		picked := gated
 		launcher := s.models().StartLauncher(ctx, picked)
-		alt, note, moved := am, "", false
-		if a.Pool == "" && !proto.IsAgyAccountLauncher(launcher) {
-			admCfg := s.admissionSettings(sctx)
-			alt, note, moved = s.models().HealthDetour(ctx, am, launcher, func(cand Device) bool {
-				if key, args, err := admissionline.CheckTaskDedicatedMachine(firstNonEmpty(cand.Name, cand.ID), admCfg, cand.ID, s.canonical, nil); err != nil {
-					s.placementHit(ctx, cand.ID, key, args)
-					return false
-				}
-				return true
-			})
-		}
-		decision.Reason = note
-		if moved {
-			decision.markPending(alt.ID)
-			a.Cwd = models.Rehome(a.Cwd, am, alt)
-			params["cwd"], am = a.Cwd, alt
-			detourDraft := draftIn
-			detourDraft.Machine, detourDraft.Workdir = alt.ID, a.Cwd
-			reResolved, rePick, rerr := s.models().ResolveLaunch(sctx, models.LaunchResolveReq{
-				Draft: detourDraft, DraftFn: launchadapt.DraftFromAgentStart, EntryPoint: "agent_start", DescribePreset: true, TaskDispatch: s.collaborationRolesEnabled(ctx), Space: callerSpace, Target: &alt, OutAgent: &fit, RequireLauncher: a.Pool != "", FailClosedReadonly: true, Caller: assistantwire.LaunchCallerInput{Ceiling: callerCeiling, CeilingSource: callerCeilingSource, Outbound: "allowed"},
-			})
-			if rerr != nil {
-				return "", fmt.Errorf("%w; no agent was started", rerr)
-			}
-			if !resolved.SameExplicitChoices(reResolved) {
-				return "", fmt.Errorf("detour computer %s cannot preserve explicit launch choices; no agent was started", alt.Name)
-			}
-			resolved, tierChoice = reResolved, rePick
-			picked = cmp.Or(resolved.LegacyLauncher, resolved.Runtime)
-			prompt = s.withRoleInstruction(ctx, fit.Agent, a.Prompt, tierChoice)
-		}
 		s.models().ApplyResolvedToParams(sctx, resolved, params)
 		companion := resolved.Host == "companion" && strings.TrimSpace(a.Host) == ""
 		prompt = agentprompt.ApplyAgyMode(fit.Agent, a.AgyMode, prompt)

@@ -354,3 +354,71 @@ func TestReadOnlyStreamFiltersFindTreeDuDf(t *testing.T) {
 		}
 	}
 }
+
+func TestReadOnlyPsDockerPipedStagesAndDuDfFalsePositives(t *testing.T) {
+	base := t.TempDir()
+	root := filepath.Join(base, "work")
+	secretDir := filepath.Join(base, "secret")
+	for _, d := range []string{root, secretDir} {
+		if err := os.MkdirAll(d, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(root, "source.go"), []byte("package main\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(secretDir, ".env"), []byte("KEY=1\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	allowed := []string{
+		"ps -eo pid,comm --no-headers",
+		"ps -axo pid,command",
+		"ps auxww",
+		"ps --pid=1234 --format=pid,comm",
+		"docker ps -aq",
+		"docker logs -t -n 50 app",
+		"docker compose ps -aq",
+		"git log --oneline | tac",
+		"cat source.go | fold -s -w 80",
+		"cat source.go | fmt -w 80",
+		"du -sb .",
+		"du -sg .",
+		"df -hl",
+		"df -g",
+	}
+	for _, line := range allowed {
+		raw, _ := json.Marshal(map[string]string{"command": line})
+		if v := EvaluateForDispatch(raw, root, nil); !v.Allowed {
+			t.Errorf("dispatch %q = %+v, want allowed", line, v)
+		}
+		if !Safe(raw, root) {
+			t.Errorf("card %q = false, want true", line)
+		}
+	}
+
+	refused := []string{
+		"ps auxe",
+		"ps -E",
+		"ps -eE",
+		"docker logs -f app",
+		"docker logs -ft app",
+		"git log --oneline | tac source.go",
+		"cat source.go | fold -w 80 source.go",
+		"cat source.go | fmt -w 80 ../secret/.env",
+		"du -sb ../secret",
+		"df -hl ../secret/.env",
+	}
+	for _, line := range refused {
+		raw, _ := json.Marshal(map[string]string{"command": line})
+		if v := EvaluateForDispatch(raw, root, nil); v.Allowed {
+			t.Errorf("dispatch %q = allowed, want denied", line)
+		}
+	}
+	for _, line := range []string{"du -sb ..", "df -hl .."} {
+		raw, _ := json.Marshal(map[string]string{"command": line})
+		if Safe(raw, root) {
+			t.Errorf("card %q = true, want false", line)
+		}
+	}
+}

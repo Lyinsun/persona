@@ -107,17 +107,18 @@ export class ChatDraftStore {
       const same = (item: Record<string, Object>): boolean => Wire.text(item, 'target') === target && Wire.text(item, 'id') === id;
       if (action) snapshot['heldActions'] = actions.filter((item: Record<string, Object>) => !same(item)).concat([action]);
       else if (actions.some((item: Record<string, Object>) => same(item) && Wire.bool(item, 'deleted'))) return;
-      const sessions = Wire.rows(snapshot, 'sessions');
-      let saved = sessions.find((row: Record<string, Object>) => Wire.text(row, 'machine') === owner.machine &&
+      const listKey = owner.kind === 'conversation' ? 'conversations' : 'sessions';
+      const rows = Wire.rows(snapshot, listKey);
+      let saved = rows.find((row: Record<string, Object>) => Wire.text(row, 'machine') === owner.machine &&
         (Wire.text(row, 'session') || Wire.text(row, 'id')) === (owner.session || owner.id));
-      if (!saved && (held || (action && !Wire.bool(action, 'deleted')))) { saved = original; sessions.push(saved); }
+      if (!saved && (held || (action && !Wire.bool(action, 'deleted')))) { saved = original; rows.push(saved); }
       if (saved) {
         const data = Wire.parse(Wire.text(saved, 'raw', '{}')), entries = Wire.rows(data, 'undelivered');
         if (action && Wire.bool(action, 'deleted')) data['undelivered'] = entries.filter((item: Record<string, Object>) => Wire.text(item, 'id') !== id);
         else if (held && !entries.some((item: Record<string, Object>) => Wire.text(item, 'id') === id)) data['undelivered'] = entries.concat([held]);
         saved['raw'] = JSON.stringify(data);
       }
-      snapshot['sessions'] = sessions;
+      snapshot[listKey] = rows;
       await this.local.put(key, JSON.stringify(snapshot), epoch);
     });
   }

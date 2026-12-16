@@ -23,6 +23,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/repositorystore"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistant/views"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/extmgr"
@@ -1191,7 +1192,7 @@ func TestDashboardsEndToEnd(t *testing.T) {
 		t.Fatalf("feed: %d %v", w.Code, err)
 	}
 	p, _ := database.AssistantPage(context.Background(), id)
-	if !slices.ContainsFunc(feed.Items, func(it FeedItem) bool { return it.Kind == views.FeedView && it.Ref == p.OfferView }) {
+	if !slices.ContainsFunc(feed.Items, func(it FeedItem) bool { return it.Kind == assistantwire.FeedView && it.Ref == p.OfferView }) {
 		t.Fatalf("the preview is in the feed: %+v", feed.Items)
 	}
 

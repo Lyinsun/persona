@@ -996,10 +996,6 @@ func ownerApprovalPhrase(v Settings, text string) bool {
 	return err == nil && settings.OwnerApprovalPhrase(phrases, text)
 }
 
-func ownerApprovalPhrasesForView(v Settings) []string {
-	return settings.OwnerApprovalPhrasesForView(v.OwnerApprovalPhrases, defaultOwnerApprovalPhrases)
-}
-
 func (s *Service) interjectBackground(ctx context.Context) bool {
 	v := s.settings(ctx).InterjectBackground
 	return v != nil && *v
@@ -1656,7 +1652,7 @@ func (s *Service) viewWithSettingsAndTopics(ctx context.Context, v Settings, wit
 		FollowDefaultsAcrossAgents:     v.FollowDefaultsAcrossAgents != nil && *v.FollowDefaultsAcrossAgents,
 		OwnerReplyApproval:             ownerReplyApprovalOn(v),
 		PersistentOwnerActionCards:     persistentOwnerActionCardsOn(v),
-		OwnerApprovalPhrases:           ownerApprovalPhrasesForView(v),
+		OwnerApprovalPhrases:           settings.OwnerApprovalPhrasesForView(v.OwnerApprovalPhrases, defaultOwnerApprovalPhrases),
 		AgentTasks:                     v.AgentTasks != nil && *v.AgentTasks,
 		TaskLessons:                    v.TaskLessons != nil && *v.TaskLessons,
 		WaitUntil:                      v.WaitUntil != nil && *v.WaitUntil,

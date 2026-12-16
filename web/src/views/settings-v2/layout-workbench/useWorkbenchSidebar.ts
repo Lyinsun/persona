@@ -7,6 +7,7 @@ import { useLoadedExtensionSlot } from "../../../lib/extension-slots";
 import { useChosenManager } from "../../../lib/manager-choice";
 import { useMessagesHome } from "../../../lib/messages-home";
 import {
+  DEFAULT_ROW_DISPLAY,
   isProtectedNavPage,
   resetHiddenNavPages,
   resetSidebarRowDisplay,
@@ -247,7 +248,7 @@ export function useWorkbenchSidebar(sidebarPrefs: SidebarPrefs, applyLocalEdit: 
   }, [localHiddenPages, pagesByKey, sharedOmittedPages, unmaskedArrangement]);
 
   const localHiddenRowEntries = useMemo(
-    () => SIDEBAR_ROW_META_DESCRIPTORS.filter((entry) => !localRowDisplay[entry.key]),
+    () => SIDEBAR_ROW_META_DESCRIPTORS.filter((entry) => DEFAULT_ROW_DISPLAY[entry.key] && !localRowDisplay[entry.key]),
     [localRowDisplay],
   );
 

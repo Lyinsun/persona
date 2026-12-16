@@ -30,4 +30,7 @@ type UILabs struct {
 	ReviewReport      LabChoice `json:"review_report"`
 	SidebarKeepPlace  LabChoice `json:"sidebar_keep_place"`
 	CodeProjects      LabChoice `json:"code_projects"`
+	// HideLeaderViewBar hides the pinned Focused/Full log switch bar in direction (leader) conversations while
+	// keeping the default Focused view and the inline fold summary rows (#33228).
+	HideLeaderViewBar LabChoice `json:"hide_leader_view_bar"`
 }

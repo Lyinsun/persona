@@ -85,7 +85,8 @@ func TestPublicRecommendationInitializesWebCatalog(t *testing.T) {
 			core/navigation.conversation-direction-todos=pinned core/navigation.conversation-direction-details=pinned
 			core/navigation.conversation-row-todo-tag=pinned core/navigation.conversation-row-machine=pinned
 			core/navigation.conversation-row-origin=pinned core/navigation.conversation-row-timestamp=pinned
-			core/navigation.conversation-row-secondary-hints=pinned`},
+			core/navigation.conversation-row-secondary-hints=pinned
+			core/navigation.conversation-row-direction-badge=hidden`},
 		{"core/navigation.sidebar-hover-card", `
 			core/navigation.hover-preview=pinned core/navigation.hover-chips=pinned core/navigation.hover-activity=pinned
 			core/navigation.hover-machine=pinned core/navigation.hover-workspace=pinned core/navigation.hover-branch=pinned

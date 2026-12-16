@@ -66,7 +66,6 @@
   "launcher_desktop_default_model": "{launcher} はあなたが新規エージェントで始める会話にだけ使うため、{to}で、選択したモデル{model}をそのまま使って実行します",
   "orca_chat_option_dropped": "{to} として開きます。{option} は使えないため、Orca の設定で実行します",
   "launcher_swapped_model": "{machine}に{launcher}がないため、{to}で、選択したモデル{model}をそのまま使って実行します",
-  "launcher_signed_out_default": "{machine} の {launcher} はサインインしていないため、{to}（既定のモデル）で実行します",
   "speed_resume": "speed {speed} は新しい Agent の開始時にのみ適用され、再開時には適用されません。launcher 自身の設定を使うには指定しないでください。",
   "retried_on_launcher": "{to} で開始し直しました：{from} は {machine} で開始できませんでした",
   "start_auto_retried": "一時的なエラーのあと自動で {count} 回やり直しました：{reason}",

@@ -616,6 +616,8 @@
   "item_sidebar_conv_pinned_section_desc": "在侧边栏会话列表中显示方向与置顶两个分区。",
   "item_sidebar_conv_recent_section": "最近会话分节",
   "item_sidebar_conv_recent_section_desc": "在侧边栏中显示最近会话分节。",
+  "item_sidebar_conv_row_direction_badge": "行内方向标识",
+  "item_sidebar_conv_row_direction_badge_desc": "在方向主会话的行尾显示方向图标标识。",
   "item_sidebar_conv_row_machine": "行内电脑标记",
   "item_sidebar_conv_row_machine_desc": "在会话行尾显示执行电脑胶囊标记。",
   "item_sidebar_conv_row_origin": "行内来源标记",

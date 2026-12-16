@@ -2830,7 +2830,11 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     setLeaderFullLog(full);
     try { localStorage.setItem(leaderModeKey, full ? "full" : "focused"); } catch { /* ignore storage errors */ }
   }, [leaderModeKey, setLeaderFullLog]);
-  const leaderFold = foldsLeaderChatBackground({ isLeader: isDirectionLeader, foldBackground, fullLog: leaderFullLog });
+  // The owner can hide the pinned Focused/Full log bar (#33228); while hidden the timeline stays Focused, so a
+  // remembered Full choice must not unfold automated rounds with no switch left to fold them back.
+  const hideLeaderViewBar = assistantInfo?.hide_leader_view_bar === true;
+  const effectiveLeaderFullLog = leaderFullLog && !hideLeaderViewBar;
+  const leaderFold = foldsLeaderChatBackground({ isLeader: isDirectionLeader, foldBackground, fullLog: effectiveLeaderFullLog });
   const inlineBackgroundFold = foldsMainChatBackground({ isMain, foldBackground, pushGrading }) || leaderFold;
   const latestReplyNeedsAttention = Boolean(turnFailure || relayNeedsAttention(session));
   // A reload shows the cached page before the hub's newest page comes (a stalled hub held that read across several
@@ -2851,8 +2855,8 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   const replyModelAgent = liveModelState ? session?.agent : undefined;
   const activeModelFallback = liveModelState ? session?.model_fallback : undefined;
   const allLines = useMemo(
-    () => stabilizeLines(lastLines.current, chatLines(displayItems, { live: !viewingHistory && lastLive && !outgoing, background: foldBackground, main: isMain, leader: isDirectionLeader, leaderFullLog, collaborationRoles, foldRoutineRelayReplies, pushGrading, latestReplyNeedsAttention, stale, needsYou: waitingOnUser, statusUnknown: stateUnknown, confirmingEmpty: compactingTail, asked: askedModel, replyModelAgent, activeModelFallback })),
-    [displayItems, viewingHistory, lastLive, outgoing, foldBackground, isMain, isDirectionLeader, leaderFullLog, collaborationRoles, foldRoutineRelayReplies, pushGrading, latestReplyNeedsAttention, stale, waitingOnUser, stateUnknown, compactingTail, askedModel, replyModelAgent, activeModelFallback],
+    () => stabilizeLines(lastLines.current, chatLines(displayItems, { live: !viewingHistory && lastLive && !outgoing, background: foldBackground, main: isMain, leader: isDirectionLeader, leaderFullLog: effectiveLeaderFullLog, collaborationRoles, foldRoutineRelayReplies, pushGrading, latestReplyNeedsAttention, stale, needsYou: waitingOnUser, statusUnknown: stateUnknown, confirmingEmpty: compactingTail, asked: askedModel, replyModelAgent, activeModelFallback })),
+    [displayItems, viewingHistory, lastLive, outgoing, foldBackground, isMain, isDirectionLeader, effectiveLeaderFullLog, collaborationRoles, foldRoutineRelayReplies, pushGrading, latestReplyNeedsAttention, stale, waitingOnUser, stateUnknown, compactingTail, askedModel, replyModelAgent, activeModelFallback],
   );
   lastLines.current = allLines;
   // The timeline split and the assistant display use the same history boundary: one feed walk per items change.
@@ -4633,7 +4637,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
           onOpenTodo={openTask}
         />
       )}
-      {isDirectionLeader && foldBackground && !notFound && displayItems.some((it) => !it.withdrawn) && (
+      {isDirectionLeader && foldBackground && !hideLeaderViewBar && !notFound && displayItems.some((it) => !it.withdrawn) && (
         <Suspense fallback={null}>
           <LeaderTimelineBar
             lines={allLines}

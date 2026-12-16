@@ -257,3 +257,117 @@ func TestLsofQueryAndFdReadsFalsePositives(t *testing.T) {
 		}
 	}
 }
+
+func TestProcessAndContainerQueryFalsePositives(t *testing.T) {
+	allowedPs := [][]string{
+		{"ps", "-eo", "pid,comm"},
+		{"ps", "-eo", "pid,ppid,%cpu,%mem,args", "--no-headers"},
+		{"ps", "-eopid,comm"},
+		{"ps", "-ao", "pid,comm"},
+		{"ps", "-axo", "pid,command"},
+		{"ps", "-ax"},
+		{"ps", "-fp", "1234"},
+		{"ps", "-fp1234,5678"},
+		{"ps", "-efww"},
+		{"ps", "-ww", "-p", "1234"},
+		{"ps", "auxw"},
+		{"ps", "auxww"},
+		{"ps", "axw"},
+		{"ps", "axww"},
+		{"ps", "axo", "pid,command"},
+		{"ps", "axwo", "pid,ppid,comm"},
+		{"ps", "--pid", "1234,5678"},
+		{"ps", "--pid=1234"},
+		{"ps", "--format", "pid,comm"},
+		{"ps", "--format=pid,ppid,args"},
+		{"ps", "-o", "pid comm"},
+	}
+	for _, w := range allowedPs {
+		if !ProcessQuery(w) {
+			t.Errorf("ProcessQuery(%q) = false, want true", w)
+		}
+	}
+
+	refusedPs := [][]string{
+		{"ps", "e"},
+		{"ps", "eww"},
+		{"ps", "auxe"},
+		{"ps", "axe"},
+		{"ps", "aex"},
+		{"ps", "axeo", "pid,comm"},
+		{"ps", "-E"},
+		{"ps", "-eE"},
+		{"ps", "-fE"},
+		{"ps", "-eo"},
+		{"ps", "-eo", "-p"},
+		{"ps", "-eo", "   "},
+		{"ps", "-fp"},
+		{"ps", "-fp", "abc"},
+		{"ps", "axo"},
+		{"ps", "axo", "-p"},
+		{"ps", "--pid"},
+		{"ps", "--pid="},
+		{"ps", "--pid=abc"},
+		{"ps", "--format"},
+		{"ps", "--format="},
+		{"ps", "--format=-p"},
+		{"ps", "--no-headers=true"},
+		{"ps", "-Z"},
+	}
+	for _, w := range refusedPs {
+		if ProcessQuery(w) {
+			t.Errorf("ProcessQuery(%q) = true, want false", w)
+		}
+	}
+
+	allowedDocker := [][]string{
+		{"docker", "ps", "-aq"},
+		{"docker", "ps", "-qa"},
+		{"docker", "images", "-aq"},
+		{"docker", "stats", "--no-stream", "-aq"},
+		{"docker", "logs", "-n", "50", "app"},
+		{"docker", "logs", "-n=50", "app"},
+		{"docker", "logs", "-n50", "app"},
+		{"docker", "logs", "-t", "--tail", "20", "app"},
+		{"docker", "logs", "--timestamps", "-n", "10", "app"},
+		{"docker", "compose", "ps", "-a"},
+		{"docker", "compose", "ps", "-q"},
+		{"docker", "compose", "ps", "-aq"},
+		{"docker", "compose", "ps", "--all", "--quiet"},
+	}
+	for _, w := range allowedDocker {
+		if !ContainerQuery(w) {
+			t.Errorf("ContainerQuery(%q) = false, want true", w)
+		}
+	}
+
+	refusedDocker := [][]string{
+		{"docker", "logs", "-f", "app"},
+		{"docker", "logs", "-ft", "app"},
+		{"docker", "logs", "-n", "bad", "app"},
+		{"docker", "logs", "-n", "app"},
+		{"docker", "logs", "-n50", "-f", "app"},
+		{"docker", "logs", "--timestamps=true", "app"},
+		{"docker", "logs", "-aq", "app"},
+		{"docker", "stats", "-aq"},
+		{"docker", "compose", "ps", "--format", "{{json .}}"},
+		{"docker", "compose", "exec", "app", "sh"},
+	}
+	for _, w := range refusedDocker {
+		if ContainerQuery(w) {
+			t.Errorf("ContainerQuery(%q) = true, want false", w)
+		}
+	}
+
+	for _, cmd := range []string{
+		"ps -eo pid,comm --no-headers",
+		"ps axo pid,command",
+		"docker ps -aq",
+		"docker logs -t -n 50 app",
+		"docker compose ps -aq",
+	} {
+		if !Command(cmd) {
+			t.Errorf("Command(%q) = false, want true", cmd)
+		}
+	}
+}

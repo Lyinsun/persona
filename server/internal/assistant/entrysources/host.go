@@ -53,7 +53,7 @@ type Host interface {
 	// RecallExtensionMemory is the memory extension's entries a recall in machine's conversation session returns for
 	// tag, under the project it resolves from project (or, without one, from the conversation): each with its id, its
 	// text and its extension.
-	RecallExtensionMemory(ctx context.Context, machine, session, project, tag string) []proto.AssistantEntry
+	RecallExtensionMemory(ctx context.Context, machine, session, project string, q RecallQuery) []proto.AssistantEntry
 	// JournalMemory records the memory extension's entries delivered to conversation session by role in scene.
 	JournalMemory(ctx context.Context, session, role, scene string, entries []proto.AssistantEntry)
 }

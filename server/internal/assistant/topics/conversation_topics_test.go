@@ -230,8 +230,95 @@ func TestConversationTopicsErrorBackoffAndImmediateWake(t *testing.T) {
 	if err != nil || snap.Board.Freshness != "fresh" || snap.Board.LastError != "" || len(snap.Topics) != 1 {
 		t.Fatalf("recovered board = %+v, %v", snap, err)
 	}
+}
+
+func TestConversationTopicsErrorBackoffSchedule(t *testing.T) {
+	var c Component
+	c.conversationTopicWorkers.Now = func() time.Time { return conversationTopicTestAt }
+	key := db.AssistantConversationTopicKey{MachineID: "server", LogicalConversationID: "conversation-a"}
+	for i, want := range []time.Duration{conversationTopicErrorBackoffBase, 2 * conversationTopicErrorBackoffBase} {
+		_, delay := c.conversationTopicsRecordError(key, "sig", 0, false, conversationTopicWatermark{})
+		if delay != want {
+			t.Fatalf("failure %d delay = %s, want %s", i+1, delay, want)
+		}
+	}
+	c.conversationTopicsClearBackoff(key)
+	_, delay := c.conversationTopicsRecordError(key, "sig", 0, false, conversationTopicWatermark{})
+	if delay != conversationTopicErrorBackoffBase {
+		t.Fatalf("delay after clearing backoff = %s, want %s", delay, conversationTopicErrorBackoffBase)
+	}
 	if delay := conversationTopicBackoffDelay(10); delay != conversationTopicErrorBackoffMax {
 		t.Fatalf("backoff cap = %s, want %s", delay, conversationTopicErrorBackoffMax)
+	}
+}
+
+func TestConversationTopicsDeterministicLimitBackoff(t *testing.T) {
+	var c Component
+	now := conversationTopicTestAt
+	c.conversationTopicWorkers.Now = func() time.Time { return now }
+	key := db.AssistantConversationTopicKey{MachineID: "server", LogicalConversationID: "conversation-a"}
+
+	// Only live owner overrides count toward the limit.
+	snapshot := &db.AssistantConversationTopicSnapshot{
+		Board: db.AssistantConversationTopicBoardRow{Freshness: "error", LastError: string(assistantwire.ConversationTopicReconcileFailed)},
+	}
+	for i := range db.AssistantConversationTopicsMost {
+		row := conversationTopicRow(fmt.Sprintf("owner-%02d", i), "Owner pinned", "resolved")
+		row.Resolution = "Owner decision."
+		row.UserOverride = true
+		snapshot.Topics = append(snapshot.Topics, row)
+	}
+	deletedAt := now
+	tombstone := conversationTopicRow("owner-deleted", "Deleted", "needs_action")
+	tombstone.DeletedAt = &deletedAt
+	tombstone.UserOverride = true
+	snapshot.Topics = append(snapshot.Topics, tombstone)
+	if !conversationTopicsAllUserOverridesAtLimit(snapshot.Topics) {
+		t.Fatal("live owner overrides should pin the board at the limit")
+	}
+
+	// A new turn cannot free a slot on a board full of owner overrides.
+	_, delay := c.conversationTopicsRecordError(key, "sig-1", conversationTopicErrorBackoffMax, true, conversationTopicWatermark{})
+	if delay != conversationTopicErrorBackoffMax {
+		t.Fatalf("pinned limit delay = %s, want %s", delay, conversationTopicErrorBackoffMax)
+	}
+	now = now.Add(5 * time.Minute)
+	signatures := []string{"sig-1", "sig-2-new-turn"}
+	for _, signature := range signatures {
+		if !c.conversationTopicsBackoffActive(key, signature, snapshot, false, nil) {
+			t.Fatalf("pinned limit backoff did not hold at 5m for %q", signature)
+		}
+	}
+	if c.conversationTopicsBackoffActive(key, "sig-1", snapshot, true, nil) {
+		t.Fatal("force refresh did not bypass pinned limit backoff")
+	}
+	if c.conversationTopicsBackoffActive(key, "sig-1", snapshot, false, nil) {
+		t.Fatal("force refresh did not clear stored backoff")
+	}
+
+	// Deleting an owner topic frees a slot even with both tombstones still present.
+	c.conversationTopicsRecordError(key, "sig-1", conversationTopicErrorBackoffMax, true, conversationTopicWatermark{})
+	snapshot.Topics[0].DeletedAt = &now
+	if conversationTopicsAllUserOverridesAtLimit(snapshot.Topics) {
+		t.Fatal("deleted owner overrides still counted toward the limit")
+	}
+	for _, signature := range signatures {
+		if c.conversationTopicsBackoffActive(key, signature, snapshot, false, nil) {
+			t.Fatalf("backoff still active for %q after deleting an owner topic", signature)
+		}
+	}
+
+	// Without a pinned board, a new history signature can resolve the limit error.
+	c.conversationTopicsClearBackoff(key)
+	_, delay = c.conversationTopicsRecordError(key, "sig-1", conversationTopicErrorBackoffMax, false, conversationTopicWatermark{})
+	if delay != conversationTopicErrorBackoffMax {
+		t.Fatalf("non-pinned limit delay = %s, want %s", delay, conversationTopicErrorBackoffMax)
+	}
+	if !c.conversationTopicsBackoffActive(key, "sig-1", snapshot, false, nil) {
+		t.Fatal("non-pinned limit backoff did not hold for identical signature")
+	}
+	if c.conversationTopicsBackoffActive(key, "sig-2-new-turn", snapshot, false, nil) {
+		t.Fatal("non-pinned limit backoff should release on a new signature")
 	}
 }
 

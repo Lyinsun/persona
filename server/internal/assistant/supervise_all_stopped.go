@@ -125,14 +125,6 @@ func allStoppedSignal(t Todo, tasks []Todo, sessions []proto.Session, now time.T
 	return superviseSignal{Todo: t.ID, Kind: sigAllStopped, Key: key, Detail: detail, Minutes: minutes}, true
 }
 
-func allStoppedSince(c proto.Session, now time.Time) (time.Time, bool) {
-	return taskapp.AllStoppedSince(c, now)
-}
-
-func allStoppedBackground(c proto.Session, now time.Time) (time.Time, bool) {
-	return taskapp.AllStoppedBackground(c, now)
-}
-
 type allStoppedBatchKey struct{}
 type allStoppedChecks map[string]superviseSignal
 

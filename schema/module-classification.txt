@@ -724,6 +724,7 @@ go server/internal/node/clipshare core
 go server/internal/node/codexdesktop core
 go server/internal/node/codexrewrite core
 go server/internal/node/codexspare core
+go server/internal/node/compactbeforeinput core
 go server/internal/node/diskmap core
 go server/internal/node/displays core
 go server/internal/node/engineport core

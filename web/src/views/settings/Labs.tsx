@@ -29,6 +29,7 @@ import { graphNarrowLabsSource } from "../../lib/labs-graph-narrow";
 import { readableWorkRowsLabsSource } from "../../lib/labs-readable-work-rows";
 import { timelineHighlightsLabsSource } from "../../lib/labs-timeline-highlights";
 import { mainContextMenuLabsSource } from "../../lib/labs-main-context-menu";
+import { hideLeaderViewBarLabsSource } from "../../lib/labs-hide-leader-view-bar";
 import { normalizeVisualAnswersDensity, visualAnswersLabsSource } from "../../lib/labs-visual-answers";
 import { healthStrengthAtlasLabsSource } from "../../lib/labs-health-strength-atlas";
 import { useChosenManager, useKnownDefault, useShownManager, sameManager } from "../../lib/manager-choice";
@@ -346,6 +347,7 @@ function LabCards({ manager, newIds = [], labCard }: { manager: string; newIds?:
     })),
     visual_answers: manager && <VisualAnswersLab key={manager} manager={manager} labCard={labCard} />,
     main_context_menu: manager && anchored("main-context-menu-lab", form(mainContextMenuLabsSource(manager), { fieldBadge: badge("main_context_menu") })),
+    hide_leader_view_bar: manager && anchored("hide-leader-view-bar-lab", form(hideLeaderViewBarLabsSource(manager), { fieldBadge: badge("hide_leader_view_bar") })),
     readable_work_rows: manager && anchored("readable-work-rows-lab", form(readableWorkRowsLabsSource(manager))),
     health_strength_atlas: healthManager && form(healthStrengthAtlasLabsSource(healthManager)),
     todo_detail_layout: anchored("todo-detail-layout-lab", form(todoDetailLayoutLabsSource(manager), { fieldBadge: badge("todo_detail_layout", "layout") })),
@@ -385,7 +387,7 @@ function LabCards({ manager, newIds = [], labCard }: { manager: string; newIds?:
   const categoryCards: Partial<Record<V2CategoryId, readonly (keyof typeof cards)[]>> = {
     appearance: ["rpg_role_icons", "visual_answers", "readable_work_rows", "graph_narrow"],
     "interface-layout": ["focused_directions", "sidebar_keep_place", "code_projects", "sidebar_derived_nav", "side_workspace", "todo_detail_layout", "task_detail_tabs", "verify_drawer"],
-    assistant: ["timeline_highlights", "main_context_menu", "session_insights", "selection_menu"],
+    assistant: ["timeline_highlights", "main_context_menu", "hide_leader_view_bar", "session_insights", "selection_menu"],
     knowledge: ["kb_topic_tree"],
     automation: ["collaboration_workspace", "covered_by_task", "review_report"],
     agents: ["agents_highlights", "terminal", "terminal_local_output"],

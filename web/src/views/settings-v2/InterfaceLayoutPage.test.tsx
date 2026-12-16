@@ -468,6 +468,7 @@ describe("InterfaceLayout composition-root reconciliation & pure model", () => {
       "core/navigation.conversation-row-origin": "pinned",
       "core/navigation.conversation-row-timestamp": "pinned",
       "core/navigation.conversation-row-secondary-hints": "pinned",
+      "core/navigation.conversation-row-direction-badge": "hidden",
     });
     const hoverCardRegion = WORKBENCH_REGIONS.find((r) => r.id === "core/navigation.sidebar-hover-card")!;
     expect(hoverCardRegion.items.filter((i) => !i.hostProtected).map((i) => [i.id, i.defaultVisibility])).toEqual([
@@ -2327,9 +2328,10 @@ describe("InterfaceLayoutPage runtime behavior", () => {
     await flush();
 
     const hiddenToggle = host.querySelector<HTMLButtonElement>('[data-testid="uil-show-hidden-toggle"]')!;
-    expect(hiddenToggle.textContent).toContain("(10)");
-    // Auto Rename is opt-in (#32843)
+    expect(hiddenToggle.textContent).toContain("(11)");
+    // Auto Rename (#32843) and Row Direction Badge (#33332) are opt-in hidden
     expect(host.querySelector('[data-vis-btn="core/conversation.auto-rename:hidden"]')?.getAttribute("aria-pressed")).toBe("true");
+    expect(host.querySelector('[data-vis-btn="core/navigation.conversation-row-direction-badge:hidden"]')?.getAttribute("aria-pressed")).toBe("true");
     expect(host.querySelector('[data-vis-btn="core/composer.follow-up-mode:hidden"]')?.getAttribute("aria-pressed")).toBe("true");
     expect(host.querySelector('[data-vis-btn="core/conversation.direction-handoff:hidden"]')?.getAttribute("aria-pressed")).toBe("true");
     expect(host.querySelector(`[data-vis-btn="${CONVERSATION_CHAT_WIDTH}:hidden"]`)?.getAttribute("aria-pressed")).toBe("true");
@@ -3188,6 +3190,7 @@ describe("InterfaceLayoutPage runtime behavior", () => {
               webEntry("core/navigation.conversation-row-origin", "pinned"),
               webEntry("core/navigation.conversation-row-timestamp", "pinned"),
               webEntry("core/navigation.conversation-row-secondary-hints", "pinned"),
+              webEntry("core/navigation.conversation-row-direction-badge", "hidden"),
             ],
           },
           {
@@ -3253,6 +3256,20 @@ describe("InterfaceLayoutPage runtime behavior", () => {
     ]) {
       expect(host.querySelector(`[data-ui-placement="${id}"]`), `preview renders ${id}`).not.toBeNull();
     }
+    // Direction badge defaults hidden and stays absent from the 1:1 preview until Show hidden or explicit opt-in.
+    expect(host.querySelector('[data-ui-placement="core/navigation.conversation-row-direction-badge"]')).toBeNull();
+    const showHiddenBtn = host.querySelector<HTMLButtonElement>('[data-testid="uil-show-hidden-toggle"]')!;
+    expect(showHiddenBtn).not.toBeNull();
+    await act(async () => showHiddenBtn.click());
+    await flush();
+    const ghostDirBadge = host.querySelector<HTMLButtonElement>('[data-ui-placement="core/navigation.conversation-row-direction-badge"]')!;
+    expect(ghostDirBadge).not.toBeNull();
+    expect(ghostDirBadge.dataset.uiGhost).toBe("true");
+    await act(async () => ghostDirBadge.click());
+    await flush();
+    expect(host.querySelector<HTMLElement>('[data-ui-placement="core/navigation.conversation-row-direction-badge"]')?.dataset.uiFocused).toBe("true");
+    await act(async () => showHiddenBtn.click());
+    await flush();
 
     // 2. Clicking the Hover Card trigger reveals the 1:1 hover card preview and inline Quick-Edit popover,
     //    and hiding an unadopted entry emits atomic [adopt_recommendation, set_visibility].

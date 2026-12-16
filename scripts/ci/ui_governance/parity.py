@@ -243,16 +243,18 @@ def server_projection(sources):
     for scope, region, entries in public_catalog(sources):
         if scope not in layers:
             raise PlacementError(f"{CATALOG}: no client reader for scope {scope}")
+        # A Core region governs every contribution, including entries owned by modules.
+        if not region.startswith("core/"):
+            continue
         for entry, hosts, default in entries:
-            if region.startswith("core/") and entry.startswith("core/"):
-                pairs.add((region, entry))
-                if hosts is not None:
-                    unknown = set(hosts) - clients
-                    if unknown:
-                        raise PlacementError(f"{CATALOG}: no client reader for {sorted(unknown)}")
-                    bindings[scope][region, entry] = hosts
-                if default is not None:
-                    defaults[scope][region, entry] = default
+            pairs.add((region, entry))
+            if hosts is not None:
+                unknown = set(hosts) - clients
+                if unknown:
+                    raise PlacementError(f"{CATALOG}: no client reader for {sorted(unknown)}")
+                bindings[scope][region, entry] = hosts
+            if default is not None:
+                defaults[scope][region, entry] = default
     projection = {}
     for host, size in SCOPES:
         scope = f"{host}:{size}"
@@ -305,6 +307,8 @@ def web_runtime(sources, size):
         constants = dict(re.findall(r"\bconst\s+(\w+)\s*=\s*" + STRING, text))
         for _, binding in blocks(r"\bconst\s+\w+PlacementBinding\s*=\s*\{", text):
             region = resolve(required(r"\bregion\s*:\s*(" + VALUE + ")", binding), constants)
+            if not region.startswith("core/"):
+                continue
             named = re.search(r"\bentries\s*:\s*(\w+)", binding)
             entries = (body(r"\bconst\s+" + named[1] + r"\b[^=]*=\s*\{", text) if named
                        else body(r"\bentries\s*:\s*\{", binding))
@@ -317,7 +321,7 @@ def web_runtime(sources, size):
             for field in parts(entries):
                 key = required(r"^\[?(" + VALUE + r")\]?\s*:", field)
                 entry = resolve(key, constants)
-                if not entry.startswith("core/") or (size == "compact" and key in excluded):
+                if size == "compact" and key in excluded:
                     continue
                 default = defaults.get(key)
                 if size == "compact" and (compact := re.search(r"\bcompactVisibility\s*:\s*" + STRING, field)):
@@ -485,7 +489,7 @@ def harmony_registry(sources, size):
 
 
 def core_pairs(pairs):
-    return {(region, entry) for region, entry in pairs if region.startswith("core/") and entry.startswith("core/")}
+    return {(region, entry) for region, entry in pairs if region.startswith("core/")}
 
 
 def check_behavior(fixture, scopes):
@@ -563,8 +567,8 @@ def check_behavior(fixture, scopes):
         require(case["before"] == before and case["after"] == (before if meter in before else before + [meter]),
                 f"{name}: missing original order or non-minimal adoption")
         rendered = case["inComposer"] + case["bottomBar"] + web["overflow"]
-        require(meter in case["bottomBar"] and sorted(key for key in rendered if key.startswith("core/")) ==
-                sorted(action_ids | status_ids), f"{name}: incomplete Web plan")
+        require(meter in case["bottomBar"] and sorted(rendered) == sorted(action_ids | status_ids),
+                f"{name}: incomplete Web plan")
     mixed = fixture["mixed"]
     move = mixed["legacy_move"]
     require({move["id"], move["before_id"]} <= status_ids and sorted(mixed["after"]) == sorted(choices),
@@ -598,7 +602,7 @@ def client_projection(sources, problems):
     for (host, size), reader in SCOPES.items():
         declarations = reader(sources, host, size)
         for region, entry, default in declarations:
-            if region.startswith("core/") and entry.startswith("core/"):
+            if region.startswith("core/"):
                 clients[Key(region, entry, host, size)] = default
     runtime = {(key.region, key.entry_id) for key in clients if key.host == "web"}
     inventory = core_pairs(web_registry(sources[WEB], {region for region, _ in runtime}))

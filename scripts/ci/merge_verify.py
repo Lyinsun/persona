@@ -15,10 +15,12 @@ and controlled GOFLAGS):
 - Touched and dependent Go modules: discovers every non-testdata go.mod (including moved/deleted modules via the
   base tree and non-Markdown //go:embed inputs) and builds the full local `replace` dependency graph. For each
   affected module:
-  1. `go build ./...` followed by `go vet ./...` (with `-ldflags` stripped from GOFLAGS; no base exemption), plus
-     `GOOS=js GOARCH=wasm go build ./cmd/password-wasm` when password-wasm/passwordpake changes, and cross-GOOS
-     `go vet` for changed platform-specific files (`_windows.go`/`_darwin.go`/`_linux.go` or `//go:build`
-     expressions such as `!linux` excluding the host OS).
+  1. `go build ./...` followed by `go vet ./...` (with `-ldflags` stripped from GOFLAGS; no base exemption; notes
+     when a vet failure also reproduces on base and labels test-compilation errors found by vet accurately), plus
+     `GOOS=js GOARCH=wasm go build ./cmd/password-wasm` when password-wasm/passwordpake changes, Windows vet
+     (`GOOS=windows GOARCH=amd64 go vet`) over changed package groups and direct importers (matching CI's `_vet_group`),
+     and cross-GOOS `go vet` for changed platform-specific files (`_windows.go`/`_darwin.go`/`_linux.go` or
+     `//go:build` expressions such as `!linux` excluding the host OS).
   2. Fail-closed `go list -test ./...` (resolving TestImports/XTestImports).
   3. Full-module test compilation (`go test -vet=off -run=^$ -exec=... ./...`), catching compile breaks in
      transitive importers, go.mod-only changes, and heavy packages.
@@ -26,15 +28,22 @@ and controlled GOFLAGS):
      packages (scripts/test/go_partitions.py) are compiled and test-compiled only under the merge lock; their full
      partitioned suites run in pr_watch's base-attributed verification stage.
   5. Base-failure attribution for light packages: build/setup/vet failures and unattributed failed packages (`FAIL`
-     without named tests) always refuse immediately; named Go test failures are checked against a lazy detached base
-     worktree (2/2 consecutive failures required to confirm/cache with normalized failure signatures), merged-only
-     failures are rerun once on merged to filter single-run flakes, and every failed package is unconditionally
-     rerun on merged with `-skip '^(base_tests)$'` requiring exit 0.
-- Touched web files (`web/`, non-Markdown): restores `web/node_modules` from a read-only, manifest-verified cache
-  keyed by `package-lock.json` plus dependency-relevant `package.json` fields (or `npm ci --prefer-offline
-  --no-audit --no-fund`), runs all `prebuild` steps except `check:privacy`, runs `npm run typecheck`, runs all
-  remaining `scripts.build` steps (omitting only the duplicate leading `typecheck.mjs`), and runs any `postbuild`
-  steps.
+     without named tests) always refuse immediately with a clear diagnostic; named Go test failures (including full
+     subtest names) are checked against a lazy detached base worktree (2/2 consecutive failures required to confirm
+     and cache with normalized failure signatures, and cache hits still confirm once on base), merged-only failures
+     (including new failing subtests inside a base-red top-level test) are rechecked in the full-package context
+     (skipping only confirmed base-owned tests) so order-dependent regressions are never misclassified as flakes, and
+     every failed package requires a clean full-package `-skip '^(base_owned)$'` run exiting 0.
+- Touched web files (`web/`, non-Markdown): verifies local `file:` tarball integrity against `package-lock.json`,
+  restores `web/node_modules` from a read-only, manifest-verified cache keyed by `package-lock.json`,
+  dependency-relevant `package.json` fields and install-lifecycle scripts, `web/.npmrc`, and `file:` tarball content
+  hashes (or runs `npm ci --prefer-offline --no-audit --no-fund`), runs all `prebuild` steps except `check:privacy`,
+  runs `npm run typecheck`, runs all remaining `scripts.build` steps (omitting only the duplicate leading
+  `typecheck.mjs`), and runs any `postbuild` steps.
+
+Note on `PERSONA_MERGE_VERIFY_TMPDIR`: on POSIX systems, keep the resolved path short (at most 40 bytes, e.g.
+`/home/<user>/mv`) so Go tests creating unix domain sockets under `TMPDIR` stay within the 108-byte `sun_path` limit;
+a warning is printed to stderr when the resolved path exceeds 40 bytes.
 
 Full failure logs are persisted under `<git-common-dir>/persona-merge-verify/logs/`. Temporary worktrees, sandbox
 homes, and `GOTMPDIR` are always removed on exit; SIGTERM immediately SIGKILLs active child process groups so
@@ -44,6 +53,7 @@ Exit codes: 0 passed (or nothing touched needed verification), 1 code/build/vet/
 refusal, 2 timeout, infrastructure error, or unexpected Python runtime exception.
 """
 import argparse
+import base64
 import hashlib
 import importlib.util
 import json
@@ -85,7 +95,7 @@ TMPDIR_ENV = "PERSONA_MERGE_VERIFY_TMPDIR"
 DEFAULT_BUILD_TIMEOUT = 180
 DEFAULT_TEST_TIMEOUT = 180
 DEFAULT_WEB_TIMEOUT = 240
-DEFAULT_TOTAL_TIMEOUT = 420
+DEFAULT_TOTAL_TIMEOUT = 600
 DEFAULT_GIT_TIMEOUT = 120
 DEFAULT_LIST_TIMEOUT = 90
 DEFAULT_BASE_COMPARE_TIMEOUT = 90
@@ -96,6 +106,7 @@ MAX_BASE_COMPARE_TESTS = 20
 MAX_BASE_COMPARE_PACKAGES = 3
 MAX_WEB_CACHE_ENTRIES = 2
 MAX_FAILURE_LOGS = 30
+TMPDIR_MAX_RECOMMENDED_BYTES = 40
 
 GROUP_TERM_GRACE_SECONDS = 5.0
 GROUP_POLL_INTERVAL = 0.1
@@ -134,6 +145,8 @@ DATABASE_QUERY_KEYS = frozenset({
 DATABASE_QUERY_DEFAULTS = {"passfile": "", "sslcert": "", "sslkey": "", "sslrootcert": ""}
 
 GO_BUILD_PKG_RE = re.compile(r"^#\s+(\S+)")
+GO_VET_TEST_COMPILE_RE = re.compile(r"^# \[[^\]]+\]\s*$|^# \S+ \[\S+\.test\]\s*$", re.M)
+GO_VET_TEST_FILE_ERR_RE = re.compile(r"^(?:vet:\s+)?\S+_test\.go:\d+:", re.M)
 GO_FAIL_TEST_RE = re.compile(r"^\s*--- FAIL:\s+(\S+)")
 GO_FAIL_PKG_RE = re.compile(r"^FAIL\t(\S+)")
 TS_ERROR_FILE_RE = re.compile(r"^([^\s:(][^:(]*\.(?:[cm]?[jt]sx?|json))\(\d+,\d+\):\s+error TS\d+:")
@@ -141,8 +154,10 @@ REPLACE_BLOCK_OPEN_RE = re.compile(r"^replace\s*\($")
 REPLACE_LINE_RE = re.compile(r"^\s*(?:replace\s+)?(\S+)\s+(?:\S+\s+)?=>\s+(\S+)\s*$")
 GO_BUILD_CONSTRAINT_RE = re.compile(r"^//go:build\s+(.+)$")
 NPM_LOCK_ERROR_RE = re.compile(
-    r"(?:EUSAGE|can only install packages when your package\.json and package-lock\.json are in sync|"
-    r"Invalid:\s+lock file|JSONParseError|EJSONPARSE|Missing:.*from lock file)",
+    r"(?:EUSAGE|EINTEGRITY|ELIFECYCLE|"
+    r"can only install packages when your package\.json and package-lock\.json are in sync|"
+    r"Invalid:\s+lock file|JSONParseError|EJSONPARSE|Missing:.*from lock file|"
+    r"npm (?:error|ERR!) command failed)",
     re.I,
 )
 
@@ -179,12 +194,13 @@ def _write_owner_meta():
         for proc in list(_ACTIVE_PROCS):
             if proc.poll() is None and isinstance(proc.pid, int) and proc.pid > 1:
                 pgids.append(proc.pid)
+    target = Path(path)
     payload = {
         "root": _OWNER_META_STATE.get("root"),
         "pid": _OWNER_META_STATE.get("pid"),
+        "temp_dir": str(target.parent.resolve()),
         "child_pgids": sorted(set(pgids)),
     }
-    target = Path(path)
     tmp = target.parent / f".owner.{os.getpid()}.tmp"
     try:
         if not target.parent.is_dir():
@@ -209,17 +225,84 @@ def _read_owner_meta(parent_dir):
     return data if isinstance(data, dict) else None
 
 
-def _kill_stale_child_pgids(meta):
-    """Kill any orphan child process groups recorded by a dead merge_verify owner (S-8)."""
+def _pgid_belongs_to_dir(pgid, owner_dir):
+    """Verify at least one live member of process group `pgid` belongs to `owner_dir` (cwd, environ, or cmdline).
+
+    Prevents killing an unrelated process group if the OS reused `pgid` after a dead merge_verify owner (K4).
+    """
+    if WINDOWS or not owner_dir:
+        return False
+    try:
+        owner_str = str(Path(owner_dir).resolve())
+    except OSError:
+        owner_str = str(owner_dir)
+    if not owner_str:
+        return False
+    owner_bytes = owner_str.encode("utf-8", errors="surrogateescape")
+    proc_root = Path("/proc")
+    if proc_root.is_dir():
+        try:
+            entries = list(proc_root.iterdir())
+        except OSError:
+            return False
+        for entry in entries:
+            if not entry.name.isdigit():
+                continue
+            try:
+                stat_text = (entry / "stat").read_text(encoding="utf-8", errors="replace")
+                rparen = stat_text.rfind(")")
+                if rparen == -1:
+                    continue
+                fields = stat_text[rparen + 1:].split()
+                if len(fields) < 3 or int(fields[2]) != pgid:
+                    continue
+            except (OSError, ValueError):
+                continue
+            try:
+                cwd = os.readlink(entry / "cwd")
+                if cwd == owner_str or cwd.startswith(owner_str + "/") or cwd.startswith(owner_str + " (deleted)"):
+                    return True
+            except OSError:
+                pass
+            for attr in ("environ", "cmdline"):
+                try:
+                    if owner_bytes in (entry / attr).read_bytes():
+                        return True
+                except OSError:
+                    pass
+        return False
+    # Non-Linux POSIX fallback (e.g., macOS): inspect processes in `pgid` via ps.
+    try:
+        res = subprocess.run(
+            ["ps", "-eww", "-o", "pgid=,command="],
+            capture_output=True, encoding="utf-8", errors="replace", timeout=5, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    if res.returncode != 0:
+        return False
+    pgid_str = str(pgid)
+    for line in res.stdout.splitlines():
+        parts = line.strip().split(None, 1)
+        if len(parts) == 2 and parts[0] == pgid_str and owner_str in parts[1]:
+            return True
+    return False
+
+
+def _kill_stale_child_pgids(meta, owner_dir=None):
+    """Kill any orphan child process groups recorded by a dead merge_verify owner after verifying ownership (S-8/K4)."""
     if WINDOWS or not isinstance(meta, dict):
         return
     pgids = meta.get("child_pgids")
     if not isinstance(pgids, list):
         return
+    resolved_dir = owner_dir or meta.get("temp_dir")
     my_pgid = os.getpgrp()
     my_pid = os.getpid()
     for pgid in pgids:
         if not isinstance(pgid, int) or pgid <= 1 or pgid == my_pgid or pgid == my_pid:
+            continue
+        if not _pgid_belongs_to_dir(pgid, resolved_dir):
             continue
         _kill_process_group(pgid, signal.SIGKILL)
 
@@ -584,7 +667,7 @@ def sweep_stale_worktrees(root, temp_parent, timeout=30):
                 owner_pid = meta.get("pid")
                 if isinstance(owner_pid, int) and owner_pid != os.getpid() and _pid_is_alive(owner_pid):
                     continue
-                _kill_stale_child_pgids(meta)
+                _kill_stale_child_pgids(meta, owner_dir=wt_path.parent)
             try:
                 git(root, "worktree", "remove", "--force", str(wt_path), check=False, timeout=15)
             except VerifyError:
@@ -613,7 +696,7 @@ def sweep_stale_worktrees(root, temp_parent, timeout=30):
             owner_pid = meta.get("pid")
             if isinstance(owner_pid, int) and owner_pid != os.getpid() and _pid_is_alive(owner_pid):
                 continue
-            _kill_stale_child_pgids(meta)
+            _kill_stale_child_pgids(meta, owner_dir=entry)
             rmtree_force(entry)
 
 
@@ -1261,21 +1344,260 @@ def select_packages_to_test(
     return selected, heavy_direct, notes
 
 
-def format_go_build_failure(mod_dir, output, cmd="go build ./...", log_path=None):
+_VET_GROUP_TOP_DIRS = frozenset({"internal", "cmd", "plugins", "scripts"})
+
+
+def select_windows_vet_patterns(
+    mod_dir,
+    go_paths,
+    direct_rel_pkgs,
+    api_changed_rel_pkgs,
+    cross_module_api_imports,
+    dir_to_import,
+    import_to_rel,
+    reverse_importers,
+    explicit_windows_pkgs=(),
+):
+    """Compute (whole_module, group_prefixes, exact_pkgs) for `GOOS=windows GOARCH=amd64 go vet` (P2-3 / V3).
+
+    Matches scripts/ci/check_fast_map.py `_vet_group` (<top>/<name> for `{internal,cmd,plugins,scripts}/<name>`,
+    `.` whole-module for other paths in the module) and also includes direct importers of API-changed packages
+    and any explicitly detected Windows-specific changed packages.
+    """
+    mod_prefix = "" if mod_dir == "." else mod_dir + "/"
+    whole_module = False
+    group_prefixes = set()
+    exact_pkgs = set(explicit_windows_pkgs)
+    saw_mod_path = False
+
+    for rel_path in go_paths:
+        if mod_prefix:
+            if not rel_path.startswith(mod_prefix):
+                continue
+            rel_in_mod = rel_path[len(mod_prefix):]
+        else:
+            rel_in_mod = rel_path
+        saw_mod_path = True
+        parts = Path(rel_in_mod).parts
+        if len(parts) > 2 and parts[0] in _VET_GROUP_TOP_DIRS:
+            group_prefixes.add(f"./{parts[0]}/{parts[1]}")
+        else:
+            whole_module = True
+
+    exact_pkgs.update(p for p in direct_rel_pkgs if p in dir_to_import)
+
+    api_imports = {dir_to_import[p] for p in api_changed_rel_pkgs if p in dir_to_import}
+    api_imports.update(cross_module_api_imports)
+    importer_pkgs = set()
+    for imp in sorted(api_imports):
+        for importer in reverse_importers.get(imp, ()):
+            rel = import_to_rel.get(importer)
+            if rel:
+                importer_pkgs.add(rel)
+    exact_pkgs.update(importer_pkgs)
+
+    if not saw_mod_path and not exact_pkgs:
+        whole_module = True
+
+    return whole_module, sorted(group_prefixes), sorted(exact_pkgs)
+
+
+def _resolve_windows_vet_targets(
+    mod_dir,
+    mod_root,
+    vet_env,
+    whole_module,
+    group_prefixes,
+    exact_pkgs,
+    timeout,
+):
+    """Filter Windows vet targets against packages that actually build for `GOOS=windows GOARCH=amd64`.
+
+    Returns (targets_list, skipped_note). If `go list` fails (e.g. syntax/import break in a `_windows.go` file),
+    falls back to the raw patterns so `go vet` fails closed with the exact diagnostic.
+    """
+    win_env = dict(vet_env, GOOS="windows", GOARCH="amd64")
+    raw_fallback = ["./..."] if whole_module else sorted(
+        {*(f"{g}/..." for g in group_prefixes), *exact_pkgs}
+    )
+    if not raw_fallback:
+        return [], None
+
+    try:
+        code, stdout, _ = run_bounded(
+            ["go", "list", "-f", "{{.Dir}}", "./..."],
+            cwd=mod_root,
+            timeout=min(DEFAULT_LIST_TIMEOUT, timeout),
+            env=win_env,
+            label=f"GOOS=windows go list in {mod_dir}",
+            merge_stderr=False,
+        )
+    except TimeoutError:
+        raise VerifyError(
+            f"merge verify: GOOS=windows go list in {mod_dir} timed out; merge refused "
+            f"(adjust {BUILD_TIMEOUT_ENV}/{TOTAL_TIMEOUT_ENV} or set {SKIP_ENV}=1)"
+        ) from None
+
+    if code != 0:
+        return raw_fallback, None
+
+    resolved_mod_root = mod_root.resolve()
+    win_pkgs = set()
+    for line in stdout.splitlines():
+        raw_dir = line.strip()
+        if not raw_dir:
+            continue
+        try:
+            rel = Path(raw_dir).resolve().relative_to(resolved_mod_root).as_posix()
+        except ValueError:
+            continue
+        win_pkgs.add("." if rel in ("", ".") else "./" + rel)
+
+    if not win_pkgs:
+        return [], f"GOOS=windows go vet skipped in {mod_dir}: no package builds for windows"
+    if whole_module:
+        return ["./..."], None
+
+    matched = set()
+    for grp in group_prefixes:
+        prefix = grp + "/"
+        for pkg in win_pkgs:
+            if pkg == grp or pkg.startswith(prefix):
+                matched.add(pkg)
+    for pkg in exact_pkgs:
+        if pkg in win_pkgs:
+            matched.add(pkg)
+
+    if not matched:
+        return [], f"GOOS=windows go vet skipped in {mod_dir}: no changed package or importer builds for windows"
+    if matched == win_pkgs:
+        return ["./..."], None
+    return sorted(matched), None
+
+
+def _is_go_vet_test_compile_failure(output):
+    """True when `go vet` failed due to a test-file compilation/typecheck error rather than a vet analyzer finding."""
+    text = output or ""
+    return bool(GO_VET_TEST_COMPILE_RE.search(text) and GO_VET_TEST_FILE_ERR_RE.search(text))
+
+
+def _extract_vet_failure_rel_pkgs(output, mod_root):
+    """Map `# <import_path>` headers in `go vet` output to relative package paths inside `mod_root`."""
+    go_mod = Path(mod_root) / "go.mod"
+    mod_path = None
+    if go_mod.is_file():
+        for raw_line in go_mod.read_text(encoding="utf-8", errors="replace").splitlines():
+            line = raw_line.split("//", 1)[0].strip()
+            if line.startswith("module "):
+                mod_path = line.split()[1].strip().strip('"')
+                break
+    if not mod_path:
+        return []
+    rel_pkgs = []
+    for line in (output or "").splitlines():
+        match = GO_BUILD_PKG_RE.match(line.strip())
+        if not match:
+            continue
+        imp = match.group(1)
+        if imp.startswith("["):
+            continue
+        if imp.endswith("_test"):
+            imp = imp[:-len("_test")]
+        if imp == mod_path:
+            rel = "."
+        elif imp.startswith(mod_path + "/"):
+            rel = "./" + imp[len(mod_path) + 1:]
+        else:
+            continue
+        if rel not in rel_pkgs:
+            rel_pkgs.append(rel)
+    return rel_pkgs
+
+
+def _vet_failure_reproduces_on_base(
+    root,
+    base_sha,
+    mod_dir,
+    merged_output,
+    env,
+    temp_dir,
+    worktrees_to_clean,
+    base_tree_box,
+    deadline,
+    fallback_targets=("./...",),
+):
+    """Best-effort check whether a `go vet` failure also reproduces on clean base_sha (nit 4 / V4).
+
+    Never exempts the failure and never converts a code refusal into a VerifyError.
+    """
+    remaining = deadline - time.monotonic()
+    if remaining <= 10:
+        return False
+    check_budget = min(45.0, remaining)
+    try:
+        if base_tree_box[0] is None:
+            bt = Path(temp_dir) / "base-tree"
+            git(root, "worktree", "add", "-q", "--detach", str(bt), base_sha,
+                timeout=min(DEFAULT_GIT_TIMEOUT, check_budget))
+            base_tree_box[0] = bt
+            worktrees_to_clean.append(bt)
+        bt = base_tree_box[0]
+        base_mod_root = bt if mod_dir == "." else bt / mod_dir
+        if not (base_mod_root / "go.mod").is_file():
+            return False
+        failing_pkgs = _extract_vet_failure_rel_pkgs(merged_output, base_mod_root)
+        targets = []
+        if failing_pkgs:
+            for rel in failing_pkgs:
+                rel_dir = rel[2:] if rel.startswith("./") else ("" if rel == "." else rel)
+                pkg_dir = base_mod_root if not rel_dir else base_mod_root / rel_dir
+                if pkg_dir.is_dir():
+                    targets.append(rel)
+            if not targets:
+                return False
+        else:
+            targets = list(fallback_targets)
+        remaining_after_wt = min(check_budget, deadline - time.monotonic())
+        if remaining_after_wt <= 5:
+            return False
+        code, base_out, _ = run_bounded(
+            ["go", "vet", *targets],
+            cwd=base_mod_root,
+            timeout=remaining_after_wt,
+            env=env,
+            label=f"base go vet check in {mod_dir}",
+        )
+        return code != 0 and not gfc.is_toolchain_mismatch(base_out)
+    except (VerifyError, TimeoutError, OSError):
+        return False
+
+
+def format_go_build_failure(mod_dir, output, cmd="go build ./...", log_path=None, base_reproduced_sha=None):
     lines = [ln for ln in output.splitlines() if ln.strip()]
     pkgs = []
     for ln in lines:
         match = GO_BUILD_PKG_RE.match(ln)
-        if match and match.group(1) not in pkgs:
-            pkgs.append(match.group(1))
+        if match:
+            pkg = match.group(1)
+            if pkg.startswith("["):
+                continue
+            if pkg not in pkgs:
+                pkgs.append(pkg)
     pkg_note = f" (packages: {', '.join(pkgs[:6])})" if pkgs else ""
+    base_note = ""
+    if base_reproduced_sha:
+        base_note = (
+            f"\n  note: this {cmd} failure also reproduces on base {base_reproduced_sha[:10]} "
+            f"(still refused; fix on main or wait for base to turn green)"
+        )
     snippet = "\n".join(lines[-30:])
     tail = f"\nfull log: {log_path}" if log_path else ""
-    return f"merge verify: {cmd} failed in {mod_dir}{pkg_note}:\n{snippet}{tail}"
+    return f"merge verify: {cmd} failed in {mod_dir}{pkg_note}:{base_note}\n{snippet}{tail}"
 
 
 def format_go_test_failure(mod_dir, output, phase="go test", log_path=None,
-                           new_failures=None, base_owned=None, base_sha=None):
+                           new_failures=None, base_owned=None, base_sha=None,
+                           unattributed_pkgs=None):
     lines = [ln for ln in output.splitlines() if ln.strip()]
     pkgs = []
     tests = []
@@ -1284,18 +1606,25 @@ def format_go_test_failure(mod_dir, output, phase="go test", log_path=None,
         if m_pkg and m_pkg.group(1) not in pkgs:
             pkgs.append(m_pkg.group(1))
         m_build = GO_BUILD_PKG_RE.match(ln)
-        if m_build and m_build.group(1) not in pkgs:
-            pkgs.append(m_build.group(1))
+        if m_build:
+            pkg = m_build.group(1)
+            if not pkg.startswith("[") and pkg not in pkgs:
+                pkgs.append(pkg)
         m_test = GO_FAIL_TEST_RE.match(ln)
         if m_test and m_test.group(1) not in tests:
             tests.append(m_test.group(1))
     parts = []
     if pkgs:
         parts.append("packages: " + ", ".join(pkgs[:6]))
-    if tests and not new_failures:
+    if tests and not new_failures and not unattributed_pkgs:
         parts.append("tests: " + ", ".join(tests[:8]))
     detail = f" ({'; '.join(parts)})" if parts else ""
     sections = [f"merge verify: {phase} failed in {mod_dir}{detail}:"]
+    if unattributed_pkgs:
+        sections.append(
+            f"  package failure(s) without a failing test name (TestMain, os.Exit, or panic): "
+            f"{', '.join(unattributed_pkgs)}"
+        )
     if new_failures:
         new_summary = "; ".join(f"{pkg}: {', '.join(ts)}" for pkg, ts in sorted(new_failures.items()))
         sections.append(f"  new failures (attributed to PR): {new_summary}")
@@ -1367,27 +1696,33 @@ def _compare_light_failures_on_base(
 ):
     """Compare named light-package Go test failures against clean base_sha using the same sandbox env.
 
-    Returns (all_ok, base_owned, new_failures, flaky_passed) where maps are {rel_pkg: [tests]}.
-    - Never exempts build/setup/vet failures or unattributed `FAIL\\t<pkg>` packages (MF-1).
-    - Requires 2/2 consecutive base failures (and stores/checks normalized signatures) to cache base-owned failures (S-1).
+    Returns (all_ok, base_owned, new_failures, flaky_passed, unattributed_pkgs) where maps are {rel_pkg: [tests]}.
+    - Never exempts build/setup/vet failures or unattributed `FAIL\\t<pkg>` packages (MF-1 / nit 3).
+    - Requires 2/2 consecutive base failures (and stores/checks normalized signatures) to cache base-owned failures (S-1),
+      and still confirms cache hits once on base, dropping stale cache entries if base passes (P3-1 / N4b).
+    - Compares full failure names including subtests so a new failing subtest inside a base-red top-level test is never
+      masked (P2-2 / M1).
     - Reruns merged-only failures once on merged before refusing so single-run flakes are not misattributed (S-1).
-    - Unconditionally runs `go test -count=1 -skip '^(base_tests)$' <pkg>` on merged for every failed package
-      before allowing a merge, catching log.Fatal/os.Exit, TestMain non-zero, goroutine panics, and masked failures (MF-1).
+    - Unconditionally runs `go test -count=1 -skip '^(base_and_flaky_tests)$' <pkg>` on merged for every failed package
+      before allowing a merge, catching log.Fatal/os.Exit, TestMain non-zero, goroutine panics, and masked failures
+      without re-exposing tests that just passed their merged flake rerun (MF-1 / P2-1 / N3b).
     """
     if gfc.is_hard_compile_or_setup_failure(merged_output):
-        return False, {}, {}, {}
+        return False, {}, {}, {}, []
     failed_pkgs = gfc.failed_go_packages(merged_output, mod_dir=mod_dir, import_to_rel=import_to_rel)
     grouped = gfc.failed_go_tests(tree, merged_output, mod_dir=mod_dir, import_to_rel=import_to_rel)
-    if not failed_pkgs or not grouped:
-        return False, {}, {}, {}
-    # MF-1: any `FAIL\t<pkg>` without named failing tests (e.g. goroutine panic, TestMain os.Exit) must refuse.
-    if set(failed_pkgs) - set(grouped):
-        return False, {}, {}, {}
+    if not failed_pkgs:
+        return False, {}, {}, {}, []
+    # MF-1 / nit 3: any `FAIL\t<pkg>` without named failing tests (e.g. goroutine panic, TestMain os.Exit) must refuse.
+    unattributed_pkgs = sorted(set(failed_pkgs) - set(grouped))
+    if unattributed_pkgs or not grouped:
+        return False, {}, {}, {}, (unattributed_pkgs or sorted(failed_pkgs))
     total_tests = sum(len(tests) for tests in grouped.values())
     if len(grouped) > MAX_BASE_COMPARE_PACKAGES or total_tests > MAX_BASE_COMPARE_TESTS:
-        return False, {}, {}, {}
+        return False, {}, {}, {}, []
 
     compare_deadline = min(deadline, time.monotonic() + DEFAULT_BASE_COMPARE_TIMEOUT)
+    merged_full = gfc.failed_go_full_tests(tree, merged_output, mod_dir=mod_dir, import_to_rel=import_to_rel)
     merged_sigs = gfc.extract_test_failure_signatures(merged_output)
     mod_root = Path(tree) if mod_dir == "." else Path(tree) / mod_dir
 
@@ -1417,7 +1752,7 @@ def _compare_light_failures_on_base(
         worktrees_to_clean.append(bt)
         return bt
 
-    def _run_focused(cwd, pkg, tests_list, label):
+    def _run_focused_pattern(cwd, pkg, pattern, label):
         budget = _budget()
         if budget <= 0:
             raise VerifyError(
@@ -1425,7 +1760,6 @@ def _compare_light_failures_on_base(
                 f"(adjust {TOTAL_TIMEOUT_ENV} or set {SKIP_ENV}=1)"
             )
         go_timeout_s = max(1, int(budget) - 5) if budget > 10 else max(1, int(budget))
-        pattern = "^(" + "|".join(re.escape(t) for t in tests_list) + ")$"
         try:
             code, run_out, _ = run_bounded(
                 ["go", "test", "-count=1", f"-timeout={go_timeout_s}s", "-run", pattern, pkg],
@@ -1446,23 +1780,97 @@ def _compare_light_failures_on_base(
             )
         return code, run_out
 
+    def _run_focused(cwd, pkg, tests_list, label):
+        pattern = "^(" + "|".join(re.escape(t) for t in tests_list) + ")$"
+        return _run_focused_pattern(cwd, pkg, pattern, label)
+
+    def _run_full_package(cwd, pkg, skip_tests, label):
+        budget = _budget()
+        if budget <= 0:
+            raise VerifyError(
+                f"merge verify: {label} timed out (base comparison budget exhausted); merge refused "
+                f"(adjust {TOTAL_TIMEOUT_ENV} or set {SKIP_ENV}=1)"
+            )
+        go_timeout_s = max(1, int(budget) - 5) if budget > 10 else max(1, int(budget))
+        cmd = ["go", "test", "-count=1", f"-timeout={go_timeout_s}s"]
+        if skip_tests:
+            skip_pattern = "^(" + "|".join(re.escape(t) for t in sorted(skip_tests)) + ")$"
+            cmd.extend(["-skip", skip_pattern])
+        cmd.append(pkg)
+        try:
+            code, run_out, _ = run_bounded(
+                cmd,
+                cwd=cwd,
+                timeout=budget,
+                env=go_env,
+                label=label,
+            )
+        except TimeoutError:
+            raise VerifyError(
+                f"merge verify: {label} timed out after {budget:.0f}s; merge refused "
+                f"(adjust {TOTAL_TIMEOUT_ENV} or set {SKIP_ENV}=1)"
+            ) from None
+        if code != 0 and gfc.is_timeout_panic(run_out):
+            raise VerifyError(
+                f"merge verify: {label} hit internal -timeout panic; merge refused "
+                f"(adjust {TOTAL_TIMEOUT_ENV} or set {SKIP_ENV}=1)"
+            )
+        return code, run_out
+
+    def _extra_merged_subtests(pkg_key, top_name, base_full_names):
+        merged_names = merged_full.get(pkg_key, {}).get(top_name, ())
+        merged_subs = {name for name in merged_names if "/" in name}
+        return sorted(merged_subs - set(base_full_names))
+
+    full_rerun_satisfied = set()
+    rerun_unattributed_all = set()
+
     for rel_pkg, tests in sorted(grouped.items()):
         cache_key = f"{mod_dir}:{rel_pkg}"
-        cached_pkg = cached.get(cache_key) if isinstance(cached.get(cache_key), dict) else {}
+        cached_pkg = dict(cached.get(cache_key)) if isinstance(cached.get(cache_key), dict) else {}
         reproduced = set()
+        cache_hits = []
         to_check = []
+        unconfirmed_subtests = set()
         for t in tests:
             if t in cached_pkg and cached_pkg[t] == merged_sigs.get(t, ""):
-                reproduced.add(t)
+                cache_hits.append(t)
             else:
                 to_check.append(t)
 
-        if to_check:
+        if cache_hits or to_check:
             bt = ensure_base_tree()
             base_mod_root = bt if mod_dir == "." else bt / mod_dir
             pkg_rel_dir = rel_pkg[2:] if rel_pkg.startswith("./") else ("" if rel_pkg == "." else rel_pkg)
             base_pkg_dir = base_mod_root if not pkg_rel_dir else base_mod_root / pkg_rel_dir
-            if base_pkg_dir.is_dir():
+
+            # P3-1 (N4b): on a cache hit with matching signature, still confirm once on base; if base passes,
+            # drop the cache entry and treat the test as unconfirmed (new).
+            if cache_hits:
+                confirmed_cache = set()
+                confirm_full = set()
+                if base_pkg_dir.is_dir():
+                    code_c, confirm_out = _run_focused(
+                        base_mod_root, rel_pkg, cache_hits,
+                        f"base comparison cache-confirm go test (1/1) in {mod_dir} ({rel_pkg})",
+                    )
+                    if code_c != 0 and not gfc.is_hard_compile_or_setup_failure(confirm_out):
+                        confirmed_cache = set(gfc.failed_test_names(confirm_out)) & set(cache_hits)
+                        confirm_full = set(gfc.failed_full_test_names(confirm_out))
+                for t in cache_hits:
+                    if t in confirmed_cache:
+                        reproduced.add(t)
+                        unconfirmed_subtests.update(_extra_merged_subtests(rel_pkg, t, confirm_full))
+                    else:
+                        if t in cached_pkg:
+                            cached_pkg.pop(t, None)
+                            if cached_pkg:
+                                cached[cache_key] = dict(cached_pkg)
+                            else:
+                                cached.pop(cache_key, None)
+                            cache_dirty = True
+
+            if to_check and base_pkg_dir.is_dir():
                 code1, base_out_1 = _run_focused(
                     base_mod_root, rel_pkg, to_check,
                     f"base comparison go test (1/2) in {mod_dir} ({rel_pkg})",
@@ -1481,92 +1889,110 @@ def _compare_light_failures_on_base(
                             if base_failed_2:
                                 base_sigs_1 = gfc.extract_test_failure_signatures(base_out_1)
                                 base_sigs_2 = gfc.extract_test_failure_signatures(base_out_2)
+                                # P3-a (F2): use the union of failing subtests across both base runs so a flaky
+                                # pre-existing subtest on base is not misattributed as a new PR subtest.
+                                base_full_any = (
+                                    set(gfc.failed_full_test_names(base_out_1))
+                                    | set(gfc.failed_full_test_names(base_out_2))
+                                )
                                 reproduced.update(base_failed_2)
-                                updated = dict(cached_pkg)
                                 for t in sorted(base_failed_2):
-                                    updated[t] = base_sigs_2.get(t, base_sigs_1.get(t, ""))
-                                cached[cache_key] = updated
+                                    # P2-2 (M1): any subtest failing on merged but absent from base runs must be checked.
+                                    unconfirmed_subtests.update(_extra_merged_subtests(rel_pkg, t, base_full_any))
+                                    cached_pkg[t] = base_sigs_2.get(t, base_sigs_1.get(t, ""))
+                                cached[cache_key] = dict(cached_pkg)
                                 cache_dirty = True
 
         unconfirmed = sorted(set(tests) - reproduced)
         confirmed_new = []
         confirmed_flaky = []
         if unconfirmed:
-            # S-1: rerun merged-only failures once on merged; only 2/2 failures on merged count as new failures.
-            code_m, rerun_m_out = _run_focused(
-                mod_root, rel_pkg, unconfirmed,
-                f"merged flake-check go test in {mod_dir} ({rel_pkg})",
+            # MF-1 / P2-1 (O1, O1b, N3b): recheck unconfirmed tests in the SAME full-package context as the first
+            # failure (skipping only confirmed base-owned tests). Order-dependent tests that fail every full package
+            # run fail again here; if the full run exits 0, unconfirmed tests count as flaky AND this run already
+            # satisfies the unconditional full-package rerun (so N3b passes in 3 runs without skipping flaky_passed).
+            code_m, rerun_m_out = _run_full_package(
+                mod_root, rel_pkg, reproduced,
+                f"merged full-package flake-check go test in {mod_dir} ({rel_pkg})",
             )
             if code_m == 0:
-                confirmed_flaky = list(unconfirmed)
+                confirmed_flaky.extend(unconfirmed)
+                full_rerun_satisfied.add(rel_pkg)
             elif gfc.is_hard_compile_or_setup_failure(rerun_m_out):
-                confirmed_new = list(unconfirmed)
+                confirmed_new.extend(unconfirmed)
             else:
-                failed_twice = set(gfc.failed_test_names(rerun_m_out)) & set(unconfirmed)
-                if not failed_twice:
-                    confirmed_new = list(unconfirmed)
+                rerun_failed_top = set(gfc.failed_test_names(rerun_m_out))
+                failed_twice = rerun_failed_top & set(unconfirmed)
+                other_failed = rerun_failed_top - set(unconfirmed) - reproduced
+                rerun_pkgs = gfc.failed_go_packages(rerun_m_out, mod_dir=mod_dir, import_to_rel=import_to_rel)
+                rerun_grp = gfc.failed_go_tests(tree, rerun_m_out, mod_dir=mod_dir, import_to_rel=import_to_rel)
+                rerun_unattributed_all.update(set(rerun_pkgs) - set(rerun_grp))
+                if failed_twice or other_failed:
+                    confirmed_new.extend(sorted(failed_twice | other_failed))
+                    confirmed_flaky.extend(sorted(set(unconfirmed) - failed_twice))
                 else:
-                    confirmed_new = sorted(failed_twice)
-                    confirmed_flaky = sorted(set(unconfirmed) - failed_twice)
+                    confirmed_new.extend(unconfirmed)
+
+        if unconfirmed_subtests:
+            # MF-1 / P2-2 (M1): recheck new failing subtests in full-package context (skipping only other base-owned
+            # top-level tests so both earlier package tests and earlier sibling subtests execute in the same order).
+            sorted_subs = sorted(unconfirmed_subtests)
+            leaf_subs = [s for s in sorted_subs if not any(o.startswith(s + "/") for o in sorted_subs)]
+            subtest_parents = {s.split("/")[0] for s in leaf_subs}
+            skip_other_base = sorted(reproduced - subtest_parents)
+            code_s, rerun_s_out = _run_full_package(
+                mod_root, rel_pkg, skip_other_base,
+                f"merged full-package subtest flake-check go test in {mod_dir} ({rel_pkg})",
+            )
+            if code_s != 0 and gfc.is_hard_compile_or_setup_failure(rerun_s_out):
+                confirmed_new.extend(leaf_subs[:MAX_BASE_COMPARE_TESTS])
+            else:
+                rerun_s_full = set(gfc.failed_full_test_names(rerun_s_out)) if code_s != 0 else set()
+                for sub in leaf_subs[:MAX_BASE_COMPARE_TESTS]:
+                    if sub in rerun_s_full:
+                        confirmed_new.append(sub)
+                    else:
+                        confirmed_flaky.append(sub)
 
         if reproduced:
             base_owned[rel_pkg] = sorted(reproduced)
         if confirmed_new:
-            new_failures[rel_pkg] = confirmed_new
+            new_failures[rel_pkg] = sorted(set(confirmed_new))
         if confirmed_flaky:
-            flaky_passed[rel_pkg] = confirmed_flaky
+            flaky_passed[rel_pkg] = sorted(set(confirmed_flaky))
 
     if cache_dirty:
         gfc.save_base_failures_cache(cache_dir, base_sha, cached)
 
     if new_failures:
-        return False, base_owned, new_failures, flaky_passed
+        return False, base_owned, new_failures, flaky_passed, sorted(rerun_unattributed_all)
 
-    # MF-1: Unconditionally rerun every failed package on merged skipping only confirmed base-owned tests,
-    # requiring exit 0. Catches log.Fatal/os.Exit, TestMain non-zero, goroutine panics, and masked failures.
+    # MF-1: Unconditionally verify every failed package on merged with a full-package run skipping ONLY confirmed
+    # base-owned tests (never flaky_passed), requiring exit 0. Packages that already exited 0 during the full-package
+    # flake check above (with `-skip base_owned`) are already verified.
     for rel_pkg in sorted(grouped.keys()):
-        budget = _budget()
-        if budget <= 0:
-            raise VerifyError(
-                f"merge verify: go test -skip base failures in {mod_dir} ({rel_pkg}) timed out "
-                f"(base comparison budget exhausted); merge refused (adjust {TOTAL_TIMEOUT_ENV} or set {SKIP_ENV}=1)"
-            )
-        go_timeout_s = max(1, int(budget) - 5) if budget > 10 else max(1, int(budget))
+        if rel_pkg in full_rerun_satisfied:
+            continue
         base_tests = base_owned.get(rel_pkg, [])
-        cmd = ["go", "test", "-count=1", f"-timeout={go_timeout_s}s"]
-        if base_tests:
-            skip_pattern = "^(" + "|".join(re.escape(t) for t in base_tests) + ")$"
-            cmd.extend(["-skip", skip_pattern])
-        cmd.append(rel_pkg)
-        try:
-            code, rerun_out, _ = run_bounded(
-                cmd,
-                cwd=mod_root,
-                timeout=budget,
-                env=go_env,
-                label=f"go test -skip base failures in {mod_dir} ({rel_pkg})",
-            )
-        except TimeoutError:
-            raise VerifyError(
-                f"merge verify: go test -skip base failures in {mod_dir} ({rel_pkg}) timed out; merge refused "
-                f"(adjust {TOTAL_TIMEOUT_ENV} or set {SKIP_ENV}=1)"
-            ) from None
+        code, rerun_out = _run_full_package(
+            mod_root, rel_pkg, base_tests,
+            f"go test -skip base failures in {mod_dir} ({rel_pkg})",
+        )
         if code != 0:
-            if gfc.is_timeout_panic(rerun_out):
-                raise VerifyError(
-                    f"merge verify: go test -skip base failures in {mod_dir} ({rel_pkg}) hit internal -timeout panic; "
-                    f"merge refused (adjust {TOTAL_TIMEOUT_ENV} or set {SKIP_ENV}=1)"
-                )
             log_path = save_failure_log(root, head_sha, f"go-test-skip-{mod_dir}", rerun_out)
+            rerun_failed_pkgs = gfc.failed_go_packages(rerun_out, mod_dir=mod_dir, import_to_rel=import_to_rel)
+            rerun_grouped = gfc.failed_go_tests(tree, rerun_out, mod_dir=mod_dir, import_to_rel=import_to_rel)
+            rerun_unattributed = sorted(set(rerun_failed_pkgs) - set(rerun_grouped))
             raise Refusal(format_go_test_failure(
                 mod_dir, rerun_out,
                 phase="go test (after skipping base-existing failures)",
                 log_path=log_path,
                 base_owned=base_owned,
                 base_sha=base_sha,
+                unattributed_pkgs=rerun_unattributed,
             ))
 
-    return True, base_owned, {}, flaky_passed
+    return True, base_owned, {}, flaky_passed, []
 
 
 def verify_go(
@@ -1684,7 +2110,13 @@ def verify_go(
             if gfc.is_toolchain_mismatch(output):
                 tail = f"\nfull log: {log_path}" if log_path else ""
                 raise VerifyError(f"merge verify: Go toolchain mismatch in {mod_dir}:\n{output.strip()[-1500:]}{tail}")
-            raise Refusal(format_go_build_failure(mod_dir, output, cmd="go vet ./...", log_path=log_path))
+            vet_cmd = "go vet ./... (test compilation)" if _is_go_vet_test_compile_failure(output) else "go vet ./..."
+            base_repro = base_sha if _vet_failure_reproduces_on_base(
+                root, base_sha, mod_dir, output, vet_env, temp_dir, worktrees_to_clean, base_tree_box, deadline,
+            ) else None
+            raise Refusal(format_go_build_failure(
+                mod_dir, output, cmd=vet_cmd, log_path=log_path, base_reproduced_sha=base_repro,
+            ))
         out(f"merge verify: go vet ./... in {mod_dir} passed ({time.monotonic() - started:.1f}s)")
 
         # 1b. Conditional-build WASM binary check.
@@ -1708,27 +2140,6 @@ def verify_go(
                                                           cmd="go build ./cmd/password-wasm", log_path=log_path))
                 out(f"merge verify: go build (js/wasm) ./cmd/password-wasm passed ({time.monotonic() - started:.1f}s)")
 
-        # 1c. Cross-GOOS vet for changed _windows.go / _darwin.go / _linux.go files (A3).
-        cross_targets = detect_cross_goos_targets(tree, mod_dir, go_paths)
-        for target_goos, target_pkgs in cross_targets.items():
-            remaining = deadline - time.monotonic()
-            budget = min(build_timeout, remaining)
-            cross_env = dict(vet_env, GOOS=target_goos, GOARCH="amd64")
-            started = time.monotonic()
-            try:
-                code, output, _ = run_bounded(["go", "vet", *target_pkgs], cwd=mod_root, timeout=budget, env=cross_env,
-                                              label=f"GOOS={target_goos} go vet in {mod_dir}")
-            except TimeoutError:
-                raise VerifyError(
-                    f"merge verify: GOOS={target_goos} go vet in {mod_dir} timed out after {budget:.0f}s; merge refused"
-                ) from None
-            if code != 0:
-                log_path = save_failure_log(root, head_sha, f"go-vet-{target_goos}-{mod_dir}", output)
-                raise Refusal(format_go_build_failure(f"{mod_dir} (GOOS={target_goos})", output,
-                                                      cmd=f"GOOS={target_goos} go vet", log_path=log_path))
-            out(f"merge verify: GOOS={target_goos} go vet ({len(target_pkgs)} pkg(s)) in {mod_dir} "
-                f"passed ({time.monotonic() - started:.1f}s)")
-
         # 2. Fail-closed `go list -test ./...` (resolves Imports, TestImports, XTestImports).
         remaining = deadline - time.monotonic()
         list_budget = min(DEFAULT_LIST_TIMEOUT, remaining)
@@ -1741,6 +2152,85 @@ def verify_go(
                 f"merge verify: go list in {mod_dir} timed out after {list_budget:.0f}s; merge refused "
                 f"(adjust {TOTAL_TIMEOUT_ENV} or set {SKIP_ENV}=1 for an emergency bypass)"
             ) from None
+
+        mod_direct = direct_pkgs.get(mod_dir, set())
+        mod_api = api_changed_pkgs.get(mod_dir, set())
+
+        # 2a. Cross-GOOS vet: non-Windows targets for changed platform-specific files (A3/A3c), plus
+        # GOOS=windows GOARCH=amd64 go vet over changed package groups and direct importers (P2-3/V3).
+        cross_targets = detect_cross_goos_targets(tree, mod_dir, go_paths)
+        explicit_win_pkgs = cross_targets.pop("windows", [])
+        for target_goos, target_pkgs in cross_targets.items():
+            remaining = deadline - time.monotonic()
+            budget = min(build_timeout, remaining)
+            cross_env = dict(vet_env, GOOS=target_goos, GOARCH="amd64")
+            started = time.monotonic()
+            try:
+                code, output, _ = run_bounded(["go", "vet", *target_pkgs], cwd=mod_root, timeout=budget, env=cross_env,
+                                              label=f"GOOS={target_goos} go vet in {mod_dir}")
+            except TimeoutError:
+                raise VerifyError(
+                    f"merge verify: GOOS={target_goos} go vet in {mod_dir} timed out after {budget:.0f}s; "
+                    f"merge refused (adjust {BUILD_TIMEOUT_ENV}/{TOTAL_TIMEOUT_ENV} or set {SKIP_ENV}=1)"
+                ) from None
+            if code != 0:
+                log_path = save_failure_log(root, head_sha, f"go-vet-{target_goos}-{mod_dir}", output)
+                vet_cmd = (f"GOOS={target_goos} go vet (test compilation)"
+                           if _is_go_vet_test_compile_failure(output) else f"GOOS={target_goos} go vet")
+                base_repro = base_sha if _vet_failure_reproduces_on_base(
+                    root, base_sha, mod_dir, output, cross_env, temp_dir, worktrees_to_clean, base_tree_box,
+                    deadline, fallback_targets=target_pkgs,
+                ) else None
+                raise Refusal(format_go_build_failure(
+                    f"{mod_dir} (GOOS={target_goos})", output, cmd=vet_cmd, log_path=log_path,
+                    base_reproduced_sha=base_repro,
+                ))
+            out(f"merge verify: GOOS={target_goos} go vet ({len(target_pkgs)} pkg(s)) in {mod_dir} "
+                f"passed ({time.monotonic() - started:.1f}s)")
+
+        if _host_goos() != "windows":
+            whole_mod, win_groups, win_exact = select_windows_vet_patterns(
+                mod_dir, go_paths, mod_direct, mod_api, cross_module_api_imports,
+                dir_to_import, import_to_rel, reverse_importers,
+                explicit_windows_pkgs=explicit_win_pkgs,
+            )
+            remaining = deadline - time.monotonic()
+            win_targets, win_skip_note = _resolve_windows_vet_targets(
+                mod_dir, mod_root, vet_env, whole_mod, win_groups, win_exact,
+                timeout=min(build_timeout, remaining),
+            )
+            if win_skip_note:
+                out(f"merge verify: {win_skip_note}")
+            elif win_targets:
+                remaining = deadline - time.monotonic()
+                budget = min(build_timeout, remaining)
+                win_env = dict(vet_env, GOOS="windows", GOARCH="amd64")
+                started = time.monotonic()
+                try:
+                    code, output, _ = run_bounded(
+                        ["go", "vet", *win_targets], cwd=mod_root, timeout=budget, env=win_env,
+                        label=f"GOOS=windows go vet in {mod_dir}",
+                    )
+                except TimeoutError:
+                    raise VerifyError(
+                        f"merge verify: GOOS=windows go vet in {mod_dir} timed out after {budget:.0f}s; "
+                        f"merge refused (adjust {BUILD_TIMEOUT_ENV}/{TOTAL_TIMEOUT_ENV} or set {SKIP_ENV}=1)"
+                    ) from None
+                if code != 0:
+                    log_path = save_failure_log(root, head_sha, f"go-vet-windows-{mod_dir}", output)
+                    vet_cmd = ("GOOS=windows go vet (test compilation)"
+                               if _is_go_vet_test_compile_failure(output) else "GOOS=windows go vet")
+                    base_repro = base_sha if _vet_failure_reproduces_on_base(
+                        root, base_sha, mod_dir, output, win_env, temp_dir, worktrees_to_clean, base_tree_box,
+                        deadline, fallback_targets=win_targets,
+                    ) else None
+                    raise Refusal(format_go_build_failure(
+                        f"{mod_dir} (GOOS=windows)", output, cmd=vet_cmd, log_path=log_path,
+                        base_reproduced_sha=base_repro,
+                    ))
+                desc = "./..." if win_targets == ["./..."] else f"{len(win_targets)} pkg(s)"
+                out(f"merge verify: GOOS=windows go vet ({desc}) in {mod_dir} "
+                    f"passed ({time.monotonic() - started:.1f}s)")
 
         # 3. Full-module test compilation (covers transitive importers A1, go.mod-only A11, and heavy packages).
         remaining = deadline - time.monotonic()
@@ -1766,8 +2256,6 @@ def verify_go(
         out(f"merge verify: full-module test compilation in {mod_dir} passed ({time.monotonic() - started:.1f}s)")
 
         # 4. Select light packages to execute with `go test -count=1` (heavy server packages stay compile-only under lock).
-        mod_direct = direct_pkgs.get(mod_dir, set())
-        mod_api = api_changed_pkgs.get(mod_dir, set())
         for p in mod_api:
             if p in dir_to_import:
                 cross_module_api_imports.add(dir_to_import[p])
@@ -1817,7 +2305,7 @@ def verify_go(
                 tail = f"\nfull log: {log_path}" if log_path else ""
                 raise VerifyError(f"merge verify: Go toolchain mismatch in {mod_dir}:\n{output.strip()[-1500:]}{tail}")
 
-            all_ok, base_owned, new_failures, flaky_passed = _compare_light_failures_on_base(
+            all_ok, base_owned, new_failures, flaky_passed, unattributed_pkgs = _compare_light_failures_on_base(
                 root, base_sha, head_sha, tree, mod_dir, output, import_to_rel,
                 go_env, temp_dir, worktrees_to_clean, base_tree_box, deadline, out,
             )
@@ -1834,6 +2322,7 @@ def verify_go(
                 raise Refusal(format_go_test_failure(
                     mod_dir, output, log_path=log_path,
                     new_failures=new_failures, base_owned=base_owned, base_sha=base_sha,
+                    unattributed_pkgs=unattributed_pkgs,
                 ))
         else:
             out(f"merge verify: go test ({len(selected)} pkg(s)) in {mod_dir} "
@@ -1937,11 +2426,123 @@ WEB_DEP_FIELDS = (
     "packageManager",
 )
 
+WEB_INSTALL_SCRIPT_KEYS = (
+    "preinstall",
+    "install",
+    "postinstall",
+    "prepare",
+    "preprepare",
+    "postprepare",
+)
+
+_SRI_ALGORITHMS = {
+    "sha512": hashlib.sha512,
+    "sha384": hashlib.sha384,
+    "sha256": hashlib.sha256,
+    "sha1": hashlib.sha1,
+}
+
+
+def _collect_lock_file_entries(lock_data):
+    """Return sorted [(resolved_rel, integrity_or_empty)] for every `file:` entry in package-lock.json."""
+    entries = set()
+    if not isinstance(lock_data, dict):
+        return []
+    packages = lock_data.get("packages")
+    if isinstance(packages, dict):
+        for meta in packages.values():
+            if not isinstance(meta, dict):
+                continue
+            resolved = meta.get("resolved")
+            if isinstance(resolved, str) and resolved.startswith("file:"):
+                integrity = meta.get("integrity") if isinstance(meta.get("integrity"), str) else ""
+                entries.add((resolved[len("file:"):], integrity))
+
+    def _walk_deps(deps):
+        if not isinstance(deps, dict):
+            return
+        for meta in deps.values():
+            if not isinstance(meta, dict):
+                continue
+            for key in ("resolved", "version"):
+                val = meta.get(key)
+                if isinstance(val, str) and val.startswith("file:"):
+                    integrity = meta.get("integrity") if isinstance(meta.get("integrity"), str) else ""
+                    entries.add((val[len("file:"):], integrity))
+                    break
+            _walk_deps(meta.get("dependencies"))
+
+    _walk_deps(lock_data.get("dependencies"))
+    return sorted(entries)
+
+
+def _resolve_lock_file_target(web_dir, rel_target):
+    """Resolve a `file:` target relative to `web_dir`, returning None if it escapes the worktree root."""
+    web_path = Path(web_dir).resolve()
+    repo_root = web_path.parent
+    try:
+        target = (web_path / rel_target).resolve()
+        target.relative_to(repo_root)
+    except (OSError, ValueError):
+        return None
+    return target
+
+
+def _verify_local_file_tarballs(web_dir, lock_file):
+    """Verify SRI integrity of every `file:` tarball in package-lock.json (P3-2 / W6, W6b).
+
+    Runs before cache restore and before `npm ci --prefer-offline` (which can otherwise silently reuse a stale
+    tarball from npm's `_cacache` by old integrity hash instead of noticing the changed local file).
+    """
+    try:
+        lock_data = json.loads(lock_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    for rel_target, integrity in _collect_lock_file_entries(lock_data):
+        if not integrity:
+            continue
+        target = _resolve_lock_file_target(web_dir, rel_target)
+        if target is None:
+            raise Refusal(
+                f"merge verify: web local dependency {rel_target!r} in package-lock.json points outside the repository"
+            )
+        if not target.is_file():
+            if target.is_dir():
+                continue
+            raise Refusal(
+                f"merge verify: web local dependency {rel_target!r} referenced by package-lock.json is missing"
+            )
+        tokens = [tok.strip() for tok in integrity.split() if "-" in tok]
+        recognized = []
+        for tok in tokens:
+            algo, expected_b64 = tok.split("-", 1)
+            hash_fn = _SRI_ALGORITHMS.get(algo.lower())
+            if hash_fn is not None:
+                recognized.append((algo.lower(), hash_fn, expected_b64))
+        if not recognized:
+            continue
+        content = target.read_bytes()
+        actual_digests = []
+        matched = False
+        for algo, hash_fn, expected_b64 in recognized:
+            actual_b64 = base64.b64encode(hash_fn(content).digest()).decode("ascii")
+            actual_digests.append(f"{algo}-{actual_b64}")
+            if actual_b64 == expected_b64:
+                matched = True
+                break
+        if not matched:
+            raise Refusal(
+                f"merge verify: web local tarball {rel_target} failed integrity check against package-lock.json "
+                f"(EINTEGRITY: wanted {integrity}, got {actual_digests[0]})"
+            )
+
 
 def _web_dep_cache_key(web_dir, lock_file):
-    """Hash package-lock.json together with dependency-relevant fields of package.json (S-5)."""
+    """Hash package-lock.json, dependency-relevant package.json fields and install-lifecycle scripts,
+    web/.npmrc, and every `file:` tarball's content (S-5 / P3-2: W5, W6, W6b)."""
     hasher = hashlib.sha256()
-    hasher.update(lock_file.read_bytes())
+    lock_bytes = lock_file.read_bytes()
+    hasher.update(lock_bytes)
     hasher.update(b"\0")
     pkg_json_path = Path(web_dir) / "package.json"
     if pkg_json_path.is_file():
@@ -1953,9 +2554,50 @@ def _web_dep_cache_key(web_dir, lock_file):
         else:
             if isinstance(data, dict):
                 subset = {k: data[k] for k in WEB_DEP_FIELDS if k in data}
+                scripts = data.get("scripts")
+                if isinstance(scripts, dict):
+                    install_scripts = {k: scripts[k] for k in WEB_INSTALL_SCRIPT_KEYS if k in scripts}
+                    if install_scripts:
+                        subset["__install_scripts__"] = install_scripts
                 hasher.update(json.dumps(subset, sort_keys=True, separators=(",", ":")).encode("utf-8"))
             else:
                 hasher.update(raw)
+    hasher.update(b"\0")
+    npmrc_path = Path(web_dir) / ".npmrc"
+    if npmrc_path.is_file():
+        hasher.update(b"npmrc:1\0")
+        hasher.update(npmrc_path.read_bytes())
+    else:
+        hasher.update(b"npmrc:0\0")
+    try:
+        lock_data = json.loads(lock_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        lock_data = None
+    for rel_target, _ in _collect_lock_file_entries(lock_data):
+        hasher.update(b"\0file:")
+        hasher.update(rel_target.encode("utf-8"))
+        hasher.update(b"\0")
+        target = _resolve_lock_file_target(web_dir, rel_target)
+        if target is None:
+            hasher.update(b"outside")
+        elif target.is_file():
+            hasher.update(b"f:")
+            hasher.update(hashlib.sha256(target.read_bytes()).digest())
+        elif target.is_dir():
+            hasher.update(b"d:")
+            for dirpath, dirnames, filenames in os.walk(target):
+                dirnames[:] = sorted(d for d in dirnames if d not in ("node_modules", ".git"))
+                base = Path(dirpath)
+                for fname in sorted(filenames):
+                    fp = base / fname
+                    if fp.is_symlink() or not fp.is_file():
+                        continue
+                    rel_f = fp.relative_to(target).as_posix()
+                    hasher.update(rel_f.encode("utf-8"))
+                    hasher.update(b":")
+                    hasher.update(hashlib.sha256(fp.read_bytes()).digest())
+        else:
+            hasher.update(b"missing")
     return hasher.hexdigest()[:16]
 
 
@@ -1965,6 +2607,7 @@ def _install_web_deps(root, head_sha, web_dir, web_cache_root, install_env, dead
     nm_dir = web_dir / "node_modules"
     if not lock_file.is_file() or nm_dir.is_dir():
         return None, None
+    _verify_local_file_tarballs(web_dir, lock_file)
     lock_sha = _web_dep_cache_key(web_dir, lock_file)
     cached_nm = (Path(web_cache_root) / lock_sha) if web_cache_root is not None else None
     manifest_path = (Path(web_cache_root) / f"{lock_sha}.manifest.json") if web_cache_root is not None else None
@@ -2225,13 +2868,23 @@ def verify_web(root, head_sha, tree, web_paths, base_env, temp_dir, gocache_dir,
 def _temp_parent_dir(base_env):
     """Match server_test_env.py:231: use /tmp on POSIX unless PERSONA_MERGE_VERIFY_TMPDIR overrides it.
 
-    Resolves symlinks (nit 4) so tests comparing /proc/<pid>/fd paths against TMPDIR match the real path.
+    Resolves symlinks (nit 4) so tests comparing /proc/<pid>/fd paths against TMPDIR match the real path,
+    and warns when a POSIX resolved override exceeds 40 bytes (P3-5: unix socket 108-byte sun_path limit).
     """
     override = (base_env.get(TMPDIR_ENV) or "").strip()
     if override:
         resolved = Path(override).expanduser().resolve()
         resolved.mkdir(parents=True, exist_ok=True)
-        return str(resolved)
+        resolved_str = str(resolved)
+        path_bytes = len(resolved_str.encode("utf-8"))
+        if not WINDOWS and path_bytes > TMPDIR_MAX_RECOMMENDED_BYTES:
+            print(
+                f"merge verify: warning: resolved {TMPDIR_ENV} ({resolved_str}, {path_bytes} bytes) exceeds "
+                f"{TMPDIR_MAX_RECOMMENDED_BYTES} bytes; Go tests creating unix sockets under TMPDIR may hit "
+                f"the 108-byte sun_path limit (use a shorter path such as /home/<user>/mv)",
+                file=sys.stderr,
+            )
+        return resolved_str
     if not WINDOWS and os.path.isdir("/tmp"):
         return str(Path("/tmp").resolve())
     return None

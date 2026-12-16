@@ -229,11 +229,7 @@ func TestTodosV2DirectionVisibilityTodoCreateAutoPopulate(t *testing.T) {
 
 func todoUpdateArgs(t *testing.T, fields map[string]any) json.RawMessage {
 	t.Helper()
-	raw, err := json.Marshal(fields)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return raw
+	return mustMarshalJSON(t, fields)
 }
 
 func backlogIDs(s *Service, self string) []string {
@@ -380,6 +376,9 @@ func TestTaskPlanAndTransferSupervisionTaskReviewAuth(t *testing.T) {
 			t.Fatalf("after task_plan(todo_id): origin=%q sup=%+v", got.Origin, got.Supervision)
 		}
 		f.setSessions("box", proto.Session{MachineID: "box", SessionID: got.Agents[0].SessionID, Status: proto.StatusIdle})
+		if _, err := s.reportToSupervisor(ctx, "box", got.Agents[0].SessionID, json.RawMessage(`{"kind":"done","text":"Checks passed","findings":[]}`), time.Now()); err != nil {
+			t.Fatal(err)
+		}
 		assertReviewAuth(t, s, todo.ID, "lead0001", "conv1", "lead0002", "side0001")
 	})
 	t.Run("transfer_supervision unblocks legacy empty-origin and new supervisor review", func(t *testing.T) {

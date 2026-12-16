@@ -66,7 +66,6 @@
   "launcher_desktop_default_model": "{launcher} 只用于你在新建 Agent 里发起的会话，这次改用 {to}，并保留你选择的模型 {model}",
   "orca_chat_option_dropped": "这次以 {to} 打开；它不提供 {option}，因此使用 Orca 自己的设置",
   "launcher_swapped_model": "{launcher} 不在 {machine} 上，改用 {to}，并保留你选择的模型 {model}",
-  "launcher_signed_out_default": "{launcher} 在 {machine} 上没有登录，改用 {to}（它的默认模型）",
   "speed_resume": "speed {speed} 只能用于新的 Agent 启动，不能用于恢复；请留空以使用 launcher 自己的设置。",
   "retried_on_launcher": "改用 {to} 重新开始：{from} 在 {machine} 上没开起来",
   "start_auto_retried": "临时出错后已自动重新开始 {count} 次：{reason}",

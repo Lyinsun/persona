@@ -61,7 +61,7 @@ func (s *Service) compactRecoverySource(ctx context.Context, p ContextParams) co
 		}
 		return strings.Compare(a.ID, b.ID)
 	})
-	waits := truth.Read(ctx, waitHost{s, todos, p.MachineID, p.SessionID, loadErr, hidden})
+	waits := truth.Read(ctx, waitHost{s, todos, p.MachineID, p.SessionID, loadErr, hidden, nil})
 	waits.Apply(&out)
 	slugs := []string{}
 	lead := p.SessionID
@@ -323,6 +323,7 @@ type waitHost struct {
 	machine, sid string
 	loadErr      error
 	hidden       map[string]bool
+	lists        machineSessions
 }
 
 func (h waitHost) ReadWaits(ctx context.Context, p *truth.Projection) {
@@ -336,8 +337,14 @@ func (h waitHost) ReadWaits(ctx context.Context, p *truth.Projection) {
 	}
 	questions := slices.Clone(s.askTodos.List())
 	s.askTodos.Unlock()
-	lists := machineSessions{}
-	refs := map[a2aRef][]string{{h.machine, h.sid}: {h.sid}}
+	lists := h.lists
+	if lists == nil {
+		lists = machineSessions{}
+	}
+	refs := map[a2aRef][]string{}
+	if h.machine != "" && h.sid != "" {
+		refs[a2aRef{h.machine, h.sid}] = []string{h.sid}
+	}
 	cfg := s.settings(ctx)
 	s.accept.mu.Lock()
 	if !s.loadAcceptLocked(ctx) {
@@ -366,7 +373,7 @@ func (h waitHost) ReadWaits(ctx context.Context, p *truth.Projection) {
 		}
 		agents := s.taskAgentsIn(ctx, t, lists)
 		if !cardlessAgentsReachable(t, lists) {
-			p.Missing("agents")
+			p.Unreachable(t.ID)
 		}
 		for _, a := range t.Agents {
 			if a.ReleasedAt == nil && a.DismissedAt == nil {
@@ -409,6 +416,15 @@ func (h waitHost) ReadWaits(ctx context.Context, p *truth.Projection) {
 			}
 			p.Plan(plan.ID, related...)
 		}
+	}
+	if len(refs) == 0 {
+		return
+	}
+	if batch, ok := s.store().(truth.ParticipantReader); ok {
+		truth.ReadParticipants(ctx, p, batch, refs, func(r a2aRef) db.A2AParticipant {
+			return db.A2AParticipant{Owner: a2aSessionCaller(r).Owner, Machine: r.Machine, Session: r.Session}
+		})
+		return
 	}
 	st, err := s.a2aStore()
 	if err != nil {

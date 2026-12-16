@@ -15,11 +15,14 @@ import { executionMachineId, isSwitchedMachine, machineWithHub } from "../../lib
 import { href, navigate, type Route } from "../../lib/router";
 import { composing } from "../../lib/send-history";
 import { useStore } from "../../lib/store";
+import { useSidebarRowDisplay } from "../../lib/sidebar-display";
 import type { Session } from "../../lib/types";
 import { cx, IconButton, useExit } from "../../ui/atoms";
 import { OriginMark } from "../../ui/ChannelMark";
 import { Icon } from "../../ui/icons";
 import { Chip } from "../inbox/InboxParts";
+import { NAV_CONVERSATION_ROW_DIRECTION_BADGE } from "../sidebar-placements";
+import { useSidebarConversationsPlacement } from "../SidebarRows";
 import { useEscapeClose } from "../../ui/overlay";
 import { SEARCH_FOCUS } from "../../ui/SearchField";
 import { StatusMark } from "../../ui/StatusMark";
@@ -69,6 +72,7 @@ export function AllChatsPopover({ open, onClose, anchor, chats, background, task
   const [at, setAt] = useState(0);
   const [place, setPlace] = useState<{ left: number; top: number; maxHeight: number; origin: string } | null>(null);
   const orthogonal = conversationPinsOrthogonal(assistant);
+  const rowDisplay = useSidebarRowDisplay(useSidebarConversationsPlacement().rowDisplay);
   const leaderIds = useMemo(() => sidebarLeaders(assistant), [assistant]);
   const leaderSet = useMemo(() => new Set(leaderIds), [leaderIds]);
   const hasDirections = useMemo(() => chats.some((s) => leaderSet.has(s.session_id)), [chats, leaderSet]);
@@ -271,14 +275,15 @@ export function AllChatsPopover({ open, onClose, anchor, chats, background, task
                     <StatusMark state={st === "working" || st === "unread" || st === "needs_you" ? st : "idle"} />
                   </span>
                   <span className={cx("min-w-0 flex-1 truncate", st === "needs_you" || st === "unread" ? "font-medium" : undefined)}>{conversationTitle(s)}</span>
-                  {orthogonal && leaderSet.has(s.session_id) && (
+                  {rowDisplay.directionBadge && orthogonal && leaderSet.has(s.session_id) && (
                     <span
                       data-direction-indicator=""
+                      data-ui-placement={NAV_CONVERSATION_ROW_DIRECTION_BADGE}
                       title={t("sidebar.direction_badge")}
                       aria-label={t("sidebar.direction_badge")}
                       className="inline-flex shrink-0 items-center text-ink-3"
                     >
-                      <Icon name="target" size={12} stroke={1.9} />
+                      <Icon name="target" size={11} stroke={1.9} />
                     </span>
                   )}
                   {origin && <OriginMark origin={origin} size={16} session={s} />}

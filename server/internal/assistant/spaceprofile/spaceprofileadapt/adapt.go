@@ -71,6 +71,36 @@ func (c *Catalog) JudgeWorkdir(cwd string) spaceprofile.WorkdirVerdict {
 	return spaceprofile.JudgeAgentWorkdir(dir, layout)
 }
 
+type workdirScan struct {
+	owner   Record
+	verdict spaceprofile.WorkdirVerdict
+}
+
+func (a *workdirScan) VisitWorkdir(owner spaceprofile.Slug, v spaceprofile.WorkdirVerdict) {
+	a.owner.Slug, a.verdict = owner.Wire(), v
+}
+
+// JudgeWorkdirForCaller evaluates the requested path against this host's profiles.
+func (c *Catalog) JudgeWorkdirForCaller(cwd, caller string) (Record, spaceprofile.WorkdirVerdict) {
+	dir, f := outcome.Unpack(spaceprofile.ParseDirPath(cwd))
+	if f != nil {
+		return Record{}, spaceprofile.WorkdirVerdictAllow()
+	}
+	slug, f := outcome.Unpack(spaceprofile.ParseSlug(caller))
+	if f != nil {
+		return Record{}, spaceprofile.WorkdirVerdictRejectCrossSpace()
+	}
+	var a workdirScan
+	spaceprofile.JudgeAgentWorkdirForCaller(dir, slug, spaceprofile.NewHostLayout(c.dataDir, c.stateDirs, c.profiles)).Accept(&a)
+	return a.owner, a.verdict
+}
+
+// OwnerSpaceSlug identifies the space even for protected directories.
+func (c *Catalog) OwnerSpaceSlug(cwd string) Record {
+	owner, _ := c.JudgeWorkdirForCaller(cwd, "")
+	return owner
+}
+
 // CheckSupervisorJSON validates the raw JSON value of a track config_override's "supervisor" field: a JSON string that
 // is empty (none) or a conversation id of at most 200 bytes without whitespace.
 func CheckSupervisorJSON(raw string) error {

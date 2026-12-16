@@ -75,6 +75,7 @@ import { spaceLabel } from "../lib/space-name";
 import { directionHint, type LeaderCounts } from "../lib/direction-names";
 import {
   DEFAULT_SIDEBAR_CONVERSATIONS,
+  NAV_CONVERSATION_ROW_DIRECTION_BADGE,
   NAV_CONVERSATION_ROW_MACHINE,
   NAV_CONVERSATION_ROW_ORIGIN,
   NAV_CONVERSATION_ROW_SECONDARY_HINTS,
@@ -993,14 +994,15 @@ export const SessionRow = memo(function SessionRow({ s: row, spawned, k, reg, ho
           <Icon name="todo" size={10} stroke={2} />
         </span>
       )}
-      {isDirection && (
+      {rowDisplay.directionBadge && isDirection && (
         <span
           data-direction-indicator=""
+          data-ui-placement={NAV_CONVERSATION_ROW_DIRECTION_BADGE}
           title={t("sidebar.direction_badge")}
           aria-label={t("sidebar.direction_badge")}
-          className="inline-flex shrink-0 items-center text-ink-3"
+          className={cx("inline-flex shrink-0 items-center text-ink-3", aside, asideItemsGiveWay)}
         >
-          <Icon name="target" size={12} stroke={1.9} />
+          <Icon name="target" size={11} stroke={1.9} />
         </span>
       )}
       {(!isConvRow || rowDisplay.secondaryHints) && pinned && <Icon name="pin" size={10} stroke={2} className={cx("shrink-0 text-ink-3", aside, asideItemsGiveWay)} />}

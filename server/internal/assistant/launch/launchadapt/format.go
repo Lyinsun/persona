@@ -106,7 +106,7 @@ func (v *invalidPartVisitor) VisitInvalid(c fail.Code, p fail.Part) {
 	}
 }
 
-func (v *invalidPartVisitor) VisitRefused(fail.Code) {}
+func (v *invalidPartVisitor) VisitRefused(c fail.Code) { v.code = c.Wire() }
 
 func (v *invalidPartVisitor) VisitMissing(fail.Code) {}
 
@@ -210,6 +210,8 @@ func FormatFailureForModel(f launch.Fail, langCode, rawModel string) error {
 		}
 	case assistantwire.LaunchFailChannelUnavailable:
 		switch d.BlockReason {
+		case "unhealthy":
+			text = i18n.T(lang, "assistant-execution.reason_channel_unhealthy", i18n.Args{"channel": d.Channel, "machine": string(d.Machine)})
 		case "not_logged_in":
 			text = i18n.T(lang, "assistant-execution.reason_channel_not_logged_in", i18n.Args{"runtime": cmp.Or(d.Runtime, d.Channel), "machine": string(d.Machine)})
 		case "out_of_scope":
@@ -274,6 +276,11 @@ func FormatFailureWithContext(f launch.Fail, c assistantwire.LaunchFailureContex
 		launcher := cmp.Or(strings.TrimSpace(c.Asked), d.Runtime)
 		msg := fmt.Sprintf("launcher %s runs %s, which takes no effort (%s): leave effort out", launcher, d.Runtime, d.RequestedEffort)
 		return &assistantwire.LaunchRefusalError{Code: d.Code, Message: msg}
+	case c.EntryPoint == "task_plan" && d.Code == assistantwire.LaunchFailChannelUnavailable && (d.BlockReason == "unhealthy" || d.BlockReason == "not_logged_in"):
+		// Tool failures are flattened to text. Preserve the domain code for callers.
+		var reason invalidPartVisitor
+		f.Accept(&reason)
+		return fmt.Errorf("%s: %w", reason.code, err)
 	case d.Code == assistantwire.LaunchFailChannelUnavailable && d.BlockReason == "out_of_scope":
 		return &rpc.Error{Code: proto.CodeLauncherOutOfScope, Message: err.Error()}
 	}
@@ -404,6 +411,8 @@ func FormatNotices(r assistantwire.ResolvedLaunchWire, langCode string) assistan
 			parts = append(parts, i18n.T(lang, "assistant-execution.notice_pair_switched_readonly", i18n.Args{
 				"skipped": cmp.Or(skipped, n.Original), "runtime": r.Runtime, "channel": r.Channel,
 			}))
+		case "pair_switched_signed_out":
+			parts = append(parts, i18n.T(lang, "assistant-execution.notice_pair_switched_signed_out", i18n.Args{"skipped": skipped, "runtime": r.Runtime, "channel": r.Channel}))
 		case "pair_switched_unhealthy":
 			parts = append(parts, i18n.T(lang, "assistant-execution.notice_pair_switched_unhealthy", i18n.Args{
 				"skipped": skipped, "runtime": r.Runtime, "channel": r.Channel,

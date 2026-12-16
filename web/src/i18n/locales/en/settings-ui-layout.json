@@ -619,6 +619,8 @@
   "item_sidebar_conv_pinned_section_desc": "Show the Directions and Pinned sections in the sidebar conversation list.",
   "item_sidebar_conv_recent_section": "Recent Section",
   "item_sidebar_conv_recent_section_desc": "Show the Recent conversations section in the sidebar.",
+  "item_sidebar_conv_row_direction_badge": "Row Direction Badge",
+  "item_sidebar_conv_row_direction_badge_desc": "Show the direction icon badge on conversation rows that lead a direction.",
   "item_sidebar_conv_row_machine": "Row Computer Badge",
   "item_sidebar_conv_row_machine_desc": "Show the execution computer badge on conversation rows.",
   "item_sidebar_conv_row_origin": "Row Origin Mark",

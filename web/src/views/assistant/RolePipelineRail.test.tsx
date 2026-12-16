@@ -5,10 +5,10 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-const reads = vi.hoisted(() => ({ pipeline: vi.fn(), roles: vi.fn(async () => [] as unknown[]) }));
+const reads = vi.hoisted(() => ({ pipeline: vi.fn(), dispatch: vi.fn(), roles: vi.fn(async () => [] as unknown[]) }));
 vi.mock("../../lib/role-pipeline", async (original) => {
   const mod = await original<typeof import("../../lib/role-pipeline")>();
-  return { ...mod, readRolePipeline: reads.pipeline, readCollaborationRoles: reads.roles };
+  return { ...mod, readRolePipeline: reads.pipeline, dispatchRoleAgent: reads.dispatch, readCollaborationRoles: reads.roles };
 });
 import { getState } from "../../lib/store";
 import type { RolePipeline } from "../../lib/role-pipeline";
@@ -74,6 +74,21 @@ it("draws nothing while the Labs switch is off", async () => {
   await act(async () => { root.render(<RolePipelineRail todoId="todo_1" />); });
   expect(host.textContent).toBe("");
   expect(reads.pipeline).not.toHaveBeenCalled();
+});
+
+it("dispatches the displayed personal stage once at the shown revision and then shows its progress", async () => {
+  const stage = { ...running.stages[0], personal_agent: { account_id: "example", name: "Research" } };
+  const ready = { ...running, stages: [stage], revision: 8, personal_turn: { id: "" } };
+  const sent = { ...ready, revision: 9, personal_turn: { id: "turn", session_key: "thread" } };
+  reads.pipeline.mockResolvedValueOnce(ready).mockResolvedValue(sent);
+  reads.dispatch.mockResolvedValue(sent);
+  Object.assign(getState(), { todos: [task(true)] });
+  await act(async () => { root.render(<RolePipelineRail todoId="todo_1" />); });
+  expect(host.querySelector("[data-personal-stage]")?.textContent).toContain("Research");
+  await act(async () => { host.querySelector<HTMLButtonElement>("[data-personal-stage] button")!.click(); });
+  expect(reads.dispatch).toHaveBeenCalledWith("todo_1", "assistant", 8);
+  expect(host.querySelector("[data-personal-stage] button")).toBeNull();
+  expect(host.querySelector("[data-role-pipeline-state] [role=status]")).not.toBeNull();
 });
 
 // #33033: the document stays `running` when the stage's Agent stops on an error (no receipt). The capsule says the

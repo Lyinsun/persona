@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { t } from "../../i18n";
 import { errorText } from "../../lib/api";
-import { readCollaborationRoles, type CollaborationRole, type RolePipelineStage, type RoleStageContract, type RoleStageKind } from "../../lib/role-pipeline";
+import { readCollaborationRoles, readRoleAgents, type RolePersonalAgent, type CollaborationRole, type RolePipelineStage, type RoleStageContract, type RoleStageKind } from "../../lib/role-pipeline";
 import { Button, cx, Loading } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 
@@ -59,6 +59,31 @@ export function pipelinePresets(roles: readonly CollaborationRole[]): { key: str
   return out;
 }
 
+// Keep a single role picker per stage. Personal variants run the selected
+// role with exactly the contract the user has already composed.
+interface StageChoice { role: string; name: string; agent?: RolePersonalAgent }
+const executorKey = (agent: RolePersonalAgent) => JSON.stringify([agent.account_id, agent.session_key]);
+
+function stageChoices(stage: RolePipelineStage, roles: CollaborationRole[], agents: RolePersonalAgent[], search: string) {
+  const defaults: StageChoice[] = roles.map((r) => ({ role: r.role, name: `${r.role} · ${r.name}` }));
+  const groups = [{ label: t("role-pipeline.role_default"), entries: defaults }];
+  if (stage.worktree || stage.kind === "implement") return groups;
+  const selected = stage.personal_agent;
+  const query = search.trim().toLocaleLowerCase();
+  const available = agents.filter((a) => !query || a.name.toLocaleLowerCase().includes(query));
+  if (selected && !available.some((a) => executorKey(a) === executorKey(selected))) available.unshift(selected);
+  if (available.length) {
+    groups.push({
+      label: `${t("role-pipeline.personal_agents")} · ${stage.role}`,
+      entries: available.map((agent) => ({
+        role: executorKey(agent), agent,
+        name: `${stage.role} · ${agent.name}${agent.session_key ? "" : " · " + t("role-pipeline.new_session")}`,
+      })),
+    });
+  }
+  return groups;
+}
+
 function ContractPills({ stage, role, onChange }: { stage: RolePipelineStage; role?: CollaborationRole; onChange: (contract: RoleStageContract) => void }) {
   const commitBlocked = Boolean(role?.readonly) && !["review", "verify"].includes(stage.kind);
   const pills: { key: keyof RoleStageContract; label: string; blocked?: string }[] = [
@@ -108,6 +133,17 @@ export default function RolePipelineStageComposer({
   compact?: boolean;
 }) {
   const [roles, setRoles] = useState<CollaborationRole[] | null>(null);
+  const [search, setSearch] = useState("");
+  const [agents, setAgents] = useState<RolePersonalAgent[]>([]);
+  useEffect(() => {
+    // Discovery must never hold up the local roles or change the selection.
+    const controller = new AbortController();
+    setAgents([]);
+    void readRoleAgents(manager, controller.signal).then((list) => {
+      if (!controller.signal.aborted) setAgents(list);
+    }).catch(() => {});
+    return () => controller.abort();
+  }, [manager]);
   const [stages, setStages] = useState<RolePipelineStage[]>(initial ? [...initial] : []);
   const [error, setError] = useState("");
 
@@ -170,9 +206,16 @@ export default function RolePipelineStageComposer({
           ))}
         </div>
       )}
+      {agents.length > 8 && (
+        <input type="search" placeholder={t("role-pipeline.search_agents")} aria-label={t("role-pipeline.search_agents")}
+          value={search} onChange={(e) => setSearch(e.target.value)}
+          className="w-full rounded-control border border-line bg-field px-2 py-1 text-xs text-ink" />
+      )}
       <div className="flex flex-col gap-1.5">
         {stages.map((stage, i) => {
           const role = byRole.get(stage.role);
+          const assigned = stage.personal_agent;
+          const groups = stageChoices(stage, roles, agents, search);
           const seats = parallelSeats(stage);
           const extras = seats.slice(1);
           const parallelOptions = parallelCandidates(roles, seats);
@@ -180,31 +223,42 @@ export default function RolePipelineStageComposer({
             <div key={`${stage.id}-${i}`} data-composer-stage={i} className="flex min-w-0 flex-col gap-1 rounded-control bg-inset p-2">
               <div className="flex min-w-0 items-center gap-1.5">
                 <span className="w-4 shrink-0 text-center text-xs text-ink-3">{i + 1}</span>
-                <select aria-label={t("role-pipeline.composer_role")} value={stage.role} onChange={(e) => {
-                  const r = byRole.get(e.target.value);
-                  if (!r) return;
-                  const next = { ...stageFromRole(r), id: stage.id };
-                  if ((stage.parallel_roles?.length ?? 0) >= 2 && (next.kind === "review" || next.kind === "verify")) {
-                    const seats = Array.from(new Set([r.role, ...stage.parallel_roles!])).slice(0, MAX_PARALLEL_ROLES);
-                    if (seats.length >= 2) {
-                      next.parallel_roles = seats;
-                      next.readonly = true;
-                      next.worktree = false;
+                <select aria-label={t("role-pipeline.composer_role")} value={assigned ? executorKey(assigned) : stage.role} onChange={(e) => {
+                  const choice = groups.flatMap((group) => group.entries).find((entry) => entry.role === e.target.value);
+                  if (!choice) return;
+                  // A personal Agent runs one stage on its own; it never joins a parallel verification group.
+                  if (choice.agent) update(i, { ...stage, personal_agent: choice.agent, parallel_roles: undefined });
+                  else if (choice.role === stage.role) update(i, { ...stage, personal_agent: undefined });
+                  else {
+                    const r = byRole.get(choice.role);
+                    if (!r) return;
+                    const next = { ...stageFromRole(r), id: stage.id };
+                    if ((stage.parallel_roles?.length ?? 0) >= 2 && (next.kind === "review" || next.kind === "verify")) {
+                      const seats = Array.from(new Set([r.role, ...stage.parallel_roles!])).slice(0, MAX_PARALLEL_ROLES);
+                      if (seats.length >= 2) {
+                        next.parallel_roles = seats;
+                        next.readonly = true;
+                        next.worktree = false;
+                      }
                     }
+                    update(i, next);
                   }
-                  update(i, next);
                 }} className="min-w-0 max-w-[45%] rounded-control border border-line bg-field px-1.5 py-0.5 text-xs text-ink">
-                  {renderRoleOptions(roles)}
+                  {groups.map((group) => {
+                    const choices = group.entries.map((r) => <option key={r.role} value={r.role}>{r.name}</option>);
+                    return groups.length === 1 ? choices : <optgroup key={group.label} label={group.label}>{choices}</optgroup>;
+                  })}
                 </select>
                 <span className="min-w-0 flex-1 truncate text-xs text-ink-3">
-                  {stage.kind}{role?.readonly ? ` · ${t("role-pipeline.readonly")}` : stage.worktree ? ` · ${t("role-pipeline.worktree")}` : ""}{role?.runtime ? ` · ${role.runtime}` : ""}
+                  {t(`role-pipeline.kind_${stage.kind}`)}{role?.readonly ? ` · ${t("role-pipeline.readonly")}` : stage.worktree ? ` · ${t("role-pipeline.worktree")}` : ""}{!assigned && role?.runtime ? ` · ${role.runtime}` : ""}
                 </span>
                 <button type="button" aria-label={t("role-pipeline.composer_up")} disabled={i === 0} onClick={() => move(i, -1)} className="touch-hit text-ink-3 hover:text-ink disabled:opacity-30">↑</button>
                 <button type="button" aria-label={t("role-pipeline.composer_down")} disabled={i === stages.length - 1} onClick={() => move(i, 1)} className="touch-hit text-ink-3 hover:text-ink disabled:opacity-30">↓</button>
                 <button type="button" aria-label={t("role-pipeline.composer_remove")} disabled={stages.length === 1} onClick={() => setStages((cur) => cur.filter((_, j) => j !== i))} className="touch-hit text-ink-3 hover:text-red disabled:opacity-30"><Icon name="x" size={11} /></button>
               </div>
+              {assigned && <span className="truncate text-xs text-ink-2">{t("role-pipeline.executor")} · {t("role-pipeline.personal_agents")} · {assigned.name}</span>}
               <ContractPills stage={stage} role={role} onChange={(contract) => update(i, { ...stage, contract })} />
-              {(stage.kind === "review" || stage.kind === "verify") && (
+              {!assigned && (stage.kind === "review" || stage.kind === "verify") && (
                 <div data-composer-parallel className="flex min-w-0 flex-wrap items-center gap-1" title={t("role-pipeline.parallel_hint")}>
                   <span className="text-xs text-ink-3">{t("role-pipeline.parallel_label")}</span>
                   {extras.map((seat, slot) => (

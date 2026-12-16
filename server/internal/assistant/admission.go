@@ -943,8 +943,8 @@ func (s *Service) setAdmission(ctx context.Context, v json.RawMessage) (*ownChan
 	}
 	return &ownChange{
 		preview: &settingChangePreview{
-			before: redactJSONForPreview(before),
-			after:  redactJSONForPreview(after),
+			before: settings.RedactJSONForPreview(before),
+			after:  settings.RedactJSONForPreview(after),
 		},
 		proposalDigest: settingProposalDigest(admissionSettingsKey, "set", string(before), string(after)),
 		cardText:       cardText,

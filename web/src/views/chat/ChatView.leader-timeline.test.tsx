@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { initI18n } from "../../i18n";
-import { applyCompleteSessions, getState, reset } from "../../lib/store";
+import { applyCompleteSessions, getState, patchAssistant, reset } from "../../lib/store";
 import type { Item, Session } from "../../lib/types";
 import { forgetExpanded } from "./expanded";
 
@@ -112,5 +112,36 @@ describe("ChatView leader timeline integration", () => {
     expect(host.querySelector('[data-testid="leader-timeline-status"]')?.textContent).toBe("Showing 1 attention event");
     expect(host.querySelector('[data-testid="leader-only-folded-hint"]')).toBeNull();
     expect(host.textContent).toContain("Legacy monitor");
+  });
+
+  it("hides the switch bar when the owner Labs setting is on but keeps the fold summary expandable", async () => {
+    transcript.items = [routine, routineAnswer];
+    await open();
+    expect(host.querySelector('[data-testid="leader-timeline-bar"]')).not.toBeNull();
+    await act(async () => { patchAssistant({ hide_leader_view_bar: true }); });
+    await vi.dynamicImportSettled();
+    expect(host.querySelector('[data-testid="leader-timeline-bar"]')).toBeNull();
+    const group = host.querySelector("[data-background-fold-group]");
+    expect(group).not.toBeNull();
+    expect(group?.getAttribute("data-background-fold-state")).toBe("collapsed");
+    expect(host.textContent).not.toContain(routineAnswer.text);
+    await act(async () => { host.querySelector<HTMLButtonElement>('[data-testid="background-fold-toggle"]')!.click(); });
+    expect(host.querySelector("[data-background-fold-group]")?.getAttribute("data-background-fold-state")).toBe("expanded");
+    expect(host.querySelectorAll("[data-background-fold-item]").length).toBeGreaterThan(0);
+  });
+
+  it("stays Focused when the bar is hidden even if Full log was remembered", async () => {
+    transcript.items = [routine, routineAnswer];
+    await open();
+    await act(async () => { host.querySelector<HTMLButtonElement>('[data-testid="leader-view-full"]')!.click(); });
+    expect(host.querySelector("[data-background-fold-group]")).toBeNull();
+    expect(host.textContent).toContain(routineAnswer.text);
+    await act(async () => { patchAssistant({ hide_leader_view_bar: true }); });
+    await vi.dynamicImportSettled();
+    expect(host.querySelector('[data-testid="leader-timeline-bar"]')).toBeNull();
+    const group = host.querySelector("[data-background-fold-group]");
+    expect(group).not.toBeNull();
+    expect(group?.getAttribute("data-background-fold-state")).toBe("collapsed");
+    expect(host.textContent).not.toContain(routineAnswer.text);
   });
 });

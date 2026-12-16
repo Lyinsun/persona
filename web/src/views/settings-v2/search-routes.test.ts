@@ -75,6 +75,7 @@ const owners: readonly [tab: Tab, route: SettingsV2Route, anchors: readonly stri
     "task-detail-tabs-lab",
     "collaboration-workspace-lab",
     "configuration-assistant-main-context-menu-main_context_menu",
+    "configuration-hide-leader-view-bar-hide_leader_view_bar",
     "configuration-assistant-timeline-highlights-timeline_highlights",
     "configuration-assistant-agents-highlights-agents_highlights",
     "configuration-kb-topic-tree-topic_tree",

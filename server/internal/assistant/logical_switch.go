@@ -1592,7 +1592,7 @@ func (s *Service) segmentTodos(ctx context.Context, sid, machine, summary string
 		}
 	}
 	s.todos.mu.RUnlock()
-	waits := truth.Read(ctx, waitHost{s, todos, machine, sid, nil, hidden})
+	waits := truth.Read(ctx, waitHost{s, todos, machine, sid, nil, hidden, nil})
 	waits.AuditSummary(summary, s.logf)
 	var ptrs []segmentrotate.OpenTodoPointer
 	for _, t := range todos {

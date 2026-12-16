@@ -616,6 +616,8 @@
   "item_sidebar_conv_pinned_section_desc": "サイドバーの会話一覧に「方向」と「ピン留め」のセクションを表示します。",
   "item_sidebar_conv_recent_section": "最近の会話セクション",
   "item_sidebar_conv_recent_section_desc": "サイドバーに最近の会話セクションを表示します。",
+  "item_sidebar_conv_row_direction_badge": "行方向バッジ",
+  "item_sidebar_conv_row_direction_badge_desc": "ディレクションの主会話行に方向アイコンバッジを表示します。",
   "item_sidebar_conv_row_machine": "行コンピューターバッジ",
   "item_sidebar_conv_row_machine_desc": "会話行に実行コンピューターのバッジを表示します。",
   "item_sidebar_conv_row_origin": "行ソースマーク",

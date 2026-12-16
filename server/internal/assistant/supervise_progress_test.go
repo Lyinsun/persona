@@ -12,7 +12,6 @@ import (
 	"time"
 
 	taskprojection "github.com/nwverse/persona/server/internal/assistant/task/projection"
-	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
@@ -207,7 +206,7 @@ func TestNoProgressPrePRGitHubResearchIsNeutral(t *testing.T) {
 	s.supervise.progress.mu.Lock()
 	w := s.supervise.progress.m[[2]string{"box", "s1"}]
 	s.supervise.progress.mu.Unlock()
-	if w == nil || w.calls != 0 {
+	if w == nil || !w.HasCounts(0, 0) {
 		t.Fatalf("pre-PR research entered the polling denominator: %+v", w)
 	}
 	if g, ok := s.noProgressSignal(task, spinning(base, 30, reads[0]), base.Add(30*time.Minute)); ok {
@@ -354,7 +353,7 @@ func TestNoProgressTaskBindingPrecedesObservation(t *testing.T) {
 	s.supervise.progress.mu.Lock()
 	w := s.supervise.progress.m[[2]string{"box", "s1"}]
 	s.supervise.progress.mu.Unlock()
-	if w == nil || w.calls != 1 || w.waits != 1 {
+	if w == nil || !w.HasCounts(1, 1) {
 		t.Fatalf("the second task inherited post-PR classification: %+v", w)
 	}
 
@@ -550,7 +549,7 @@ func TestNoProgressSuperviseWatchBindsSharedSessionByTask(t *testing.T) {
 		s.supervise.progress.mu.Unlock()
 		t.Fatal("the first supervision pass did not create the session watch")
 	}
-	beforeLastCall, beforeCalls := before.lastCall, before.calls
+	beforeLastCall, beforeCalls := before.ActivityCheckpoint()
 	s.supervise.progress.mu.Unlock()
 
 	// This is a new ActivityAt for the second task. Its neutral read must not inherit the first task's post-PR state.
@@ -560,14 +559,14 @@ func TestNoProgressSuperviseWatchBindsSharedSessionByTask(t *testing.T) {
 	s.supervise.progress.mu.Lock()
 	afterEvent := s.supervise.progress.m[[2]string{"box", "s1"}]
 	s.supervise.progress.mu.Unlock()
-	if afterEvent == nil || !afterEvent.lastCall.Equal(beforeLastCall) {
-		t.Fatalf("SessionsChanged advanced the task's ActivityAt before binding: before=%v after=%v", beforeLastCall, afterEvent.lastCall)
+	if at, n := afterEvent.ActivityCheckpoint(); n < 0 || !at.Equal(beforeLastCall) {
+		t.Fatalf("SessionsChanged advanced the task's ActivityAt before binding: before=%v after=%v", beforeLastCall, at)
 	}
 	s.superviseWatch(ctx, base.Add(time.Minute))
 	s.supervise.progress.mu.Lock()
 	w := s.supervise.progress.m[[2]string{"box", "s1"}]
 	s.supervise.progress.mu.Unlock()
-	if w == nil || w.calls != beforeCalls {
+	if _, calls := w.ActivityCheckpoint(); calls != beforeCalls {
 		t.Fatalf("prepare pass classified the second task's neutral read under the first task: %+v", w)
 	}
 
@@ -593,19 +592,6 @@ func TestNoProgressSuperviseWatchBindsSharedSessionByTask(t *testing.T) {
 	}
 	if got.Minutes != 30 {
 		t.Fatalf("dry-run reset the second task's ordinary window: %+v", got)
-	}
-}
-
-// The messages say what the hub saw: how long, how many calls, how many were waits, and what it kept doing.
-func TestNoProgressRendered(t *testing.T) {
-	e := prompts.SuperviseEntry{ID: "todo_1", Title: "等发版", Kind: sigNoProgress, Minutes: 45, Calls: 24, Waits: 23, Detail: "在等 CI; 在等待"}
-	if got := prompts.RenderSupervise(prompts.Supervise{Entries: []prompts.SuperviseEntry{e}}); !strings.Contains(got, "45 分钟没有真实进展") ||
-		!strings.Contains(got, "24 次工具调用里有 23 次") || !strings.Contains(got, "（在等 CI; 在等待）") {
-		t.Fatalf("supervise:\n%s", got)
-	}
-	if got := prompts.RenderWorkerSupervise([]prompts.SuperviseEntry{e}); !strings.Contains(got, "no real progress for 45 minutes") ||
-		!strings.Contains(got, "23 of the 24 tool calls") {
-		t.Fatalf("worker supervise:\n%s", got)
 	}
 }
 

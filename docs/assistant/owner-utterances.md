@@ -246,7 +246,9 @@ input, never a rule.
   with the lines that join it. A line the owner corrected is never overwritten.
 - **Telling the supervisor of a task waiting on the owner** (#29394): a line attached to an open task whose
   `waiting_kind` is `owner_decision` or `owner_action` is often the answer the task waits for, written in another
-  conversation (the main chat, another chat, a terminal), and the task went on waiting. When a round attaches one,
+  conversation (the main chat, another chat, a terminal), and the task went on waiting. An owner ask open on a task
+  waits on the owner's decision as well, whether or not `waiting_kind` says so (#33400): its execution state is
+  `waiting_owner` or, where none is recorded, its supervision is a pending `needs_user`. When a round attaches one,
   the task's supervisor is told: a supervision message of kind `owner_words`, through the supervision outbox as every
   other (`Host.WakeSupervisor`, the root's `ownerWordsHost`), to the conversation the task's supervision messages go to
   (`digestTarget`). A task nobody supervises tells nobody. The text (`prompts/assistant/owner_words_wake.md`, in the

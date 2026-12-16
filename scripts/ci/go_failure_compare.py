@@ -15,7 +15,7 @@ TOOLCHAIN_MISMATCH_RE = re.compile(
     r"(?:requires go >=|cannot find toolchain|GOTOOLCHAIN=local|go: go\.mod requires go)",
     re.I,
 )
-FAIL_TEST_RE = re.compile(r"^\s*--- FAIL:\s+([A-Za-z0-9_./-]+)", re.M)
+FAIL_TEST_RE = re.compile(r"^\s*--- FAIL:\s+(\S+)", re.M)
 PARTITIONED_FAIL_RE = re.compile(r"^--- FAIL:\s+([^\s]+)\s+\(([^,]+),")
 FAIL_PKG_RE = re.compile(r"^FAIL\t(\S+)")
 PANIC_LINE_RE = re.compile(r"^panic:\s+", re.M)
@@ -30,6 +30,14 @@ def failed_test_names(text):
     names = set()
     for match in FAIL_TEST_RE.finditer(text or ""):
         names.add(match.group(1).split("/")[0])
+    return sorted(names)
+
+
+def failed_full_test_names(text):
+    """Extract sorted full Go test names (including subtests) from `go test` output."""
+    names = set()
+    for match in FAIL_TEST_RE.finditer(text or ""):
+        names.add(match.group(1))
     return sorted(names)
 
 
@@ -110,6 +118,59 @@ def failed_go_tests(worktree, text, mod_dir="server", import_to_rel=None):
         pkg_dir = mod_root if not rel_dir else mod_root / rel_dir
         if pkg_dir.is_dir() and any(pkg_dir.glob("*.go")):
             result[pkg_key] = sorted(tests)
+    return result
+
+
+def failed_go_full_tests(worktree, text, mod_dir="server", import_to_rel=None):
+    """Map each failing package to {top_level_test: sorted full failure names (including subtests)}."""
+    failures = {}
+    pending_full = set()
+    mod_root = Path(worktree) if mod_dir == "." else Path(worktree) / mod_dir
+    marker = f"/{mod_dir}/" if mod_dir != "." else "/"
+
+    for line in (text or "").splitlines():
+        pm = PARTITIONED_FAIL_RE.match(line)
+        if pm and marker in pm.group(2):
+            full = pm.group(1)
+            pkg = pm.group(2).split(marker, 1)[1].strip()
+            pkg_key = ("." if pkg in ("", ".") else ("./" + pkg.lstrip("./"))) if import_to_rel is not None else pkg
+            failures.setdefault(pkg_key, set()).add(full)
+            continue
+
+        tm = FAIL_TEST_RE.match(line)
+        if tm:
+            pending_full.add(tm.group(1))
+            continue
+
+        fm = FAIL_PKG_RE.match(line)
+        if fm:
+            imp = fm.group(1)
+            pkg_key = None
+            if import_to_rel is not None and imp in import_to_rel:
+                pkg_key = import_to_rel[imp]
+            elif marker in ("/" + imp):
+                tail = ("/" + imp).split(marker, 1)[1]
+                pkg_key = ("./" + tail) if import_to_rel is not None else tail
+            if pkg_key is not None and pending_full:
+                failures.setdefault(pkg_key, set()).update(pending_full)
+            pending_full.clear()
+            continue
+
+        if line.startswith("ok\t") or line.startswith("?\t"):
+            pending_full.clear()
+
+    result = {}
+    for pkg_key, full_names in failures.items():
+        if not full_names:
+            continue
+        rel_dir = pkg_key[2:] if pkg_key.startswith("./") else ("" if pkg_key == "." else pkg_key)
+        pkg_dir = mod_root if not rel_dir else mod_root / rel_dir
+        if pkg_dir.is_dir() and any(pkg_dir.glob("*.go")):
+            by_top = {}
+            for full in sorted(full_names):
+                top = full.split("/")[0]
+                by_top.setdefault(top, []).append(full)
+            result[pkg_key] = by_top
     return result
 
 

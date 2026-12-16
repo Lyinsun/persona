@@ -1,6 +1,7 @@
 package assistant
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,8 +13,10 @@ import (
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistant/requestrole"
 	"github.com/nwverse/persona/server/internal/assistant/rolepipeline"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -298,12 +301,21 @@ func (s *Service) createRolePipelineDocument(ctx context.Context, todo Todo, in 
 	if err != nil {
 		return nil, err
 	}
-	if prev != nil && len(prev.Attempts) > 0 && prev.State != assistantwire.RolePipelineCancelled {
+	if prev != nil && (len(prev.Attempts) > 0 || prev.PersonalTurn != nil) && prev.State != assistantwire.RolePipelineCancelled {
 		return nil, fmt.Errorf("%w: it already has receipts; cancel it first", errRolePipelineConflict)
 	}
 	p, err := rolepipeline.Normalize(todo.ID, cmpOr(in.Title, todo.Title), in, maxReworkRoundsOf(s.settings(ctx)), now, s.collaborationRoles(ctx))
 	if err != nil {
 		return nil, err
+	}
+	for i, stage := range p.Stages {
+		if stage.PersonalAgent != nil {
+			target, err := rolepipeline.Resolve(ctx, s.ext, stage.PersonalAgent)
+			if err != nil {
+				return nil, err
+			}
+			p.Stages[i].PersonalAgent = target
+		}
 	}
 	expected := int64(0)
 	if prev != nil {
@@ -319,7 +331,14 @@ func (s *Service) createRolePipelineDocument(ctx context.Context, todo Todo, in 
 
 func (s *Service) applyRolePipelineReceipt(ctx context.Context, todoID string, in assistantwire.RolePipelineReceipt, expected int64, now time.Time) (*assistantwire.RolePipeline, assistantwire.RolePipelineDecision, error) {
 	saved, decision, err := rolepipeline.ApplyReceipt(
-		func() (*assistantwire.RolePipeline, error) { return s.loadRolePipeline(ctx, todoID) },
+		func() (*assistantwire.RolePipeline, error) {
+			// A personal stage finishes only through its live turn (rolepipeline.FinishTurn).
+			p, err := s.loadRolePipeline(ctx, todoID)
+			if err != nil || p == nil {
+				return p, err
+			}
+			return p, rolepipeline.CheckTurn(p, "")
+		},
 		func(p *assistantwire.RolePipeline, expected int64, now time.Time) (*assistantwire.RolePipeline, error) {
 			return s.saveRolePipeline(ctx, p, expected, now)
 		}, in, expected, now)
@@ -503,7 +522,7 @@ func (s *Service) handoffRoleStage(ctx context.Context, t Todo, p *assistantwire
 	if launch.ReadOnly {
 		permission = "plan"
 	}
-	params := map[string]any{"cwd": cwd, "prompt": rolepipeline.StageMessage(p, stageIndex, string(s.lang(ctx))), "tab_name": localTabName(t.Title),
+	params := map[string]any{"cwd": cwd, "prompt": s.roleStageMessage(ctx, t, p, stageIndex), "tab_name": localTabName(t.Title),
 		"launcher": launch.Launcher, "runtime": launch.Runtime, "channel": launch.Channel, "model": launch.Model,
 		"effort": launch.Effort, "permission_mode": permission}
 	if launch.ReadOnly {
@@ -872,9 +891,14 @@ func (s *Service) sendRoleStageMessage(ctx context.Context, t Todo, p *assistant
 	var sent agentSendReply
 	sendCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	if err := s.call(sendCtx, agent.MachineID, DeviceSessionSend, map[string]any{"session_id": agent.SessionID, "text": rolepipeline.StageMessage(p, stageIndex, string(s.lang(ctx)))}, &sent); err != nil {
+	if err := s.call(sendCtx, agent.MachineID, DeviceSessionSend, map[string]any{"session_id": agent.SessionID, "text": s.roleStageMessage(ctx, t, p, stageIndex)}, &sent); err != nil {
 		s.logf("task %s: pipeline stage %d message: %v", t.ID, stageIndex+1, err)
 	}
+}
+
+// roleStageMessage is the compact handoff an advancing stage receives on an existing or newly started Agent.
+func (s *Service) roleStageMessage(ctx context.Context, t Todo, p *assistantwire.RolePipeline, stageIndex int) string {
+	return rolepipeline.StageMessage(p, stageIndex, string(s.lang(ctx)), t.Title, t.Notes)
 }
 
 // dispatchRoleStage sends the current stage's prompt to the to-do's working agent. No agent yet is not an error: the
@@ -888,10 +912,18 @@ func (s *Service) dispatchRoleStage(ctx context.Context, t Todo, p *assistantwir
 		go s.dispatchParallelVerify(context.WithoutCancel(ctx), t.ID, p.Current)
 		return
 	}
+	if rolepipeline.PersonalStage(p) {
+		if _, err := s.beginPersonalStage(ctx, t, p, ""); err != nil {
+			s.logf("task %s: dispatch personal stage: %v", t.ID, err)
+		}
+		return
+	}
 	agent, ok := rolePipelineAgent(t)
 	if !ok {
 		if _, has := rolepipeline.PriorStageSession(p, p.Current); has {
 			go s.handoffRoleStage(context.WithoutCancel(ctx), t, p, p.Current)
+		} else {
+			s.resumeRolePlan(ctx, t, p)
 		}
 		return
 	}
@@ -928,6 +960,9 @@ func (s *Service) rolePipelineReport(ctx context.Context, t Todo, machine, sessi
 	if p == nil || (p.State != assistantwire.RolePipelineRunning && p.State != assistantwire.RolePipelineStateRework) {
 		return rolePipelineReportOutcome{}
 	}
+	if rolepipeline.PersonalStage(p) {
+		return rolePipelineReportOutcome{Handled: true, Refused: true, Note: "This stage is assigned to a personal Agent."}
+	}
 	if kind != upReportDone && kind != upReportBlocked {
 		return rolePipelineReportOutcome{}
 	}
@@ -963,6 +998,7 @@ func (s *Service) rolePipelineReport(ctx context.Context, t Todo, machine, sessi
 }
 
 func (s *Service) rolePipelineRoutes() {
+	s.handle(assistantwire.RouteTodoRolePipelineDispatch, s.dispatchPersonalRoute)
 	s.handle(assistantwire.RouteTodoRolePipeline, func(w http.ResponseWriter, r *http.Request) {
 		if !fullRole(r) {
 			apierr.Write(w, http.StatusForbidden, errors.New("read-only role cannot read a pipeline"))
@@ -1007,7 +1043,14 @@ func (s *Service) rolePipelineRoutes() {
 			apierr.WriteCode(w, http.StatusConflict, "todo_not_open", errors.New("the to-do is not open"))
 			return
 		}
-		p, err := s.createRolePipeline(ctx, t, in, time.Now())
+		p, err := s.createRolePipelineDocument(ctx, t, in, time.Now())
+		if err == nil {
+			if rolepipeline.PersonalStage(p) {
+				p, err = s.beginPersonalStage(ctx, t, p, roleDispatchDevice(r))
+			} else {
+				s.dispatchRoleStage(ctx, t, p)
+			}
+		}
 		if err != nil {
 			rolePipelineWriteError(w, err)
 			return
@@ -1090,6 +1133,7 @@ func (s *Service) rolePipelineRoutes() {
 			return
 		}
 		p.State = assistantwire.RolePipelineCancelled
+		p.PersonalTurn = nil
 		saved, err := s.saveRolePipeline(ctx, p, p.Revision, time.Now())
 		if err != nil {
 			rolePipelineWriteError(w, err)
@@ -1106,7 +1150,11 @@ func (s *Service) rolePipelineRoutes() {
 			return
 		}
 		ctx := r.Context()
-		apierr.WriteJSON(w, assistantwire.CollaborationRolesResponse{Roles: s.collaborationRoles(ctx)})
+		out := assistantwire.CollaborationRolesResponse{Roles: s.collaborationRoles(ctx)}
+		if r.URL.Query().Get("personal_agents") == "1" && roleDispatchDevice(r) != "" && s.rolePipelineOn(ctx) {
+			out.PersonalAgents = rolepipeline.PersonalAgents(ctx, s.ext, "")
+		}
+		apierr.WriteJSON(w, out)
 	})
 	s.handle(assistantwire.RouteTodoRolePipelineRoleConfig, func(w http.ResponseWriter, r *http.Request) {
 		if !fullRole(r) {
@@ -1143,6 +1191,12 @@ func (s *Service) hotSwapRole(ctx context.Context, todoID string, in assistantwi
 		return p, nil
 	}
 	stage := &p.Stages[idx]
+	if stage.PersonalAgent != nil {
+		if err := rolepipeline.HotSwapPersonal(p, idx, from, in, now); err != nil {
+			return nil, err
+		}
+		return s.saveRolePipeline(ctx, p, p.Revision, now)
+	}
 	machine := ""
 	if t, ok := s.todoNow(todoID); ok {
 		if agent, working := rolePipelineAgent(t); working {
@@ -1216,5 +1270,133 @@ func rolePipelineWriteError(w http.ResponseWriter, err error) {
 		apierr.WriteCode(w, http.StatusBadRequest, "pipeline_invalid", err)
 	default:
 		apierr.Write(w, http.StatusServiceUnavailable, err)
+	}
+}
+
+func roleDispatchDevice(r *http.Request) string {
+	if !requestrole.OwnFullDevice(r) {
+		return ""
+	}
+	return sanitizeOriginDeviceID(r.Header.Get(assistantwire.DeviceIDHeader))
+}
+
+// A later stage has no live originating device. A session with a background
+// lease may proceed through the connector's own checks; otherwise only the
+// owner can initiate the turn, from the current revision of the task rail.
+func (s *Service) dispatchPersonalRoute(w http.ResponseWriter, r *http.Request) {
+	device := roleDispatchDevice(r)
+	if device == "" {
+		apierr.Write(w, http.StatusForbidden, requestrole.ErrAnswerOnly)
+		return
+	}
+	ctx := r.Context()
+	if !s.rolePipelineOn(ctx) {
+		rolePipelineWriteError(w, errRolePipelineOff)
+		return
+	}
+	var in struct {
+		Revision int64 `json:"expected_revision"`
+	}
+	if err := decodeBody(w, r, &in, rolePipelineBodyMost); err != nil {
+		apierr.Write(w, http.StatusBadRequest, err)
+		return
+	}
+	if err := s.ensureTodosLoaded(ctx); err != nil {
+		apierr.Write(w, http.StatusServiceUnavailable, err)
+		return
+	}
+	id := r.PathValue("id")
+	p, err := s.loadRolePipeline(ctx, id)
+	if err != nil {
+		rolePipelineWriteError(w, err)
+		return
+	}
+	t, ok := s.todoNow(id)
+	if !ok || t.DoneAt != nil || t.Cancelled() || !rolepipeline.PersonalStage(p) || p.Revision != in.Revision || p.PersonalTurn == nil || p.PersonalTurn.ID != "" {
+		rolePipelineWriteError(w, errRolePipelineConflict)
+		return
+	}
+	saved, err := s.beginPersonalStage(ctx, t, p, device)
+	if err != nil {
+		rolePipelineWriteError(w, err)
+		return
+	}
+	apierr.WriteJSON(w, assistantwire.RolePipelineResponse{Pipeline: saved})
+}
+
+// personalHost runs one to-do's personal stage through the rolepipeline component.
+type personalHost struct {
+	s *Service
+	t Todo
+}
+
+func (h personalHost) ConnectorTool(name string) bool { return h.s.ext.ConnectorTool(name) }
+func (h personalHost) CallTool(ctx context.Context, machine, session, name string, args json.RawMessage, assistant bool) (proto.ToolResult, bool) {
+	return h.s.ext.CallTool(ctx, machine, session, name, args, assistant)
+}
+func (h personalHost) Load(ctx context.Context) (*assistantwire.RolePipeline, error) {
+	return h.s.loadRolePipeline(ctx, h.t.ID)
+}
+func (h personalHost) Save(ctx context.Context, p *assistantwire.RolePipeline, expected int64, now time.Time) (*assistantwire.RolePipeline, error) {
+	return h.s.saveRolePipeline(ctx, p, expected, now)
+}
+func (h personalHost) On(ctx context.Context) bool { return h.s.rolePipelineOn(ctx) }
+func (h personalHost) Title() string               { return h.t.Title }
+func (h personalHost) Message(ctx context.Context, p *assistantwire.RolePipeline) string {
+	return h.s.roleStageMessage(ctx, h.t, p, p.Current)
+}
+func (h personalHost) Send(ctx context.Context, name string, args json.RawMessage, device string) (proto.ToolResult, bool) {
+	sid := cmp.Or(h.t.Origin, h.s.settings(ctx).Main)
+	cc := h.s.connectorCallContext(ctx, sid)
+	cc.OriginDeviceID = device
+	ctx = connector.WithCallContext(connector.WithoutOwnerCaller(ctx), cc)
+	if device != "" {
+		ctx = connector.ConfirmEach(ctx)
+	}
+	return h.s.ext.CallTool(ctx, h.s.conversationMachine(ctx, sid, ""), sid, name, args, true)
+}
+func (h personalHost) Advance(ctx context.Context, saved *assistantwire.RolePipeline, decision assistantwire.RolePipelineDecision) {
+	if decision.WaitReview {
+		h.s.markRolePipelineReview(ctx, h.t, saved, time.Now())
+	}
+	if decision.Rework || decision.Accepted && decision.State == assistantwire.RolePipelineRunning {
+		h.s.dispatchRoleStage(ctx, h.t, saved)
+	}
+}
+func (h personalHost) Logf(format string, args ...any) { h.s.logf(format, args...) }
+
+func (s *Service) beginPersonalStage(ctx context.Context, t Todo, p *assistantwire.RolePipeline, device string) (*assistantwire.RolePipeline, error) {
+	return rolepipeline.ClaimTurn(ctx, personalHost{s, t}, p, device, assistantwire.RoleTurnID(randomHex(16)), time.Now())
+}
+
+func (s *Service) pollPersonalStages(ctx context.Context) {
+	if s.ext == nil || !s.rolePipelineOn(ctx) {
+		return
+	}
+	var ids []string
+	if st, ok := s.store().(interface {
+		PersonalRolePipelineIDs(context.Context) ([]string, error)
+	}); ok {
+		var err error
+		if ids, err = st.PersonalRolePipelineIDs(ctx); err != nil {
+			s.logf("personal stage poll: %v", err)
+			return
+		}
+	} else {
+		s.rolePipelines.mu.Lock()
+		for id, p := range s.rolePipelines.byTodo {
+			if p.PersonalTurn != nil && p.PersonalTurn.ID != "" {
+				ids = append(ids, id)
+			}
+		}
+		s.rolePipelines.mu.Unlock()
+	}
+	if len(ids) == 0 || s.ensureTodosLoaded(ctx) != nil {
+		return
+	}
+	for _, id := range ids {
+		if t, ok := s.todoNow(id); ok && ctx.Err() == nil && t.DoneAt == nil && !t.Cancelled() {
+			rolepipeline.PollTurn(ctx, personalHost{s, t}, time.Now())
+		}
 	}
 }

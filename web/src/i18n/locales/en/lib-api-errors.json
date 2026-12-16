@@ -23,5 +23,6 @@
   "media_budget_exceeded_hint": "Persona can continue in a clean context with a text summary, leaving oversized media behind.",
   "media_budget_exceeded_new_chat_hint": "Start a new conversation to continue without the oversized media files.",
   "context_too_long": "This conversation has grown beyond the model's context limit.",
-  "context_too_long_hint": "Persona can compact the earlier messages and resend your last message."
+  "context_too_long_hint": "Persona can compact the earlier messages and resend your last message.",
+  "runtime_step_desync": "The agent runtime cancelled tool steps mid-turn"
 }

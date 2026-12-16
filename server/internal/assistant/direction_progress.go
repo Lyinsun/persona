@@ -376,7 +376,10 @@ func (s *Service) privateSpaceName(ctx context.Context) string {
 }
 
 func (s *Service) privateSeats(ctx context.Context, viewer string) map[string]bool {
-	seats, _ := s.supervisors(ctx).Spaces(ctx)
+	seats, err := s.supervisors(ctx).Spaces(ctx)
+	if err != nil {
+		return nil
+	}
 	hidden := map[string]bool{}
 	for _, seat := range seats {
 		if s.privateSupervisor(ctx, seat.Space) {

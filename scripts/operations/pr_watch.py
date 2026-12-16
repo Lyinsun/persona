@@ -45,6 +45,8 @@ INFRASTRUCTURE_ATTEMPT_LIMIT = 3
 DISCOVERY_LIMIT = 2000
 MERGE_VERIFY_INFRA_EXIT = 2
 MERGE_VERIFY_REFUSAL_EXIT = 3
+MERGE_VERIFY_INFRA_WINDOW_SECONDS = 3600
+MERGE_VERIFY_INFRA_MAX_NOTICES = 2
 
 
 class MergeVerifyRefusalError(WatchError):
@@ -609,6 +611,52 @@ class Watcher:
             entry["updated_at"] = int(time.time())
             atomic_json(self.state.path, self.state.data)
 
+    def record_merge_infra_attempt(self, repo, number, head, now=None):
+        """Record a pre-merge exit-2/timeout attempt for `head` and return attempts within the sliding window (P3-3)."""
+        ts = time.time() if now is None else float(now)
+        cutoff = ts - MERGE_VERIFY_INFRA_WINDOW_SECONDS
+        key = repo + "#" + str(number)
+        with self.state.lock:
+            item = self.state.data.setdefault("finding_publications", {}).setdefault(key, {})
+            entry = item.setdefault(head, {})
+            prev_stamps = [float(t) for t in (entry.get("merge_infra_attempt_timestamps") or [])
+                           if isinstance(t, (int, float))]
+            stamps = [t for t in prev_stamps if t >= cutoff]
+            if prev_stamps and not stamps:
+                # nit-a: when every prior timestamp expired out of the window, reset the per-window pause notice count.
+                entry.pop("merge_verify_infra_pause_count", None)
+                entry.pop("merge_verify_infra_notice_posted", None)
+                entry.pop("merge_verify_infra_notice_base", None)
+            stamps.append(ts)
+            entry["merge_infra_attempt_timestamps"] = stamps
+            entry["updated_at"] = int(ts)
+            atomic_json(self.state.path, self.state.data)
+            return len(stamps)
+
+    def clear_merge_infra_attempts(self, repo, number, head):
+        """Clear per-head exit-2 timestamps after a successful merge."""
+        key = repo + "#" + str(number)
+        with self.state.lock:
+            entry = self.state.data.get("finding_publications", {}).get(key, {}).get(head)
+            if isinstance(entry, dict) and "merge_infra_attempt_timestamps" in entry:
+                entry.pop("merge_infra_attempt_timestamps", None)
+                entry["updated_at"] = int(time.time())
+                atomic_json(self.state.path, self.state.data)
+
+    def record_merge_verify_infra_pause(self, repo, number, head, base):
+        """Record an exit-2 pause notice for `(head, base)` and increment the per-head pause-notice count."""
+        key = repo + "#" + str(number)
+        with self.state.lock:
+            item = self.state.data.setdefault("finding_publications", {}).setdefault(key, {})
+            entry = item.setdefault(head, {})
+            prev_count = int(entry.get("merge_verify_infra_pause_count",
+                                       1 if entry.get("merge_verify_infra_notice_posted") else 0))
+            entry["merge_verify_infra_notice_posted"] = True
+            entry["merge_verify_infra_notice_base"] = base
+            entry["merge_verify_infra_pause_count"] = prev_count + 1
+            entry["updated_at"] = int(time.time())
+            atomic_json(self.state.path, self.state.data)
+
     def head_publication(self, repo, number, head):
         """What this watcher already published for one exact head (#11738).
 
@@ -731,12 +779,17 @@ class Watcher:
             # merge-pr.sh owns the shared lock for this path. Acquiring it in
             # another process while self.merging() holds it would deadlock.
             wrapper = str(Path(__file__).resolve().parents[2] / "scripts" / "hooks" / "merge-pr.sh")
-            # merge-pr.sh holds persona-pr-merge.lock while running static gates and merge_verify.py (up to 420s);
-            # 900s covers lock wait behind one in-flight merge plus this PR's verification and squash merge, and
-            # stop_grace=60 gives merge_verify.py time to remove its temporary worktree before SIGKILL.
-            result = run([host_bash.bash(), wrapper, "--expect-head", pr["headRefOid"],
-                          "--expect-base", pr["baseRefOid"], str(number)], cwd=root, timeout=900,
-                         stop_grace=60, wait_for_group=True)
+            # merge-pr.sh holds persona-pr-merge.lock while running static gates and merge_verify.py (up to ~640s);
+            # 1380s covers lock wait behind one full in-flight merge plus this PR's verification and squash merge,
+            # and stop_grace=60 gives merge_verify.py time to remove its temporary worktree before SIGKILL.
+            try:
+                result = run([host_bash.bash(), wrapper, "--expect-head", pr["headRefOid"],
+                              "--expect-base", pr["baseRefOid"], str(number)], cwd=root, timeout=1380,
+                             stop_grace=60, wait_for_group=True)
+            except WatchError as error:
+                if "command timed out" in str(error).lower():
+                    raise MergeVerifyInfraError("pre-merge verification infrastructure/timeout error: " + str(error)) from None
+                raise
             if result.returncode == MERGE_VERIFY_REFUSAL_EXIT:
                 raise MergeVerifyRefusalError("pre-merge verification refused: " + bounded(result.stderr or result.stdout, 2000))
             if result.returncode == MERGE_VERIFY_INFRA_EXIT:
@@ -1883,6 +1936,7 @@ query($owner: String!, $name: String!, $number: Int!, $pageSize: Int!,
                            base=pr["baseRefOid"], outcome=outcome, merged=merged,
                            blocking=False, merge_verify_blocked=False,
                            merge_infra_attempts=0, failure=None)
+            self.clear_merge_infra_attempts(repo, number, head)
             if not self.dry_run:
                 self.notify(config, number, head, outcome)
         except WatchError as error:
@@ -1893,8 +1947,9 @@ query($owner: String!, $name: String!, $number: Int!, $pageSize: Int!,
                 and current.get("base") == pr["baseRefOid"]
             )
             prev_merge_attempts = int(current.get("merge_attempts", 0)) if same_head_base else 0
-            prev_infra_attempts = int(current.get("merge_infra_attempts", 0)) if same_head_base else 0
-            infra_attempts = (prev_infra_attempts + 1) if is_verify_infra else 0
+            # P3-3: count exit-2 attempts per head within a sliding 1-hour window so base moves lift a pause
+            # without resetting the count or backoff.
+            infra_attempts = self.record_merge_infra_attempt(repo, number, head) if is_verify_infra else 0
             infra_exhausted = is_verify_infra and infra_attempts >= INFRASTRUCTURE_ATTEMPT_LIMIT
             if is_verify_refusal or infra_exhausted:
                 blocking = True
@@ -1905,7 +1960,8 @@ query($owner: String!, $name: String!, $number: Int!, $pageSize: Int!,
                 blocking = ("not mergeable" in str(error)
                             or "conflict" in str(error) or "issue" in str(error))
             merge_verify_blocked = is_verify_refusal or infra_exhausted
-            retry = 0 if blocking else time.time() + min(900, 60 * (2 ** min(prev_merge_attempts, 4)))
+            backoff_step = max(prev_merge_attempts, infra_attempts - 1) if is_verify_infra else prev_merge_attempts
+            retry = 0 if blocking else time.time() + min(900, 60 * (2 ** min(backoff_step, 4)))
             self.state.put(repo, number, head, evidence_key=current.get("evidence_key"),
                            base=pr["baseRefOid"],
                            outcome="merge_failed", blocking=blocking,
@@ -1924,15 +1980,29 @@ query($owner: String!, $name: String!, $number: Int!, $pageSize: Int!,
                     )
                     self.record_merge_verify_publication(repo, number, head)
             elif infra_exhausted and not self.dry_run:
-                if not self.head_publication(repo, number, head).get("merge_verify_infra_notice_posted"):
+                pub = self.head_publication(repo, number, head)
+                pause_count = int(pub.get("merge_verify_infra_pause_count",
+                                          1 if pub.get("merge_verify_infra_notice_posted") else 0))
+                last_notice_base = pub.get("merge_verify_infra_notice_base")
+                if pause_count == 0:
                     self.comment(
                         repo, number,
-                        "Pre-merge verification at `%s` failed to complete after %d consecutive infrastructure/timeout "
-                        "attempts and is paused until the head or base changes. Last error:\n\n```text\n%s\n```" % (
+                        "Pre-merge verification at `%s` failed to complete after %d infrastructure/timeout "
+                        "attempts within 1 hour and is paused until the head or base changes. Last error:\n\n"
+                        "```text\n%s\n```" % (
                             head[:9], infra_attempts, bounded(error, 6000),
                         ),
                     )
-                    self.record_merge_verify_publication(repo, number, head, field="merge_verify_infra_notice_posted")
+                    self.record_merge_verify_infra_pause(repo, number, head, pr["baseRefOid"])
+                elif pause_count < MERGE_VERIFY_INFRA_MAX_NOTICES and last_notice_base != pr["baseRefOid"]:
+                    self.comment(
+                        repo, number,
+                        "Pre-merge verification at `%s` paused again on base `%s` (%d infrastructure/timeout "
+                        "attempts within 1 hour). Last error:\n\n```text\n%s\n```" % (
+                            head[:9], pr["baseRefOid"][:10], infra_attempts, bounded(error, 1500),
+                        ),
+                    )
+                    self.record_merge_verify_infra_pause(repo, number, head, pr["baseRefOid"])
             if isinstance(error, LocalGateError) and current.get("local_gate_notice") != str(error) and not self.dry_run:
                 self.comment(repo, number, str(error))
                 self.state.put(repo, number, head, local_gate_notice=str(error))
