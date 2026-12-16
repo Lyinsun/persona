@@ -469,8 +469,10 @@ func (n *Node) noteRuntimeWorking(h *runtimeConn, id string, before *proto.Sessi
 		if before != nil && (row.Status != before.Status || row.Rev != before.Rev || row.TurnError != before.TurnError || !row.UpdatedAt.Equal(before.UpdatedAt)) {
 			return
 		}
-		row.Status = proto.StatusWorking
-		row.UpdatedAt = time.Now().UTC()
+		next := slices.Clone(h.sessions)
+		next[index].Status = proto.StatusWorking
+		next[index].UpdatedAt = time.Now().UTC()
+		h.sessions = next
 		return
 	}
 }

@@ -1,7 +1,7 @@
 package hub
 
 // An extension's token acts only as its manager (docs/assistant/managers.md "Ownership"): whatever names the target
-// (path, query, header, body), another manager's machines, sessions, cards, conversations, or the manager itself are out of reach.
+// (path, query, header, body), another manager's machines, sessions, cards, conversations, or another manager itself are out of reach.
 
 import (
 	"context"
