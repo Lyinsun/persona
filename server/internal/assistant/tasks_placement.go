@@ -509,7 +509,7 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 			keepSettled = t.RetryFromAgent == fit.Agent && !t.RetryFromAllowAll
 		}
 		if keepSettled {
-			t.Permission = settledPermission
+			t.Permission, t.preservePermission = settledPermission, !t.Readonly
 		} else {
 			t.Permission = *t.CallerPermission // a different runtime settles from the caller's value, not an earlier try's mode
 			t.normalizeReadonlyPermission(readonlyModeOf(s.settings(ctx)))

@@ -98,11 +98,11 @@ func TestWorkspaceSettlement(t *testing.T) {
 	r := assistantwire.ResolvedLaunchWire{Capability: "workspace", Runtime: "claude", LegacyMode: "acceptEdits"}
 	for _, source := range []string{"explicit", "preset", "space_default"} {
 		r.Sources.Capability = source
-		request := ""
+		request, want := "", ""
 		if source == "explicit" {
-			request = "workspace"
+			request, want = "workspace", "acceptEdits"
 		}
-		if got := TaskWorkspaceMode(request, r, nil, false); got != "acceptEdits" {
+		if got := TaskWorkspaceMode(request, r, nil, false); got != want {
 			t.Errorf("%s: %q", source, got)
 		}
 		if got := TaskWorkspaceMode(request, r, nil, true); got != "" {

@@ -135,13 +135,15 @@ func TaskWorkspaceMode(request string, r assistantwire.ResolvedLaunchWire, calle
 		return ""
 	}
 	named := strings.EqualFold(strings.TrimSpace(request), "workspace")
-	if !named && (r.Capability != "workspace" || r.Sources.Capability == "launcher_default" || r.Sources.Capability == "explicit" || r.Sources.Capability == "") {
+	// Configured modes already flow through TaskDefault. They must not
+	// replace a mode retained from a previous attempt on the same runtime.
+	if !named {
 		return ""
 	}
 	if r.LegacyMode == "plan" || r.Capability == "readonly" {
 		return "plan"
 	}
-	if named && r.Runtime == "claude" {
+	if r.Runtime == "claude" {
 		return "acceptEdits"
 	}
 	switch r.LegacyMode {
