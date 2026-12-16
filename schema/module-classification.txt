@@ -549,6 +549,8 @@ go server/internal/assistant/usagelimit core
 go server/internal/assistant/views core
 go server/internal/assistant/visualanswers core
 go server/internal/assistant/visualevidence core
+go server/internal/assistant/watchstall core
+go server/internal/assistant/watchstall/integration core
 go server/internal/assistant/webfonts core
 go server/internal/assistant/webpublishadapt core
 go server/internal/assistant/webpublishadapt/integration core
@@ -652,6 +654,8 @@ go server/internal/hub/clientop core
 go server/internal/hub/clientop/clientoptest core
 go server/internal/hub/federation core
 go server/internal/hub/httpauth core
+go server/internal/hub/keptentry core
+go server/internal/hub/machineremove core
 go server/internal/hub/peercount core
 go server/internal/hub/publicshare core
 go server/internal/hub/pushburst core
@@ -712,6 +716,8 @@ go server/internal/netproxy core
 go server/internal/netshape core
 go server/internal/node core
 go server/internal/node/agycompactiontest core
+go server/internal/node/agyfilelinks core
+go server/internal/node/agyfulltext core
 go server/internal/node/agypanebind core
 go server/internal/node/agyplan core
 go server/internal/node/agyprofile core
@@ -724,6 +730,7 @@ go server/internal/node/clipshare core
 go server/internal/node/codexdesktop core
 go server/internal/node/codexrewrite core
 go server/internal/node/codexspare core
+go server/internal/node/compactbeforeinput core
 go server/internal/node/diskmap core
 go server/internal/node/displays core
 go server/internal/node/engineport core
@@ -755,12 +762,13 @@ go server/internal/node/t3codevisit core
 go server/internal/node/t3codevisit/t3codevisittest core
 go server/internal/node/tailcatnode core
 go server/internal/node/toolpath core
+go server/internal/node/transcriptindex core
 go server/internal/node/transcripttail core
 go server/internal/node/tuisubmit core
+go server/internal/node/vizguard core
 go server/internal/node/usagezst core
 go server/internal/node/usagezst/usageintegration core
 go server/internal/node/usagezst/zsttest core
-go server/internal/node/vizguard core
 go server/internal/nodeclient core
 go server/internal/nodecmd core
 go server/internal/nodecmd/commandport core
@@ -1076,3 +1084,4 @@ web web/src/views/terminal core
 web web/src/views/tasks core
 web web/src/views/todos core
 web web/src/views/workspace-board core
+go server/internal/transcript/diskindex core
