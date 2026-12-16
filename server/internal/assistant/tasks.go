@@ -1142,7 +1142,6 @@ func taskRunDir(t PlanTask) string {
 	}
 	return r.Path
 }
-func trustMode(t PlanTask) string { return planproposal.TrustMode(t.Readonly) }
 func trustedTask(covered func(key string) bool, t PlanTask) bool {
 	return covered(trustKey(t)) || covered(trustFolderKey(t))
 }

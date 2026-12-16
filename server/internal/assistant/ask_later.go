@@ -33,8 +33,6 @@ import (
 const askLaterKey = askround.AskLaterKey
 const askLaterMax = askround.AskLaterMax
 
-var askLaterKeep = askround.AskLaterKeep
-
 type askLater = askround.AskLater
 
 // askLaterStart puts ix up without waiting for its answer: its record first (a card whose answer could reach nobody

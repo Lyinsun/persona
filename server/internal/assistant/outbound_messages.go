@@ -468,9 +468,6 @@ func (s *Service) outboundSendBlocked(ctx context.Context, machine, session stri
 	return false
 }
 
-func outboundVisibilityApplies(cfg *assistantwire.InboxVisibilityConfig, channel, connectorID string) bool {
-	return outboundvoice.VisibilityApplies(cfg, channel, connectorID)
-}
 func outboundAnyAliasExcludedByChats(cfg *assistantwire.InboxVisibilityConfig, channel, rawTarget string, canonicalTargets []string, options []assistantwire.InboxOutboundOption) bool {
 	return outboundvoice.AnyAliasExcludedByChats(cfg, channel, rawTarget, canonicalTargets, options)
 }

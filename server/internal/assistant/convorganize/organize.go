@@ -53,8 +53,9 @@ const (
 )
 
 var (
-	errNoModel = i18n.Err("assistant-conversation_tags.organize_no_model")
-	errFailed  = i18n.Err("assistant-conversation_tags.organize_failed")
+	errUnavailable = i18n.Err("http-status.unavailable")
+	errNoModel     = i18n.Err("assistant-conversation_tags.organize_no_model")
+	errFailed      = i18n.Err("assistant-conversation_tags.organize_failed")
 )
 
 // Routes registers RouteConversationOrganize.
@@ -111,8 +112,9 @@ type chat struct {
 func Propose(ctx context.Context, h Host, hours int, now time.Time) (assistantwire.ConversationOrganizeProposal, error) {
 	out := assistantwire.ConversationOrganizeProposal{Hours: hours, Groups: []assistantwire.ConversationOrganizeGroup{}}
 	raw, supervisors, err := h.Snapshot(ctx)
-	if err != nil {
-		return out, err
+	if err != nil { // the groups and their members unread: no proposal from a stale picture, as GET answers 503 then
+		h.Logf("organize chats: read the assistant: %v", err)
+		return out, errUnavailable
 	}
 	var v view
 	if err := json.Unmarshal(raw, &v); err != nil {
