@@ -317,3 +317,26 @@ func TestExplicitInDoubtCodesOverrideDeliveredNone(t *testing.T) {
 		t.Fatalf("CodeDeadline delivered=none: failure=%d notTaken=%v, want FailureBusy + true", failure, SendNotTaken(prepTimeout, failure, devicewire.CodeDeadline, assistantwire.CodeMachineOffline))
 	}
 }
+
+// Which relay failures are permanent: they back off and are retired at the cap (assistant's
+// TestRelayPermanentRPCErrorBackoffAndCap). A node's code-less invalid session id is one (#33164); with a code it is not.
+func TestPermanentRPCError(t *testing.T) {
+	for _, tc := range []struct {
+		err      error
+		wantCode string
+		wantPerm bool
+	}{
+		{errors.New("codex: session abc is archived. Run `codex unarchive abc` to unarchive it first. (-32600)"), "conversation_archived", true},
+		{errors.New("codex: no rollout found for thread id 019d (-32600)"), "rollout_missing", true},
+		{errors.New("codex: Invalid Request (-32600)"), "permanent_rpc_error", true},
+		{errors.New("temporary network reset"), "", false},
+		{&rpc.Error{Message: `invalid session id "agy-1a2b3c4d"`}, "session_invalid", true},
+		{fmt.Errorf("relay: %w", &rpc.Error{Message: `invalid session id "agy-1a2b3c4d"`}), "session_invalid", true},
+		{&rpc.Error{Code: "bad_request", Message: `invalid session id "agy-1a2b3c4d"`}, "", false},
+		{errors.New(`invalid session id "agy-1a2b3c4d"`), "", false}, // the manager's own error, not the node's answer
+	} {
+		if code, perm := PermanentRPCError(tc.err); code != tc.wantCode || perm != tc.wantPerm {
+			t.Errorf("PermanentRPCError(%q) = (%q, %v), want (%q, %v)", tc.err, code, perm, tc.wantCode, tc.wantPerm)
+		}
+	}
+}

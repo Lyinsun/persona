@@ -230,6 +230,11 @@ Hub trusts only connection source and local receiving addresses, **not `X-Forwar
 
 HTTP forwarding metadata makes requests public for authorization: master-token restrictions, health redaction, and failed-authentication limits apply even when the immediate peer is loopback. Valid credentials bypass failure blocks. For a loopback proxy, failure budgets use the peer plus the rightmost `X-Forwarded-For` address, which the proxy must append or overwrite with its actual client; changing left-hand addresses does not reset that budget. A separate peer total at ten times the source limit bounds proxies that fail to append XFF. Password login uses the same source key and peer total, alongside its existing global budget. Admin pages and APIs return 404. A local proxy's plaintext hop is accepted separately; a LAN proxy must report HTTPS. Direct public plaintext peers cannot use these headers to bypass TLS. A proxy must terminate public TLS and send forwarding metadata. Headerless TCP tunnels still need PROXY protocol or access controls in front of the hub. See [link.md](link.md#hub-behind-a-reverse-proxy) for browser sign-in and the local admin password-setting entry.
 
+Manager install scripts, bus joins and bus credentials have a stricter rule for HTTP forwarding.
+The proxy must connect over loopback and overwrite the incoming scheme with `X-Forwarded-Proto: https`
+or `Forwarded: proto=https` after terminating TLS. Strip client-supplied scheme headers first.
+The exception does not apply to LAN proxies or public PROXY protocol listeners.
+
 **Tailscale**: direct tailnet connections retain their usual VPN classification, but publishing the hub with `tailscale serve` adds forwarding headers, so even tailnet devices are treated as public and must sign in with a device credential; the master token cannot be used through Serve.
 
 ### Wildcard preview origins

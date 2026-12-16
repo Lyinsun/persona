@@ -27,11 +27,18 @@ COMMENT = re.compile(r'/\*|\*/')
 REGEX_PREFIX = set('([{,:;=+-*/%&|^!?~<>') | {
     '==', '!=', '=>', 'return', 'throw', 'case', 'in', 'where', 'if', 'guard', 'while', 'switch', 'try', 'await', 'yield',
 }
+JS_REGEX_PREFIX = REGEX_PREFIX | {'}', 'of', 'instanceof', 'typeof', 'void', 'delete', 'new', 'else', 'do'}
 BARE_REGEX = re.compile(r'(?![\s/*)])(?:\\[^\r\n]|[^\\/\r\n])+(?<![ \t])/')
+JS_REGEX = re.compile(r'(?:\\[^\r\n]|\[(?:\\[^\r\n]|[^\\\]\r\n])*\]|[^\\/\r\n\[])+/[a-zA-Z]*')
+JS_LANGUAGES = frozenset({'ets', 'ts'})
 
 
 @lru_cache(maxsize=None)
 def span_pattern(language, interpolated):
+    if language in JS_LANGUAGES:
+        # TypeScript / ArkTS has no triple-quoted or #-raw strings, and supports /.../ regex literals.
+        pattern = r'//[^\n]*|/\*|(?P<quote>["\'`])|(?P<regex>/)'
+        return re.compile(pattern + (r'|[(){}]' if interpolated else ''))
     # Swift's opening triple quote requires a newline. A raw string can itself start with quotes.
     triple = r'"""(?=[\r\n])' if language == 'swift' else '"""'
     pattern = r'//[^\n]*|/\*|(?P<quote>#*(?:' + triple + r'|["\'`]))'
@@ -72,6 +79,12 @@ def scan(text, language, offset=0, *, interpolated=False):
         if match[0].startswith('//'):
             continue
         if match[0] == '/*':
+            if language in JS_LANGUAGES:
+                end = text.find('*/', offset)
+                if end < 0:
+                    raise ValueError('unterminated comment')
+                offset = end + 2
+                continue
             depth = 1
             while depth:
                 marker = COMMENT.search(text, offset)
@@ -84,7 +97,9 @@ def scan(text, language, offset=0, *, interpolated=False):
             offset = literal_end(text, match, language)
         elif match[0] == '/':
             # A slash after a value is division, even if another slash follows on this line.
-            if (not words or words[-1] in REGEX_PREFIX) and (regex := BARE_REGEX.match(text, offset)):
+            prefixes = JS_REGEX_PREFIX if language in JS_LANGUAGES else REGEX_PREFIX
+            regex_pattern = JS_REGEX if language in JS_LANGUAGES else BARE_REGEX
+            if (not words or words[-1] in prefixes) and (regex := regex_pattern.match(text, offset)):
                 offset = regex.end()
         elif match.lastgroup == 'regex':
             delimiter = '/' + match[0][:-1]

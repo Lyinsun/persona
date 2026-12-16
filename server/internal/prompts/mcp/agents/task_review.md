@@ -115,7 +115,7 @@ Review tasks. Use evidence.wake_on for replies. Rules: persona-work references/t
     },
     "until": {
       "type": "string",
-      "description": "duration/RFC3339"
+      "description": "Up to 14 days. For a later date use waiting_on=date and evidence.target with the owner decision ID matching the RFC3339 date."
     },
     "recheck_url_if_approval_required": {
       "type": "string",
@@ -235,6 +235,8 @@ Review tasks. Use evidence.wake_on for replies. Rules: persona-work references/t
             "command": {"type": "string", "maxLength": 4096},
             "interval_s": {"type": "integer", "minimum": 60, "default": 300},
             "timeout_s": {"type": "integer", "minimum": 1, "maximum": 120, "default": 30},
+            "max_wait_s": {"type": "integer", "minimum": -1, "maximum": 2592000, "description": "Independent stall bound shorter than until: wake the supervisor if the wait lasts this long even without a hit. 0 uses the hub default (4h); -1 disables. Use it when a job may stay running for hours with unchanged output."},
+            "stall_after_s": {"type": "integer", "minimum": -1, "maximum": 2592000, "description": "Wake early when successive readings have the same output hash for this long. 0 uses the hub default (90m); -1 disables."},
             "trigger": {"type": "string", "enum": ["exit_code", "changed", "match", "match_any", "match_regex"]},
             "exit_code": {"type": "integer", "enum": [0, 1]},
             "match": {"type": "string", "maxLength": 2048, "description": "{{template "shared/watch_match" .}}"},

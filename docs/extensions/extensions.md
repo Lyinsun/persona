@@ -488,6 +488,11 @@ is checked against the schema (and, for the built-in Messages extension, its one
 and the field's `x-confirm` sentence when the change turns it on). Only once approved is it saved, through the same path as Settings › Extensions (the extension restarts); a field the card showed that changed meanwhile
 (on another device) is not overwritten: nothing is saved and the assistant is told to read it again. A trusted caller (`docs/assistant/todos.md` "Autonomous trusted callers") that changes only declared scalar fields (a boolean, a number, or a string with listed choices; no secret, connection-section, `x-confirm` or formatted field, no `enabled`, nothing that would unbind a credential, and not in an extension with a meeting switch) gets no card under either orchestration policy, unless a privacy space confirms what leaves the conversation: the change is saved after its autonomy audit entry (`GET /api/v1/assistant/autonomy/audit`), whose rollback restores the previous values only while the extension's configuration is unchanged. Secrets never pass through it; manager.json's extensions and development installs are not listed.
 
+Assistant can read and replace bounded plain object lists with a nonempty schema of string, boolean, integer or number fields.
+A credential-like list or column name, a secret binding, a secret-clearing field or a reserved row ID hides the entire list.
+The registry restores hidden lists from the saved revision and tolerates missing required fields introduced by upgrades only on those lists.
+Legacy string rows are converted before comparison. The save compares against the original stored configuration so migration can commit.
+
 **Switching an extension on or off in a conversation**: every extension the user can switch is also `extension.<id>.enabled` in `persona_settings`, with or without a form.
 `get` says whether it is on, which pack members it would take with it and which enabled extensions depend on it. `set` takes `true` / `false`, or `{"enabled": false, "cascade": true}`
 to switch the dependents off too (without `cascade` a disable with dependents is refused before any card). It is always a phone card (`before → after`, plus the members and dependents it also switches);

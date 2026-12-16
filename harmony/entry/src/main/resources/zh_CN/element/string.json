@@ -6810,7 +6810,7 @@
     },
     {
       "name": "decision_scope_commands",
-      "value": "这段对话里的所有命令"
+      "value": "选择「总是允许」后，本对话中的所有命令都属于授权范围，而不只是当前这一条，包括之后会修改或删除文件的命令。"
     },
     {
       "name": "decision_scope_tool",
@@ -13455,6 +13455,10 @@
     {
       "name": "work_load_steps",
       "value": "加载执行步骤"
+    },
+    {
+      "name": "work_awaiting_approval",
+      "value": "等待批准"
     },
     {
       "name": "work_no_result",

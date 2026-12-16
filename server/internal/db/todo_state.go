@@ -224,6 +224,11 @@ func WriteTodoStateTx(ctx context.Context, tx pgx.Tx, prior TodoStateRow, next T
 	if err != nil {
 		return err
 	}
+	if (prior.Legacy.DoneAt == nil) != (legacy.DoneAt == nil) || projection.Supervision != nil {
+		if err := projectMatterReviewTx(ctx, tx, prior.id, legacy.DoneAt != nil, projection.Supervision); err != nil {
+			return err
+		}
+	}
 	if legacy.DoneBy == DoneByCancelled && prior.Legacy.DoneBy != DoneByCancelled ||
 		next.Lifecycle == "cancelled" && prior.State.Lifecycle != "cancelled" ||
 		next.ExecutionState == "start_failed" && prior.State.ExecutionState != "start_failed" {

@@ -58,6 +58,10 @@ func smallColdWindow(t *testing.T) {
 
 func openColdScanFixture(t *testing.T, path string) *File {
 	t.Helper()
+	// Each fixture expects its own cold scan to run; drop the on-disk projection an earlier File in this test saved.
+	if store := diskStore(); store != nil {
+		store.DeleteRecord("cold-projections", path)
+	}
 	f := NewFile(path)
 	if _, err := f.Refresh(); err != nil || f.coldBase() <= 20 {
 		t.Fatalf("cold fixture: base=%d err=%v", f.coldBase(), err)

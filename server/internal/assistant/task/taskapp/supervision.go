@@ -312,6 +312,19 @@ func OwnerActionHeld(effectiveState string) bool {
 	return false
 }
 
+// OwnerDecisionHeld reports whether the owner personally holds the action: an owner-only decision
+// (needs_user) or the owner's own verification (user_check). Unlike OwnerActionHeld it does not
+// include pending_review, which is the supervisor conversation's review turn. A worker bound to its
+// own task may attach a new external watch while the supervisor's review is pending; the watch wake
+// returns the task to pending_review. Worker watch admission must still refuse the two owner states.
+func OwnerDecisionHeld(effectiveState string) bool {
+	switch effectiveState {
+	case "needs_user", UserCheckState:
+		return true
+	}
+	return false
+}
+
 // TaskHealthByState maps a task's effective supervision state to its prompt snapshot health label and rank.
 func TaskHealthByState(state string, triageNeedsUser bool, parkedHealth func() string) (label string, rank int, ok bool) {
 	switch state {
@@ -360,4 +373,41 @@ func TaskHealthByAgents(
 		}
 	}
 	return "", 0, false
+}
+
+// OwnerWaitError refuses accepting task id while its latest stretch of work stopped on a decision only the owner can
+// make (OwnerWait, #1277): closing it would drop the decision, the way a task whose drafts wait for the owner to pick one
+// was once accepted as done.
+func OwnerWaitError(id string, reason string) error {
+	why := ""
+	if reason != "" {
+		why = fmt.Sprintf(" (the done judge: %q)", reason)
+	}
+	return fmt.Errorf("task %s stopped on a decision its agent says only the owner can make%s: accepting it would close "+
+		"the task and lose that decision. If it is the owner's (goals, what only they know, speaking as them, spending, "+
+		"an irreversible step they have not agreed to, an action only they can do), review it needs_user as a decision "+
+		"they can answer (why_owner, reason, recommend, options, cost_of_waiting); otherwise decide it yourself, or if "+
+		"the owner already decided, send the answer to its agent with agent_send and review the work it does next; or "+
+		"cancelled when it is no longer wanted", id, why)
+}
+
+// ReworkCapError refuses a rework past its cap (either the strict stalled/low-ROI cap or the overall
+// safety valve) that states no decision: the task goes to the owner only as a decision they can answer (#3804).
+func ReworkCapError(id string, safetyCap bool, count, limit, defaultLimit int) error {
+	if safetyCap {
+		return fmt.Errorf("task %s was sent back %d times already (overall rework safety cap %d): further rework is refused regardless of rework_kind. "+
+			"Review it needs_user with why_owner, reason (what is to be decided: how it should go on), recommend, options "+
+			"(2 to 4, each {label, leads_to}: one more round, taking it as it is, dropping it) and cost_of_waiting; or accept it as it "+
+			"is (accepted), or end it (cancelled)", id, count, maxTotalReworkRounds)
+	}
+
+	sentCount := cmp.Or(count, limit)
+	nextRound := "another"
+	if limit == defaultLimit && sentCount == defaultLimit {
+		nextRound = "a third"
+	}
+	return fmt.Errorf("task %s was sent back %d times already (stalled/low-ROI cap %d): %s stalled/low-ROI rework goes to the user, and only as a decision they can "+
+		"answer. Review it needs_user with why_owner, reason (what is to be decided: how it should go on), recommend, options "+
+		"(2 to 4, each {label, leads_to}: one more round, taking it as it is, dropping it) and cost_of_waiting; or accept it as it "+
+		"is (accepted; prefer accepted with a brief note over low-ROI edge cases), or end it (cancelled)", id, sentCount, limit, nextRound)
 }

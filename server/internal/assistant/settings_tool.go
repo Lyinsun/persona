@@ -20,6 +20,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistant/spacereview"
 	"github.com/nwverse/persona/server/internal/assistant/tooltelemetry"
+	"github.com/nwverse/persona/server/internal/assistant/watchstall"
 	"github.com/nwverse/persona/server/internal/assistant/webfonts"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -680,7 +681,33 @@ func (s *Service) allOwnSettings() []ownSetting {
 	}
 	settings = append(settings, s.staleTodoOwnSettings()...)
 	settings = append(settings, s.idleAutoRotateSettings(getSet)...)
+	settings = append(settings, s.watchStallSettings(getSet)...)
 	return append(settings, communicationSetting)
+}
+
+func (s *Service) watchStallSettings(a []string) []ownSetting {
+	c := func(ctx context.Context) watchstall.Settings { return s.settings(ctx).Settings }
+	guard := ownSetting{Setting: settings.ManagerEntry(watchstall.CatalogKey(watchstall.GuardName), a),
+		get: func(ctx context.Context) (string, error) { return fmt.Sprint(watchstall.GuardOn(c(ctx))), nil },
+		set: func(ctx context.Context, r json.RawMessage) (*ownChange, error) {
+			return s.setBoolSetting(ctx, r, func(ctx context.Context) bool { return watchstall.GuardOn(c(ctx)) }, watchstall.GuardUnchanged,
+				func(l i18n.Lang, b, x string) string {
+					return i18n.T(l, watchstall.GuardChangeKey, i18n.Args{"before": b, "after": x})
+				},
+				func(v *Settings) **bool { return &v.WatchStallGuard }, watchstall.GuardApplied)
+		}}
+	fields := map[string]func(*Settings) **int{"watch_max_wait_minutes": func(v *Settings) **int { return &v.WatchMaxWaitMinutes }, "watch_stall_after_minutes": func(v *Settings) **int { return &v.WatchStallAfterMinutes }, "watch_stall_escalate_minutes": func(v *Settings) **int { return &v.WatchStallEscalateMinutes }}
+	out := []ownSetting{guard}
+	for _, name := range watchstall.IntNames {
+		lo, hi := watchstall.IntRange(name)
+		bad, same, ch, sv := watchstall.IntKeys(name)
+		out = append(out, ownSetting{Setting: settings.ManagerEntry(watchstall.CatalogKey(name), a),
+			get: func(ctx context.Context) (string, error) { return fmt.Sprint(watchstall.IntValue(c(ctx), name)), nil },
+			set: func(ctx context.Context, raw json.RawMessage) (*ownChange, error) {
+				return s.setIntSetting(ctx, raw, func(n int) bool { return n >= lo && n <= hi }, bad, watchstall.IntValue(c(ctx), name), true, same, ch, false, fields[name], sv)
+			}})
+	}
+	return out
 }
 
 func (s *Service) labsOwnSettings() []ownSetting {
@@ -1067,7 +1094,8 @@ func (s *Service) ownSettingActionExact(ctx context.Context, call ToolCall, o ow
 }
 
 func (s *Service) trustedInternalCaller(ctx context.Context, machine, session string) bool {
-	return s.autonomousCaller(ctx, machine, session).CanAudit() && !s.sessionSpacePolicyBlocked(ctx, machine, session) && s.eligibleInternalCaller(ctx, machine, session)
+	caller := s.autonomousCaller(ctx, machine, session)
+	return caller.CanAudit() && caller.Role() != assistantwire.AutonomousCallerTrustedSchedule && !s.sessionSpacePolicyBlocked(ctx, machine, session) && s.eligibleInternalCaller(ctx, machine, session)
 }
 func (s *Service) internalFleetAutonomyCallerOK(ctx context.Context, machine, session string) bool {
 	return s.hello(ctx).Assistant.InternalFleetAutonomy && s.eligibleInternalCaller(ctx, machine, session)

@@ -286,4 +286,96 @@ describe("FeishuGroupAccess", () => {
     expect(classes).toContain("w-auto");
     expect(classes).toContain("max-sm:w-full");
   });
+
+  it("clears the previous client's access policy while the next client is loading", async () => {
+    let resolveSecond!: (value: GroupAccess) => void;
+    api.get
+      .mockResolvedValueOnce(access({ policy: policy({ per_chat_hourly: 20 }) }))
+      .mockImplementationOnce(() => new Promise<GroupAccess>((resolve) => { resolveSecond = resolve; }));
+    await render();
+    expect(select(t("settings-feishubot.group_access_per_hour")).value).toBe("20");
+
+    const otherClient = bindScopedAssistant(ownedAssistant("other-assistant"), { kind: "service", id: "feishu-bot" });
+    act(() => root.render(<FeishuGroupAccess status={paired()} saving={false} client={otherClient} />));
+    await flush();
+    expect(host.querySelector('[data-settings-group="group-access"]')).toBeNull();
+
+    resolveSecond(access({ policy: policy({ per_chat_hourly: 60 }) }));
+    await flush();
+    expect(select(t("settings-feishubot.group_access_per_hour")).value).toBe("60");
+  });
+
+  it("ignores a late save resolution or error after switching clients", async () => {
+    let resolveSave!: (value: GroupAccess) => void;
+    let rejectOtherSave!: (error: unknown) => void;
+    api.get
+      .mockResolvedValueOnce(access({ revision: 3, policy: policy({ per_chat_hourly: 20 }) }))
+      .mockResolvedValueOnce(access({ revision: 9, policy: policy({ per_chat_hourly: 60 }) }))
+      .mockResolvedValueOnce(access({ revision: 12, policy: policy({ per_chat_hourly: 80 }) }));
+    api.put
+      .mockImplementationOnce(() => new Promise<GroupAccess>((resolve) => { resolveSave = resolve; }))
+      .mockImplementationOnce(() => new Promise<GroupAccess>((_resolve, reject) => { rejectOtherSave = reject; }));
+    await render();
+
+    choose(select(t("settings-feishubot.group_access_per_hour")), "5");
+    const secondClient = bindScopedAssistant(ownedAssistant("assistant-2"), { kind: "service", id: "feishu-bot" });
+    act(() => root.render(<FeishuGroupAccess status={paired()} saving={false} client={secondClient} />));
+    await flush();
+    expect(select(t("settings-feishubot.group_access_per_hour")).value).toBe("60");
+
+    // Stale save from the first client must not overwrite the second client's policy.
+    resolveSave(access({ revision: 4, policy: policy({ per_chat_hourly: 5 }) }));
+    await flush();
+    expect(select(t("settings-feishubot.group_access_per_hour")).value).toBe("60");
+
+    // Stale save rejection from the second client after switching to a third must not toast or show alert.
+    choose(select(t("settings-feishubot.group_access_per_hour")), "10");
+    const thirdClient = bindScopedAssistant(ownedAssistant("assistant-3"), { kind: "service", id: "feishu-bot" });
+    act(() => root.render(<FeishuGroupAccess status={paired()} saving={false} client={thirdClient} />));
+    await flush();
+    rejectOtherSave(new ApiError(500, "stale error", { error: "stale error" }));
+    await flush();
+    expect(api.toast).not.toHaveBeenCalled();
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+    expect(select(t("settings-feishubot.group_access_per_hour")).value).toBe("80");
+  });
+
+  it("ignores a stale conflict reload after switching clients", async () => {
+    let resolveConflictReload!: (value: GroupAccess) => void;
+    api.get
+      .mockResolvedValueOnce(access({ revision: 3, policy: policy({ per_chat_hourly: 20 }) }))
+      .mockImplementationOnce(() => new Promise<GroupAccess>((resolve) => { resolveConflictReload = resolve; }))
+      .mockResolvedValueOnce(access({ revision: 9, policy: policy({ per_chat_hourly: 60 }) }));
+    api.put.mockRejectedValueOnce(new ApiError(409, "conflict", {}));
+    await render();
+
+    choose(select(t("settings-feishubot.group_access_per_hour")), "5");
+    await flush();
+
+    const otherClient = bindScopedAssistant(ownedAssistant("assistant-other"), { kind: "service", id: "feishu-bot" });
+    act(() => root.render(<FeishuGroupAccess status={paired()} saving={false} client={otherClient} />));
+    await flush();
+    expect(select(t("settings-feishubot.group_access_per_hour")).value).toBe("60");
+
+    resolveConflictReload(access({ revision: 4, policy: policy({ per_chat_hourly: 10 }) }));
+    await flush();
+    expect(select(t("settings-feishubot.group_access_per_hour")).value).toBe("60");
+  });
+
+  it("serializes rapid saves with a synchronous guard so concurrent PUTs cannot overlap", async () => {
+    let resolvePut!: (value: GroupAccess) => void;
+    api.get.mockResolvedValue(access({ available_tools: [{ name: "wiki_search", connector: "Wiki" }, { name: "cal_list", connector: "Calendar" }] }));
+    api.put.mockImplementation(() => new Promise<GroupAccess>((resolve) => { resolvePut = resolve; }));
+    await render();
+    click(disclosureToggle("group-access-tools"));
+    const wikiSwitch = switchNamed(t("settings-feishubot.group_access_tool_label", { connector: "Wiki", tool: "wiki_search" }));
+    const calSwitch = switchNamed(t("settings-feishubot.group_access_tool_label", { connector: "Calendar", tool: "cal_list" }));
+    act(() => {
+      wikiSwitch.click();
+      calSwitch.click();
+    });
+    expect(api.put).toHaveBeenCalledTimes(1);
+    resolvePut(access({ revision: 4, policy: policy({ guest_tools: [] }) }));
+    await flush();
+  });
 });

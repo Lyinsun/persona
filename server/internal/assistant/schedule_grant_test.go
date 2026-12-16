@@ -184,7 +184,7 @@ func TestScheduledRoundWithoutTheOwnersGrantWaits(t *testing.T) {
 		machine, session := g.round("deps", nil)
 		g.s.schedule().EndRound(machine, session, "deps") // its turn ended; the owner then writes in the same conversation
 		g.setItems([]proto.Item{{Role: "user", Kind: proto.KindText, Text: "also bump the linter", ClientMsgID: "m-1", TS: time.Now()}})
-		if _, out := g.plan(machine, session, "/wt/app/x"); strings.Contains(out, "allowed by the user's schedule grant") { // #32259 may start it as the owner's own
+		if _, out := g.plan(machine, session, "/wt/app/x"); !waitsForStart(out) {
 			t.Fatalf("an owner's turn used the schedule's grant: %s", out)
 		}
 	})

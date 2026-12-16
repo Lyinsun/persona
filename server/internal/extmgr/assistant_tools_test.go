@@ -64,6 +64,8 @@ func serveMCPToolsExtensionForTest() {
 				case "call":
 					appendFixtureLine(logPath, p.Contribution)
 					switch p.Contribution {
+					case "mcptest_status":
+						return wire.MCPToolCallResult{Text: `{"state":"running","cursor":"42"}`}, nil
 					case "mcptest_find":
 						args := strings.TrimSpace(string(p.Args))
 						if args == "" {
@@ -150,11 +152,14 @@ func serveMCPToolsExtensionForTest() {
 // the read-call log path; the write do request-id log is <same directory>/mcp-tools-do.log.
 func installMCPToolsExtension(t *testing.T, h *Manager) string {
 	t.Helper()
+	return installMCPManifest(t, h, mcpToolsTestManifest(runtime.GOOS+"-"+runtime.GOARCH))
+}
+func installMCPManifest(t *testing.T, h *Manager, manifest string) string {
+	t.Helper()
 	callLog := filepath.Join(t.TempDir(), "mcp-tools-calls.log")
 	doLog := filepath.Join(filepath.Dir(callLog), "mcp-tools-do.log")
 	doCtxLog := filepath.Join(filepath.Dir(callLog), "mcp-tools-do-ctx.log")
-	platform := runtime.GOOS + "-" + runtime.GOARCH
-	dir := declarativePackage(t, mcpToolsTestManifest(platform))
+	dir := declarativePackage(t, manifest)
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)

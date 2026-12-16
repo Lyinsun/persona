@@ -77,6 +77,11 @@ var catalog = sync.OnceValue(func() assistantwire.SettingsMetadataCatalog {
 		settings.AgentNotesDispatchKey, settings.AgentBackgroundSearchKey, settings.CrossSpaceBorrowKey,
 		settings.DoneNeedsDeliveryKey, settings.ParkWatchAutoApproveKey,
 	)
+	assistant(advanced, medium, on, "watch_stall_guard")
+	assistant(advanced, medium, "int:240", "watch_max_wait_minutes")
+	assistant(advanced, medium, "int:90", "watch_stall_after_minutes")
+	assistant(advanced, medium, "int:30", "watch_stall_escalate_minutes")
+	assistant(advanced, medium, on, "tui_submit_confirm")
 	add(account, advanced, medium, assistantwire.SettingDefaultID("int:"+strconv.Itoa(settings.AgentNotesDispatchBudget(nil))),
 		settings.AgentNotesDispatchBytesKey,
 	)

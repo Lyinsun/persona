@@ -1297,12 +1297,24 @@ func coverEmptyPage(have [][2]int64, q history.HistoryQuery, page history.Histor
 // windowQuery reads the selected uncovered interval [a,b]. A remote Around
 // returns at most 50 neighbors plus its center. A directional page can
 // miss a mention whose sender or @all flag excludes its entire window.
-func (d *historyDriver) windowQuery(ps *history.PositionState, a, b int64) history.HistoryQuery {
+func (d *historyDriver) windowQuery(ps *history.PositionState, a, b int64, mentionSpan int) history.HistoryQuery {
+	// A late search hit can sit inside earlier coverage on either side of
+	// this gap. Check its center before reading the context it would open.
+	if mentionSpan > 0 {
+		for _, x := range ps.Anchors {
+			if x.Mine || x.MentionChecked || a-x.Pos > int64(mentionSpan) || x.Pos-b > int64(mentionSpan) {
+				continue
+			}
+			if historyCovered(ps.Have, x.Pos) {
+				return history.HistoryQuery{Around: strconv.FormatInt(x.Pos, 10), Limit: 1}
+			}
+		}
+	}
 	var q history.HistoryQuery
 	if b < math.MaxInt64 && b-a > historyPageLimit && !d.useLocalHistoryPace() &&
 		d.pageLimit(d.remotePacer, q) > historyPageLimit {
 		hasUnverifiedMention := slices.ContainsFunc(ps.Anchors, func(x history.PositionAnchor) bool {
-			return !x.Mine && x.Pos >= a && x.Pos <= b && !historyCovered(ps.Have, x.Pos)
+			return !x.Mine && !x.MentionChecked && x.Pos >= a && x.Pos <= b
 		})
 		if !hasUnverifiedMention {
 			return history.HistoryQuery{Before: strconv.FormatInt(b+1, 10)}
@@ -1390,7 +1402,7 @@ func (d *historyDriver) stepPositionalMode(ctx context.Context, e Assets, w hist
 		}
 		return done, d.saveState(ctx, e, w, st)
 	}
-	q := d.windowQuery(ps, a, b)
+	q := d.windowQuery(ps, a, b, mentionSpan)
 	page, c, callErr := d.page(ctx, w, q)
 	if lo, hi, ok := provedAround(page, q, ps.Have, a, b); ok && callErr == nil && c.err == nil {
 		ps.Have = historyCover(ps.Have, lo, hi)
@@ -1470,7 +1482,8 @@ func (d *historyDriver) stepPositionalMode(ctx context.Context, e Assets, w hist
 	// pages that omit sender_type or mention flags fail open.
 	// droppedMentionAnchors is read again by the progress check below.
 	var droppedMentionAnchors []int64
-	for _, a := range ps.Anchors {
+	checkedMention := false
+	for i, a := range ps.Anchors {
 		if a.Mine {
 			continue
 		}
@@ -1480,6 +1493,9 @@ func (d *historyDriver) stepPositionalMode(ctx context.Context, e Assets, w hist
 		}
 		if rules.Excluded(m) {
 			droppedMentionAnchors = append(droppedMentionAnchors, a.Pos)
+		} else if mentionSpan > 0 && !a.MentionChecked {
+			ps.Anchors[i].MentionChecked = true
+			checkedMention = checkedMention || q.Around == m.Position
 		}
 	}
 	if len(droppedMentionAnchors) > 0 {
@@ -1500,8 +1516,7 @@ func (d *historyDriver) stepPositionalMode(ctx context.Context, e Assets, w hist
 	eligible := ps.Anchors
 	if mentionSpan > 0 {
 		pending := func(x history.PositionAnchor) bool {
-			_, returned := msgByPos[x.Pos]
-			return !x.Mine && !returned && !historyCovered(before, x.Pos)
+			return !x.Mine && !x.MentionChecked
 		}
 		if slices.ContainsFunc(eligible, pending) {
 			eligible = slices.DeleteFunc(slices.Clone(eligible), pending)
@@ -1536,9 +1551,9 @@ func (d *historyDriver) stepPositionalMode(ctx context.Context, e Assets, w hist
 	} else if len(page.Messages) == 0 {
 		ps.Have = coverEmptyPage(ps.Have, q, page, a, b)
 	}
-	// A dropped anchor shrinks the work even without new coverage. Otherwise stop
-	// visibly at the unproved gap instead of skipping it or asking forever.
-	if slices.Equal(before, ps.Have) && len(droppedMentionAnchors) == 0 {
+	// Checking a requested center or dropping a mention is progress even
+	// without new coverage. Otherwise stop visibly at the unproved gap.
+	if slices.Equal(before, ps.Have) && len(droppedMentionAnchors) == 0 && !checkedMention {
 		reason := "history_cursor_unknown"
 		if q.Around != "" {
 			reason = "history_around_incomplete"
@@ -1670,6 +1685,7 @@ func (d *historyDriver) unreadableHits(ctx context.Context, e Assets, w historyW
 	rules := e.Selection().Anchors(d.source, w.chat.FiledAs)
 	var msgs []history.SourceMessage
 	seen := map[string]bool{}
+	nearMine := map[string]bool{}
 	for _, a := range w.cache.Anchors {
 		if a.Chat != w.chat.ID || a.Message == nil || !a.At.IsZero() && a.At.Before(cut) {
 			continue
@@ -1678,22 +1694,27 @@ func (d *historyDriver) unreadableHits(ctx context.Context, e Assets, w historyW
 		if err != nil || !known[p] {
 			continue
 		}
-		if _, ok := historyAnchorKind(a, w.need); !ok {
+		mine, ok := historyAnchorKind(a, w.need)
+		if !ok {
 			continue
 		}
 		m := anchorMessage(a)
-		mine := w.need.Mine && m.Mine
+		mine = mine || w.need.Mine && m.Mine
 		mention := w.need.Mentions && !(w.chat.Bot && w.need.IgnoreBotSenders) && rules.Mention(m)
 		if m.At.Before(cut) || (!mine && !mention) {
 			continue
 		}
 		key := historyKey(m)
+		// An unflagged hit supplies mine context without asserting authorship.
+		if mine && !m.Mine {
+			nearMine[key] = true
+		}
 		if !seen[key] {
 			seen[key] = true
 			msgs = append(msgs, m)
 		}
 	}
-	return d.writeAnchorHits(ctx, e, w, st, msgs)
+	return d.writeAnchorHits(ctx, e, w, st, msgs, nearMine)
 }
 
 func anchorMessage(a history.HistoryAnchor) history.SourceMessage {
@@ -1787,13 +1808,13 @@ func (d *historyDriver) refreshAnchorHits(ctx context.Context, e Assets, w histo
 		seen[k] = true
 		msgs = append(msgs, m)
 	}
-	return d.writeAnchorHits(ctx, e, w, st, msgs)
+	return d.writeAnchorHits(ctx, e, w, st, msgs, nil)
 }
 
-func (d *historyDriver) writeAnchorHits(ctx context.Context, e Assets, w historyWork, st *history.HistoryState, msgs []history.SourceMessage) error {
+func (d *historyDriver) writeAnchorHits(ctx context.Context, e Assets, w historyWork, st *history.HistoryState, msgs []history.SourceMessage, nearMine map[string]bool) error {
 	saved := d.info.Media
 	d.info.Media = false // the chat cannot be read: nor can its images
-	added, err := d.write(ctx, e, w, msgs, nil, nil)
+	added, err := d.write(ctx, e, w, msgs, nearMine, nil)
 	d.info.Media = saved
 	if err == nil {
 		st.Written += added

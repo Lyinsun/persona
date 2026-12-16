@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/assistant/parkwatch"
 )
 
 const (
@@ -22,7 +24,7 @@ func parkFollowUpSignals(t Todo, now time.Time) []superviseSignal {
 	}
 	var signals []superviseSignal
 	e := p.Evidence
-	if c := e.Contact; c != nil && c.Status == "sent" && !c.SentAt.IsZero() && c.Request != "" && parkSourceURL(c.URL) {
+	if c := e.Contact; c != nil && c.Status == "sent" && !c.SentAt.IsZero() && c.Request != "" && parkwatch.SourceURL(c.URL) {
 		var after time.Duration
 		switch e.Kind {
 		case "person_reply":

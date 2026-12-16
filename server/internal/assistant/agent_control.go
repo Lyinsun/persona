@@ -17,6 +17,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/codereview"
 	"github.com/nwverse/persona/server/internal/assistant/custody"
 	"github.com/nwverse/persona/server/internal/assistant/knowledge"
+	"github.com/nwverse/persona/server/internal/assistant/matter/gate"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistant/supervisequeue"
 	"github.com/nwverse/persona/server/internal/assistant/supervisors/supervisionstore"
@@ -472,10 +473,7 @@ func (s *Service) toolAgentSupervise(ctx context.Context, self string, args json
 		return fmt.Sprintf("%s already works for your task %s (%q): you supervise it, done_when %s.", agentLabel(c), todo.ID, todo.Title,
 			criteriaWords(nil, todo.Supervision)), nil
 	}
-	sup := self
-	if todo.Supervision != nil && todo.Supervision.Supervisor != "" {
-		sup = todo.Supervision.Supervisor
-	}
+	sup := cmp.Or(supervisorOf(todo), self)
 	return fmt.Sprintf("%s on %s is now your task %s (%q, its card is in the conversation): %s. done_when %s. The agent was not told: "+
 		"if it should work to these criteria or report to its supervisor (report_to_supervisor), tell it with agent_send.",
 		agentLabel(c), am.Name, todo.ID, todo.Title, s.followUpWords(ctx, self, sup), criteriaWords(nil, todo.Supervision)), nil
@@ -1354,6 +1352,15 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 			}
 		}
 	}
+	if a.Kind == upReportDone {
+		readonly, err := s.readonlyStage(ctx, t.ID)
+		if err != nil {
+			return "", err
+		}
+		if err := gate.RequireReport(readonly, t.Supervision != nil && t.Supervision.Investigation != nil, a.Findings != nil); err != nil {
+			return "", err
+		}
+	}
 	if s.rolePipelineOn(ctx) && (a.Kind == upReportDone || a.Kind == upReportBlocked) {
 		// A collaboration pipeline's stage receipt (role_pipeline.go). The stage's contract decides whether this
 		// report advances the pipeline, sends it back for rework, or is refused; the report itself goes on. Every
@@ -1404,12 +1411,13 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 		return "", supervisequeue.NewReportRateLimitError(reportLimit, reportWindow, supervisequeue.RetryAfterSeconds(retryAfter))
 	}
 	reserved = true
-	if a.Findings != nil {
+	// A blocked update may add findings, but cannot declare a clean completion.
+	if a.Findings != nil && (a.Kind == upReportDone || len(findings) != 0) {
 		version, err := s.recordInvestigationFindings(ctx, t, SessionRef{MachineID: machine, SessionID: session}, findings, now)
 		if err != nil {
 			return "", err
 		}
-		if version > 0 {
+		if version > 0 && (len(findings) > 0 || t.Supervision != nil && t.Supervision.Investigation != nil && len(t.Supervision.Investigation.Items) > 0) {
 			fullReport = fmt.Sprintf("Investigation findings version %d; review the list on the to-do before parking or closing.\n%s", version, fullReport)
 			text = clip(fullReport, 2000)
 		}

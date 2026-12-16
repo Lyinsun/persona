@@ -647,13 +647,7 @@ func askConversations(t *testing.T, s *Service, method, params string, out any) 
 	return json.Unmarshal(b, out)
 }
 
-func convCode(err error) string {
-	var re *rpc.Error
-	if errors.As(err, &re) {
-		return re.Code
-	}
-	return ""
-}
+func convCode(err error) string { return codeOf(err) }
 
 // conversationSwitchTestSettle waits until no sweep goroutine is advancing a conversation, so a test can change
 // logicalSwitchPrepareLimit without racing one.

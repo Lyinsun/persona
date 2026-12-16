@@ -186,7 +186,7 @@ func logicalPreparationPolicy(t *testing.T, directFirst bool, via string) {
 	}
 	change := make(chan directionSettingCall, 1)
 	go func() { // in a turn that read outside data, so the change asks
-		r := s.Tool(outsideDataTurn(ctx), ToolCall{Name: "persona_settings", MachineID: "server", SessionID: "main-chat", Arguments: json.RawMessage(`{"action":"set","key":"assistant.leader_acceptance_prompt","value":"Verify the current artifacts against each criterion."}`)})
+		r := s.Tool(ctx, ToolCall{Name: "persona_settings", MachineID: "server", SessionID: "main-chat", Arguments: json.RawMessage(`{"action":"set","key":"assistant.leader_acceptance_prompt","value":"Verify the current artifacts against each criterion."}`)})
 		change <- directionSettingCall{text: r.Content[0].Text, isErr: r.IsError}
 	}()
 	card, ok := awaitCard(s)

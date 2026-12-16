@@ -707,7 +707,8 @@ it as its source. Every such change records the stored value for undo and checks
 when the change names it, still match before saving.
 Workspace checkpoint rewind, the Web sandbox for visual answers, and changes to this permission require explicit owner approval.
 Settings that grant authority (`assistant.rulebooks`, whose writers then
-write rules without a card, standing authorizations), credentials, outward identity and the irreversible ones keep their
+write rules without a card, standing authorizations, and supervisor settings `assistant.leaders`,
+`assistant.leader_acceptance_prompt` and direction notes), credentials, outward identity and the irreversible ones keep their
 card; the context lines make it one informed tap rather than a question back. The hub's own settings (`app.tool
 persona_settings`) ignore the two inputs and keep their own cards.
 

@@ -15,8 +15,7 @@ import (
 
 // gitIdentity reads only local metadata. Unlike full status, it never scans changed files or commit history.
 func (n *Node) gitIdentity(ctx context.Context, cwd string) (proto.RepositoryIdentity, error) {
-	// Resolve before gitDir cleans dot segments: link/.. must follow the actual
-	// filesystem, rather than appear to stay inside an authorized checkout.
+	// Resolve symlinks before gitDir cleans dot segments so link/.. follows the real filesystem.
 	if cwd == "~" || strings.HasPrefix(cwd, "~/") {
 		cwd = n.home + strings.TrimPrefix(cwd, "~")
 	}
@@ -28,19 +27,20 @@ func (n *Node) gitIdentity(ctx context.Context, cwd string) (proto.RepositoryIde
 	if err != nil {
 		return proto.RepositoryIdentity{}, err
 	}
-	dir = realPath(dir)
-	result := proto.RepositoryIdentity{Version: 1, Cwd: dir, PathResolved: true}
-	root, err := git(ctx, dir, "rev-parse", "--show-toplevel")
-	if err != nil {
+	result := proto.RepositoryIdentity{Version: 1, Cwd: realPath(dir), PathResolved: true}
+	root, err := git(ctx, result.Cwd, "rev-parse", "--show-toplevel")
+	if err != nil && strings.Contains(err.Error(), "not a git repository (or any ") {
+		result.NonRepoVerified = true
 		return result, nil
+	} else if err != nil {
+		return proto.RepositoryIdentity{}, err
 	}
 	result.Root = realPath(strings.TrimSpace(root))
 	common, err := git(ctx, result.Root, "rev-parse", "--git-common-dir")
 	if err != nil {
 		return proto.RepositoryIdentity{}, err
 	}
-	common = strings.TrimSpace(common)
-	if !filepath.IsAbs(common) {
+	if common = strings.TrimSpace(common); !filepath.IsAbs(common) {
 		common = filepath.Join(result.Root, common)
 	}
 	result.CommonDir, result.IsRepo = realPath(common), true

@@ -214,6 +214,7 @@ export function createOpencodeCompanion(options = {}) {
 
   let db
   let dbFailedAt = 0
+  let dbMissing = false
   let schemaKind = '' // 'v2' | 'v1' | ''
   let listCache = { at: 0, rows: [] }
   let stopped = false
@@ -684,19 +685,37 @@ export function createOpencodeCompanion(options = {}) {
   let jobsFor
   let jobsPresent = false
 
-  async function database() {
+  const DB_READ_ERROR = Symbol('db_read_error')
+  const DB_MISSING = Symbol('db_missing')
+
+  function isDbNotFoundError(err) {
+    return err?.code === 'ENOENT' || /^opencode database not found:/i.test(String(err?.message))
+  }
+
+  function dbUnavailableError() {
+    return new RpcError('OpenCode database is temporarily unavailable; try again shortly', 'busy', { delivered: 'none', retryable: true })
+  }
+
+  async function database(forceRetry = false) {
     if (db) return db
-    if (dbFailedAt && now() - dbFailedAt < 60_000) return null
+    if (!forceRetry && dbFailedAt && now() - dbFailedAt < 60_000) return null
     try {
-      db = await openDb()
-      dbFailedAt = 0
-      schemaKind = ''
-      partsFor = undefined
-      partsPresent = false
-      jobsFor = undefined
-      jobsPresent = false
+      const opened = await openDb()
+      if (opened) {
+        db = opened
+        dbFailedAt = 0
+        dbMissing = false
+        schemaKind = ''
+        partsFor = undefined
+        partsPresent = false
+        jobsFor = undefined
+        jobsPresent = false
+      } else {
+        dbMissing = false
+      }
     } catch (err) {
       dbFailedAt = now()
+      dbMissing = isDbNotFoundError(err)
       log(`persona: opencode db: ${err.message}`)
     }
     return db ?? null
@@ -705,6 +724,8 @@ export function createOpencodeCompanion(options = {}) {
   function resetDbIfClosed(err) {
     if (/not an? (database|open)|closed/i.test(String(err?.message))) {
       db = undefined
+      dbFailedAt = 0
+      dbMissing = false
       schemaKind = ''
       partsFor = undefined
       partsPresent = false
@@ -713,21 +734,29 @@ export function createOpencodeCompanion(options = {}) {
     }
   }
 
-  async function queryRows(sql, ...params) {
-    const d = await database()
-    if (!d) return []
+  async function runQuery(strict, sql, params) {
+    const d = await database(strict && !dbMissing)
+    if (!d) {
+      if (strict) throw dbMissing ? DB_MISSING : DB_READ_ERROR
+      return []
+    }
     try {
       return d.all(sql, ...params)
     } catch (err) {
       log(`persona: opencode query: ${err.message}`)
       resetDbIfClosed(err)
+      if (strict) throw DB_READ_ERROR
       return []
     }
   }
 
-  async function detectSchema() {
+  const queryRows = (sql, ...params) => runQuery(false, sql, params)
+  const queryRowsStrict = (sql, ...params) => runQuery(true, sql, params)
+
+  async function detectSchema(strict = false) {
     if (schemaKind) return schemaKind
-    const tables = new Set((await queryRows("select name from sqlite_master where type = 'table'")).map((r) => r.name))
+    const run = strict ? queryRowsStrict : queryRows
+    const tables = new Set((await run("select name from sqlite_master where type = 'table'")).map((r) => r.name))
     if (tables.has('session_v2') && tables.has('session_message')) {
       schemaKind = 'v2'
       if (db && tables.has('session_part')) {
@@ -744,11 +773,15 @@ export function createOpencodeCompanion(options = {}) {
     return schemaKind
   }
 
-  async function hasSessionPartTable() {
-    const d = await database()
-    if (!d) return false
+  async function hasSessionPartTable(strict = false) {
+    const d = await database(strict && !dbMissing)
+    if (!d) {
+      if (strict) throw dbMissing ? DB_MISSING : DB_READ_ERROR
+      return false
+    }
     if (partsFor === d && partsPresent) return true
-    const found = await queryRows("select 1 as ok from sqlite_master where type = 'table' and name = 'session_part'")
+    const run = strict ? queryRowsStrict : queryRows
+    const found = await run("select 1 as ok from sqlite_master where type = 'table' and name = 'session_part'")
     partsPresent = found.length > 0
     if (partsPresent) partsFor = d
     return partsPresent
@@ -764,14 +797,15 @@ export function createOpencodeCompanion(options = {}) {
     return jobsPresent
   }
 
-  async function readDbSessionMeta(id) {
-    const kind = await detectSchema()
+  async function readDbSessionMeta(id, strict = false) {
+    const kind = await detectSchema(strict)
+    const run = strict ? queryRowsStrict : queryRows
     if (kind === 'v2') {
-      const [r] = await queryRows('select id, title, directory, model, revert, time_updated from session_v2 where id = ? and parent_id is null', id)
+      const [r] = await run('select id, title, directory, model, revert, time_updated from session_v2 where id = ? and parent_id is null', id)
       return r ? { ...r, _schema: 'v2' } : null
     }
     if (kind === 'v1') {
-      const [r] = await queryRows('select id, title, directory, model, revert, time_updated from session where id = ? and parent_id is null', id)
+      const [r] = await run('select id, title, directory, model, revert, time_updated from session where id = ? and parent_id is null', id)
       return r ? { ...r, _schema: 'v1' } : null
     }
     return null
@@ -790,11 +824,11 @@ export function createOpencodeCompanion(options = {}) {
   }
 
   async function readDbItems(id, clientMsgIdFor) {
-    const meta = await readDbSessionMeta(id)
+    const meta = await readDbSessionMeta(id, true)
     if (!meta) return null
     if (meta._schema === 'v2') {
-      const rows = await queryRows('select id, seq, type, data, time_updated from session_message where session_id = ? order by seq', id)
-      const hydrated = await hydrateSessionParts(queryRows, id, rows.map(fromRow), hasSessionPartTable, { wholeSession: true })
+      const rows = await queryRowsStrict('select id, seq, type, data, time_updated from session_message where session_id = ? order by seq', id)
+      const hydrated = await hydrateSessionParts(queryRowsStrict, id, rows.map(fromRow), () => hasSessionPartTable(true), { wholeSession: true })
       let userOrdinal = 0
       const all = []
       const msgs = []
@@ -825,8 +859,8 @@ export function createOpencodeCompanion(options = {}) {
         userCount: userOrdinal,
       }
     }
-    const messages = await queryRows('select id, time_created, time_updated, data from message where session_id = ? order by time_created asc, rowid asc', id)
-    const parts = await queryRows('select id, message_id, time_created, time_updated, data from part where session_id = ? order by time_created asc, rowid asc', id)
+    const messages = await queryRowsStrict('select id, time_created, time_updated, data from message where session_id = ? order by time_created asc, rowid asc', id)
+    const parts = await queryRowsStrict('select id, message_id, time_created, time_updated, data from part where session_id = ? order by time_created asc, rowid asc', id)
     const byMsg = new Map()
     for (const p of parts) {
       let arr = byMsg.get(p.message_id)
@@ -863,42 +897,51 @@ export function createOpencodeCompanion(options = {}) {
 
   // A conversation that moved to new native sessions (rotateNative) reads as one transcript: each native session's
   // items follow the previous one's, their seq numbers shifted past it. `segments` maps a seq back to its session.
-  async function readChainItems(id, clientMsgIdFor) {
+  async function readChainItems(id, clientMsgIdFor, { throwOnDbError = false } = {}) {
     const chain = policyStore.chainOf(id)
-    if (chain.length === 1) return readDbItems(id, clientMsgIdFor)
-    let merged = null, offset = 0, users = 0, revertKey = ''
-    for (const native of chain) {
-      const ordinalBase = users
-      const data = await readDbItems(native, clientMsgIdFor && ((ordinal, text) => clientMsgIdFor(ordinal + ordinalBase, text)))
-      if (!data) {
-        if (native === id) return null
-        continue
+    try {
+      if (chain.length === 1) return await readDbItems(id, clientMsgIdFor)
+      let merged = null, offset = 0, users = 0, revertKey = ''
+      for (const native of chain) {
+        const ordinalBase = users
+        const data = await readDbItems(native, clientMsgIdFor && ((ordinal, text) => clientMsgIdFor(ordinal + ordinalBase, text)))
+        if (!data) {
+          if (native === id) return null
+          continue
+        }
+        const items = data.items.map((it) => {
+          const seq = (Number(it.seq) || 0) + offset
+          const index = String(it.id ?? '').split('#')[1] ?? '0'
+          return { ...it, seq, id: `${seq}#${index}` }
+        })
+        if (!merged) {
+          merged = { ...data, items, segments: [{ native, offset, toSeq: data.toSeq }], messages: data.messages ? [...data.messages] : undefined }
+        } else {
+          merged.items.push(...items)
+          merged.segments.push({ native, offset, toSeq: data.toSeq })
+          if (merged.messages && data.messages) merged.messages.push(...data.messages)
+          if (data.partsByMessage && merged.partsByMessage) for (const [key, value] of data.partsByMessage) merged.partsByMessage.set(key, value)
+          if (data.lastText) merged.lastText = data.lastText
+          if (data.model) merged.model = data.model
+          if (data.hasAssistant) { merged.hasAssistant = true; merged.tokens = data.tokens }
+          merged.userCount = (merged.userCount ?? 0) + (data.userCount ?? 0)
+        }
+        offset += data.toSeq
+        users += data.userCount ?? 0
+        revertKey = appendRevertKey(revertKey, native, data.rawRevert)
+        merged.toSeq = offset
+        merged.revert = revertKey
+        merged.history = `opencode:${id}:${native}${data.history.slice(`opencode:${native}`.length)}`
       }
-      const items = data.items.map((it) => {
-        const seq = (Number(it.seq) || 0) + offset
-        const index = String(it.id ?? '').split('#')[1] ?? '0'
-        return { ...it, seq, id: `${seq}#${index}` }
-      })
-      if (!merged) {
-        merged = { ...data, items, segments: [{ native, offset, toSeq: data.toSeq }], messages: data.messages ? [...data.messages] : undefined }
-      } else {
-        merged.items.push(...items)
-        merged.segments.push({ native, offset, toSeq: data.toSeq })
-        if (merged.messages && data.messages) merged.messages.push(...data.messages)
-        if (data.partsByMessage && merged.partsByMessage) for (const [key, value] of data.partsByMessage) merged.partsByMessage.set(key, value)
-        if (data.lastText) merged.lastText = data.lastText
-        if (data.model) merged.model = data.model
-        if (data.hasAssistant) { merged.hasAssistant = true; merged.tokens = data.tokens }
-        merged.userCount = (merged.userCount ?? 0) + (data.userCount ?? 0)
+      return merged
+    } catch (err) {
+      if (err === DB_MISSING) return null
+      if (err === DB_READ_ERROR) {
+        if (throwOnDbError) throw dbUnavailableError()
+        return null
       }
-      offset += data.toSeq
-      users += data.userCount ?? 0
-      revertKey = appendRevertKey(revertKey, native, data.rawRevert)
-      merged.toSeq = offset
-      merged.revert = revertKey
-      merged.history = `opencode:${id}:${native}${data.history.slice(`opencode:${native}`.length)}`
+      throw err
     }
-    return merged
   }
 
   function segmentOf(data, seq) {
@@ -907,16 +950,16 @@ export function createOpencodeCompanion(options = {}) {
   }
 
   async function readDbSessionSnapshotMeta(native) {
-    const kind = await detectSchema()
+    const kind = await detectSchema(true)
     if (kind === 'v2') {
-      const [r] = await queryRows(
+      const [r] = await queryRowsStrict(
         'select revert, (select max(seq) from session_message where session_id = s.id) as to_seq from session_v2 s where s.id = ? and s.parent_id is null',
         native,
       )
       return r ? { toSeq: Number(r.to_seq) || 0, revert: r.revert ? String(r.revert) : '' } : null
     }
     if (kind === 'v1') {
-      const [r] = await queryRows(
+      const [r] = await queryRowsStrict(
         'select revert, (select count(*) from message where session_id = s.id) as to_seq from session s where s.id = ? and s.parent_id is null',
         native,
       )
@@ -930,15 +973,20 @@ export function createOpencodeCompanion(options = {}) {
     let toSeq = 0
     let found = false
     let revert = ''
-    for (const native of chain) {
-      const meta = await readDbSessionSnapshotMeta(native)
-      if (!meta) {
-        if (native === id) return null
-        continue
+    try {
+      for (const native of chain) {
+        const meta = await readDbSessionSnapshotMeta(native)
+        if (!meta) {
+          if (native === id) return null
+          continue
+        }
+        found = true
+        toSeq += meta.toSeq
+        revert = appendRevertKey(revert, native, meta.revert)
       }
-      found = true
-      toSeq += meta.toSeq
-      revert = appendRevertKey(revert, native, meta.revert)
+    } catch (err) {
+      if (err === DB_READ_ERROR || err === DB_MISSING) return null
+      throw err
     }
     return found ? { toSeq, revert } : null
   }
@@ -1441,7 +1489,7 @@ export function createOpencodeCompanion(options = {}) {
           const meta = await readChainSnapshotMeta(id)
           if (meta && meta.revert !== s.dbRevert) {
             const dbData = await readChainItems(id, clientMsgIdLookup(s))
-            if (dbData) {
+            if (dbData && (dbData.revert ?? '') !== s.dbRevert) {
               resetLiveStateFromDb(s, dbData)
               return {
                 items: dbData.items,
@@ -1482,7 +1530,7 @@ export function createOpencodeCompanion(options = {}) {
         dbData: null,
       }
     }
-    const dbData = await readChainItems(id)
+    const dbData = await readChainItems(id, undefined, { throwOnDbError: true })
     if (dbData) {
       return {
         items: dbData.items,
@@ -1519,7 +1567,7 @@ export function createOpencodeCompanion(options = {}) {
     const [seqText, idxText] = String(params.item_id).split('#')
     const seq = Number(seqText)
     const idx = Number(idxText)
-    const dbData = c.dbData ?? await readChainItems(params.session_id, clientMsgIdLookup(live.get(params.session_id)))
+    const dbData = c.dbData ?? await readChainItems(params.session_id, clientMsgIdLookup(live.get(params.session_id)), { throwOnDbError: true })
     if (dbData?.meta?._schema === 'v1' && Number.isSafeInteger(seq) && seq >= 1) {
       const msg = dbData.messages?.[seq - 1]
       const rawParts = msg ? (dbData.partsByMessage.get(msg.id) ?? []).map((p) => {
@@ -1529,11 +1577,16 @@ export function createOpencodeCompanion(options = {}) {
       if (img) return img
     } else if (dbData?.meta?._schema === 'v2' && Number.isSafeInteger(seq) && seq >= 1) {
       const at = segmentOf(dbData, seq) ?? { native: params.session_id, seq }
-      const [r] = await queryRows('select id, seq, type, data from session_message where session_id = ? and seq = ?', at.native, at.seq)
-      if (r) {
-        const msg = fromRow(r)
-        const img = imageOf(msg, idx) || await loadBlobImage(queryRows, { sessionId: at.native, msg, seq: at.seq, idx })
-        if (img) return img
+      try {
+        const [r] = await queryRowsStrict('select id, seq, type, data from session_message where session_id = ? and seq = ?', at.native, at.seq)
+        if (r) {
+          const msg = fromRow(r)
+          const img = imageOf(msg, idx) || await loadBlobImage(queryRowsStrict, { sessionId: at.native, msg, seq: at.seq, idx })
+          if (img) return img
+        }
+      } catch (err) {
+        if (err === DB_READ_ERROR) throw dbUnavailableError()
+        if (err !== DB_MISSING) throw err
       }
     }
     throw new RpcError(`no image ${params.item_id}`, 'not_found')
@@ -2066,11 +2119,17 @@ export function createOpencodeCompanion(options = {}) {
     if (s) return s
     if (nativesError && assistantEnabled) {
       // Without the native-session map a rotated conversation would resume the session it left, and its old policy.
-      const meta = await readDbSessionMeta(id)
+      let meta = null
+      try {
+        meta = await readDbSessionMeta(id, true)
+      } catch (err) {
+        if (err === DB_READ_ERROR) throw dbUnavailableError()
+        if (err !== DB_MISSING) throw err
+      }
       if (meta && isAssistantDir(meta.directory || home, home)) throw new RpcError('OpenCode could not read which session this conversation runs on. Nothing was sent.', SUPERVISION_ERROR_CODE)
     }
     if (nativeOwner.has(id) || checkSessions.has(id) || policyStore.absorbed().has(id)) throw new RpcError(`opencode 里没有这个会话（${id}）`, 'not_found')
-    const dbData = await readChainItems(id)
+    const dbData = await readChainItems(id, undefined, { throwOnDbError: true })
     if (!dbData) throw new RpcError(`opencode 里没有这个会话（${id}）`, 'not_found')
     const cwd = dbData.meta.directory || home
     s = createLiveState(id, cwd, {
@@ -2623,6 +2682,8 @@ export function createOpencodeCompanion(options = {}) {
     rt.stop()
     try { db?.close() } catch {}
     db = undefined
+    dbFailedAt = 0
+    dbMissing = false
   }
 
   return {

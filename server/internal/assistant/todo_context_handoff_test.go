@@ -56,9 +56,7 @@ func TestTodoContextHandoffClaudeToCodexAndProfileSwitch(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			e, todo, brief := setupHandoffFixture(t, nil, "claude", "claude", "acceptEdits", proto.Session{
-				SessionID: "agent01",
-				Status:    proto.StatusIdle,
-				State:     proto.StateIdle,
+				SessionID: "agent01", Status: proto.StatusIdle, State: proto.StateIdle,
 			})
 			ctx := context.Background()
 			setSettings(t, e.s, func(v *Settings) { enabled := true; v.AgentTasks = &enabled })
@@ -73,16 +71,10 @@ func TestTodoContextHandoffClaudeToCodexAndProfileSwitch(t *testing.T) {
 			// authority. user_requested records provenance; it is not an extra Start requirement.
 			args, _ := json.Marshal(map[string]any{
 				"tasks": []map[string]any{{
-					"title":          "Continue auth fix on " + tc.targetLauncher,
-					"prompt":         "Finish the remaining auth refresh test and run go test -race.",
-					"machine":        "box",
-					"cwd":            "/code/app",
-					"launcher":       tc.targetLauncher,
-					"permission":     "acceptEdits",
-					"role":           "worker",
-					"user_requested": true,
-					"continues":      todo.ID,
-					"continues_why":  "Switch launcher to continue the same to-do",
+					"title":  "Continue auth fix on " + tc.targetLauncher,
+					"prompt": "Finish the remaining auth refresh test and run go test -race.", "machine": "box", "cwd": "/code/app",
+					"launcher": tc.targetLauncher, "permission": "acceptEdits", "role": "worker", "user_requested": true,
+					"continues": todo.ID, "continues_why": "Switch launcher to continue the same to-do",
 				}},
 			})
 			planRes, err := e.s.toolTaskPlan(ctx, "m1", args)
@@ -404,34 +396,23 @@ func TestTodoContextHandoffInterruptionFixturesWithoutOldModelResponse(t *testin
 		{
 			name: "gateway_503",
 			sess: proto.Session{
-				SessionID:     "agent01",
-				Status:        proto.StatusDone,
-				State:         proto.StateIdle,
-				TurnError:     "API Error: 503 Service Unavailable (upstream pool exhausted)",
-				TurnErrorKind: proto.TurnErrorTransient,
+				SessionID: "agent01", Status: proto.StatusDone, State: proto.StateIdle,
+				TurnError: "API Error: 503 Service Unavailable (upstream pool exhausted)", TurnErrorKind: proto.TurnErrorTransient,
 				TurnErrorCode: proto.TurnErrorUpstreamUnavailable,
 			},
 		},
 		{
 			name: "expired_login",
 			sess: proto.Session{
-				SessionID:     "agent01",
-				Status:        proto.StatusDone,
-				State:         proto.StateIdle,
-				TurnError:     "Not logged in · Please run /login",
-				TurnErrorKind: proto.TurnErrorUser,
-				TurnErrorCode: proto.TurnErrorNotLoggedIn,
+				SessionID: "agent01", Status: proto.StatusDone, State: proto.StateIdle, TurnError: "Not logged in · Please run /login",
+				TurnErrorKind: proto.TurnErrorUser, TurnErrorCode: proto.TurnErrorNotLoggedIn,
 			},
 		},
 		{
 			name: "exhausted_quota",
 			sess: proto.Session{
-				SessionID:     "agent01",
-				Status:        proto.StatusDone,
-				State:         proto.StateIdle,
-				TurnError:     "You've hit your usage limit",
-				TurnErrorKind: proto.TurnErrorUsageLimit,
-				TurnErrorCode: proto.TurnErrorRateLimited,
+				SessionID: "agent01", Status: proto.StatusDone, State: proto.StateIdle, TurnError: "You've hit your usage limit",
+				TurnErrorKind: proto.TurnErrorUsageLimit, TurnErrorCode: proto.TurnErrorRateLimited,
 			},
 		},
 	}
@@ -466,14 +447,8 @@ func TestTodoContextHandoffInterruptionFixturesWithoutOldModelResponse(t *testin
 
 			// 3. Regenerating creates a new artifact superseding the first and preserving both for audit.
 			e.sessions("box", proto.Session{
-				SessionID:      resp.Handoff.TargetSession.String(),
-				MachineID:      "box",
-				Cwd:            "/code/app",
-				Agent:          "codex",
-				Launcher:       "codex",
-				PermissionMode: "default",
-				Status:         proto.StatusIdle,
-				State:          proto.StateIdle,
+				SessionID: resp.Handoff.TargetSession.String(), MachineID: "box", Cwd: "/code/app", Agent: "codex", Launcher: "codex",
+				PermissionMode: "default", Status: proto.StatusIdle, State: proto.StateIdle,
 			})
 			w2 := todoHandoffHTTPReq(t, e.s, "POST", "/api/v1/todos/"+todo.ID+"/handoff",
 				`{"operation_id":"op_second","launcher":"profiles-ag","regenerate":true}`, "")
@@ -554,10 +529,7 @@ func TestTodoContextHandoffSafetyRefusalApprovalPermissionAndQuiescence(t *testi
 
 	t.Run("unresolved_approval_stays_visible_and_blocks_switch", func(t *testing.T) {
 		approvalSess := proto.Session{
-			SessionID:           "agent01",
-			Status:              proto.StatusBlocked,
-			State:               proto.StateNeedsYou,
-			PendingInteractions: 1,
+			SessionID: "agent01", Status: proto.StatusBlocked, State: proto.StateNeedsYou, PendingInteractions: 1,
 		}
 		e, todo, _ := setupHandoffFixture(t, nil, "claude", "claude", "default", approvalSess)
 
@@ -582,9 +554,7 @@ func TestTodoContextHandoffSafetyRefusalApprovalPermissionAndQuiescence(t *testi
 
 	t.Run("permission_escalation_refused", func(t *testing.T) {
 		e, todo, _ := setupHandoffFixture(t, nil, "claude", "claude", "default", proto.Session{
-			SessionID: "agent01",
-			Status:    proto.StatusIdle,
-			State:     proto.StateIdle,
+			SessionID: "agent01", Status: proto.StatusIdle, State: proto.StateIdle,
 		})
 		w := todoHandoffHTTPReq(t, e.s, "POST", "/api/v1/todos/"+todo.ID+"/handoff",
 			`{"operation_id":"op_esc","launcher":"codex","permission":"bypassPermissions"}`, "")
@@ -598,9 +568,7 @@ func TestTodoContextHandoffSafetyRefusalApprovalPermissionAndQuiescence(t *testi
 
 	t.Run("workspace_not_quiescent_defers", func(t *testing.T) {
 		e, todo, _ := setupHandoffFixture(t, nil, "claude", "claude", "default", proto.Session{
-			SessionID: "agent01",
-			Status:    proto.StatusWorking,
-			State:     proto.StateWorking,
+			SessionID: "agent01", Status: proto.StatusWorking, State: proto.StateWorking,
 		})
 		e.f.retireErr = errors.New("pane busy: cannot stop cleanly")
 		w := todoHandoffHTTPReq(t, e.s, "POST", "/api/v1/todos/"+todo.ID+"/handoff",
@@ -621,9 +589,7 @@ func TestTodoContextHandoffSafetyRefusalApprovalPermissionAndQuiescence(t *testi
 func TestTodoContextHandoffRejectionIdempotencyConcurrencyUnknownAndGaps(t *testing.T) {
 	t.Run("target_rejection_preserves_recoverable_state_and_allows_next_target", func(t *testing.T) {
 		e, todo, brief := setupHandoffFixture(t, nil, "claude", "claude", "default", proto.Session{
-			SessionID: "agent01",
-			Status:    proto.StatusDone,
-			State:     proto.StateIdle,
+			SessionID: "agent01", Status: proto.StatusDone, State: proto.StateIdle,
 		})
 		e.f.failStart = &rpc.Error{Code: proto.CodeLauncherMissing, Message: "launcher codex is missing"}
 		w := todoHandoffHTTPReq(t, e.s, "POST", "/api/v1/todos/"+todo.ID+"/handoff",
@@ -658,9 +624,7 @@ func TestTodoContextHandoffRejectionIdempotencyConcurrencyUnknownAndGaps(t *test
 
 	t.Run("same_operation_retry_is_idempotent", func(t *testing.T) {
 		e, todo, _ := setupHandoffFixture(t, nil, "claude", "claude", "default", proto.Session{
-			SessionID: "agent01",
-			Status:    proto.StatusDone,
-			State:     proto.StateIdle,
+			SessionID: "agent01", Status: proto.StatusDone, State: proto.StateIdle,
 		})
 		body := `{"operation_id":"op_idem_1","launcher":"codex"}`
 		w1 := todoHandoffHTTPReq(t, e.s, "POST", "/api/v1/todos/"+todo.ID+"/handoff", body, "")
@@ -677,9 +641,7 @@ func TestTodoContextHandoffRejectionIdempotencyConcurrencyUnknownAndGaps(t *test
 
 	t.Run("concurrent_racing_requests_start_at_most_one_worker", func(t *testing.T) {
 		e, todo, _ := setupHandoffFixture(t, nil, "claude", "claude", "default", proto.Session{
-			SessionID: "agent01",
-			Status:    proto.StatusDone,
-			State:     proto.StateIdle,
+			SessionID: "agent01", Status: proto.StatusDone, State: proto.StateIdle,
 		})
 		entered := make(chan struct{}, 1)
 		release := make(chan struct{})
@@ -728,9 +690,7 @@ func TestTodoContextHandoffRejectionIdempotencyConcurrencyUnknownAndGaps(t *test
 
 	t.Run("unknown_delivery_remains_pending_and_never_replays", func(t *testing.T) {
 		e, todo, _ := setupHandoffFixture(t, nil, "claude", "claude", "default", proto.Session{
-			SessionID: "agent01",
-			Status:    proto.StatusDone,
-			State:     proto.StateIdle,
+			SessionID: "agent01", Status: proto.StatusDone, State: proto.StateIdle,
 		})
 		oldWait, oldPoll := taskStartAdoptWait, taskStartAdoptPoll
 		taskStartAdoptWait, taskStartAdoptPoll = 5*time.Millisecond, time.Millisecond
@@ -770,9 +730,7 @@ func TestTodoContextHandoffRejectionIdempotencyConcurrencyUnknownAndGaps(t *test
 
 	t.Run("missing_transcript_and_diff_gaps_with_defer_option", func(t *testing.T) {
 		e, todo, _ := setupHandoffFixture(t, nil, "claude", "claude", "default", proto.Session{
-			SessionID: "agent01",
-			Status:    proto.StatusDone,
-			State:     proto.StateIdle,
+			SessionID: "agent01", Status: proto.StatusDone, State: proto.StateIdle,
 		})
 		e.f.nodes[DeviceSessionItems] = func(_ string, _ json.RawMessage) (any, error) {
 			return nil, errors.New("transcript file not found")
@@ -808,9 +766,7 @@ func TestTodoContextHandoffRejectionIdempotencyConcurrencyUnknownAndGaps(t *test
 
 	t.Run("legacy_client_decodes_detail_and_starts_legacy_plan", func(t *testing.T) {
 		e, todo, _ := setupHandoffFixture(t, nil, "claude", "claude", "default", proto.Session{
-			SessionID: "agent01",
-			Status:    proto.StatusDone,
-			State:     proto.StateIdle,
+			SessionID: "agent01", Status: proto.StatusDone, State: proto.StateIdle,
 		})
 		// Legacy plan saved without any handoff fields still starts via existing endpoint.
 		legacy := &TaskPlan{
@@ -844,9 +800,7 @@ func TestTodoContextHandoffRejectionIdempotencyConcurrencyUnknownAndGaps(t *test
 func TestTodoContextHandoffPostgresPersistence(t *testing.T) {
 	database := taskRecoveryDatabase(t)
 	e, todo, _ := setupHandoffFixture(t, database, "claude", "claude", "default", proto.Session{
-		SessionID: "agent01",
-		Status:    proto.StatusDone,
-		State:     proto.StateIdle,
+		SessionID: "agent01", Status: proto.StatusDone, State: proto.StateIdle,
 	})
 	w := todoHandoffHTTPReq(t, e.s, "POST", "/api/v1/todos/"+todo.ID+"/handoff",
 		`{"operation_id":"op_pg_1","launcher":"codex","prompt":"Continue with Postgres persistence."}`, "")
@@ -981,9 +935,7 @@ func TestTodoContextHandoffPlanContinuationOrderingGuards(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				e, todo, _ := setupHandoffFixture(t, nil, "claude", "claude", "plan", proto.Session{
-					SessionID: "agent01",
-					Status:    proto.StatusIdle,
-					State:     proto.StateIdle,
+					SessionID: "agent01", Status: proto.StatusIdle, State: proto.StateIdle,
 				})
 				e.f.launcherList = append(e.f.launcherList,
 					proto.Launcher{Name: "traex", Agent: "traex"},
@@ -993,15 +945,9 @@ func TestTodoContextHandoffPlanContinuationOrderingGuards(t *testing.T) {
 
 				args, _ := json.Marshal(map[string]any{
 					"tasks": []map[string]any{{
-						"title":          "Continue read-only plan on " + tc.launcher,
-						"prompt":         "Audit remaining auth paths without editing.",
-						"machine":        "box",
-						"cwd":            "/code/app",
-						"launcher":       tc.launcher,
-						"role":           "worker",
-						"user_requested": true,
-						"continues":      todo.ID,
-						"continues_why":  "Switch launcher while preserving read-only plan mode",
+						"title": "Continue read-only plan on " + tc.launcher, "prompt": "Audit remaining auth paths without editing.",
+						"machine": "box", "cwd": "/code/app", "launcher": tc.launcher, "role": "worker", "user_requested": true,
+						"continues": todo.ID, "continues_why": "Switch launcher while preserving read-only plan mode",
 					}},
 				})
 				planRes, err := e.s.toolTaskPlan(ctx, "m1", args)
@@ -1064,9 +1010,7 @@ func TestTodoContextHandoffPlanContinuationOrderingGuards(t *testing.T) {
 	t.Run("omitted_launcher_resolved_from_agent_new_is_detected_as_provider_switch", func(t *testing.T) {
 		store := &profileTaskStore{memStore: &memStore{}, plans: map[string]db.TaskPlanRow{}}
 		e, todo, _ := setupHandoffFixture(t, store, "claude", "claude", "default", proto.Session{
-			SessionID: "agent01",
-			Status:    proto.StatusIdle,
-			State:     proto.StateIdle,
+			SessionID: "agent01", Status: proto.StatusIdle, State: proto.StateIdle,
 		})
 		ctx := context.Background()
 		setModel(t, e.s, "agent.new", ModelBinding{Provider: "launcher.codex"})
@@ -1075,15 +1019,9 @@ func TestTodoContextHandoffPlanContinuationOrderingGuards(t *testing.T) {
 		// Escalating permission with omitted launcher must be refused.
 		escArgs, _ := json.Marshal(map[string]any{
 			"tasks": []map[string]any{{
-				"title":          "Escalate via omitted launcher",
-				"prompt":         "Continue with bypassPermissions",
-				"machine":        "box",
-				"cwd":            "/code/app",
-				"permission":     "bypassPermissions",
-				"role":           "worker",
-				"user_requested": true,
-				"continues":      todo.ID,
-				"continues_why":  "Continue on default launcher",
+				"title": "Escalate via omitted launcher", "prompt": "Continue with bypassPermissions", "machine": "box", "cwd": "/code/app",
+				"permission": "bypassPermissions", "role": "worker", "user_requested": true, "continues": todo.ID,
+				"continues_why": "Continue on default launcher",
 			}},
 		})
 		if _, err := e.s.toolTaskPlan(ctx, "m1", escArgs); err == nil || !strings.Contains(err.Error(), "cannot raise permissions") {
@@ -1093,14 +1031,8 @@ func TestTodoContextHandoffPlanContinuationOrderingGuards(t *testing.T) {
 		// The supervisor may use the resolved launcher while preserving predecessor permission.
 		okArgs, _ := json.Marshal(map[string]any{
 			"tasks": []map[string]any{{
-				"title":          "Continue via omitted launcher",
-				"prompt":         "Continue work",
-				"machine":        "box",
-				"cwd":            "/code/app",
-				"role":           "worker",
-				"user_requested": true,
-				"continues":      todo.ID,
-				"continues_why":  "Continue on default launcher",
+				"title": "Continue via omitted launcher", "prompt": "Continue work", "machine": "box", "cwd": "/code/app", "role": "worker",
+				"user_requested": true, "continues": todo.ID, "continues_why": "Continue on default launcher",
 			}},
 		})
 		planRes, err := e.s.toolTaskPlan(ctx, "m1", okArgs)
@@ -1125,9 +1057,7 @@ func TestTodoContextHandoffPlanContinuationOrderingGuards(t *testing.T) {
 	t.Run("swapped_default_launcher_on_target_machine_is_detected_as_provider_switch", func(t *testing.T) {
 		store := &profileTaskStore{memStore: &memStore{}, plans: map[string]db.TaskPlanRow{}}
 		e, todo, _ := setupHandoffFixture(t, store, "claude", "claude", "default", proto.Session{
-			SessionID: "agent01",
-			Status:    proto.StatusIdle,
-			State:     proto.StateIdle,
+			SessionID: "agent01", Status: proto.StatusIdle, State: proto.StateIdle,
 		})
 		ctx := context.Background()
 		// Machine lacks default launcher "missing-default" and claude; fitPlanTask swaps default to "codex".
@@ -1140,15 +1070,9 @@ func TestTodoContextHandoffPlanContinuationOrderingGuards(t *testing.T) {
 
 		escArgs, _ := json.Marshal(map[string]any{
 			"tasks": []map[string]any{{
-				"title":          "Escalate via swapped launcher",
-				"prompt":         "Continue with bypassPermissions",
-				"machine":        "box",
-				"cwd":            "/code/app",
-				"permission":     "bypassPermissions",
-				"role":           "worker",
-				"user_requested": true,
-				"continues":      todo.ID,
-				"continues_why":  "Continue on swapped launcher",
+				"title": "Escalate via swapped launcher", "prompt": "Continue with bypassPermissions", "machine": "box", "cwd": "/code/app",
+				"permission": "bypassPermissions", "role": "worker", "user_requested": true, "continues": todo.ID,
+				"continues_why": "Continue on swapped launcher",
 			}},
 		})
 		if _, err := e.s.toolTaskPlan(ctx, "m1", escArgs); err == nil || !strings.Contains(err.Error(), "cannot raise permissions") {
@@ -1157,14 +1081,8 @@ func TestTodoContextHandoffPlanContinuationOrderingGuards(t *testing.T) {
 
 		okArgs, _ := json.Marshal(map[string]any{
 			"tasks": []map[string]any{{
-				"title":          "Continue via swapped launcher",
-				"prompt":         "Continue work",
-				"machine":        "box",
-				"cwd":            "/code/app",
-				"role":           "worker",
-				"user_requested": true,
-				"continues":      todo.ID,
-				"continues_why":  "Continue on swapped launcher",
+				"title": "Continue via swapped launcher", "prompt": "Continue work", "machine": "box", "cwd": "/code/app", "role": "worker",
+				"user_requested": true, "continues": todo.ID, "continues_why": "Continue on swapped launcher",
 			}},
 		})
 		planRes, err := e.s.toolTaskPlan(ctx, "m1", okArgs)
@@ -1185,9 +1103,7 @@ func TestTodoContextHandoffPlanContinuationOrderingGuards(t *testing.T) {
 
 	t.Run("flexible_health_detour_to_other_machine_is_detected_as_provider_switch", func(t *testing.T) {
 		e, todo, _ := setupHandoffFixture(t, nil, "claude", "claude", "default", proto.Session{
-			SessionID: "agent01",
-			Status:    proto.StatusIdle,
-			State:     proto.StateIdle,
+			SessionID: "agent01", Status: proto.StatusIdle, State: proto.StateIdle,
 		})
 		ctx := context.Background()
 		e.f.devices = []Device{
@@ -1203,17 +1119,9 @@ func TestTodoContextHandoffPlanContinuationOrderingGuards(t *testing.T) {
 
 		escArgs, _ := json.Marshal(map[string]any{
 			"tasks": []map[string]any{{
-				"title":          "Escalate via flexible detour",
-				"prompt":         "Continue with bypassPermissions",
-				"machine":        "box",
-				"machine_policy": "flexible",
-				"cwd":            "/code/app",
-				"launcher":       "claude",
-				"permission":     "bypassPermissions",
-				"role":           "worker",
-				"user_requested": true,
-				"continues":      todo.ID,
-				"continues_why":  "Continue on healthy machine",
+				"title": "Escalate via flexible detour", "prompt": "Continue with bypassPermissions", "machine": "box",
+				"machine_policy": "flexible", "cwd": "/code/app", "launcher": "claude", "permission": "bypassPermissions", "role": "worker",
+				"user_requested": true, "continues": todo.ID, "continues_why": "Continue on healthy machine",
 			}},
 		})
 		if _, err := e.s.toolTaskPlan(ctx, "m1", escArgs); err == nil || !strings.Contains(err.Error(), "cannot raise permissions") {
@@ -1222,16 +1130,9 @@ func TestTodoContextHandoffPlanContinuationOrderingGuards(t *testing.T) {
 
 		okArgs, _ := json.Marshal(map[string]any{
 			"tasks": []map[string]any{{
-				"title":          "Continue via flexible detour",
-				"prompt":         "Continue work",
-				"machine":        "box",
-				"machine_policy": "flexible",
-				"cwd":            "/code/app",
-				"launcher":       "claude",
-				"role":           "worker",
-				"user_requested": true,
-				"continues":      todo.ID,
-				"continues_why":  "Continue on healthy machine",
+				"title": "Continue via flexible detour", "prompt": "Continue work", "machine": "box", "machine_policy": "flexible",
+				"cwd": "/code/app", "launcher": "claude", "role": "worker", "user_requested": true, "continues": todo.ID,
+				"continues_why": "Continue on healthy machine",
 			}},
 		})
 		planRes, err := e.s.toolTaskPlan(ctx, "m1", okArgs)
@@ -1254,9 +1155,7 @@ func TestTodoContextHandoffPlanContinuationOrderingGuards(t *testing.T) {
 func TestTodoContextHandoffOwnerValidationBeforeStoppingPredecessor(t *testing.T) {
 	t.Run("missing_launcher_leaves_predecessor_running_and_linked", func(t *testing.T) {
 		e, todo, _ := setupHandoffFixture(t, nil, "claude", "claude", "default", proto.Session{
-			SessionID: "agent01",
-			Status:    proto.StatusWorking,
-			State:     proto.StateWorking,
+			SessionID: "agent01", Status: proto.StatusWorking, State: proto.StateWorking,
 		})
 		w := todoHandoffHTTPReq(t, e.s, "POST", "/api/v1/todos/"+todo.ID+"/handoff",
 			`{"operation_id":"op_missing","launcher":"codex-typo"}`, "")
@@ -1273,9 +1172,7 @@ func TestTodoContextHandoffOwnerValidationBeforeStoppingPredecessor(t *testing.T
 
 	t.Run("unhealthy_launcher_leaves_predecessor_running_and_linked", func(t *testing.T) {
 		e, todo, _ := setupHandoffFixture(t, nil, "claude", "claude", "default", proto.Session{
-			SessionID: "agent01",
-			Status:    proto.StatusWorking,
-			State:     proto.StateWorking,
+			SessionID: "agent01", Status: proto.StatusWorking, State: proto.StateWorking,
 		})
 		reset := time.Now().Add(2 * time.Hour)
 		e.s.models().RecordHealth(context.Background(), "box", "codex", models.HealthResult{
@@ -1296,9 +1193,7 @@ func TestTodoContextHandoffOwnerValidationBeforeStoppingPredecessor(t *testing.T
 
 	t.Run("incompatible_permission_or_effort_for_no_mode_launcher_leaves_predecessor_running", func(t *testing.T) {
 		e, todo, _ := setupHandoffFixture(t, nil, "claude", "claude", "default", proto.Session{
-			SessionID: "agent01",
-			Status:    proto.StatusWorking,
-			State:     proto.StateWorking,
+			SessionID: "agent01", Status: proto.StatusWorking, State: proto.StateWorking,
 		})
 		e.f.launcherList = append(e.f.launcherList,
 			proto.Launcher{Name: "traex", Agent: "traex"},
@@ -1324,9 +1219,7 @@ func TestTodoContextHandoffOwnerValidationBeforeStoppingPredecessor(t *testing.T
 
 	t.Run("readonly_predecessor_onto_work_agent_refused_before_stopping", func(t *testing.T) {
 		e, todo, _ := setupHandoffFixture(t, nil, "claude", "claude", "plan", proto.Session{
-			SessionID: "agent01",
-			Status:    proto.StatusWorking,
-			State:     proto.StateWorking,
+			SessionID: "agent01", Status: proto.StatusWorking, State: proto.StateWorking,
 		})
 		e.f.launcherList = append(e.f.launcherList, proto.Launcher{Name: "pi", Agent: "pi"})
 		w := todoHandoffHTTPReq(t, e.s, "POST", "/api/v1/todos/"+todo.ID+"/handoff",
@@ -1363,8 +1256,7 @@ func TestTodoContextHandoffSnapshotIsCommittedBeforeStop(t *testing.T) {
 			return readErr
 		}
 		e.sessions(call.Device, proto.Session{
-			MachineID: call.Device, SessionID: "agent01", Cwd: "/code/app",
-			Agent: "claude", Launcher: "claude", PermissionMode: "default",
+			MachineID: call.Device, SessionID: "agent01", Cwd: "/code/app", Agent: "claude", Launcher: "claude", PermissionMode: "default",
 			Status: proto.StatusDone, State: proto.StateIdle, TurnError: "post-stop failure",
 		})
 		return nil
@@ -1414,10 +1306,7 @@ func TestTodoContextHandoffReviewRegressions(t *testing.T) {
 	t.Run("empty_predecessor_permission_fails_closed_and_recovers_plan_readonly", func(t *testing.T) {
 		// 1) Empty live PermissionMode without plan permission fails closed against bypassPermissions.
 		e, todo, _ := setupHandoffFixture(t, nil, "codex", "codex", "", proto.Session{
-			SessionID:      "agent01",
-			Status:         proto.StatusDone,
-			State:          proto.StateIdle,
-			PermissionMode: "",
+			SessionID: "agent01", Status: proto.StatusDone, State: proto.StateIdle, PermissionMode: "",
 		})
 		w := todoHandoffHTTPReq(t, e.s, "POST", "/api/v1/todos/"+todo.ID+"/handoff",
 			`{"operation_id":"op_empty_perm_esc","launcher":"claude","permission":"bypassPermissions"}`, "")
@@ -1428,23 +1317,13 @@ func TestTodoContextHandoffReviewRegressions(t *testing.T) {
 		// 2) Readonly plan predecessor with empty live PermissionMode recovers "plan" from current plan assignment.
 		ctx := context.Background()
 		e2, todo2, _ := setupHandoffFixture(t, nil, "codex", "codex", "", proto.Session{
-			SessionID:      "agent01",
-			Status:         proto.StatusDone,
-			State:          proto.StateIdle,
-			PermissionMode: "",
+			SessionID: "agent01", Status: proto.StatusDone, State: proto.StateIdle, PermissionMode: "",
 		})
 		roPlan := &TaskPlan{
-			ID:           "plan_ro_1",
-			Conversation: todo2.Origin,
-			State:        "started",
+			ID: "plan_ro_1", Conversation: todo2.Origin, State: "started",
 			Tasks: []PlanTask{{
-				Title:      todo2.Title,
-				Machine:    "box",
-				Cwd:        "/code/app",
-				Launcher:   "codex",
-				Readonly:   true,
-				Permission: "plan",
-				TodoID:     todo2.ID,
+				Title: todo2.Title, Machine: "box", Cwd: "/code/app", Launcher: "codex", Readonly: true, Permission: "plan",
+				TodoID: todo2.ID,
 			}},
 		}
 		if err := e2.s.savePlan(ctx, roPlan); err != nil {
@@ -1464,9 +1343,7 @@ func TestTodoContextHandoffReviewRegressions(t *testing.T) {
 
 	t.Run("target_start_rejected_does_not_release_predecessor_or_advance_supervision_round", func(t *testing.T) {
 		e, todo, _ := setupHandoffFixture(t, nil, "claude", "claude", "default", proto.Session{
-			SessionID: "agent01",
-			Status:    proto.StatusDone,
-			State:     proto.StateIdle,
+			SessionID: "agent01", Status: proto.StatusDone, State: proto.StateIdle,
 		})
 		e.s.supervise.mu.Lock()
 		roundBefore := e.s.supervise.roundEpochs[todo.ID]
@@ -1492,9 +1369,7 @@ func TestTodoContextHandoffReviewRegressions(t *testing.T) {
 
 	t.Run("delivery_record_error_returns_503_with_saved_handoff", func(t *testing.T) {
 		e, todo, _ := setupHandoffFixture(t, nil, "claude", "claude", "default", proto.Session{
-			SessionID: "agent01",
-			Status:    proto.StatusDone,
-			State:     proto.StateIdle,
+			SessionID: "agent01", Status: proto.StatusDone, State: proto.StateIdle,
 		})
 		fs := newFailingHandoffStore(e.s.store(), errors.New("db write failed"), nil)
 		e.s.setStore(func() Store { return fs })
@@ -1513,9 +1388,7 @@ func TestTodoContextHandoffReviewRegressions(t *testing.T) {
 
 	t.Run("link_failure_after_start_returns_503_and_records_delivery_unknown", func(t *testing.T) {
 		e, todo, _ := setupHandoffFixture(t, nil, "claude", "claude", "default", proto.Session{
-			SessionID: "agent01",
-			Status:    proto.StatusDone,
-			State:     proto.StateIdle,
+			SessionID: "agent01", Status: proto.StatusDone, State: proto.StateIdle,
 		})
 		fs := newFailingHandoffStore(e.s.store(), nil, errors.New("link write failed"))
 		e.s.setStore(func() Store { return fs })
@@ -1538,9 +1411,7 @@ func TestTodoContextHandoffReviewRegressions(t *testing.T) {
 func TestTodoContextHandoffSameEngineCrossMachineAutoStart(t *testing.T) {
 	t.Run("main_chat_explicit_same_engine_cross_machine_auto_starts_with_auditable_handoff", func(t *testing.T) {
 		e, todo, brief := setupHandoffFixture(t, nil, "claude", "claude", "default", proto.Session{
-			SessionID: "agent01",
-			Status:    proto.StatusIdle,
-			State:     proto.StateIdle,
+			SessionID: "agent01", Status: proto.StatusIdle, State: proto.StateIdle,
 		})
 		ctx := context.Background()
 		e.f.devices = []Device{
@@ -1552,15 +1423,9 @@ func TestTodoContextHandoffSameEngineCrossMachineAutoStart(t *testing.T) {
 
 		args, _ := json.Marshal(map[string]any{
 			"tasks": []map[string]any{{
-				"title":          "Continue on box2 with same launcher",
-				"prompt":         "Finish auth refresh test on box2.",
-				"machine":        "box2",
-				"cwd":            "/code/app",
-				"launcher":       "claude",
-				"role":           "worker",
-				"user_requested": false,
-				"continues":      todo.ID,
-				"continues_why":  "Move task to idle owned machine on same engine",
+				"title": "Continue on box2 with same launcher", "prompt": "Finish auth refresh test on box2.", "machine": "box2",
+				"cwd": "/code/app", "launcher": "claude", "role": "worker", "user_requested": false, "continues": todo.ID,
+				"continues_why": "Move task to idle owned machine on same engine",
 			}},
 		})
 		planRes, err := e.s.toolTaskPlan(ctx, "m1", args)
@@ -1599,9 +1464,7 @@ func TestTodoContextHandoffSameEngineCrossMachineAutoStart(t *testing.T) {
 
 	t.Run("direction_leader_explicit_same_engine_cross_machine_auto_starts", func(t *testing.T) {
 		e, _, _ := setupHandoffFixture(t, nil, "claude", "claude", "default", proto.Session{
-			SessionID: "agent01",
-			Status:    proto.StatusIdle,
-			State:     proto.StateIdle,
+			SessionID: "agent01", Status: proto.StatusIdle, State: proto.StateIdle,
 		})
 		ctx := context.Background()
 		e.f.devices = []Device{
@@ -1630,15 +1493,9 @@ func TestTodoContextHandoffSameEngineCrossMachineAutoStart(t *testing.T) {
 
 		args, _ := json.Marshal(map[string]any{
 			"tasks": []map[string]any{{
-				"title":          "Leader continues on box2",
-				"prompt":         "Continue on box2.",
-				"machine":        "box2",
-				"cwd":            "/code/app",
-				"launcher":       "claude",
-				"role":           "worker",
-				"user_requested": false,
-				"continues":      leadTodo.ID,
-				"continues_why":  "Move task to healthy box2",
+				"title": "Leader continues on box2", "prompt": "Continue on box2.", "machine": "box2", "cwd": "/code/app",
+				"launcher": "claude", "role": "worker", "user_requested": false, "continues": leadTodo.ID,
+				"continues_why": "Move task to healthy box2",
 			}},
 		})
 		planRes, err := e.s.toolTaskPlan(ctx, "lead1", args)
@@ -1658,9 +1515,7 @@ func TestTodoContextHandoffSameEngineCrossMachineAutoStart(t *testing.T) {
 
 	t.Run("safety_invariants_and_provider_authority_on_cross_machine_continuation", func(t *testing.T) {
 		e, todo, _ := setupHandoffFixture(t, nil, "claude", "claude", "default", proto.Session{
-			SessionID: "agent01",
-			Status:    proto.StatusIdle,
-			State:     proto.StateIdle,
+			SessionID: "agent01", Status: proto.StatusIdle, State: proto.StateIdle,
 		})
 		ctx := context.Background()
 		e.f.devices = []Device{
@@ -1673,16 +1528,9 @@ func TestTodoContextHandoffSameEngineCrossMachineAutoStart(t *testing.T) {
 		// 1) Permission escalation on same-engine cross-machine move is still refused fail-closed.
 		escArgs, _ := json.Marshal(map[string]any{
 			"tasks": []map[string]any{{
-				"title":          "Escalate across machines",
-				"prompt":         "Continue with bypassPermissions",
-				"machine":        "box2",
-				"cwd":            "/code/app",
-				"launcher":       "claude",
-				"permission":     "bypassPermissions",
-				"role":           "worker",
-				"user_requested": true,
-				"continues":      todo.ID,
-				"continues_why":  "Try to raise permission on box2",
+				"title": "Escalate across machines", "prompt": "Continue with bypassPermissions", "machine": "box2", "cwd": "/code/app",
+				"launcher": "claude", "permission": "bypassPermissions", "role": "worker", "user_requested": true, "continues": todo.ID,
+				"continues_why": "Try to raise permission on box2",
 			}},
 		})
 		if _, err := e.s.toolTaskPlan(ctx, "m1", escArgs); err == nil || !strings.Contains(err.Error(), "cannot raise permissions") {
@@ -1692,16 +1540,9 @@ func TestTodoContextHandoffSameEngineCrossMachineAutoStart(t *testing.T) {
 		// 2) owner_step still requires explicit owner Start card even for same-engine cross-machine move.
 		ownerStepArgs, _ := json.Marshal(map[string]any{
 			"tasks": []map[string]any{{
-				"title":          "Outward step on box2",
-				"prompt":         "Publish update",
-				"machine":        "box2",
-				"cwd":            "/code/app",
-				"launcher":       "claude",
-				"owner_step":     "outward",
-				"role":           "worker",
-				"user_requested": true,
-				"continues":      todo.ID,
-				"continues_why":  "Continue with outward owner_step",
+				"title": "Outward step on box2", "prompt": "Publish update", "machine": "box2", "cwd": "/code/app", "launcher": "claude",
+				"owner_step": "outward", "role": "worker", "user_requested": true, "continues": todo.ID,
+				"continues_why": "Continue with outward owner_step",
 			}},
 		})
 		ownerRes, err := e.s.toolTaskPlan(ctx, "m1", ownerStepArgs)
@@ -1715,15 +1556,9 @@ func TestTodoContextHandoffSameEngineCrossMachineAutoStart(t *testing.T) {
 		// 3) Cross-machine AND cross-provider choice is also within the main supervisor's authority.
 		crossProvArgs, _ := json.Marshal(map[string]any{
 			"tasks": []map[string]any{{
-				"title":          "Switch to codex on box2",
-				"prompt":         "Continue with codex",
-				"machine":        "box2",
-				"cwd":            "/code/app",
-				"launcher":       "codex",
-				"role":           "worker",
-				"user_requested": true,
-				"continues":      todo.ID,
-				"continues_why":  "Switch engine and machine",
+				"title": "Switch to codex on box2", "prompt": "Continue with codex", "machine": "box2", "cwd": "/code/app",
+				"launcher": "codex", "role": "worker", "user_requested": true, "continues": todo.ID,
+				"continues_why": "Switch engine and machine",
 			}},
 		})
 		crossRes, err := e.s.toolTaskPlan(ctx, "m1", crossProvArgs)
@@ -1758,15 +1593,8 @@ func TestTodoContextHandoffSameEngineCrossMachineAutoStart(t *testing.T) {
 		}
 		ordArgs, _ := json.Marshal(map[string]any{
 			"tasks": []map[string]any{{
-				"title":          "Ordinary moves to box2",
-				"prompt":         "Continue on box2",
-				"machine":        "box2",
-				"cwd":            "/code/app",
-				"launcher":       "claude",
-				"role":           "worker",
-				"user_requested": true,
-				"continues":      ordTodo.ID,
-				"continues_why":  "Move to box2",
+				"title": "Ordinary moves to box2", "prompt": "Continue on box2", "machine": "box2", "cwd": "/code/app",
+				"launcher": "claude", "role": "worker", "user_requested": true, "continues": ordTodo.ID, "continues_why": "Move to box2",
 			}},
 		})
 		ordRes, err := e.s.toolTaskPlan(ctx, "ord1", ordArgs)
@@ -1825,8 +1653,7 @@ func TestTodoContextHandoffAuthorizedLauncherSwitches(t *testing.T) {
 					continued := map[string]any{
 						"title": "Continue the refresh fix", "prompt": "Finish the regression test.",
 						"machine": "box", "cwd": "/code/app", "launcher": tc.target,
-						"continues": todo.ID, "continues_why": "Use an available launcher",
-						"user_requested": requested, "role": "worker",
+						"continues": todo.ID, "continues_why": "Use an available launcher", "user_requested": requested, "role": "worker",
 					}
 					if tc.readonly {
 						continued["readonly"], continued["permission"] = true, "plan"

@@ -11,6 +11,7 @@ import type { EngineSwitchContext } from '../core/EngineSwitch';
 import type { BotmuxMessage } from '../core/BotmuxPresentation';
 import type { MachineDesktopInfo } from '../core/MachineDesktop';
 import type { ScreenVideoAdvertiseInfo } from '../core/ScreenVideoProtocol';
+import type { ApprovalDecisionLike } from '../core/ApprovalWait';
 
 export class Wire {
   static readonly legacyStartedBy: string = 'started_by_jarvis';
@@ -470,7 +471,7 @@ export class ChatMessage {
 }
 
 @ObservedV2
-export class Decision {
+export class Decision implements ApprovalDecisionLike {
   @Trace id: string = '';
   @Trace machine: string = '';
   @Trace session: string = '';

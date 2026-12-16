@@ -28,7 +28,7 @@ const adminStrings = /\/src\/i18n\/locales\/[^/]+\/(?:admin-[\w-]+\.json|_meta\.
 const adminOnly = (ids: string[]) =>
   ids.length > 0 && ids.every((id) => id.includes("/src/admin/") || id.endsWith("/admin/index.html") || (adminStrings.test(id) || id.startsWith("\0i18n-catalog:admin:")));
 
-const markdownParser = /\/node_modules\/(?:react-markdown|unified|remark-[^/]+|micromark[^/]*|mdast-[^/]+|hast-[^/]+)\/|\/src\/(?:ui\/(?:Markdown|stream\/Chunk)|views\/extensions\/ViewMarkdown)\.tsx$/;
+const markdownParser = /\/node_modules\/(?:react-markdown|unified|remark-[^/]+|micromark[^/]*|mdast-[^/]+|hast-[^/]+)\/|\/src\/(?:ui\/(?:Markdown|stream\/Chunk|markdown-compile)\.tsx?|ui\/markdown\.worker\.ts|views\/extensions\/ViewMarkdown\.tsx)$/;
 
 // Dev only: /admin and its client-side routes get admin/index.html (Vite's own fallback is the root index.html).
 const adminFallback: Plugin = {
@@ -374,6 +374,7 @@ export default defineConfig({
           idle: IDLE_PAGES,
           standalone: STANDALONE_CHUNK,
           mermaid: normalizePath(fileURLToPath(import.meta.resolve("mermaid"))),
+          named: { "agent-embed": [src("ui/ReplyBlocks.tsx"), src("lib/agent-embed.ts")] },
         }),
         assetFileNames: (asset) => ((asset.names ?? []).some((n) => n.startsWith("admin")) ? "admin/assets/[name]-[hash][extname]" : "assets/[name]-[hash][extname]"),
       },

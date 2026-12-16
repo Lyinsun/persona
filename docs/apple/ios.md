@@ -1868,6 +1868,15 @@ iOS, Mac, visionOS, watch and extensions support Simplified Chinese, English and
   only locales the phone recognizes are picked. Recognizing through the realtime voice service instead (mixed Chinese and English, #2083) was weighed in #5005: it needs the
   network, a set-up voice extension and the composer's audio leaving the phone, and its fallback would still need this choice. `DictationLanguageTests`;
   `-tab settings -openAppearance language` opens the page.
+- **Hub dictation** (mixed languages): when the hub says dictation may go to it (`GET /api/v1/assistant`: `dictation_transcription_mode` not `device` and
+  `dictation_transcription_ready`, which the owner sets on the web's Settings › Assistant › Voice dictation; a hub without the fields never does), the composer's mic also
+  streams the same microphone to the hub's dictation socket (`GET /api/v1/assistant/dictation`, docs/protocol/protocol.md "Dictation"), which runs it on the speech service
+  the owner chose (an OpenAI-compatible Whisper server, Volcengine…) with no language set, so a sentence that mixes Chinese and English stays as said
+  (`HubDictationWire`, `HubDictationSession`, `HubDictationPump`: 16 kHz PCM16, held until the hub's `ready`, then a tenth of a second per frame).
+  The device's recognizer keeps running beside it, so nothing waits on the hub: its words show until the hub has some, and they are kept whenever the hub is not set up,
+  offline, busy, failing, slower than 5 s to start or 6 s to finish after the stop (`HubDictationChoice`). A held mic let go shows "Transcribing…" in its card until the
+  hub's last words come (`ComposerHold.transcribing`; a slide left still drops everything and tells the hub to `cancel`); the bar's ■ and ↑ wait the same way.
+  The hub then only sees the audio while the mic is held or the bar is open; nothing is stored. `HubDictationTests`, `HubDictationFlowTests`.
 - **When effective**: Foundation chooses language at process start; `String(localized:)` cannot change at runtime (changing `Bundle`'s class or `AppleLanguages` only affected SwiftUI `Text`, leaving mixed Chinese and English),
   so choices **take effect next time the App opens**, explained in Settings; Mac has "Reopen now". Launch argument `-AppleLanguages (ja)` overrides for this run only, without saving (screenshots, tests).
 - **Watch, extensions**: watch follows iPhone, which sends `language` in WatchConnectivity application context; watch writes its own `AppleLanguages`; before receipt, uses its system language.

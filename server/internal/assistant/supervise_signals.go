@@ -440,11 +440,12 @@ func (g superviseSignal) digestAtOnce() bool {
 }
 
 type superviseBook struct {
-	progress   progressBook // progress watches have their own lock (supervise_progress.go)
-	routingMu  sync.RWMutex // moves and card creation exclude routing/delivery; ordinary deliveries may run concurrently
-	mu         sync.Mutex
-	writeMu    sync.Mutex // one ledger write at a time (updateSupervision)
-	sentinelMu sync.Mutex // serializes read-modify-write of the #18675 sentinel recovery budget document
+	parkWatchAsking sync.Mutex   // serialize watch approval cards across reviews
+	progress        progressBook // progress watches have their own lock (supervise_progress.go)
+	routingMu       sync.RWMutex // moves and card creation exclude routing/delivery; ordinary deliveries may run concurrently
+	mu              sync.Mutex
+	writeMu         sync.Mutex // one ledger write at a time (updateSupervision)
+	sentinelMu      sync.Mutex // serializes read-modify-write of the #18675 sentinel recovery budget document
 	// sentinelMem is the process-memory fallback for the sentinel budget when the Service has no Store
 	// (storeless build). The published map is treated as immutable after publication: loadSentinelRecovery
 	// copies it under the atomic pointer and mutateSentinelDoc builds a new map and publishes it via save, so a

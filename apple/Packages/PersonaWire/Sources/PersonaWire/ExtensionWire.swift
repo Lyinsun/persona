@@ -8158,43 +8158,215 @@ public nonisolated enum ExtensionComponent: Codable, Hashable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let t = (try? decoder.container(keyedBy: TagKey.self).decode(String.self, forKey: .tag)) ?? ""
+        let decode: (Decoder, String) -> Self
         switch t {
-        case "text": self = (try? ExtensionTextComponent(from: decoder)).map { .text($0) } ?? .unknown(type: t)
-        case "metric": self = (try? ExtensionMetricComponent(from: decoder)).map { .metric($0) } ?? .unknown(type: t)
-        case "progress": self = (try? ExtensionProgressComponent(from: decoder)).map { .progress($0) } ?? .unknown(type: t)
-        case "row": self = (try? ExtensionRowComponent(from: decoder)).map { .row($0) } ?? .unknown(type: t)
-        case "button": self = (try? ExtensionButtonComponent(from: decoder)).map { .button($0) } ?? .unknown(type: t)
-        case "link": self = (try? ExtensionLinkComponent(from: decoder)).map { .link($0) } ?? .unknown(type: t)
-        case "field": self = (try? ExtensionFieldComponent(from: decoder)).map { .field($0) } ?? .unknown(type: t)
-        case "divider": self = (try? ExtensionDividerComponent(from: decoder)).map { .divider($0) } ?? .unknown(type: t)
-        case "chart": self = (try? ExtensionChartComponent(from: decoder)).map { .chart($0) } ?? .unknown(type: t)
-        case "stat_grid": self = (try? ExtensionStatGridComponent(from: decoder)).map { .statGrid($0) } ?? .unknown(type: t)
-        case "segmented": self = (try? ExtensionSegmentedComponent(from: decoder)).map { .segmented($0) } ?? .unknown(type: t)
-        case "markdown": self = (try? ExtensionMarkdownComponent(from: decoder)).map { .markdown($0) } ?? .unknown(type: t)
-        case "table": self = (try? ExtensionTableComponent(from: decoder)).map { .table($0) } ?? .unknown(type: t)
-        case "empty": self = (try? ExtensionEmptyComponent(from: decoder)).map { .empty($0) } ?? .unknown(type: t)
-        case "loading": self = (try? ExtensionLoadingComponent(from: decoder)).map { .loading($0) } ?? .unknown(type: t)
-        case "html": self = (try? ExtensionHtmlComponent(from: decoder)).map { .html($0) } ?? .unknown(type: t)
-        case "header": self = (try? ExtensionHeaderComponent(from: decoder)).map { .header($0) } ?? .unknown(type: t)
-        case "breadcrumb": self = (try? ExtensionBreadcrumbComponent(from: decoder)).map { .breadcrumb($0) } ?? .unknown(type: t)
-        case "file_tree": self = (try? ExtensionFileTreeComponent(from: decoder)).map { .fileTree($0) } ?? .unknown(type: t)
-        case "code": self = (try? ExtensionCodeComponent(from: decoder)).map { .code($0) } ?? .unknown(type: t)
-        case "diff": self = (try? ExtensionDiffComponent(from: decoder)).map { .diff($0) } ?? .unknown(type: t)
-        case "comment_thread": self = (try? ExtensionCommentThreadComponent(from: decoder)).map { .commentThread($0) } ?? .unknown(type: t)
-        case "composer": self = (try? ExtensionComposerComponent(from: decoder)).map { .composer($0) } ?? .unknown(type: t)
-        case "image": self = (try? ExtensionImageComponent(from: decoder)).map { .image($0) } ?? .unknown(type: t)
-        case "grid": self = (try? ExtensionGridComponent(from: decoder)).map { .grid($0) } ?? .unknown(type: t)
-        case "carousel": self = (try? ExtensionCarouselComponent(from: decoder)).map { .carousel($0) } ?? .unknown(type: t)
-        case "graph": self = (try? ExtensionGraphComponent(from: decoder)).map { .graph($0) } ?? .unknown(type: t)
-        case "scene": self = (try? ExtensionSceneComponent(from: decoder)).map { .scene($0) } ?? .unknown(type: t)
-        case "map": self = (try? ExtensionMapComponent(from: decoder)).map { .map($0) } ?? .unknown(type: t)
-        case "cell_strip": self = (try? ExtensionCellStripComponent(from: decoder)).map { .cellStrip($0) } ?? .unknown(type: t)
-        case "matrix_grid": self = (try? ExtensionMatrixGridComponent(from: decoder)).map { .matrixGrid($0) } ?? .unknown(type: t)
-        case "diagram": self = (try? ExtensionDiagramComponent(from: decoder)).map { .diagram($0) } ?? .unknown(type: t)
-        case "formula": self = (try? ExtensionFormulaComponent(from: decoder)).map { .formula($0) } ?? .unknown(type: t)
-        case "control_bar": self = (try? ExtensionControlBarComponent(from: decoder)).map { .controlBar($0) } ?? .unknown(type: t)
-        default: self = .unknown(type: t)
+        case "text": decode = Self.decodeText
+        case "metric": decode = Self.decodeMetric
+        case "progress": decode = Self.decodeProgress
+        case "row": decode = Self.decodeRow
+        case "button": decode = Self.decodeButton
+        case "link": decode = Self.decodeLink
+        case "field": decode = Self.decodeField
+        case "divider": decode = Self.decodeDivider
+        case "chart": decode = Self.decodeChart
+        case "stat_grid": decode = Self.decodeStatGrid
+        case "segmented": decode = Self.decodeSegmented
+        case "markdown": decode = Self.decodeMarkdown
+        case "table": decode = Self.decodeTable
+        case "empty": decode = Self.decodeEmpty
+        case "loading": decode = Self.decodeLoading
+        case "html": decode = Self.decodeHtml
+        case "header": decode = Self.decodeHeader
+        case "breadcrumb": decode = Self.decodeBreadcrumb
+        case "file_tree": decode = Self.decodeFileTree
+        case "code": decode = Self.decodeCode
+        case "diff": decode = Self.decodeDiff
+        case "comment_thread": decode = Self.decodeCommentThread
+        case "composer": decode = Self.decodeComposer
+        case "image": decode = Self.decodeImage
+        case "grid": decode = Self.decodeGrid
+        case "carousel": decode = Self.decodeCarousel
+        case "graph": decode = Self.decodeGraph
+        case "scene": decode = Self.decodeScene
+        case "map": decode = Self.decodeMap
+        case "cell_strip": decode = Self.decodeCellStrip
+        case "matrix_grid": decode = Self.decodeMatrixGrid
+        case "diagram": decode = Self.decodeDiagram
+        case "formula": decode = Self.decodeFormula
+        case "control_bar": decode = Self.decodeControlBar
+        default: self = .unknown(type: t); return
         }
+        self = decode(decoder, t)
+    }
+
+    @inline(never)
+    private static func decodeText(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionTextComponent(from: decoder)).map { .text($0) } ?? .unknown(type: tag)
+    }
+
+    @inline(never)
+    private static func decodeMetric(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionMetricComponent(from: decoder)).map { .metric($0) } ?? .unknown(type: tag)
+    }
+
+    @inline(never)
+    private static func decodeProgress(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionProgressComponent(from: decoder)).map { .progress($0) } ?? .unknown(type: tag)
+    }
+
+    @inline(never)
+    private static func decodeRow(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionRowComponent(from: decoder)).map { .row($0) } ?? .unknown(type: tag)
+    }
+
+    @inline(never)
+    private static func decodeButton(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionButtonComponent(from: decoder)).map { .button($0) } ?? .unknown(type: tag)
+    }
+
+    @inline(never)
+    private static func decodeLink(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionLinkComponent(from: decoder)).map { .link($0) } ?? .unknown(type: tag)
+    }
+
+    @inline(never)
+    private static func decodeField(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionFieldComponent(from: decoder)).map { .field($0) } ?? .unknown(type: tag)
+    }
+
+    @inline(never)
+    private static func decodeDivider(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionDividerComponent(from: decoder)).map { .divider($0) } ?? .unknown(type: tag)
+    }
+
+    @inline(never)
+    private static func decodeChart(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionChartComponent(from: decoder)).map { .chart($0) } ?? .unknown(type: tag)
+    }
+
+    @inline(never)
+    private static func decodeStatGrid(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionStatGridComponent(from: decoder)).map { .statGrid($0) } ?? .unknown(type: tag)
+    }
+
+    @inline(never)
+    private static func decodeSegmented(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionSegmentedComponent(from: decoder)).map { .segmented($0) } ?? .unknown(type: tag)
+    }
+
+    @inline(never)
+    private static func decodeMarkdown(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionMarkdownComponent(from: decoder)).map { .markdown($0) } ?? .unknown(type: tag)
+    }
+
+    @inline(never)
+    private static func decodeTable(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionTableComponent(from: decoder)).map { .table($0) } ?? .unknown(type: tag)
+    }
+
+    @inline(never)
+    private static func decodeEmpty(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionEmptyComponent(from: decoder)).map { .empty($0) } ?? .unknown(type: tag)
+    }
+
+    @inline(never)
+    private static func decodeLoading(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionLoadingComponent(from: decoder)).map { .loading($0) } ?? .unknown(type: tag)
+    }
+
+    @inline(never)
+    private static func decodeHtml(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionHtmlComponent(from: decoder)).map { .html($0) } ?? .unknown(type: tag)
+    }
+
+    @inline(never)
+    private static func decodeHeader(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionHeaderComponent(from: decoder)).map { .header($0) } ?? .unknown(type: tag)
+    }
+
+    @inline(never)
+    private static func decodeBreadcrumb(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionBreadcrumbComponent(from: decoder)).map { .breadcrumb($0) } ?? .unknown(type: tag)
+    }
+
+    @inline(never)
+    private static func decodeFileTree(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionFileTreeComponent(from: decoder)).map { .fileTree($0) } ?? .unknown(type: tag)
+    }
+
+    @inline(never)
+    private static func decodeCode(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionCodeComponent(from: decoder)).map { .code($0) } ?? .unknown(type: tag)
+    }
+
+    @inline(never)
+    private static func decodeDiff(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionDiffComponent(from: decoder)).map { .diff($0) } ?? .unknown(type: tag)
+    }
+
+    @inline(never)
+    private static func decodeCommentThread(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionCommentThreadComponent(from: decoder)).map { .commentThread($0) } ?? .unknown(type: tag)
+    }
+
+    @inline(never)
+    private static func decodeComposer(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionComposerComponent(from: decoder)).map { .composer($0) } ?? .unknown(type: tag)
+    }
+
+    @inline(never)
+    private static func decodeImage(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionImageComponent(from: decoder)).map { .image($0) } ?? .unknown(type: tag)
+    }
+
+    @inline(never)
+    private static func decodeGrid(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionGridComponent(from: decoder)).map { .grid($0) } ?? .unknown(type: tag)
+    }
+
+    @inline(never)
+    private static func decodeCarousel(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionCarouselComponent(from: decoder)).map { .carousel($0) } ?? .unknown(type: tag)
+    }
+
+    @inline(never)
+    private static func decodeGraph(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionGraphComponent(from: decoder)).map { .graph($0) } ?? .unknown(type: tag)
+    }
+
+    @inline(never)
+    private static func decodeScene(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionSceneComponent(from: decoder)).map { .scene($0) } ?? .unknown(type: tag)
+    }
+
+    @inline(never)
+    private static func decodeMap(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionMapComponent(from: decoder)).map { .map($0) } ?? .unknown(type: tag)
+    }
+
+    @inline(never)
+    private static func decodeCellStrip(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionCellStripComponent(from: decoder)).map { .cellStrip($0) } ?? .unknown(type: tag)
+    }
+
+    @inline(never)
+    private static func decodeMatrixGrid(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionMatrixGridComponent(from: decoder)).map { .matrixGrid($0) } ?? .unknown(type: tag)
+    }
+
+    @inline(never)
+    private static func decodeDiagram(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionDiagramComponent(from: decoder)).map { .diagram($0) } ?? .unknown(type: tag)
+    }
+
+    @inline(never)
+    private static func decodeFormula(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionFormulaComponent(from: decoder)).map { .formula($0) } ?? .unknown(type: tag)
+    }
+
+    @inline(never)
+    private static func decodeControlBar(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionControlBarComponent(from: decoder)).map { .controlBar($0) } ?? .unknown(type: tag)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -9947,12 +10119,29 @@ public nonisolated enum ExtensionSceneShape: Codable, Hashable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let t = (try? decoder.container(keyedBy: TagKey.self).decode(String.self, forKey: .tag)) ?? ""
+        let decode: (Decoder, String) -> Self
         switch t {
-        case "box": self = (try? ExtensionSceneBox(from: decoder)).map { .box($0) } ?? .unknown(kind: t)
-        case "cylinder": self = (try? ExtensionSceneCylinder(from: decoder)).map { .cylinder($0) } ?? .unknown(kind: t)
-        case "prism": self = (try? ExtensionScenePrism(from: decoder)).map { .prism($0) } ?? .unknown(kind: t)
-        default: self = .unknown(kind: t)
+        case "box": decode = Self.decodeBox
+        case "cylinder": decode = Self.decodeCylinder
+        case "prism": decode = Self.decodePrism
+        default: self = .unknown(kind: t); return
         }
+        self = decode(decoder, t)
+    }
+
+    @inline(never)
+    private static func decodeBox(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionSceneBox(from: decoder)).map { .box($0) } ?? .unknown(kind: tag)
+    }
+
+    @inline(never)
+    private static func decodeCylinder(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionSceneCylinder(from: decoder)).map { .cylinder($0) } ?? .unknown(kind: tag)
+    }
+
+    @inline(never)
+    private static func decodePrism(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionScenePrism(from: decoder)).map { .prism($0) } ?? .unknown(kind: tag)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -14147,24 +14336,101 @@ public nonisolated enum ExtensionMessagingPart: Codable, Hashable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let t = (try? decoder.container(keyedBy: TagKey.self).decode(String.self, forKey: .tag)) ?? ""
+        let decode: (Decoder, String) -> Self
         switch t {
-        case "text": self = (try? ExtensionMessagingTextPart(from: decoder)).map { .text($0) } ?? .unknown(kind: t)
-        case "mention": self = (try? ExtensionMessagingMentionPart(from: decoder)).map { .mention($0) } ?? .unknown(kind: t)
-        case "link": self = (try? ExtensionMessagingLinkPart(from: decoder)).map { .link($0) } ?? .unknown(kind: t)
-        case "emoji": self = (try? ExtensionMessagingEmojiPart(from: decoder)).map { .emoji($0) } ?? .unknown(kind: t)
-        case "sticker": self = (try? ExtensionMessagingStickerPart(from: decoder)).map { .sticker($0) } ?? .unknown(kind: t)
-        case "image": self = (try? ExtensionMessagingImagePart(from: decoder)).map { .image($0) } ?? .unknown(kind: t)
-        case "file": self = (try? ExtensionMessagingFilePart(from: decoder)).map { .file($0) } ?? .unknown(kind: t)
-        case "video": self = (try? ExtensionMessagingVideoPart(from: decoder)).map { .video($0) } ?? .unknown(kind: t)
-        case "audio": self = (try? ExtensionMessagingAudioPart(from: decoder)).map { .audio($0) } ?? .unknown(kind: t)
-        case "code": self = (try? ExtensionMessagingCodePart(from: decoder)).map { .code($0) } ?? .unknown(kind: t)
-        case "divider": self = (try? ExtensionMessagingDividerPart(from: decoder)).map { .divider($0) } ?? .unknown(kind: t)
-        case "card": self = (try? ExtensionMessagingCardPart(from: decoder)).map { .card($0) } ?? .unknown(kind: t)
-        case "forward": self = (try? ExtensionMessagingForwardPart(from: decoder)).map { .forward($0) } ?? .unknown(kind: t)
-        case "share": self = (try? ExtensionMessagingSharePart(from: decoder)).map { .share($0) } ?? .unknown(kind: t)
-        case "system": self = (try? ExtensionMessagingSystemPart(from: decoder)).map { .system($0) } ?? .unknown(kind: t)
-        default: self = .unknown(kind: t)
+        case "text": decode = Self.decodeText
+        case "mention": decode = Self.decodeMention
+        case "link": decode = Self.decodeLink
+        case "emoji": decode = Self.decodeEmoji
+        case "sticker": decode = Self.decodeSticker
+        case "image": decode = Self.decodeImage
+        case "file": decode = Self.decodeFile
+        case "video": decode = Self.decodeVideo
+        case "audio": decode = Self.decodeAudio
+        case "code": decode = Self.decodeCode
+        case "divider": decode = Self.decodeDivider
+        case "card": decode = Self.decodeCard
+        case "forward": decode = Self.decodeForward
+        case "share": decode = Self.decodeShare
+        case "system": decode = Self.decodeSystem
+        default: self = .unknown(kind: t); return
         }
+        self = decode(decoder, t)
+    }
+
+    @inline(never)
+    private static func decodeText(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionMessagingTextPart(from: decoder)).map { .text($0) } ?? .unknown(kind: tag)
+    }
+
+    @inline(never)
+    private static func decodeMention(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionMessagingMentionPart(from: decoder)).map { .mention($0) } ?? .unknown(kind: tag)
+    }
+
+    @inline(never)
+    private static func decodeLink(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionMessagingLinkPart(from: decoder)).map { .link($0) } ?? .unknown(kind: tag)
+    }
+
+    @inline(never)
+    private static func decodeEmoji(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionMessagingEmojiPart(from: decoder)).map { .emoji($0) } ?? .unknown(kind: tag)
+    }
+
+    @inline(never)
+    private static func decodeSticker(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionMessagingStickerPart(from: decoder)).map { .sticker($0) } ?? .unknown(kind: tag)
+    }
+
+    @inline(never)
+    private static func decodeImage(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionMessagingImagePart(from: decoder)).map { .image($0) } ?? .unknown(kind: tag)
+    }
+
+    @inline(never)
+    private static func decodeFile(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionMessagingFilePart(from: decoder)).map { .file($0) } ?? .unknown(kind: tag)
+    }
+
+    @inline(never)
+    private static func decodeVideo(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionMessagingVideoPart(from: decoder)).map { .video($0) } ?? .unknown(kind: tag)
+    }
+
+    @inline(never)
+    private static func decodeAudio(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionMessagingAudioPart(from: decoder)).map { .audio($0) } ?? .unknown(kind: tag)
+    }
+
+    @inline(never)
+    private static func decodeCode(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionMessagingCodePart(from: decoder)).map { .code($0) } ?? .unknown(kind: tag)
+    }
+
+    @inline(never)
+    private static func decodeDivider(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionMessagingDividerPart(from: decoder)).map { .divider($0) } ?? .unknown(kind: tag)
+    }
+
+    @inline(never)
+    private static func decodeCard(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionMessagingCardPart(from: decoder)).map { .card($0) } ?? .unknown(kind: tag)
+    }
+
+    @inline(never)
+    private static func decodeForward(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionMessagingForwardPart(from: decoder)).map { .forward($0) } ?? .unknown(kind: tag)
+    }
+
+    @inline(never)
+    private static func decodeShare(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionMessagingSharePart(from: decoder)).map { .share($0) } ?? .unknown(kind: tag)
+    }
+
+    @inline(never)
+    private static func decodeSystem(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionMessagingSystemPart(from: decoder)).map { .system($0) } ?? .unknown(kind: tag)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -16138,13 +16404,35 @@ public nonisolated enum ExtensionUIStreamOperation: Codable, Hashable, Sendable 
 
     public init(from decoder: Decoder) throws {
         let t = (try? decoder.container(keyedBy: TagKey.self).decode(String.self, forKey: .tag)) ?? ""
+        let decode: (Decoder, String) -> Self
         switch t {
-        case "replace": self = (try? ExtensionUIStreamReplace(from: decoder)).map { .replace($0) } ?? .unknown(op: t)
-        case "insert": self = (try? ExtensionUIStreamInsert(from: decoder)).map { .insert($0) } ?? .unknown(op: t)
-        case "remove": self = (try? ExtensionUIStreamRemove(from: decoder)).map { .remove($0) } ?? .unknown(op: t)
-        case "move": self = (try? ExtensionUIStreamMove(from: decoder)).map { .move($0) } ?? .unknown(op: t)
-        default: self = .unknown(op: t)
+        case "replace": decode = Self.decodeReplace
+        case "insert": decode = Self.decodeInsert
+        case "remove": decode = Self.decodeRemove
+        case "move": decode = Self.decodeMove
+        default: self = .unknown(op: t); return
         }
+        self = decode(decoder, t)
+    }
+
+    @inline(never)
+    private static func decodeReplace(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionUIStreamReplace(from: decoder)).map { .replace($0) } ?? .unknown(op: tag)
+    }
+
+    @inline(never)
+    private static func decodeInsert(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionUIStreamInsert(from: decoder)).map { .insert($0) } ?? .unknown(op: tag)
+    }
+
+    @inline(never)
+    private static func decodeRemove(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionUIStreamRemove(from: decoder)).map { .remove($0) } ?? .unknown(op: tag)
+    }
+
+    @inline(never)
+    private static func decodeMove(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionUIStreamMove(from: decoder)).map { .move($0) } ?? .unknown(op: tag)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -16297,15 +16585,47 @@ public nonisolated enum ExtensionUIStreamRequest: Codable, Hashable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let t = (try? decoder.container(keyedBy: TagKey.self).decode(String.self, forKey: .tag)) ?? ""
+        let decode: (Decoder, String) -> Self
         switch t {
-        case "open": self = (try? ExtensionUIStreamOpenRequest(from: decoder)).map { .open($0) } ?? .unknown(request: t)
-        case "close": self = (try? ExtensionUIStreamCloseRequest(from: decoder)).map { .close($0) } ?? .unknown(request: t)
-        case "suspend": self = (try? ExtensionUIStreamSuspendRequest(from: decoder)).map { .suspend($0) } ?? .unknown(request: t)
-        case "resume": self = (try? ExtensionUIStreamResumeRequest(from: decoder)).map { .resume($0) } ?? .unknown(request: t)
-        case "event": self = (try? ExtensionUIStreamEventRequest(from: decoder)).map { .event($0) } ?? .unknown(request: t)
-        case "snapshot": self = (try? ExtensionUIStreamSnapshotRequest(from: decoder)).map { .snapshot($0) } ?? .unknown(request: t)
-        default: self = .unknown(request: t)
+        case "open": decode = Self.decodeOpen
+        case "close": decode = Self.decodeClose
+        case "suspend": decode = Self.decodeSuspend
+        case "resume": decode = Self.decodeResume
+        case "event": decode = Self.decodeEvent
+        case "snapshot": decode = Self.decodeSnapshot
+        default: self = .unknown(request: t); return
         }
+        self = decode(decoder, t)
+    }
+
+    @inline(never)
+    private static func decodeOpen(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionUIStreamOpenRequest(from: decoder)).map { .open($0) } ?? .unknown(request: tag)
+    }
+
+    @inline(never)
+    private static func decodeClose(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionUIStreamCloseRequest(from: decoder)).map { .close($0) } ?? .unknown(request: tag)
+    }
+
+    @inline(never)
+    private static func decodeSuspend(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionUIStreamSuspendRequest(from: decoder)).map { .suspend($0) } ?? .unknown(request: tag)
+    }
+
+    @inline(never)
+    private static func decodeResume(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionUIStreamResumeRequest(from: decoder)).map { .resume($0) } ?? .unknown(request: tag)
+    }
+
+    @inline(never)
+    private static func decodeEvent(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionUIStreamEventRequest(from: decoder)).map { .event($0) } ?? .unknown(request: tag)
+    }
+
+    @inline(never)
+    private static func decodeSnapshot(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionUIStreamSnapshotRequest(from: decoder)).map { .snapshot($0) } ?? .unknown(request: tag)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -16883,15 +17203,47 @@ public nonisolated enum ExtensionUIStreamServerEnvelope: Codable, Hashable, Send
 
     public init(from decoder: Decoder) throws {
         let t = (try? decoder.container(keyedBy: TagKey.self).decode(String.self, forKey: .tag)) ?? ""
+        let decode: (Decoder, String) -> Self
         switch t {
-        case "snapshot": self = (try? ExtensionUIStreamSnapshotEnvelope(from: decoder)).map { .snapshot($0) } ?? .unknown(kind: t)
-        case "delta": self = (try? ExtensionUIStreamDeltaEnvelope(from: decoder)).map { .delta($0) } ?? .unknown(kind: t)
-        case "receipt": self = (try? ExtensionUIStreamReceiptEnvelope(from: decoder)).map { .receipt($0) } ?? .unknown(kind: t)
-        case "error": self = (try? ExtensionUIStreamErrorEnvelope(from: decoder)).map { .error($0) } ?? .unknown(kind: t)
-        case "closed": self = (try? ExtensionUIStreamClosedEnvelope(from: decoder)).map { .closed($0) } ?? .unknown(kind: t)
-        case "suspended": self = (try? ExtensionUIStreamSuspendedEnvelope(from: decoder)).map { .suspended($0) } ?? .unknown(kind: t)
-        default: self = .unknown(kind: t)
+        case "snapshot": decode = Self.decodeSnapshot
+        case "delta": decode = Self.decodeDelta
+        case "receipt": decode = Self.decodeReceipt
+        case "error": decode = Self.decodeError
+        case "closed": decode = Self.decodeClosed
+        case "suspended": decode = Self.decodeSuspended
+        default: self = .unknown(kind: t); return
         }
+        self = decode(decoder, t)
+    }
+
+    @inline(never)
+    private static func decodeSnapshot(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionUIStreamSnapshotEnvelope(from: decoder)).map { .snapshot($0) } ?? .unknown(kind: tag)
+    }
+
+    @inline(never)
+    private static func decodeDelta(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionUIStreamDeltaEnvelope(from: decoder)).map { .delta($0) } ?? .unknown(kind: tag)
+    }
+
+    @inline(never)
+    private static func decodeReceipt(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionUIStreamReceiptEnvelope(from: decoder)).map { .receipt($0) } ?? .unknown(kind: tag)
+    }
+
+    @inline(never)
+    private static func decodeError(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionUIStreamErrorEnvelope(from: decoder)).map { .error($0) } ?? .unknown(kind: tag)
+    }
+
+    @inline(never)
+    private static func decodeClosed(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionUIStreamClosedEnvelope(from: decoder)).map { .closed($0) } ?? .unknown(kind: tag)
+    }
+
+    @inline(never)
+    private static func decodeSuspended(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionUIStreamSuspendedEnvelope(from: decoder)).map { .suspended($0) } ?? .unknown(kind: tag)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -17273,15 +17625,47 @@ public nonisolated enum ExtensionSurfaceStreamFrame: Codable, Hashable, Sendable
 
     public init(from decoder: Decoder) throws {
         let t = (try? decoder.container(keyedBy: TagKey.self).decode(String.self, forKey: .tag)) ?? ""
+        let decode: (Decoder, String) -> Self
         switch t {
-        case "surface_begin": self = (try? ExtensionSurfaceBeginFrame(from: decoder)).map { .surfaceBegin($0) } ?? .unknown(op: t)
-        case "patch_model": self = (try? ExtensionSurfacePatchModelFrame(from: decoder)).map { .patchModel($0) } ?? .unknown(op: t)
-        case "patch_section": self = (try? ExtensionSurfacePatchSectionFrame(from: decoder)).map { .patchSection($0) } ?? .unknown(op: t)
-        case "patch_item": self = (try? ExtensionSurfacePatchItemFrame(from: decoder)).map { .patchItem($0) } ?? .unknown(op: t)
-        case "surface_commit": self = (try? ExtensionSurfaceCommitFrame(from: decoder)).map { .surfaceCommit($0) } ?? .unknown(op: t)
-        case "surface_abort": self = (try? ExtensionSurfaceAbortFrame(from: decoder)).map { .surfaceAbort($0) } ?? .unknown(op: t)
-        default: self = .unknown(op: t)
+        case "surface_begin": decode = Self.decodeSurfaceBegin
+        case "patch_model": decode = Self.decodePatchModel
+        case "patch_section": decode = Self.decodePatchSection
+        case "patch_item": decode = Self.decodePatchItem
+        case "surface_commit": decode = Self.decodeSurfaceCommit
+        case "surface_abort": decode = Self.decodeSurfaceAbort
+        default: self = .unknown(op: t); return
         }
+        self = decode(decoder, t)
+    }
+
+    @inline(never)
+    private static func decodeSurfaceBegin(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionSurfaceBeginFrame(from: decoder)).map { .surfaceBegin($0) } ?? .unknown(op: tag)
+    }
+
+    @inline(never)
+    private static func decodePatchModel(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionSurfacePatchModelFrame(from: decoder)).map { .patchModel($0) } ?? .unknown(op: tag)
+    }
+
+    @inline(never)
+    private static func decodePatchSection(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionSurfacePatchSectionFrame(from: decoder)).map { .patchSection($0) } ?? .unknown(op: tag)
+    }
+
+    @inline(never)
+    private static func decodePatchItem(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionSurfacePatchItemFrame(from: decoder)).map { .patchItem($0) } ?? .unknown(op: tag)
+    }
+
+    @inline(never)
+    private static func decodeSurfaceCommit(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionSurfaceCommitFrame(from: decoder)).map { .surfaceCommit($0) } ?? .unknown(op: tag)
+    }
+
+    @inline(never)
+    private static func decodeSurfaceAbort(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionSurfaceAbortFrame(from: decoder)).map { .surfaceAbort($0) } ?? .unknown(op: tag)
     }
 
     public func encode(to encoder: Encoder) throws {

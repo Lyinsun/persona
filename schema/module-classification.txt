@@ -182,6 +182,7 @@ go server/internal/assistant/capabilitymatrix core
 go server/internal/assistant/captures core
 go server/internal/assistant/cardanswer core
 go server/internal/assistant/clientapps core
+go server/internal/assistant/clubagentread core
 go server/internal/assistant/cardburst core
 go server/internal/assistant/cardburst/integration core
 go server/internal/assistant/cardpolicy core
@@ -225,6 +226,7 @@ go server/internal/assistant/decisionbrief core
 go server/internal/assistant/decisionformat core
 go server/internal/assistant/delivered core
 go server/internal/assistant/deliveryverify core
+go server/internal/assistant/deploymentwake core
 go server/internal/assistant/devicelist core
 go server/internal/assistant/devupdate core
 go server/internal/assistant/dictationsocket core
@@ -356,8 +358,8 @@ go server/internal/assistant/northstarweekly core
 go server/internal/assistant/notifygate core
 go server/internal/assistant/notifylog core
 go server/internal/assistant/onboardpreset core
-go server/internal/assistant/organization core
 go server/internal/assistant/onboarding core
+go server/internal/assistant/organization core
 go server/internal/assistant/outboundonce core
 go server/internal/assistant/outboundreceipt core
 go server/internal/assistant/overviewdigest core
@@ -396,6 +398,8 @@ go server/internal/assistant/ports core
 go server/internal/assistant/prefscope core
 go server/internal/assistant/prfacts core
 go server/internal/assistant/privacy core
+go server/internal/assistant/matter/contract core
+go server/internal/assistant/matter/gate core
 go server/internal/assistant/matter/truth core
 go server/internal/assistant/promisecheck core
 go server/internal/assistant/promisecheck/promisecheckadapt core
@@ -710,6 +714,8 @@ go server/internal/node core
 go server/internal/node/agycompactiontest core
 go server/internal/node/agypanebind core
 go server/internal/node/agyplan core
+go server/internal/node/agyprofile core
+go server/internal/node/agyprofiletest core
 go server/internal/node/agysubagent core
 go server/internal/node/bgmatch core
 go server/internal/node/checkpointrewind core

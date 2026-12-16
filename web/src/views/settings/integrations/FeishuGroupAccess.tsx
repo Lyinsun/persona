@@ -1,6 +1,6 @@
 // Group access for the built-in Lark bot (#16848): who besides the owner may @ the bot in a group, and what a guest may use.
 // Shown in Chat & Delivery under the topic groups, only when the bot is paired and the hub has the route.
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { t } from "../../../i18n";
 import { errorText } from "../../../lib/api";
 import type { FeishuBotStatus } from "../../../lib/feishu-bot";
@@ -26,68 +26,112 @@ export function FeishuGroupAccess({ status, saving, client }: { status: FeishuBo
   const [retrying, setRetrying] = useState(false);
   const paired = !!status.owner;
   const pairedAt = status.owner?.paired_at;
+  const life = useRef({
+    live: false,
+    scopeSeq: 0,
+    reqSeq: 0,
+    busy: false,
+    client,
+    paired,
+    pairedAt,
+  });
 
   useEffect(() => {
-    if (!paired) {
+    const l = life.current;
+    l.live = true;
+    const scopeChanged = l.client !== client || l.paired !== paired || l.pairedAt !== pairedAt;
+    if (scopeChanged || !paired) {
+      l.client = client;
+      l.paired = paired;
+      l.pairedAt = pairedAt;
+      l.scopeSeq += 1;
+      l.reqSeq += 1;
+      l.busy = false;
       setAccess(null);
+      setBusy(false);
       setError("");
       setErrorScope("main");
       setRetrying(false);
-      return;
     }
-    let live = true;
+    if (!paired) {
+      return () => {
+        l.live = false;
+        l.reqSeq += 1;
+        l.busy = false;
+      };
+    }
+    const scopeSeq = l.scopeSeq;
+    const reqSeq = ++l.reqSeq;
+    const currentRead = () => l.live && l.scopeSeq === scopeSeq && l.reqSeq === reqSeq;
     void groupAccess(client, attempt > 0).then(
       (next) => {
-        if (live) {
+        if (currentRead()) {
           setAccess(next);
           setError("");
           setErrorScope("main");
         }
       },
       (e) => {
-        if (live) {
+        if (currentRead()) {
           setError(t("settings-feishubot.group_access_load_failed", { error: errorText(e) }));
           setErrorScope("main");
         }
       },
-    ).finally(() => { if (live) setRetrying(false); });
+    ).finally(() => { if (currentRead()) setRetrying(false); });
     return () => {
-      live = false;
+      l.live = false;
+      l.reqSeq += 1;
     };
   }, [client, paired, pairedAt, attempt]);
 
-  const reload = useCallback(async () => {
+  const reload = useCallback(async (scopeSeq: number, targetClient: ScopedAssistantClient) => {
+    const l = life.current;
+    const reqSeq = ++l.reqSeq;
+    const currentReload = () => l.live && l.scopeSeq === scopeSeq && l.reqSeq === reqSeq;
     try {
-      setAccess(await groupAccess(client, true));
+      const next = await groupAccess(targetClient, true);
+      if (currentReload()) setAccess(next);
     } catch (e) {
+      if (!currentReload()) return;
       const msg = t("settings-feishubot.group_access_load_failed", { error: errorText(e) });
       setError(msg);
       setErrorScope("main");
       toast(msg, "error");
     }
-  }, [client]);
+  }, []);
 
   // Every change is read-modify-write of the whole policy at the revision on screen; a stale revision reloads once.
   const save: Save = async (change, scope = "main") => {
-    if (!access || busy) return false;
+    const l = life.current;
+    if (!access || l.busy || !l.live || l.client !== client || l.paired !== paired || l.pairedAt !== pairedAt) return false;
+    const scopeSeq = l.scopeSeq;
+    const reqSeq = ++l.reqSeq;
+    const targetClient = client;
+    const stillCurrent = () => l.live && l.scopeSeq === scopeSeq;
+    l.busy = true;
     setBusy(true);
     try {
-      const next = await updateGroupAccess(access.revision, usableTools(change(access.policy), access.available_tools), client);
+      const next = await updateGroupAccess(access.revision, usableTools(change(access.policy), access.available_tools), targetClient);
+      if (!stillCurrent() || l.reqSeq !== reqSeq) return false;
       setAccess(next);
       setError("");
       setErrorScope("main");
       return true;
     } catch (e) {
+      if (!stillCurrent()) return false;
       const msg = isGroupAccessConflict(e)
         ? t("settings-feishubot.group_access_conflict")
         : t("settings-feishubot.group_access_save_failed", { error: errorText(e) });
       setError(msg);
       setErrorScope(scope);
       toast(msg, "error");
-      if (isGroupAccessConflict(e)) await reload();
+      if (isGroupAccessConflict(e)) await reload(scopeSeq, targetClient);
       return false;
     } finally {
-      setBusy(false);
+      if (stillCurrent()) {
+        l.busy = false;
+        setBusy(false);
+      }
     }
   };
 

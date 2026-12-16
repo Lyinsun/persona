@@ -534,6 +534,9 @@ func TestAcceptLeavesBriefScopeToSupervisor(t *testing.T) {
 	const brief = "Scope:\n1. Ship the webhook fix\n2. Review alarm rules"
 	const criterion = "Webhook fix shipped"
 	s, _, todo := multiScopeReviewTask(t, "Webhook fix", brief, []string{criterion}, "Webhook fix shipped")
+	worker := todo.Agents[0]
+	_, reportErr := s.recordInvestigationFindings(t.Context(), todo, SessionRef{MachineID: worker.MachineID, SessionID: worker.SessionID}, []investigationFinding{}, time.Now())
+	requireSupervisionOK(t, reportErr)
 	raw := reviewRaw(t, todo.ID, map[string]any{
 		"verdict": reviewAccepted,
 		"note":    "The webhook fix shipped. Alarm rules were left untouched.",
@@ -599,5 +602,22 @@ func TestGoalAcceptanceMatrix(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+func TestAcceptLandingGuardsForWritableInvestigation(t *testing.T) {
+	s, _, todo := acceptanceGapTask(t, "local commit.")
+	on := true
+	setSettings(t, s, func(v *Settings) { v.AcceptGoalLandingCheck = &on })
+	setBriefGoal(t, s, todo.ID, "merge upstream")
+	optIntoFindingReports(t, s, todo.ID)
+	_, err := s.runTool(t.Context(), "server", "conv1", "task_review", reviewRaw(t, todo.ID, map[string]any{"verdict": reviewAccepted, "checks": metChecks()}))
+	if err == nil || !strings.Contains(err.Error(), "goal landing not evidenced") || todoNow(s, todo.ID).DoneAt != nil {
+		t.Fatalf("writable investigation bypassed landing checks: %v", err)
+	}
+	setSettings(t, s, func(v *Settings) { v.AcceptGoalLandingCheck = nil; v.AcceptUnlandedFollowupRequired = &on })
+	_, err = s.runTool(t.Context(), "server", "conv1", "task_review", reviewRaw(t, todo.ID, map[string]any{"verdict": reviewAccepted, "note": "I committed locally on a feature branch", "checks": metChecks()}))
+	if err == nil || !strings.Contains(err.Error(), "unlanded delivery needs a follow-up") || todoNow(s, todo.ID).DoneAt != nil {
+		t.Fatalf("writable investigation bypassed follow-up checks: %v", err)
 	}
 }

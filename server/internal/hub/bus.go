@@ -266,7 +266,7 @@ func (h *Hub) busRoutes(mux *http.ServeMux) {
 // busCaller authenticates the header token and applies the public-ingress failure budget.
 func (h *Hub) busCaller(w http.ResponseWriter, r *http.Request, roles ...string) (db.BusIdentity, bool) {
 	public := h.sourceOf(r) == sourcePublic
-	if public && r.TLS == nil && !h.cfg.Security.AllowPublicPlaintext {
+	if public && r.TLS == nil && !h.cfg.Security.AllowPublicPlaintext && !h.managerProxyHTTPS(r) {
 		h.securityError(w, r, http.StatusForbidden, "tls_required", 0)
 		return db.BusIdentity{}, false
 	}

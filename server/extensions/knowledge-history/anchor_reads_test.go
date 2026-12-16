@@ -13,8 +13,13 @@ import (
 
 func configureMentions(t *testing.T, ht *historyTest, ignore bool, mentionSpan int) {
 	t.Helper()
+	configureAnchorSpans(t, ht, ignore, 0, mentionSpan)
+}
+
+func configureAnchorSpans(t *testing.T, ht *historyTest, ignore bool, mineSpan, mentionSpan int) {
+	t.Helper()
 	ht.selection(func(s *testSelection) {
-		mr := historyMessages(t, intPtr(0), intPtr(mentionSpan), false)
+		mr := historyMessages(t, intPtr(mineSpan), intPtr(mentionSpan), false)
 		r := mr.Rules["mentions"]
 		r.IgnoreBotSenders = boolPtr(ignore)
 		r.IncludeAll = boolPtr(false)
@@ -226,20 +231,20 @@ func TestAnchorQueryThreshold(t *testing.T) {
 	ht, _, st := proofFixture(t)
 	d := ht.d
 	d.info.HistoryPageLimit = 90
-	if got := d.windowQuery(st.Positions, 75, 125); got.Around != "100" {
+	if got := d.windowQuery(st.Positions, 75, 125, 0); got.Around != "100" {
 		t.Fatalf("51 positions fit around the anchor: %+v", got)
 	}
-	if got := d.windowQuery(st.Positions, 74, 125); got.Before != "126" {
+	if got := d.windowQuery(st.Positions, 74, 125, 0); got.Before != "126" {
 		t.Fatalf("52 positions need a directional read: %+v", got)
 	}
 	d.info.HistoryFill = "local"
 	d.localPacer = newHistoryPacer(localPaceFor(ht.cfg.Sources[0]), d.rng, time.UTC, d.now(), time.Time{})
-	if got := d.windowQuery(st.Positions, 50, 150); got.Around != "100" {
+	if got := d.windowQuery(st.Positions, 50, 150, 0); got.Around != "100" {
 		t.Fatalf("local history should use around: %+v", got)
 	}
 	d.info.HistoryFill = ""
 	d.info.HistoryPageLimit = 50
-	if got := d.windowQuery(st.Positions, 50, 150); got.Around != "100" {
+	if got := d.windowQuery(st.Positions, 50, 150, 0); got.Around != "100" {
 		t.Fatalf("small connector page: %+v", got)
 	}
 }
@@ -409,5 +414,79 @@ func TestWideMentionOverlapsOwner(t *testing.T) {
 				t.Fatalf("kept %v, written %d, state %s, queries %+v", got, st.Written, st.State, src.queries)
 			}
 		})
+	}
+}
+
+func TestIncrementalMentionInsideCoveredOwnerWindow(t *testing.T) {
+	for _, kind := range []string{"bot", "all", "direct"} {
+		t.Run(kind, func(t *testing.T) {
+			ht, w, st := proofFixture(t)
+			configureAnchorSpans(t, ht, true, 10, 80)
+			ht.cfg.Sources[0].PageLimit = 0
+			ht.plan(true, nil)
+			w.need = Need(ht.e.Selection(), testSource, w.chat)
+			st.Plan = &w.need
+			msgs := ht.src.convs["g"]
+			m := &msgs[105]
+			m.Mentioned, m.MentionedAll = kind == "bot", kind == "all"
+			if kind == "bot" {
+				m.SenderType = "bot"
+			}
+			// The owner page covered the position before search supplied the mention.
+			if done, err := ht.d.stepPositionalMode(t.Context(), ht.e, w, st, true); err != nil || !done || !historyCovered(st.Positions.Have, 105) {
+				t.Fatalf("owner page done=%v, have=%v, err=%v", done, st.Positions.Have, err)
+			}
+			first := len(ht.src.queries)
+			ht.src.pageCap = 30 // A short directional page misses the covered center.
+			ht.d.info.HistoryPageLimit = 90
+			ht.src.hook = func(_ int, q history.HistoryQuery) (history.HistoryPage, error, bool) {
+				if q.Around == "105" {
+					return history.HistoryPage{Messages: []history.SourceMessage{*m}}, nil, true
+				}
+				return history.HistoryPage{}, nil, false
+			}
+			cache := historyAnchorsCache{Anchors: []history.HistoryAnchor{{Chat: "g", Position: m.Position, At: m.At, Mention: true}}}
+			// Reload the checkpoint on every page, including after the center-only read.
+			for step := 0; ; step++ {
+				if step >= 10 {
+					t.Fatalf("window did not converge: %+v", ht.src.queries)
+				}
+				done, err := ht.d.step(t.Context(), &w, &cache)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if done {
+					break
+				}
+			}
+			got := ht.kept("g")
+			if kind != "direct" {
+				if !slices.Equal(got, span(90, 110)) || !slices.Equal(ht.state("g").Positions.Dropped, []int64{105}) {
+					t.Fatalf("excluded mention kept %d messages, dropped %v", len(got), ht.state("g").Positions.Dropped)
+				}
+			} else if !slices.Equal(got, span(25, 185)) {
+				t.Fatalf("missing context edges in %v", got)
+			}
+			if q := ht.src.queries[first]; q.Around != "105" || q.Limit != 1 {
+				t.Fatalf("first read %+v", q)
+			}
+		})
+	}
+}
+
+func TestUnreadableCachedImplicitMine(t *testing.T) {
+	msgs := historyConv("g", 3, recentStart(3, time.Minute), time.Minute)
+	src := positionalSource("g", msgs)
+	src.hook = func(_ int, _ history.HistoryQuery) (history.HistoryPage, error, bool) {
+		return history.HistoryPage{Unreadable: true, CachedAnchorsAllowed: true}, nil, true
+	}
+	ht := newHistoryTest(t, src)
+	m := msgs[1]
+	resumeAnchorSearch(t, ht, history.HistoryAnchor{Chat: "g", Position: m.Position, At: m.At, Message: &m})
+	if got := ht.kept("g"); !slices.Equal(got, []int{1}) || ht.state("g").State != history.HistoryUnreadable {
+		t.Fatalf("cached hit kept %v, state %s", got, ht.state("g").State)
+	}
+	if c, _ := ht.e.Chat(archiveID(testSource, "g")); c.Mine || windowCounts(t, ht, "g")["mine"] != 1 {
+		t.Fatalf("expected mine context with original sender, got %+v", c)
 	}
 }

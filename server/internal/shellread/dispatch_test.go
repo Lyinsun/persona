@@ -180,3 +180,80 @@ func TestStreamFilterAndTreeReadsReadOnlyForms(t *testing.T) {
 		}
 	}
 }
+
+func TestLsofQueryAndFdReadsFalsePositives(t *testing.T) {
+	allowedLsof := [][]string{
+		{"lsof", "-i", ":8080"},
+		{"lsof", "-ti:8080"},
+		{"lsof", "-ti", ":8080"},
+		{"lsof", "-t", "-i", ":8080"},
+		{"lsof", "-nP", "-i", "TCP:8080", "-s", "TCP:LISTEN"},
+		{"lsof", "-nP", "-i4TCP:8080", "-sTCP:ESTABLISHED"},
+		{"lsof", "-i6UDP:53"},
+		{"lsof", "-i", "tcp:8000-8080"},
+		{"lsof", "-a", "-p", "1234,5678", "-i", "TCP"},
+		{"lsof", "-p1234,5678"},
+		{"lsof", "-nPiU"},
+		{"lsof", "-i", "-P"},
+	}
+	for _, w := range allowedLsof {
+		if !LsofQuery(w) {
+			t.Errorf("LsofQuery(%q) = false, want true", w)
+		}
+	}
+
+	refusedLsof := [][]string{
+		{"lsof", "-r"},
+		{"lsof", "/etc/passwd"},
+		{"lsof", "-i", "/etc/passwd"},
+		{"lsof", "-i", "@example.com:80"},
+		{"lsof", "-i", ":"},
+		{"lsof", "-i", "TCP:"},
+		{"lsof", "-p"},
+		{"lsof", "-p", "1234,"},
+		{"lsof", "-s"},
+		{"lsof", "-s", "UDP:LISTEN"},
+		{"lsof", "+D", "/etc"},
+		{"lsof", "-c", "ssh"},
+		{"lsof", "-u", "root"},
+	}
+	for _, w := range refusedLsof {
+		if LsofQuery(w) {
+			t.Errorf("LsofQuery(%q) = true, want false", w)
+		}
+	}
+
+	allowedFd := [][]string{
+		{"--no-hidden", "--no-follow", "--no-ignore-dot", "--no-ignore-global", "--no-require-git", "."},
+		{"--changed-after", "1d", "--and", "test", "src"},
+		{"--changed-after=2h", "--and=go$"},
+	}
+	for _, args := range allowedFd {
+		if !FdReads(args) {
+			t.Errorf("FdReads(%q) = false, want true", args)
+		}
+	}
+
+	refusedFd := [][]string{
+		{"--no-hidden=true"},
+		{"--changed-after"},
+		{"--and"},
+		{"--and="},
+		{"--exec", "rm"},
+	}
+	for _, args := range refusedFd {
+		if FdReads(args) {
+			t.Errorf("FdReads(%q) = true, want false", args)
+		}
+	}
+
+	for _, cmd := range []string{
+		"lsof -ti :8080",
+		"lsof -nP -i TCP:8080 -s TCP:LISTEN",
+		"fd --no-ignore-dot --changed-after 1d --and test src",
+	} {
+		if !Command(cmd) {
+			t.Errorf("Command(%q) = false, want true", cmd)
+		}
+	}
+}

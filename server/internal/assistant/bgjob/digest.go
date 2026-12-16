@@ -31,7 +31,7 @@ func DigestEntry(ctx context.Context, h Host, wake w.Wake, kind, to, web string)
 		return empty, false, true
 	}
 	j.UpdatedAt = time.Now()
-	main, parent, private := h.JobRoute(ctx, string(j.SupervisorID))
+	main, parent, private, _ := h.JobRoute(ctx, string(j.SupervisorID))
 	plan := modeladapt.Plan(j, main, parent, private)
 	if kind == Completed {
 		if j.ObservedState != w.StateCompleted {

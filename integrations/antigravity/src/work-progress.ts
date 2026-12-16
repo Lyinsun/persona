@@ -1,4 +1,4 @@
-import { lstatSync, readFileSync, statSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { nonDaemonShell } from "./background.js";
 import { completedReply } from "./map.js";
@@ -29,11 +29,32 @@ interface NativeState {
   status?: string;
   not_fully_idle?: boolean | number;
   step_count?: number;
+  last_modified_time?: string | number | null;
 }
 
 export const PROBE_MS = 8 * 60_000;
 export const FOREGROUND_LIMIT_MS = 16 * 60_000;
 export const CONVERSATION_ID = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
+export const STALE_WORKING = ".persona-stale-working";
+
+export type StaleWorkingRecord =
+  | { kind: "step"; mark: number }
+  | { kind: "owner"; pid: number; childPid: number };
+
+export function parseStaleWorking(text: string | undefined): StaleWorkingRecord | undefined {
+  const trimmed = text?.trim();
+  if (!trimmed) return undefined;
+  if (trimmed.startsWith("p:")) {
+    const parts = trimmed.slice(2).split(":");
+    if (parts.length !== 2) return undefined;
+    const pid = Number(parts[0]), childPid = Number(parts[1]);
+    return Number.isSafeInteger(pid) && pid > 0 && Number.isSafeInteger(childPid) && childPid > 0
+      ? { kind: "owner", pid, childPid }
+      : undefined;
+  }
+  const mark = Number(trimmed);
+  return Number.isInteger(mark) && mark >= -1 ? { kind: "step", mark } : undefined;
+}
 
 const unknownOutcome: Record<string, string> = {
   en: "Result unconfirmed. Check the conversation before retrying.",
@@ -139,13 +160,37 @@ export function createWorkProgress(dir: string, nativeWorking: (state?: NativeSt
     return "";
   }
 
-  function writtenAt(id: string, requireContent: boolean) {
-    const db = join(dir, "conversations", `${id}.db`);
+  function writtenAt(id: string, requireContent: boolean, convDir = dir) {
+    const db = join(convDir, "conversations", `${id}.db`);
     let latest = 0;
     for (const file of [db, `${db}-wal`, generated(id, "logs", "transcript.jsonl"), generated(id, "logs", "transcript_full.jsonl")]) {
       try {
         const stat = statSync(file);
         if (!requireContent || stat.size > 0) latest = Math.max(latest, stat.mtimeMs);
+      } catch (error) {
+        const { code } = error as NodeJS.ErrnoException;
+        if (code !== "ENOENT" && code !== "ENOTDIR") return -1;
+      }
+    }
+    return latest;
+  }
+
+  function activityAt(id: string, nativeModifiedMs: number, convDir = dir, quietAfterMs = 0, now = Date.now()) {
+    const filesAt = writtenAt(id, false, convDir);
+    if (filesAt < 0) return 0;
+    let latest = Math.max(nativeModifiedMs > 0 ? nativeModifiedMs : 0, filesAt);
+    if (quietAfterMs > 0 && latest > 0 && now - latest >= quietAfterMs) {
+      const tasksDir = generated(id, "tasks");
+      try {
+        for (const name of readdirSync(tasksDir)) {
+          if (!name.endsWith(".log")) continue;
+          try {
+            latest = Math.max(latest, statSync(join(tasksDir, name)).mtimeMs);
+          } catch (error) {
+            const { code } = error as NodeJS.ErrnoException;
+            if (code !== "ENOENT" && code !== "ENOTDIR") return 0;
+          }
+        }
       } catch (error) {
         const { code } = error as NodeJS.ErrnoException;
         if (code !== "ENOENT" && code !== "ENOTDIR") return 0;
@@ -211,7 +256,7 @@ export function createWorkProgress(dir: string, nativeWorking: (state?: NativeSt
   }
 
   return {
-    protectsWorker, foreground, phase,
+    protectsWorker, foreground, phase, activityAt,
     quiet(id: string) {
       const at = writtenAt(id, false);
       return at > 0 && Date.now() - at >= 60_000;

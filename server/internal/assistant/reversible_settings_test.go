@@ -306,6 +306,7 @@ func TestBriefingWaitsExplicitDefaultNullNoopWhenSwitchOff(t *testing.T) {
 func newTrustedReversibleService(t *testing.T) (*Service, *fleetMem) {
 	t.Helper()
 	f, st := newFakeHub().withMachine(), newFleetMem()
+	f.setItems(proto.Item{Role: "user", Kind: proto.KindText, Text: "Update setting"})
 	f.hello.Assistant.AutoApproveReversibleSettings = true
 	if err := st.PutSetting(t.Context(), originsKey, map[string]convOrigin{"conv1": {MachineID: "server", Origin: OriginUser, By: originByStart, At: time.Now().UTC()}}); err != nil {
 		t.Fatal(err)

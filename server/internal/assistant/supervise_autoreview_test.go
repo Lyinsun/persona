@@ -459,7 +459,7 @@ func TestAutoReviewTickEndsAndTimesOut(t *testing.T) {
 	f.setSessions("box", proto.Session{SessionID: "s1", MachineID: "box", Cwd: "/code/app", Agent: "claude", Status: proto.StatusIdle},
 		proto.Session{SessionID: a.SessionID, MachineID: "box", Cwd: reviewCopy, Agent: "claude", Status: proto.StatusIdle})
 	s.autoReviewTick(ctx, time.Now())
-	if v := todoNow(s, todo.ID).Supervision; v.State != reviewPending || v.AutoReview.State != autoClean {
+	if v := todoNow(s, todo.ID).Supervision; todoNow(s, todo.ID).DoneAt != nil || v.State != reviewPending || v.AutoReview.State != autoClean {
 		t.Fatalf("after the tick: %q %+v", v.State, v.AutoReview)
 	}
 

@@ -113,9 +113,7 @@ func admissionHub(t *testing.T) (*Service, *fakeHub, *resourceDevs) {
 func admissionSample(load float64, memTotal, memUsed, procs int64) *proto.MetricSample {
 	p := int(procs)
 	return &proto.MetricSample{
-		T: time.Now().Unix(), Load: &load,
-		MemTotal: memTotal, MemUsed: memUsed,
-		ClaudeProcs: &p,
+		T: time.Now().Unix(), Load: &load, MemTotal: memTotal, MemUsed: memUsed, ClaudeProcs: &p,
 	}
 }
 
@@ -1452,6 +1450,7 @@ func newPlacementTestEnv(t *testing.T) *placementTestEnv {
 		{SessionID: "conv_pub", Title: "Public Chat", Assistant: true},
 		{SessionID: "conv_priv", Title: "Private Health Chat", Assistant: true, Space: SpaceHealth},
 	}
+	base.setItems(proto.Item{Role: "user", Kind: proto.KindText, Text: "Proceed"})
 	base.sessions["linux-heavy"] = nil
 	base.sessions["linux-idle"] = nil
 	base.sessions["mac-1"] = nil
@@ -1466,10 +1465,8 @@ func newPlacementTestEnv(t *testing.T) *placementTestEnv {
 			"mac-1":       {Kind: "remote", OS: "darwin", Arch: "arm64", System: &proto.System{OS: "darwin", Arch: "arm64", Cores: 12}},
 		},
 		samples: map[string]*proto.MetricSample{
-			"hub-1":       admissionSample(0.2, 32<<30, 8<<30, 0),
-			"linux-heavy": admissionSample(4.0, 32<<30, 20<<30, 2),
-			"linux-idle":  admissionSample(0.5, 32<<30, 6<<30, 0),
-			"mac-1":       admissionSample(1.0, 32<<30, 8<<30, 1),
+			"hub-1": admissionSample(0.2, 32<<30, 8<<30, 0), "linux-heavy": admissionSample(4.0, 32<<30, 20<<30, 2),
+			"linux-idle": admissionSample(0.5, 32<<30, 6<<30, 0), "mac-1": admissionSample(1.0, 32<<30, 8<<30, 1),
 		},
 		versions: map[string]*bool{},
 	}
@@ -1480,15 +1477,10 @@ func newPlacementTestEnv(t *testing.T) *placementTestEnv {
 
 	store := &placementTaskStore{profileTaskStore: &profileTaskStore{memStore: &memStore{}, plans: map[string]db.TaskPlanRow{}}}
 	env := &placementTestEnv{
-		f:     th,
-		d:     d,
-		store: store,
-		now:   time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC),
+		f: th, d: d, store: store, now: time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC),
 	}
 	s := New(Options{
-		Hub:   th,
-		Store: func() Store { return store },
-		Logf:  func(string, ...any) {},
+		Hub: th, Store: func() Store { return store }, Logf: func(string, ...any) {},
 	})
 	env.s = s
 	s.models().AllowAllDiscovered(true)
@@ -1976,8 +1968,7 @@ func batchPlansService(tb testing.TB, st *countingBatchPlanStore) *Service {
 	s.accept.mu.Lock()
 	s.accept.loaded = true
 	s.accept.asks = map[string]*acceptAsk{askTodoID: {
-		Conclusion: true, Outcome: outcomeDecide, AskedAt: askAt,
-		Reason: "Choose the rollout order", Recommend: "Use the first option",
+		Conclusion: true, Outcome: outcomeDecide, AskedAt: askAt, Reason: "Choose the rollout order", Recommend: "Use the first option",
 	}}
 	s.accept.mu.Unlock()
 	return s
@@ -2053,12 +2044,9 @@ func setupHandoffFixture(t *testing.T, store Store, srcLauncher, srcAgent, srcPe
 		t.Fatal(err)
 	}
 	brief, err := e.s.putTaskBrief(ctx, briefRecord{
-		StartedBy:    briefByOwner,
-		Conversation: "m1",
-		Goal:         "Eliminate duplicate refresh calls under concurrent 401s",
-		Request:      &BriefRequest{Text: "Fix the refresh race and add regression tests", At: time.Now().UTC()},
-		DoneWhen:     []string{"go test -race passes", "no duplicate refresh requests"},
-		OutOfBounds:  []string{"Do not change wire schema"},
+		StartedBy: briefByOwner, Conversation: "m1", Goal: "Eliminate duplicate refresh calls under concurrent 401s",
+		Request:  &BriefRequest{Text: "Fix the refresh race and add regression tests", At: time.Now().UTC()},
+		DoneWhen: []string{"go test -race passes", "no duplicate refresh requests"}, OutOfBounds: []string{"Do not change wire schema"},
 	}, todo.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -2068,13 +2056,8 @@ func setupHandoffFixture(t *testing.T, store Store, srcLauncher, srcAgent, srcPe
 	}
 	if st := e.s.todoDB(); st != nil {
 		_, err := st.InsertTodoDecision(ctx, db.TodoDecisionRow{
-			ID:        "dec_1",
-			TodoID:    todo.ID,
-			Question:  "How should refresh be serialized?",
-			Choice:    "Single-flight per token key",
-			Reason:    "Avoids lock contention across unrelated tokens",
-			Source:    db.DecisionCard,
-			CreatedAt: time.Now().UTC(),
+			ID: "dec_1", TodoID: todo.ID, Question: "How should refresh be serialized?", Choice: "Single-flight per token key",
+			Reason: "Avoids lock contention across unrelated tokens", Source: db.DecisionCard, CreatedAt: time.Now().UTC(),
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -2109,10 +2092,9 @@ func setupHandoffFixture(t *testing.T, store Store, srcLauncher, srcAgent, srcPe
 		},
 		"git.review": func(_ string, _ json.RawMessage) (any, error) {
 			return proto.GitReview{
-				Root:  "/code/app",
-				Scope: proto.ReviewUncommitted,
-				Base:  proto.GitReviewBase{Hash: "1111222233334444", Short: "1111222", Subject: "base commit"},
-				Head:  &proto.GitReviewHead{Hash: "1111222233334444", Short: "1111222", Branch: "fix/auth-race"},
+				Root: "/code/app", Scope: proto.ReviewUncommitted,
+				Base: proto.GitReviewBase{Hash: "1111222233334444", Short: "1111222", Subject: "base commit"},
+				Head: &proto.GitReviewHead{Hash: "1111222233334444", Short: "1111222", Branch: "fix/auth-race"},
 				Files: []proto.GitReviewFile{
 					{Path: "server/auth.go", Status: "modified", Added: 18, Deleted: 4},
 					{Path: ".env.local", Status: "modified", Refused: true},
@@ -2140,11 +2122,8 @@ func newFailingHandoffStore(base Store, failUpdateDelivery, failLinkAgent error)
 		base = &memStore{}
 	}
 	return &failingHandoffStore{
-		Store:              base,
-		rows:               map[string]db.TodoContextHandoffRow{},
-		byOp:               map[string]string{},
-		failUpdateDelivery: failUpdateDelivery,
-		failLinkAgent:      failLinkAgent,
+		Store: base, rows: map[string]db.TodoContextHandoffRow{}, byOp: map[string]string{}, failUpdateDelivery: failUpdateDelivery,
+		failLinkAgent: failLinkAgent,
 	}
 }
 
@@ -2260,14 +2239,8 @@ func setAllBatchSessions(f *fakeHub, todos []Todo, activeSession, status, text s
 			}
 		}
 		sessions = append(sessions, proto.Session{
-			SessionID: ag.SessionID,
-			MachineID: ag.MachineID,
-			Cwd:       ag.Cwd,
-			Agent:     "claude",
-			Status:    sStatus,
-			State:     sState,
-			LastText:  lastText,
-			UpdatedAt: time.Now(),
+			SessionID: ag.SessionID, MachineID: ag.MachineID, Cwd: ag.Cwd, Agent: "claude", Status: sStatus, State: sState,
+			LastText: lastText, UpdatedAt: time.Now(),
 		})
 	}
 	f.setSessions("box", sessions...)
@@ -2521,8 +2494,7 @@ type heldRestartStore struct {
 
 func newHeldRestartStore() *heldRestartStore {
 	return &heldRestartStore{
-		memStore: &memStore{},
-		todos:    map[string]db.TodoRow{},
+		memStore: &memStore{}, todos: map[string]db.TodoRow{},
 	}
 }
 
@@ -2600,16 +2572,8 @@ func (s *heldRestartStore) LinkTodoAgentWithSource(_ context.Context, todoID, ma
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.agents = append(s.agents, db.TodoAgentRow{
-		TodoID:     todoID,
-		MachineID:  machineID,
-		SessionID:  sessionID,
-		LinkedAt:   linkedAt,
-		Title:      title,
-		Cwd:        cwd,
-		Agent:      agent,
-		StartError: startError,
-		Source:     source,
-		Via:        via,
+		TodoID: todoID, MachineID: machineID, SessionID: sessionID, LinkedAt: linkedAt, Title: title, Cwd: cwd, Agent: agent,
+		StartError: startError, Source: source, Via: via,
 	})
 	return nil, nil
 }
@@ -4298,10 +4262,7 @@ func directionFilingSetSessions(e *todoEventEnv, extra ...proto.Session) {
 
 func releaseDecision() map[string]any {
 	return map[string]any{"prior_decision": "none in fixture", "new_context": "new fixture context",
-		"verdict":   "needs_user",
-		"why_owner": "priority",
-		"reason":    "When should we ship?",
-		"recommend": "Ship Friday",
+		"verdict": "needs_user", "why_owner": "priority", "reason": "When should we ship?", "recommend": "Ship Friday",
 		"options": []map[string]string{
 			{"label": "Ship Friday", "leads_to": "Goes out before the weekend"},
 			{"label": "Wait for Monday", "leads_to": "Safer monitoring window"},

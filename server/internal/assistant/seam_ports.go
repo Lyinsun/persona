@@ -70,20 +70,18 @@ func (s *Service) JobCaller(ctx context.Context) bgjobwire.Caller {
 		}
 	}
 	r := s.callerRestrictions(ctx, s.canonical(c.machine), c.conversation)
-	return bgjobwire.Caller{Session: bgjobwire.SupervisorID(c.conversation), Main: role.IsMain(), Leader: role.IsLeader(),
+	return bgjobwire.Caller{Session: bgjobwire.SupervisorID(c.conversation), MainSpace: s.agentCallerSpace(ctx, c.machine, c.conversation) == "", Main: role.IsMain(), Leader: role.IsLeader(),
 		Guest: r.guest || r.failed, Tainted: r.tainted || r.external || r.waking, Trusted: s.autonomousCaller(ctx, c.machine, c.conversation).Trusted()}
 }
-func (s *Service) JobRoute(ctx context.Context, id string) (main, parent string, private bool) {
+func (s *Service) JobRoute(ctx context.Context, id string) (main, parent string, private, toolAllowed bool) {
 	main = s.settings(ctx).Main
 	if id == main {
-		return
+		return main, "", false, id != ""
 	}
-	if chain := s.supervisionChainAbove(ctx, id); len(chain) > 0 {
-		parent = chain[0]
-	}
+	parent = bgjob.Parent(s.supervisionChainAbove(ctx, id))
 	seat, known := s.activeSupervisor(ctx, id)
 	private = !known || s.privateSeats(ctx, main)[id] || s.privateSupervisor(ctx, seat.Space)
-	return
+	return main, parent, private, !private && seat.IsDirection() && seat.Space == "" && s.agentCallerSpace(ctx, seat.MachineID, id) == ""
 }
 func (s *Service) JobSignal(kind, to string, wake bgjobwire.Wake) bool {
 	return s.signalReplacing(nil, superviseSignal{Kind: kind, Key: "bgjob:" + string(wake.JobID), To: to, BgJob: &wake})

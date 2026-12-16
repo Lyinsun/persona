@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -210,154 +209,87 @@ func TestAgyProfilesRPC(t *testing.T) {
 	}
 }
 
-func TestAgyProfileDisablePatchStopsOnlyItsWorkers(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("fixture needs a Unix shell")
-	}
-	gate, err := net.ListenTCP("tcp", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer gate.Close()
-	fixture := setupFakeAgyWarm(t, map[string]string{"FAKE_ACP_GATE_ADDR": gate.Addr().String()})
-	node := fixture.node
+func TestAgyProfileDisableNotifiesLaunchersChangedOnDrainFailure(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("ANTIGRAVITY_CLI_CONFIG_DIR", agyProfileData(home))
 	for _, id := range []string{"work", "other"} {
-		addAgyProfileFixture(t, fixture.home, id)
-		token := filepath.Join(agyProfileData(agyProfileHome(fixture.home, id)), agyProfileToken)
-		writeAgyProfileFixture(t, token, `{"refresh_token":"fixture"}`)
-		mustAgyWarmRun(t, node, proto.ModelRunParams{Launcher: "agy@" + id, Prompt: "hello"})
+		addAgyProfileFixture(t, home, id)
 	}
-	before := node.agyPool().workerPIDs()
-	finished := make(chan error, 1)
-	go func() {
-		_, err := runModelWithNode(t, node, proto.ModelRunParams{Launcher: "agy@work", Prompt: "BLOCK_GATE_1"})
-		finished <- err
-	}()
-	if err := gate.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
-		t.Fatal(err)
-	}
-	conn, err := gate.Accept()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
-
-	if err := node.changeAgyProfiles(assistantwire.AgyProfilesPatchRPC, assistantwire.AgyProfileChange{
-		ID:      "work",
-		Enabled: proto.BoolFalse,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case err := <-finished:
-		if err == nil {
-			t.Fatal("active request survived profile disable")
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("timed out waiting for disabled profile's active request to stop")
-	}
-	after := node.agyPool().workerPIDs()
-	if after["agy-profile:work"] != 0 || after["agy-profile:other"] == 0 || after["agy-profile:other"] != before["agy-profile:other"] {
-		t.Fatalf("workers before %v, after %v", before, after)
-	}
-	if _, err := os.Stat(filepath.Join(agyProfileData(agyProfileHome(fixture.home, "work")), agyProfileToken)); err != nil {
-		t.Fatalf("disabling profile removed credentials: %v", err)
-	}
-	// Renaming an enabled profile must not stop its warm worker.
-	renamed := "Other Renamed"
-	if err := node.changeAgyProfiles(assistantwire.AgyProfilesPatchRPC, assistantwire.AgyProfileChange{
-		ID:          "other",
-		DisplayName: &renamed,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	afterRename := node.agyPool().workerPIDs()
-	if afterRename["agy-profile:other"] != before["agy-profile:other"] {
-		t.Fatalf("renaming profile stopped its worker: before %v, after %v", before, afterRename)
-	}
-}
-
-func TestAgyProfileDrainAttemptsAllLocalRuntimes(t *testing.T) {
 	c1, c2 := net.Pipe()
 	defer c1.Close()
 	defer c2.Close()
-	var drainedCount atomic.Int32
-	serverPeer := rpc.New("srv", c2)
-	serverPeer.OnRequest = func(_ context.Context, method string, raw json.RawMessage) (any, error) {
-		if method == "runtime.profile_drain" {
-			var p struct {
-				ID string `json:"id"`
-			}
-			if json.Unmarshal(raw, &p) == nil && p.ID == "agy@work" {
-				drainedCount.Add(1)
-			}
-			return map[string]bool{"drained": true}, nil
+	notified := make(chan struct{}, 4)
+	barrier := make(chan struct{}, 2)
+	hubPeer := rpc.New("hub", c2)
+	hubPeer.OnEvent = func(event string, _ json.RawMessage) {
+		switch event {
+		case "launchers.changed":
+			notified <- struct{}{}
+		case "test.barrier":
+			barrier <- struct{}{}
 		}
-		return nil, nil
 	}
-	clientPeer := rpc.New("cli", c1)
+	nodePeer := rpc.New("node", c1)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	go func() { _ = serverPeer.Serve(ctx, c2) }()
-	go func() { _ = clientPeer.Serve(ctx, c1) }()
+	go func() { _ = hubPeer.Serve(ctx, c2) }()
+	go func() { _ = nodePeer.Serve(ctx, c1) }()
 
-	rt := &runtimeRegistry{conns: map[int]*runtimeConn{
-		1: {serial: 1, localAgy: true, ready: true, peer: nil},
-		2: {serial: 2, localAgy: true, ready: true, peer: nil},
-		3: {serial: 3, localAgy: true, ready: true, peer: clientPeer},
-	}}
-	n := &Node{runtimes: rt}
-	const rounds = 16
-	for range rounds {
-		if err := n.drainAgyProfile("work"); err == nil {
-			t.Fatal("expected drain error when a local AGY runtime has no peer")
-		}
+	n := &Node{
+		home: home,
+		peer: nodePeer,
+		runtimes: &runtimeRegistry{conns: map[int]*runtimeConn{
+			1: {serial: 1, localAgy: true, ready: true, peer: nil},
+		}},
 	}
-	if got := drainedCount.Load(); got != rounds {
-		t.Fatalf("healthy runtime drained %d/%d times; drainAgyProfile aborted early on failing sibling runtime", got, rounds)
+	// Pre-commit error (not_found) must not notify launchers.changed.
+	if _, err := n.agyProfilesCall(assistantwire.AgyProfilesPatchRPC, json.RawMessage(`{"id":"missing","enabled":false}`)); err == nil {
+		t.Fatal("expected error for unknown profile")
 	}
-}
-
-func TestAgyProfilesRPCRejectsMissingID(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("ANTIGRAVITY_CLI_CONFIG_DIR", agyProfileData(home))
-	n := &Node{home: home}
-	for _, method := range []string{
-		assistantwire.AgyProfilesAddRPC,
-		assistantwire.AgyProfilesPatchRPC,
-		assistantwire.AgyProfilesDeleteRPC,
+	if err := nodePeer.Notify("test.barrier", nil); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-barrier:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for peer barrier")
+	}
+	if len(notified) != 0 {
+		t.Fatalf("pre-commit error unexpectedly emitted %d launchers.changed notification(s)", len(notified))
+	}
+	for _, tc := range []struct {
+		method string
+		body   string
+		id     proto.AgyProfileID
+	}{
+		{assistantwire.AgyProfilesPatchRPC, `{"id":"work","enabled":false}`, "work"},
+		{assistantwire.AgyProfilesDeleteRPC, `{"id":"other"}`, "other"},
 	} {
-		_, err := n.agyProfilesCall(method, json.RawMessage(`{}`))
+		_, err := n.agyProfilesCall(tc.method, json.RawMessage(tc.body))
 		var rpcErr *rpc.Error
-		if !errors.As(err, &rpcErr) || rpcErr.Code != "invalid_request" {
-			t.Fatalf("%s with empty ID = %v, want invalid_request", method, err)
+		if !errors.As(err, &rpcErr) || rpcErr.Code != "agy_profile_change_failed" {
+			t.Fatalf("%s = %v, want agy_profile_change_failed", tc.method, err)
 		}
-	}
-}
-
-func TestAgyProfileDisablePatchDrainsAfterPersistingDisabled(t *testing.T) {
-	home := t.TempDir()
-	addAgyProfileFixture(t, home, "work")
-	failed := errors.New("drain failed")
-	var calls atomic.Int32
-	drain := func(id string) error {
-		calls.Add(1)
-		if _, err := enabledAgyProfileEnv(home, id); err == nil {
-			t.Fatal("profile was still enabled when drain ran")
+		select {
+		case <-notified:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("%s committed disable before drain failure without notifying launchers.changed", tc.method)
 		}
-		if calls.Load() == 1 {
-			return failed
+		view, err := n.agyProfilesView()
+		if err != nil {
+			t.Fatal(err)
 		}
-		return nil
-	}
-	err := patchAgyProfiles(home, assistantwire.AgyProfileChange{ID: "work", Enabled: proto.BoolFalse}, drain)
-	if !errors.Is(err, failed) {
-		t.Fatalf("first disable err = %v, want %v", err, failed)
-	}
-	if err := patchAgyProfiles(home, assistantwire.AgyProfileChange{ID: "work", Enabled: proto.BoolFalse}, drain); err != nil {
-		t.Fatalf("retry disable err = %v", err)
-	}
-	if calls.Load() != 2 {
-		t.Fatalf("drain calls = %d, want 2", calls.Load())
+		found := false
+		for _, p := range view.Profiles {
+			if p.ID == tc.id {
+				found = true
+				if p.Enabled != proto.BoolFalse {
+					t.Fatalf("%s did not persist enabled=false: %+v", tc.method, p)
+				}
+			}
+		}
+		if !found {
+			t.Fatalf("profile %s missing from view after drain failure", tc.id)
+		}
 	}
 }

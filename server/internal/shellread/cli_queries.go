@@ -276,6 +276,33 @@ func YqQuery(w []string) bool {
 	return len(a) == 1 && strings.HasPrefix(a[0], ".") && isSafeJqFilterExpr(a[0])
 }
 
+// YqReads reports whether yq args run a safe read-only projection over stdin or file operands.
+func YqReads(args []string) bool {
+	if len(args) == 0 {
+		return false
+	}
+	if args[0] == "eval" || args[0] == "e" {
+		args = args[1:]
+	}
+	if len(args) == 0 || !strings.HasPrefix(args[0], ".") || !isSafeJqFilterExpr(args[0]) {
+		return false
+	}
+	afterEnd := false
+	for _, f := range args[1:] {
+		if !afterEnd && f == "--" {
+			afterEnd = true
+			continue
+		}
+		if !afterEnd && strings.HasPrefix(f, "-") && f != "-" {
+			return false
+		}
+		if strings.ContainsRune(f, 0) {
+			return false
+		}
+	}
+	return true
+}
+
 // Consume a required flag argument exactly once, including the inline form.
 // A following option must never disappear into a missing value.
 func optionValue(w []string, i *int) (string, string, bool) {
@@ -445,19 +472,120 @@ func KubeQuery(w []string) bool {
 	return true
 }
 
-var lsofFlag = lazyre.New("^(-[nPiU]+|-i(TCP|UDP)?(:[0-9]+)?|-sTCP:LISTEN|-p[0-9]+)$")
+func validLsofPortRange(s string) bool {
+	if s == "" {
+		return false
+	}
+	lo, hi, hasRange := strings.Cut(s, "-")
+	if !hasRange {
+		return digits(lo)
+	}
+	return digits(lo) && digits(hi)
+}
+
+func validLsofInternetSpec(s string) bool {
+	if s == "" {
+		return false
+	}
+	if s[0] == '4' || s[0] == '6' {
+		s = s[1:]
+	}
+	if len(s) >= 3 && (strings.EqualFold(s[:3], "TCP") || strings.EqualFold(s[:3], "UDP")) {
+		s = s[3:]
+	}
+	if s == "" {
+		return true
+	}
+	if s[0] != ':' {
+		return false
+	}
+	return validLsofPortRange(s[1:])
+}
+
+func validLsofStateSpec(s string) bool {
+	proto, state, ok := strings.Cut(s, ":")
+	if !ok || !strings.EqualFold(proto, "TCP") {
+		return false
+	}
+	switch strings.ToUpper(state) {
+	case "LISTEN", "ESTABLISHED", "SYN_SENT", "SYN_RECV",
+		"FIN_WAIT_1", "FIN_WAIT_2", "TIME_WAIT", "CLOSE",
+		"CLOSE_WAIT", "LAST_ACK", "CLOSING", "CLOSED", "BOUND", "IDLE":
+		return true
+	default:
+		return false
+	}
+}
+
+func validLsofPIDList(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, part := range strings.Split(s, ",") {
+		if !digits(part) {
+			return false
+		}
+	}
+	return true
+}
 
 func LsofQuery(w []string) bool {
 	if len(w) < 1 || w[0] != "lsof" {
 		return false
 	}
 	for i := 1; i < len(w); i++ {
-		if w[i] == "-p" && i+1 < len(w) && digits(w[i+1]) {
-			i++
-			continue
-		}
-		if !lsofFlag.MatchString(w[i]) {
+		arg := w[i]
+		if len(arg) < 2 || arg[0] != '-' {
 			return false
+		}
+		flags := arg[1:]
+		for j := 0; j < len(flags); j++ {
+			switch flags[j] {
+			case 'n', 'P', 'U', 't', 'a':
+				continue
+			case 'i':
+				rest := flags[j+1:]
+				if rest == "" {
+					if i+1 < len(w) && validLsofInternetSpec(w[i+1]) {
+						i++
+					}
+					j = len(flags)
+					continue
+				}
+				if validLsofInternetSpec(rest) {
+					j = len(flags)
+					continue
+				}
+				// Otherwise `-i` has no inline spec and is followed by more short flags (e.g. `-nPiU`).
+			case 's':
+				val := flags[j+1:]
+				if val == "" {
+					if i+1 >= len(w) {
+						return false
+					}
+					i++
+					val = w[i]
+				}
+				if !validLsofStateSpec(val) {
+					return false
+				}
+				j = len(flags)
+			case 'p':
+				val := flags[j+1:]
+				if val == "" {
+					if i+1 >= len(w) {
+						return false
+					}
+					i++
+					val = w[i]
+				}
+				if !validLsofPIDList(val) {
+					return false
+				}
+				j = len(flags)
+			default:
+				return false
+			}
 		}
 	}
 	return true

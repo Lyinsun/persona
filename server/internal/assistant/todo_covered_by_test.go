@@ -148,6 +148,9 @@ func TestCoveredByTerminalTargetEmitsOneLookback(t *testing.T) {
 	if !ok || g.Kind != sigCoveredByDone {
 		t.Fatalf("expected covered_by_done wake, ok=%v g=%+v", ok, g)
 	}
+	if todoNow(s, source.ID).DoneAt != nil {
+		t.Fatal("coverage lookback closed its source")
+	}
 	if g.To != "conv1" {
 		t.Fatalf("look-back recipient = %q, want conv1", g.To)
 	}

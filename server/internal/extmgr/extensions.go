@@ -1766,6 +1766,10 @@ func (ps *extensions) specOf(ctx context.Context, p *extension.Extension, hp *hu
 			ps.memoryChanged(hp, p, params)
 			return
 		}
+		if event == "jobs.changed" && ps.h != nil {
+			ps.h.jobProbes.changed(id, params)
+			return
+		}
 		if rest, ok := strings.CutPrefix(event, serve.Namespace+"."); ok {
 			if c := byID[contributionOf(params)]; c != nil {
 				c.Event(rest, params)

@@ -30,8 +30,10 @@ func programReads(name string, args []string) bool {
 	}
 	words := append([]string{name}, args...)
 	switch name {
-	case "sed", "awk":
-		return StreamFilter(words)
+	case "sed":
+		return SedReads(args)
+	case "awk":
+		return AwkReads(args)
 	case "docker":
 		return ContainerQuery(words)
 	case "kubectl":
@@ -39,7 +41,7 @@ func programReads(name string, args []string) bool {
 	case "lsof":
 		return LsofQuery(words)
 	case "yq":
-		return YqQuery(words)
+		return YqReads(args)
 	}
 	if name == "ps" {
 		return ProcessQuery(append([]string{name}, args...))
@@ -55,6 +57,8 @@ func programReads(name string, args []string) bool {
 			}
 		}
 		return true
+	case "fd", "fdfind":
+		return FdReads(args)
 	case "sort":
 		// -o FILE and --output write; --compress-program runs a program.
 		const sortShortBool = "bdfgiMhnRrVcCmsuz"
@@ -81,7 +85,7 @@ func programReads(name string, args []string) bool {
 		return dateReads(args)
 	case "hostname":
 		// Any operand or -F/--file sets the name.
-		return hostnameReads(args)
+		return HostnameReads(args)
 	case "env":
 		return len(args) == 0 // with arguments it runs a program
 	case "command":
@@ -219,7 +223,8 @@ func rgReads(args []string) bool {
 	return true
 }
 
-func hostnameReads(args []string) bool {
+// HostnameReads reports whether hostname args only query host information without modifying it.
+func HostnameReads(args []string) bool {
 	if len(args) == 0 {
 		return true
 	}
@@ -233,6 +238,79 @@ func hostnameReads(args []string) bool {
 	default:
 		return false
 	}
+}
+
+var (
+	fdLongBool = map[string]bool{
+		"--hidden": true, "--no-hidden": true, "--no-ignore": true, "--no-ignore-vcs": true,
+		"--no-ignore-parent": true, "--no-ignore-dot": true, "--no-ignore-global": true,
+		"--no-require-git": true, "--unrestricted": true, "--case-sensitive": true,
+		"--ignore-case": true, "--glob": true, "--fixed-strings": true, "--absolute-path": true,
+		"--list-details": true, "--follow": true, "--no-follow": true, "--full-path": true,
+		"--print0": true, "--quiet": true, "--prune": true, "--strip-cwd-prefix": true,
+		"--one-file-system": true, "--show-errors": true,
+	}
+	fdLongValued = map[string]bool{
+		"--max-depth": true, "--min-depth": true, "--exact-depth": true, "--type": true,
+		"--extension": true, "--exclude": true, "--size": true, "--changed-within": true,
+		"--changed-after": true, "--changed-before": true, "--color": true, "--threads": true,
+		"--max-results": true, "--format": true, "--path-separator": true, "--ignore-file": true,
+		"--search-path": true, "--base-directory": true, "--and": true,
+	}
+)
+
+// FdReads reports whether fd/fdfind args only search and list paths without -x/--exec or -X/--exec-batch.
+func FdReads(args []string) bool {
+	const shortBool = "HIusigFalLp01q"
+	const shortValued = "dteEScj"
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			return true
+		}
+		if strings.HasPrefix(a, "--") {
+			flag, val, inline := strings.Cut(a, "=")
+			if fdLongBool[flag] {
+				if inline {
+					return false
+				}
+				continue
+			}
+			if fdLongValued[flag] {
+				if inline {
+					if val == "" {
+						return false
+					}
+					continue
+				}
+				if i+1 >= len(args) {
+					return false
+				}
+				i++
+				continue
+			}
+			return false
+		}
+		if strings.HasPrefix(a, "-") && a != "-" {
+			for j := 1; j < len(a); j++ {
+				ch := a[j]
+				if strings.IndexByte(shortBool, ch) >= 0 {
+					continue
+				}
+				if strings.IndexByte(shortValued, ch) >= 0 {
+					if j+1 == len(a) {
+						if i+1 >= len(args) {
+							return false
+						}
+						i++
+					}
+					break
+				}
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // shortOptionsAvoid reports whether no short option cluster in args (before a real `--`) holds option letter bad.

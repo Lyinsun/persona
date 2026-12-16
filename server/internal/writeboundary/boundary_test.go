@@ -917,3 +917,100 @@ func TestCheckCommandTimeoutSedGitTouchTreeAndStdout(t *testing.T) {
 		})
 	}
 }
+
+func TestShellReadOnlyAwkYqLsofHostname(t *testing.T) {
+	f := setup(t)
+	b := f.boundary(ModeEnforce)
+
+	allowed := []string{
+		"git status --short | awk '{print $2}'",
+		"awk '{print $1}' README.md",
+		"awk -F: '{print $1, $2}' /etc/hosts",
+		"awk -F ',' '{print $1, $NF}' a.csv b.csv",
+		"yq '.version' config.yaml",
+		"yq eval '.items[0].name' a.yaml",
+		"cat config.yaml | yq '.name'",
+		"lsof -nP -iTCP:8080 -sTCP:LISTEN",
+		"lsof -p 1234",
+		"hostname",
+		"hostname -s",
+		"hostname --fqdn",
+	}
+	for _, cmd := range allowed {
+		t.Run("allow/"+cmd, func(t *testing.T) {
+			if got := b.CheckCommand(f.repo, cmd); got.Action() != Pass {
+				t.Errorf("%q should pass, got %+v", cmd, got)
+			}
+		})
+	}
+
+	refused := []string{
+		"awk '{system(\"touch " + f.repo + "/x\")}' README.md",
+		"awk '{print $1 > \"" + f.repo + "/out.txt\"}' README.md",
+		"awk '{print $1}' -i inplace " + f.repo + "/a.txt",
+		"awk -f script.awk README.md",
+		"awk '{print $1}' OFS=x README.md",
+		"yq -i '.version = \"2\"' " + f.repo + "/config.yaml",
+		"yq '.version' -i " + f.repo + "/config.yaml",
+		"lsof " + f.repo + "/a.txt",
+		"hostname newname",
+		"hostname -F /etc/hostname",
+	}
+	for _, cmd := range refused {
+		t.Run("refuse/"+cmd, func(t *testing.T) {
+			if got := b.CheckCommand(f.repo, cmd); got.Action() != Deny {
+				t.Errorf("%q should be denied, got %+v", cmd, got)
+			}
+		})
+	}
+}
+
+func TestShellReadOnlyGHApiRunListLsofFdTree(t *testing.T) {
+	f := setup(t)
+	b := f.boundary(ModeEnforce)
+
+	allowed := []string{
+		"gh api repos/nwverse/persona/pulls/123",
+		"gh api -X GET repos/nwverse/persona/issues --jq '.[] | .number'",
+		"gh api --paginate repos/nwverse/persona/releases",
+		"gh run list -w ci.yml",
+		"gh run list -w ci.yml -L 5",
+		"gh run list -w=ci.yml",
+		"lsof -i :8080",
+		"lsof -ti:8080",
+		"lsof -ti :8080",
+		"lsof -nP -i TCP:8080 -s TCP:LISTEN",
+		"lsof -a -p 1234,5678 -i4TCP:8080",
+		"fd --no-hidden --no-ignore-dot --no-require-git --changed-after 1d --and test .",
+		"fdfind --no-follow --no-ignore-global .",
+		"tree --filesfirst --ignore-case --matchdirs -L 2",
+	}
+	for _, cmd := range allowed {
+		t.Run("allow/"+cmd, func(t *testing.T) {
+			if got := b.CheckCommand(f.repo, cmd); got.Action() != Pass {
+				t.Errorf("%q should pass, got %+v", cmd, got)
+			}
+		})
+	}
+
+	refused := []string{
+		"gh api -X POST repos/nwverse/persona/issues",
+		"gh api repos/nwverse/persona/issues -f title=hi",
+		"gh api https://example.com/foo",
+		"gh run list --web",
+		"gh pr view -w 123",
+		"gh issue list -w",
+		"lsof -i /etc/passwd",
+		"lsof -r",
+		"fd --and",
+		"fd -x rm {}",
+		"tree --unknown",
+	}
+	for _, cmd := range refused {
+		t.Run("refuse/"+cmd, func(t *testing.T) {
+			if got := b.CheckCommand(f.repo, cmd); got.Action() != Deny {
+				t.Errorf("%q should be denied, got %+v", cmd, got)
+			}
+		})
+	}
+}

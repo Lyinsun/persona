@@ -8,6 +8,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
@@ -295,7 +296,7 @@ func (s *Service) quietInternalAcceptedReview(ctx context.Context, todoID string
 		return false
 	}
 	task := plan.Tasks[index]
-	if task.UserRequested {
+	if task.UserRequested || task.OwnerDelivery || t.Audience == db.AudienceHuman {
 		return false
 	}
 	if task.Parent != "" || t.Supervision.Round > 0 {

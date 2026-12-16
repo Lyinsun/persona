@@ -405,6 +405,12 @@ const SHARED_INDEX: SearchGroup[] = [
     hint: t("settings-park-watch.hint"),
     anchor: "park-watch-auto-approve",
   },
+  {
+    tab: "persona",
+    group: t("settings-watch-stall.enable"),
+    hint: t("settings-watch-stall.hint"),
+    anchor: "watch-stall-guard",
+  },
 ];
 
 /** A hidden browser interface is still discoverable through the module's integration detail. */

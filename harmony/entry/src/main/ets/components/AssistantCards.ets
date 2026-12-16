@@ -32,6 +32,14 @@ import {
   acceptanceRecheckReasonKey,
   parseAcceptanceRecheck
 } from '../core/AcceptVerifications';
+import {
+  parsePrerequisitePlanTaskRaw,
+  parsePrerequisiteTodoRaw,
+  resolveHandoffPrerequisites,
+  type HandoffPrerequisiteCopy,
+  type PrerequisitePlanTaskInput,
+  type PrerequisiteTodoInput
+} from '../core/HandoffPrerequisites';
 import type { CardDeliverableLink } from '../core/CardLinks';
 import { extractBriefRowDeliverables } from '../core/CardLinks';
 import type {
@@ -1829,8 +1837,9 @@ export struct AssistantCards {
             .fontColor($r('sys.color.font_secondary'))
         }.width('100%')
         ForEach(this.planTasks(item), (task: Record<string, Object>, index: number) => {
-          this.plannedTask(task, index, this.planState(item) === 'started' ? this.planReceiptAt(item) : '')
-        }, (task: Record<string, Object>, index: number) => this.planTaskKey(task, index) + ':' + this.planState(item))
+          this.plannedTask(item, task, index, this.planState(item) === 'started' ? this.planReceiptAt(item) : '')
+        }, (task: Record<string, Object>, index: number) => this.planTaskKey(task, index) + ':' + this.planState(item) + ':' +
+          this.planTaskPrerequisiteText(item, task, this.planState(item) === 'started' ? this.planReceiptAt(item) : ''))
         if (this.planState(item) === 'started') {
           this.planSettledSection(item)
         }
@@ -1912,6 +1921,8 @@ export struct AssistantCards {
       this.taskBriefSource(task).join('\u001f'),
       Wire.text(task, 'launcher'),
       Wire.text(task, 'todo_id'),
+      JSON.stringify(task['prerequisites']),
+      JSON.stringify(task['after']),
       JSON.stringify(task['resolved']),
       JSON.stringify(task['dispatch']),
       Wire.text(task, 'prompt'),
@@ -1919,7 +1930,45 @@ export struct AssistantCards {
     ].join('\u001e'));
   }
 
-  @Builder plannedTask(task: Record<string, Object>, index: number, receiptAt: string) {
+  private planTaskPrerequisiteText(item: Record<string, Object>, task: Record<string, Object>, receiptAt: string): string {
+    if (!receiptAt || Wire.bool(task, 'skipped') || Object.keys(Wire.object(task, 'covered_by')).length > 0) return '';
+    const todoId = Wire.text(task, 'todo_id');
+    const todoRaw = todoId ? this.dispatchTodo(todoId) : {};
+    if (Object.keys(todoRaw).length > 0) {
+      if (receiptDispatchLink(todoRaw, receiptAt)) return '';
+      const agents = Wire.rows(todoRaw, 'agents');
+      for (const agent of agents) {
+        if (Wire.text(agent, 'machine_id') && Wire.text(agent, 'session_id') && !Wire.text(agent, 'start_error')) return '';
+      }
+    }
+    const siblings: PrerequisitePlanTaskInput[] = [];
+    for (const row of this.planTasks(item)) {
+      const parsed = parsePrerequisitePlanTaskRaw(row);
+      if (parsed) siblings.push(parsed);
+    }
+    const loadedTodos: PrerequisiteTodoInput[] = [];
+    for (const row of this.allFeedTodos()) {
+      const parsed = parsePrerequisiteTodoRaw(row);
+      if (parsed) loadedTodos.push(parsed);
+    }
+    const copy: HandoffPrerequisiteCopy = {
+      waitingStatus: tr('activity_waiting_prerequisites'),
+      waitingForTemplate: tr('activity_waiting_for_prerequisites'),
+      waitingForMoreTemplate: tr('activity_waiting_for_prerequisites_more'),
+      listSeparator: tr('activity_list_separator')
+    };
+    const result = resolveHandoffPrerequisites(
+      parsePrerequisiteTodoRaw(todoRaw),
+      parsePrerequisitePlanTaskRaw(task),
+      siblings,
+      loadedTodos,
+      copy
+    );
+    if (!result.waiting) return '';
+    return result.detailLine ? result.statusText + ' · ' + result.detailLine : result.statusText;
+  }
+
+  @Builder plannedTask(item: Record<string, Object>, task: Record<string, Object>, index: number, receiptAt: string) {
     Column({ space: Tokens.page }) {
       Text((index + 1).toString() + '. ' + Wire.text(task, 'title', tr('assistant_feed_task')))
         .fontSize(Tokens.typeSize('pageTitle', this.environment.isCompactSlab))
@@ -1929,6 +1978,14 @@ export struct AssistantCards {
         .fontWeight(FontWeight.Medium).fontColor(Colors.ink).width('100%')
       if (this.planDispatchLabel(task, receiptAt)) {
         DispatchBindingLine({ binding: this.planDispatchLabel(task, receiptAt), compact: this.environment.isCompactSlab })
+      }
+      if (this.planTaskPrerequisiteText(item, task, receiptAt)) {
+        Text(this.planTaskPrerequisiteText(item, task, receiptAt))
+          .fontSize(Tokens.typeSize('secondary', this.environment.isCompactSlab))
+          .minFontScale(Tokens.typeMinScale('secondary'))
+          .maxFontScale(Tokens.typeMaxScale('secondary'))
+          .fontColor(Colors.secondary).width('100%')
+          .id('assistant.plan.task.prerequisites.' + String(index))
       }
       Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(Tokens.gap), cross: LengthMetrics.vp(Tokens.gap) } }) {
         if (Wire.text(task, 'machine')) Text(this.machineLabel(Wire.text(task, 'machine')))

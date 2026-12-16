@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/shellread"
 )
 
 func (c *shellCheck) invoke(words []shellWord, state *shellState, depth int) {
@@ -743,9 +744,13 @@ func readOnlyGH(words []shellWord) bool {
 		return false
 	}
 	args := wordValues(words)
+	if args[0] == "api" {
+		return shellread.GitHubQuery(args)
+	}
+	isRunList := len(args) >= 2 && args[0] == "run" && args[1] == "list"
 	for _, arg := range args[1:] {
 		flag, _, _ := strings.Cut(arg, "=")
-		if flag == "--web" || flag == "-w" {
+		if flag == "--web" || (flag == "-w" && !isRunList) {
 			return false
 		}
 	}
@@ -799,24 +804,23 @@ func readOnlyUtility(command string, args []shellWord) bool {
 	case "find":
 		return lacksOptionPrefix(values, "-delete", "-exec", "-ok", "-fprint", "-fprintf", "-fls")
 	case "fd", "fdfind":
-		_, ok := fileOperandsWithArgs(args, "HIusigFalLp01q", "dteEScj", []string{
-			"--hidden", "--no-ignore", "--no-ignore-vcs", "--no-ignore-parent", "--unrestricted",
-			"--case-sensitive", "--ignore-case", "--glob", "--fixed-strings", "--absolute-path",
-			"--list-details", "--follow", "--full-path", "--print0", "--quiet", "--prune",
-			"--strip-cwd-prefix", "--one-file-system", "--show-errors",
-		}, []string{
-			"--max-depth", "--min-depth", "--exact-depth", "--type", "--extension", "--exclude",
-			"--size", "--changed-within", "--changed-before", "--color", "--threads", "--max-results",
-			"--format", "--path-separator", "--ignore-file", "--search-path", "--base-directory",
-		})
-		return ok
+		return shellread.FdReads(values)
 	case "jq":
 		return lacksOptionPrefix(values, "--run-tests")
 	case "tree":
 		_, ok := fileOperandsWithShortArgs(args, "aAcCdDfFhiJlnNpqQrstuUvx", "LIP", []string{
-			"--dirsfirst", "--noreport", "--gitignore", "--prune", "--si", "--du",
+			"--dirsfirst", "--filesfirst", "--noreport", "--gitignore", "--prune", "--si", "--du",
+			"--ignore-case", "--matchdirs",
 		})
 		return ok
+	case "awk":
+		return shellread.AwkReads(values)
+	case "yq":
+		return shellread.YqReads(values)
+	case "lsof":
+		return shellread.LsofQuery(append([]string{command}, values...))
+	case "hostname":
+		return shellread.HostnameReads(values)
 	}
 	return false
 }

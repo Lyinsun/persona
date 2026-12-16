@@ -282,7 +282,9 @@ func TestRolePipelineAcceptsValidModelRoleHandles(t *testing.T) {
 }
 func TestRolePipelineStageZeroKeepsItsRoleOverTheDefault(t *testing.T) {
 	st := &pipelinePlanStore{profileTaskStore: &profileTaskStore{memStore: &memStore{}, plans: map[string]db.TaskPlanRow{}}, rp: newPipelineTestStore()}
-	s, _ := newQuietServiceOn(t, st)
+	s, f := newQuietServiceOn(t, st)
+	f.setItems()
+	seedVerifiedOwnerTurn(t, s, f, "server", "conv1", "Fix the login crash")
 	enablePipeline(t, s, map[string]assistantwire.ModelTier{
 		"review": {Launcher: "isoline-claude", DisplayName: "Reviewer"},
 	})
@@ -391,6 +393,7 @@ func TestRolePipelineSummaryClearsReworkAfterPass(t *testing.T) {
 func TestTrustedWriteRolePipelinePlanAutoStarts(t *testing.T) {
 	st := &pipelinePlanStore{profileTaskStore: &profileTaskStore{memStore: &memStore{}, plans: map[string]db.TaskPlanRow{}}, rp: newPipelineTestStore()}
 	s, f := newQuietServiceOn(t, st)
+	seedVerifiedOwnerTurn(t, s, f, s.mainMachine(t.Context()), "conv1", "Implement the fix")
 	enablePipeline(t, s, nil)
 	if err := s.store().PutSetting(t.Context(), trustSetting, []string{trustKey(PlanTask{Machine: "box", Cwd: "/code/app"})}); err != nil {
 		t.Fatal(err)

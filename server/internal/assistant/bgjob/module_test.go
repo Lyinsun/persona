@@ -30,8 +30,8 @@ type fixture struct {
 func (f *fixture) JobCaller(context.Context) w.Caller { return f.caller }
 func (f *fixture) JobStore() Store                    { return f }
 func (f *fixture) JobReady(context.Context) bool      { return !f.standby }
-func (f *fixture) JobRoute(context.Context, string) (string, string, bool) {
-	return "main", "", f.private
+func (f *fixture) JobRoute(context.Context, string) (string, string, bool, bool) {
+	return "main", "", f.private, !f.private
 }
 func (f *fixture) JobSignal(kind, to string, wake w.Wake) bool {
 	f.targets = append(f.targets, to)
@@ -103,7 +103,7 @@ func TestSupervisedJobsTools(t *testing.T) {
 		}
 	}
 	f.caller = leader
-	if _, err := m.call(ctx, "bgjob_register", json.RawMessage(`{"probe_kind":"extension_rpc"}`)); err == nil || !strings.Contains(err.Error(), "probe_unsupported") {
+	if _, err := m.call(ctx, "bgjob_register", json.RawMessage(`{"title":"Sync","probe_kind":"extension_rpc","probe_target":"demo","probe_spec":{"job_key":"one"}}`)); err == nil || !strings.Contains(err.Error(), "probe_unsupported") {
 		t.Fatal(err)
 	}
 	ref := `{"job_id":"` + string(f.j.ID) + `"`
@@ -149,7 +149,7 @@ func TestSupervisedJobsTools(t *testing.T) {
 		t.Fatal("acknowledged episode notified")
 	}
 	// No authorization path may ask the owner to approve internal monitoring.
-	for _, file := range []string{"tools.go", "module.go", "digest.go"} {
+	for _, file := range []string{"tools.go", "module.go", "extensions.go", "digest.go"} {
 		tree, err := parser.ParseFile(token.NewFileSet(), file, nil, 0)
 		if err != nil {
 			t.Fatal(err)
@@ -307,7 +307,7 @@ func TestSupervisedJobsSnoozeAndReadback(t *testing.T) {
 	f.snapshots[0].State = w.StateRunning
 	// A stale batch still reports failure. A forced read before escalation sees recovery.
 	stale := []w.JobSnapshot{{JobKey: "logs", State: w.StateFailed, ReasonCode: "read_failed"}}
-	if err := m.poll(ctx, f, f.j, stale, now.Add(time.Hour), false); err != nil {
+	if err := m.poll(ctx, f, f.j, stale, now.Add(time.Hour), false, nil); err != nil {
 		t.Fatal(err)
 	}
 	if len(f.wakes) != 1 || f.j.IncidentOpenedAt != nil || f.j.AckUntil != nil {
@@ -362,5 +362,98 @@ func TestSupervisedJobsRestRespectsSlowPolling(t *testing.T) {
 		if want := now.Add(min(15*time.Minute, delay)); !f.j.NextPollAt.Equal(want) {
 			t.Fatalf("next poll %v, want %v", f.j.NextPollAt, want)
 		}
+	}
+}
+
+func (f *fixture) ProbeJobs(context.Context, string) (w.JobsStatusResult, error) {
+	f.reads++
+	return w.JobsStatusResult{Jobs: f.snapshots}, f.readErr
+}
+func (f *fixture) JobHintConsumed(w.ExtensionID) {}
+func (f *fixture) JobHints() <-chan w.JobHint    { return nil }
+func (f *fixture) ProbeJob(context.Context, string, w.ProbeSpec) (w.JobSnapshot, error) {
+	f.reads++
+	return f.snapshots[0], f.readErr
+}
+func (f *fixture) WakeSupervisedJobs(_ context.Context, h w.JobHint) error {
+	if f.j.ProbeTarget == string(h.ExtensionID) && f.j.ProbeSpec.JobKey == h.JobKey {
+		f.j.NextPollAt = time.Now()
+	}
+	return nil
+}
+func TestSupervisedJobsExtensionRegistration(t *testing.T) {
+	ctx := t.Context()
+	_, f := registered(t)
+	keys := map[string]bool{f.j.DedupKey: true}
+	var b Binding
+	b.Bind(f)
+	m := WithExtensions(f, f, &b)
+	f.snapshots = []w.JobSnapshot{{State: w.StateRunning, Summary: "Bearer abcdefghijklmnopqrstuvwxyz", ActionHint: strings.Repeat("a", 300)}}
+	for _, kind := range []string{"extension_rpc", "extension_read_tool"} {
+		f.j = w.Job{}
+		spec := w.ProbeSpec{JobKey: "one"}
+		if kind == "extension_read_tool" {
+			spec.Tool = "sync_status"
+		}
+		title := "Sync"
+		args, _ := json.Marshal(registration{options: options{Title: &title}, Kind: kind, Target: "demo", Spec: spec})
+		if spec.Tool != "" {
+			if _, err := m.call(ctx, "bgjob_register", args); !errors.Is(err, errDenied) {
+				t.Fatal(err)
+			}
+			f.caller.MainSpace = true
+		}
+		if _, err := m.call(ctx, "bgjob_register", args); err != nil {
+			t.Fatal(err)
+		}
+		if keys[f.j.DedupKey] {
+			t.Fatal(f.j.DedupKey)
+		}
+		keys[f.j.DedupKey] = true
+		f.j.NextPollAt = time.Now().Add(time.Hour)
+		if spec.Tool == "" {
+			m.wake(ctx, w.JobHint{ExtensionID: "demo", JobKey: "one"})
+			if f.j.NextPollAt.After(time.Now()) || len(f.wakes) != 0 {
+				t.Fatal(f.j)
+			}
+		}
+		m.round(ctx, "", time.Now(), false)
+		if f.j.ObservedState != w.StateRunning || len(f.j.ActionHint) != 256 || f.j.Summary != "[redacted]" || len(f.wakes) != 0 {
+			t.Fatal(f.j)
+		}
+		f.snapshots[0].State = w.StateUnavailable
+		m.round(ctx, "", time.Now(), false)
+		if f.j.ConsecutiveProbeErr != 0 || f.j.ObservedState != w.StateUnavailable {
+			t.Fatal(f.j)
+		}
+		f.snapshots[0].State = w.StateRunning
+	}
+}
+
+func TestReadToolRegistrationPolicy(t *testing.T) {
+	f := &fixture{snapshots: []w.JobSnapshot{{State: w.StateRunning}}}
+	var b Binding
+	b.Bind(f)
+	m := WithExtensions(f, f, &b)
+	args := json.RawMessage(`{"title":"Sync","probe_kind":"extension_read_tool","probe_target":"demo","probe_spec":{"job_key":"one","tool":"sync_status","probe_args":{}}}`)
+	for _, caller := range []w.Caller{
+		{Session: "ordinary", Trusted: true, MainSpace: true},
+		{Session: "guest", Trusted: true, Leader: true, MainSpace: true, Guest: true},
+		{Session: "tainted", Trusted: true, Main: true, Tainted: true},
+		{Session: "space", Trusted: true, Leader: true},
+	} {
+		f.caller = caller
+		if _, err := m.call(t.Context(), "bgjob_register", args); !errors.Is(err, errDenied) || f.reads != 0 {
+			t.Fatal(caller, err)
+		}
+	}
+	f.caller = w.Caller{Session: "main", Main: true, Trusted: true}
+	f.readErr = errors.New("probe_unsupported")
+	if _, err := m.call(t.Context(), "bgjob_register", args); err != f.readErr || f.j.ID != "" {
+		t.Fatal(err, f.j)
+	}
+	f.readErr = nil
+	if _, err := m.call(t.Context(), "bgjob_register", args); err != nil || f.reads != 2 {
+		t.Fatal(err)
 	}
 }

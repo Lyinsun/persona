@@ -2352,3 +2352,17 @@ began: a linear ramp over a short distance has a visible start (a Mach band), wo
 finished is the media on the page itself, and a mask with eased stops over a longer run (`.avatar-tile-fade`: opaque
 to 60%, then 86/58/26/7% to clear), which also meets any background instead of assuming the page colour. Look at it
 over a flat colour in both themes before deciding a fade is invisible.
+
+## Off-main-thread Markdown: keep the worker lazy and the first-screen chunk graph stable (2026-12-16)
+
+Moving Markdown compilation and lowlight highlighting into a Web Worker (`ui/markdown.worker.ts`, spawned by
+`ui/markdown-worker.ts` with `new Worker(new URL(...), { type: "module" })`) left first-screen bytes unchanged, but an
+earlier draft raised the first-screen count by tens of bytes without touching a first-screen source file. Rolldown had
+renamed or reordered the shared `ReplyBlocks` + `lib/agent-embed` chunk after reordering `Markdown.tsx`'s imports, which
+changed the chunk names in the preload map measured by `src/startup-preload.ts` (`firstScreenBytes`). Name shared
+lazy chunks explicitly in the `src/chunk-groups.ts` plan (`named`), keep their imports in a stable order, and compare
+the exact printed first-screen line, not just "the build passed". Keep the
+worker protocol plain structured-clone data (a compact HAST render IR, token IR, tiny control messages): functions such
+as page override rehype plugins stay on the main thread and run on the returned tree. Tests without `Worker` take the
+synchronous same-pipeline fallback; test the worker protocol with a fake `Worker` and the service directly
+(`createMarkdownWorkerService`), never by moving Mermaid into the worker — it needs layout in its isolated iframe.

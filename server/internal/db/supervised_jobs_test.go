@@ -48,6 +48,21 @@ func TestSupervisedJobsEpochAndUniqueSource(t *testing.T) {
 	if err = d.SaveSupervisedJob(ctx, other); err != nil {
 		t.Fatal(err)
 	}
+	ext := other
+	ext.ID, ext.ProbeKind, ext.ProbeTarget, ext.ProbeSpec, ext.DedupKey = "ext", "extension_rpc", "demo", bgjobwire.ProbeSpec{JobKey: "one"}, "extension_rpc|demo|one||"
+	ext.NextPollAt = now.Add(time.Hour)
+	if err = d.SaveSupervisedJob(ctx, ext); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"other", "demo"} {
+		if err = d.WakeSupervisedJobs(ctx, bgjobwire.JobHint{ExtensionID: bgjobwire.ExtensionID(id), JobKey: "one"}); err != nil {
+			t.Fatal(err)
+		}
+		got, err := d.SupervisedJob(ctx, ext.ID)
+		if err != nil || got.ObservedState != "unknown" || got.NextPollAt.After(time.Now().Add(time.Minute)) != (id == "other") {
+			t.Fatal(got, err)
+		}
+	}
 	if _, err = connectTestDB(t).TakeoverManagerWriterLease(ctx, "next", time.Minute); err != nil {
 		t.Fatal(err)
 	}

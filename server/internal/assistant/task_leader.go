@@ -862,8 +862,12 @@ func (s *Service) leaderReview(ctx context.Context, lead TodoAgent, args json.Ra
 	over, overSafetyCap, overCount := false, false, 0
 	var criteriaErr, findingErr, autoReviewErr, resumedErr error
 	var delivery *reviewDelivery
+	var readonly bool
 	if verdict == reviewAccepted {
 		var err error
+		if readonly, err = s.readonlyStage(ctx, t.ID); err != nil {
+			return "", err
+		}
 		if delivery, err = s.qualifyDelivery(ctx, t); err != nil {
 			return "", err
 		}
@@ -891,6 +895,14 @@ func (s *Service) leaderReview(ctx context.Context, lead TodoAgent, args json.Ra
 	if verdict == reviewAccepted || verdict == reviewCancelled {
 		guard = func(cur Todo) bool {
 			curOpen = cur.DoneAt == nil
+			if curOpen && verdict == reviewAccepted {
+				if findingErr = cur.requireMatterReport(readonly); findingErr != nil {
+					return false
+				}
+				if findingErr = s.acceptMatterStep(ctx, cur, acceptanceGapDisposition{}, false, true); findingErr != nil {
+					return false
+				}
+			}
 			if !(verdict == reviewCancelled && staleInvestigationCancelAllowed(cur, cancelCheckedAgents, cancelWorkersGone)) {
 				findingErr = s.investigationTransitionErrorWithProbe(ctx, cur, cur.Supervision, nil, staleCheckedAgents, staleWorkersGone)
 			}
