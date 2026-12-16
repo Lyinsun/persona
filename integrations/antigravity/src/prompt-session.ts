@@ -309,7 +309,8 @@ export function comparablePromptText(text: unknown) {
 function emptyPrompt(turn: RetryTurn, result: PromptResult | undefined, steps: readonly TurnStep[]) {
   return !isCompactCommand(turn.userText) && result?.stopReason === "end_turn" &&
     turn.liveSteps[0]?.type === "USER_INPUT" && !promptWork(turn, steps) && !steps.some(step =>
-      step.type === "ERROR_MESSAGE" || ["ERROR", "CANCELLED", "CANCELED"].includes(step.status ?? ""));
+      step.type === "ERROR_MESSAGE" ||
+      ["ERROR", "CANCELLED", "CANCELED"].includes((step.status ?? "").replace(/^CORTEX_STEP_STATUS_/, "")));
 }
 
 export function createPromptRetries(options: {

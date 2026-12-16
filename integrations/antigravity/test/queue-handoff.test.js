@@ -789,12 +789,28 @@ test('dual-digest fullContent rejects mismatched identity, source, status, and t
     assert.equal(fx.q.lookup(SESSION, fx.input.clientMsgId), 'uncertain')
   }
   {
-    // 1c. Compact (no ID, truncated) + Full (same text, status: CANCELLED).
-    const fx = nativeQueue(t, text)
-    const compact = { ...fx.step, content: compactContent, truncated_fields: ['content'] }
-    writeFileSync(join(fx.logs, 'transcript_full.jsonl'), JSON.stringify({ ...fx.step, content: fullExport, status: 'CANCELLED' }) + '\n')
-    assert.equal(await fx.check([compact]), undefined)
-    assert.equal(fx.q.lookup(SESSION, fx.input.clientMsgId), 'uncertain')
+    // 1c. Compact (no ID, truncated) + Full (same text, cancelled status in short or Cortex enum form).
+    {
+      const fx = nativeQueue(t, text)
+      const compact = { ...fx.step, content: compactContent, truncated_fields: ['content'] }
+      writeFileSync(join(fx.logs, 'transcript_full.jsonl'), JSON.stringify({ ...fx.step, content: fullExport, status: 'CANCELLED' }) + '\n')
+      assert.equal(await fx.check([compact]), undefined)
+      assert.equal(fx.q.lookup(SESSION, fx.input.clientMsgId), 'uncertain')
+    }
+    for (const status of ['CANCELLED', 'CANCELED', 'CORTEX_STEP_STATUS_CANCELLED', 'CORTEX_STEP_STATUS_CANCELED']) {
+      const fx = nativeQueue(t, text)
+      const compact = { ...fx.step, content: compactContent, truncated_fields: ['content'], status }
+      writeFileSync(join(fx.logs, 'transcript_full.jsonl'), JSON.stringify({ ...fx.step, content: fullExport, status }) + '\n')
+      assert.equal(await fx.check([compact]), undefined, status)
+      assert.equal(fx.q.lookup(SESSION, fx.input.clientMsgId), 'uncertain', status)
+
+      // Full step with explicit client_msg_id and cancelled status must not pair with a compact record via compatibleFullRecord.
+      const fxFull = nativeQueue(t, text)
+      writeFileSync(join(fxFull.logs, 'transcript.jsonl'), JSON.stringify({ ...fxFull.step, content: compactContent, truncated_fields: ['content'], status }) + '\n')
+      const fullStep = { ...fxFull.step, content: fullExport, status, client_msg_id: fxFull.input.clientMsgId }
+      assert.deepEqual(await fxFull.check([fullStep]), [], status)
+      assert.equal(fxFull.q.clientMsgId(SESSION, fxFull.step.step_index, cleanUserText(compactContent), 1, fxFull.step.created_at), undefined, `${status} must not attach compact digest`)
+    }
   }
   {
     // 1d. Compact (explicit ID, truncated) + Full (no ID, completely different text): confirms compact only, never attaches unrelated full text digest.

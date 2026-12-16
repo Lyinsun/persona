@@ -418,7 +418,8 @@ function compatibleFullRecord(
   if (!compactStep.created_at || fullCandidate.created_at !== compactStep.created_at) return false;
   if (fullCandidate.type !== "USER_INPUT" || (compactStep.type && fullCandidate.type !== compactStep.type)) return false;
   if (!explicitInput(fullCandidate)) return false;
-  if (fullCandidate.status === "CANCELLED" || fullCandidate.status === "CANCELED") return false;
+  const fullStatus = fullCandidate.status?.replace(/^CORTEX_STEP_STATUS_/, "");
+  if (fullStatus === "CANCELLED" || fullStatus === "CANCELED") return false;
   if (compactStep.status && fullCandidate.status !== compactStep.status) return false;
   if (compactStep.source && fullCandidate.source && fullCandidate.source !== compactStep.source) return false;
   if (compactStep.client_msg_id && compactStep.client_msg_id !== expectedClientMsgId) return false;

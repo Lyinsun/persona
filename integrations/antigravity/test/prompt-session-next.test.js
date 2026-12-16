@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { PromptSession } from '../lib/prompt-session.js'
+import { createPromptRetries, PromptSession } from '../lib/prompt-session.js'
 
 async function openPromptSession() {
   let release
@@ -118,4 +118,34 @@ test('next expires an unshifted incompatible head once and parks until the promp
   close()
   const next = await waiting
   assert.equal(next, first)
+})
+
+test('retryPrompt does not replay a turn whose exported step failed or cancelled with a CORTEX_STEP_STATUS_* enum', async () => {
+  for (const status of ['CORTEX_STEP_STATUS_ERROR', 'CORTEX_STEP_STATUS_CANCELLED', 'CORTEX_STEP_STATUS_CANCELED']) {
+    const exportedSteps = [
+      { step_index: 1, type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE', created_at: '2026-12-16T00:00:00.000Z', content: 'Hello' },
+      { step_index: 2, type: 'PLANNER_RESPONSE', status, content: '' },
+    ]
+    const retries = createPromptRetries({ exported: () => exportedSteps, signInRequired: /$^/, delayMs: 0 })
+    let sent = 0
+    const outcome = await retries.retryPrompt('s1', {
+      userText: 'Hello',
+      streamingText: '',
+      pendingThought: '',
+      activeThoughtStep: null,
+      toolActivity: false,
+      liveSteps: [{ type: 'USER_INPUT' }],
+      exportedBaseMax: 0,
+      priorPending: [],
+      inputCount: 1,
+      startedIso: '2026-12-16T00:00:00.000Z',
+    }, {
+      result: { stopReason: 'end_turn' },
+      cancelled: () => false,
+      closeError: () => undefined,
+      send: async () => { sent++; return { result: { stopReason: 'end_turn' } } },
+    })
+    assert.equal(outcome, undefined, status)
+    assert.equal(sent, 0, `${status} must not trigger empty-prompt replay`)
+  }
 })

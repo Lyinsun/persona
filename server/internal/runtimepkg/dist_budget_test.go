@@ -651,7 +651,9 @@ func TestDistBudget(t *testing.T) {
 	// Bounding foreground latency: waiting a bounded native-error window in Antigravity prepareTranscript and
 	// preempting lower-priority huge transcript reads for foreground reads (`integrations/antigravity/lib/{runtime,map}.js`)
 	// add 401 B packed (507,720 B -> 508,121 B, exact measured size with Go 1.27.4).
-	const budget = 508_121
+	// Normalizing CORTEX_STEP_STATUS_* failure/cancelled statuses in `integrations/antigravity/src/{live-tps,prompt-session,queued-inputs}.ts`
+	// (`lib/{live-tps,prompt-session,queued-inputs}.js`, #33696) adds 58 B packed (508,121 B -> 508,179 B, exact measured size with Go 1.27.4).
+	const budget = 508_179
 	_, out := generateIntegrations(t)
 	entries, err := os.ReadDir(out)
 	if err != nil {

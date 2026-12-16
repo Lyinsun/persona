@@ -151,6 +151,14 @@ describe("live-tps estimator and tracker", () => {
     ];
     // The failed model step written with the error does not end the retry; the attempt now running is the next one.
     assert.deepEqual(turnRetryFromSteps(steps, 2), { error: "stream reading error: unexpected EOF", attempt: 2 });
+    // Cortex enum failure/cancelled statuses on a following failed PLANNER_RESPONSE also preserve the retry.
+    for (const status of ["CORTEX_STEP_STATUS_ERROR", "CORTEX_STEP_STATUS_CANCELLED", "CORTEX_STEP_STATUS_CANCELED"]) {
+      assert.deepEqual(
+        turnRetryFromSteps([...steps, { step_index: 5, type: "PLANNER_RESPONSE", status }], 2),
+        { error: "stream reading error: unexpected EOF", attempt: 2 },
+        status,
+      );
+    }
     // Steps of earlier turns are not this turn's retry.
     assert.equal(turnRetryFromSteps(steps.slice(0, 3), 2), null);
     // A later failure replaces it.

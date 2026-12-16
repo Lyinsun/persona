@@ -110,7 +110,9 @@ export function turnOutputTokensFromSteps(steps: readonly LiveStepLike[] | undef
 const AGY_RETRY_RE = /^API error \(attempt (\d+)\):[ \t]*([\s\S]*)$/;
 
 function failedStatus(status: unknown): boolean {
-  return status === "ERROR" || status === "CANCELLED" || status === "CANCELED";
+  if (typeof status !== "string") return false;
+  const norm = status.startsWith("CORTEX_STEP_STATUS_") ? status.slice(19) : status;
+  return norm === "ERROR" || norm === "CANCELLED" || norm === "CANCELED";
 }
 
 /** The retry agy is in after the turn's newest steps (those past `baseMax`), or null. An ERROR_MESSAGE with agy's
