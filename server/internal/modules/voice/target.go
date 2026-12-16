@@ -201,19 +201,26 @@ func (c *conversation) prepare(ctx context.Context, machine, session string, rec
 			page, pageErr = hub.lastTurns(opt, machine, session, c.snapshotTurns())
 		}()
 	}
-	var packet *outboundCallPacket
-	if c.outboundCall != nil && c.outboundCall.packet == nil && c.outboundCall.callRef != "" {
-		callRef := c.outboundCall.callRef
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			if p, perr := hub.urgentCall(opt, callRef); perr == nil {
-				packet = p
-			}
-		}()
-	}
 	bctx, bcancel := context.WithTimeout(ctx, bindTimeout)
 	defer bcancel()
+	var callCheck chan struct {
+		res urgentCallLookup
+		err error
+	}
+	if c.outboundCall != nil && c.outboundCall.callRef != "" {
+		callRef := c.outboundCall.callRef
+		callCheck = make(chan struct {
+			res urgentCallLookup
+			err error
+		}, 1)
+		go func() {
+			res, cerr := hub.urgentCall(bctx, callRef)
+			callCheck <- struct {
+				res urgentCallLookup
+				err error
+			}{res, cerr}
+		}()
+	}
 	var m *proto.Machine
 	var merr error
 	wg.Add(1)
@@ -237,6 +244,27 @@ func (c *conversation) prepare(ctx context.Context, machine, session string, rec
 		wg.Wait()
 		c.logf("bind %s/%s: %s", machine, session, hubOutcome(err))
 		return prepared{err: &codedError{msg: "连不上 Persona，没能找到要绑定的对话"}} // no code: not known to be gone
+	}
+	var packet *outboundCallPacket
+	if callCheck != nil {
+		checked := <-callCheck
+		if checked.err != nil {
+			wg.Wait()
+			return prepared{err: &codedError{code: codeCallInvalid, msg: "outbound call could not be verified"}}
+		}
+		if checked.res.callState != "answered" && checked.res.callState != "ringing" {
+			wg.Wait()
+			return prepared{err: &codedError{code: codeCallInvalid, msg: "outbound call is not active"}}
+		}
+		if !checked.res.answeredAt.IsZero() && time.Since(checked.res.answeredAt) > maxOutboundCallAnswerAge {
+			wg.Wait()
+			return prepared{err: &codedError{code: codeCallInvalid, msg: "outbound call answer window expired"}}
+		}
+		if checked.res.conversation != "" && checked.res.conversation != session {
+			wg.Wait()
+			return prepared{err: &codedError{code: codeCallInvalid, msg: "outbound call belongs to another conversation"}}
+		}
+		packet = checked.res.packet
 	}
 	if room != nil {
 		if err := c.checkRoom(recording, <-room, machine, session); err != nil {

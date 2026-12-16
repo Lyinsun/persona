@@ -22,6 +22,14 @@ const (
 // PushTypes is the capability list returned by /relay/v1/health.
 var PushTypes = []string{"alert", "background", "liveactivity", "voip"}
 
+// ClampVoIPTTL normalizes a VoIP push TTL in seconds to DefaultVoIPTTL..MaxVoIPTTL.
+func ClampVoIPTTL(ttl int) int {
+	if ttl <= 0 {
+		return DefaultVoIPTTL
+	}
+	return min(ttl, MaxVoIPTTL)
+}
+
 // RegisterRequest is exchanged for a grant at /relay/v1/register.
 type RegisterRequest struct {
 	APNSToken string `json:"apns_token"`

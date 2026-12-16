@@ -33,21 +33,57 @@ export interface OutboundVoiceRequest {
 
 /** How long a request waits for its page to show the conversation, unless it says otherwise. */
 const REQUEST_MS = 20_000;
+const DEFAULT_FALLBACK_MS = 2_000;
 
 interface PendingVoiceRequest {
   mid: string;
   sid: string;
   until: number;
   outbound?: OutboundVoiceRequest;
+  deadlineTimer?: ReturnType<typeof setTimeout>;
+  settle?: (outcome: "ready" | "fallback") => void;
 }
 
 let pending: PendingVoiceRequest | null = null;
 const listeners = new Set<() => void>();
 
+function clearPendingDeadline(p: PendingVoiceRequest | null): void {
+  if (p?.deadlineTimer !== undefined) {
+    clearTimeout(p.deadlineTimer);
+    p.deadlineTimer = undefined;
+  }
+}
+
 /** Asks for a voice call in conversation sid on computer mid (one at a time: a newer request replaces it), for `within`
- *  ms from now (a call pressed where its conversation was still to be opened asks once it is open, for longer). */
+ *  ms from now (a call pressed where its conversation was still to be opened asks once it is open, for longer).
+ *  When `outbound` is provided, its fallback timer starts immediately at answer time so a missing or unready page
+ *  cannot hang past `fallbackAfterMs` (default 2000 ms). */
 export function requestVoiceCall(mid: string, sid: string, within = REQUEST_MS, outbound?: OutboundVoiceRequest): void {
-  pending = { mid, sid, until: Date.now() + within, outbound };
+  clearPendingDeadline(pending);
+  let req: PendingVoiceRequest;
+  if (outbound?.onOutcome) {
+    let settled = false;
+    const rawOnOutcome = outbound.onOutcome;
+    const settle = (outcome: "ready" | "fallback") => {
+      if (settled) return;
+      settled = true;
+      clearPendingDeadline(req);
+      if (pending === req) pending = null;
+      rawOnOutcome(outcome);
+    };
+    const fallbackMs = Math.max(1, outbound.fallbackAfterMs ?? outbound.contextPacket?.fallback_after_ms ?? DEFAULT_FALLBACK_MS);
+    req = {
+      mid,
+      sid,
+      until: Date.now() + within,
+      outbound: { ...outbound, fallbackAfterMs: fallbackMs, onOutcome: settle },
+      settle,
+    };
+    req.deadlineTimer = setTimeout(() => settle("fallback"), fallbackMs);
+  } else {
+    req = { mid, sid, until: Date.now() + within, outbound };
+  }
+  pending = req;
   listeners.forEach((l) => l());
 }
 
@@ -56,12 +92,16 @@ export function takeVoiceCall(mid: string, sid: string): boolean {
   return takeVoiceCallRequest(mid, sid) !== null;
 }
 
-/** Takes the pending request for this conversation along with any outbound call metadata. */
+/** Takes the pending request for this conversation along with any outbound call metadata.
+ *  The answer-moment deadline timer remains armed until `outbound.onOutcome("ready" | "fallback")` settles. */
 export function takeVoiceCallRequest(mid: string, sid: string): { outbound?: OutboundVoiceRequest } | null {
   const p = pending;
   if (!p || p.mid !== mid || p.sid !== sid) return null;
   pending = null;
-  if (Date.now() > p.until) return null;
+  if (Date.now() > p.until) {
+    p.settle?.("fallback");
+    return null;
+  }
   return { outbound: p.outbound };
 }
 

@@ -50,6 +50,7 @@ describe("UrgentCallSettingsRows", () => {
       },
       auto_tightenings: [
         {
+          id: "t_rec1",
           rule_id: "oncall",
           change: "severity_p0_only",
           applied_at: "2026-12-16T06:00:00Z",
@@ -58,6 +59,9 @@ describe("UrgentCallSettingsRows", () => {
         },
       ],
     };
+    const candidates = [
+      { sender_app: "cli_example_oncall", sender_name: "Oncall Bot", chat_id: "oc_oncall", chat_name: "Oncall Notice" },
+    ];
     const puts: UrgentCallSettingsData[] = [];
     const undos: unknown[] = [];
 
@@ -74,14 +78,14 @@ describe("UrgentCallSettingsRows", () => {
             triggers: { oncall: { ...(settings.triggers?.oncall ?? { enabled: true }), min_severity: "P1" } },
             auto_tightenings: [],
           };
-          return json({ can_write: true, today: 1, settings });
+          return json({ can_write: true, today: 1, settings, oncall_candidates: candidates });
         }
         if (url.includes("/assistant/urgent-call")) {
           if (method === "PUT" && body) {
             settings = body as UrgentCallSettingsData;
             puts.push(settings);
           }
-          return json({ can_write: true, today: 1, settings });
+          return json({ can_write: true, today: 1, settings, oncall_candidates: candidates });
         }
         return json({});
       }),
@@ -106,9 +110,17 @@ describe("UrgentCallSettingsRows", () => {
     )!;
     expect(oncallSwitch.getAttribute("aria-checked")).toBe("false");
 
-    // Turn oncall trigger on -> reveals push window (default 3 min), severity, and P0 quiet override (default off).
+    // Turn oncall trigger on -> shows empty-source notice and pre-populated candidate bot checkbox.
     await act(async () => oncallSwitch.click());
     await flush();
+    expect(host.querySelector('[data-testid="urgent-oncall-sources-empty"]')).not.toBeNull();
+    const candBox = host.querySelector<HTMLInputElement>('[data-testid="urgent-oncall-source-cli_example_oncall"]')!;
+    expect(candBox).not.toBeNull();
+    await act(async () => candBox.click());
+    await flush();
+    expect(puts.at(-1)?.triggers?.oncall?.trusted_senders).toEqual(["cli_example_oncall"]);
+    expect(host.querySelector('[data-testid="urgent-oncall-sources-empty"]')).toBeNull();
+
     const p0QuietSwitch = host.querySelector<HTMLButtonElement>(
       '[data-settings-row="notify-urgent-oncall-p0-quiet"] [role="switch"]',
     )!;
@@ -118,12 +130,12 @@ describe("UrgentCallSettingsRows", () => {
     await flush();
     expect(puts.at(-1)?.oncall_p0_break_quiet).toBe(true);
 
-    // Undo auto-tightening button calls undo-tighten endpoint and removes the notice.
-    const undoBtn = host.querySelector<HTMLButtonElement>('[data-testid="urgent-undo-tighten-oncall"]')!;
+    // Undo auto-tightening button calls undo-tighten endpoint with the exact record id and removes the notice.
+    const undoBtn = host.querySelector<HTMLButtonElement>('[data-testid="urgent-undo-tighten-t_rec1"]')!;
     expect(undoBtn).not.toBeNull();
     await act(async () => undoBtn.click());
     await flush();
-    expect(undos).toEqual([{ rule_id: "oncall" }]);
-    expect(host.querySelector('[data-testid="urgent-undo-tighten-oncall"]')).toBeNull();
+    expect(undos).toEqual([{ id: "t_rec1", rule_id: "oncall" }]);
+    expect(host.querySelector('[data-testid="urgent-undo-tighten-t_rec1"]')).toBeNull();
   });
 });

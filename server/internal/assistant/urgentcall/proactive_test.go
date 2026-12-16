@@ -145,6 +145,7 @@ func TestEvaluateOncallGates(t *testing.T) {
 				Enabled:           true,
 				PushWindowMinutes: 3,
 				MinSeverity:       connectorwire.OncallSeverityP1,
+				TrustedSenders:    []string{"cli_example_oncall"},
 			},
 		}
 		return set
@@ -154,11 +155,14 @@ func TestEvaluateOncallGates(t *testing.T) {
 			ItemKey:   "lark:oc_oncall:100",
 			Source:    "larkcli",
 			Title:     "Oncall Notice",
-			Summary:   "IndexService 5xx spike",
-			ChatName:  "IndexService Oncall Notice",
+			Summary:   "Example service 5xx spike",
+			SenderApp: "cli_example_oncall",
+			Chat:      "oc_oncall",
+			ChatName:  "Oncall Notice",
 			Severity:  connectorwire.OncallSeverityP1,
 			Assigned:  true,
 			Mentioned: false,
+			SentAt:    daytime.Add(-1 * time.Minute),
 		}
 	}
 
@@ -232,11 +236,14 @@ func TestEvaluateOncallGates(t *testing.T) {
 		set.OncallP0BreakQuiet = false
 		inP0 := baseIn()
 		inP0.Severity = connectorwire.OncallSeverityP0
+		inP0.SentAt = nighttime.Add(-1 * time.Minute)
+		inP1 := baseIn()
+		inP1.SentAt = nighttime.Add(-1 * time.Minute)
 
 		if ok, why := EvaluateOncall(set, inP0, assistantwire.UrgentCallPresence{}, nil, nighttime, loc); ok || why != SkipQuiet {
 			t.Fatalf("P0 quiet off got ok=%v why=%q, want %s", ok, why, SkipQuiet)
 		}
-		if ok, why := EvaluateOncall(set, baseIn(), assistantwire.UrgentCallPresence{}, nil, nighttime, loc); ok || why != SkipQuiet {
+		if ok, why := EvaluateOncall(set, inP1, assistantwire.UrgentCallPresence{}, nil, nighttime, loc); ok || why != SkipQuiet {
 			t.Fatalf("P1 quiet off got ok=%v why=%q, want %s", ok, why, SkipQuiet)
 		}
 
@@ -244,8 +251,37 @@ func TestEvaluateOncallGates(t *testing.T) {
 		if ok, why := EvaluateOncall(set, inP0, assistantwire.UrgentCallPresence{}, nil, nighttime, loc); !ok || why != "" {
 			t.Fatalf("P0 quiet override on got ok=%v why=%q, want true", ok, why)
 		}
-		if ok, why := EvaluateOncall(set, baseIn(), assistantwire.UrgentCallPresence{}, nil, nighttime, loc); ok || why != SkipQuiet {
+		if ok, why := EvaluateOncall(set, inP1, assistantwire.UrgentCallPresence{}, nil, nighttime, loc); ok || why != SkipQuiet {
 			t.Fatalf("P1 quiet override on got ok=%v why=%q, want %s", ok, why, SkipQuiet)
+		}
+	})
+
+	t.Run("trusted source, built-in larkcli only, and freshness gates", func(t *testing.T) {
+		set := baseSet()
+		trig := set.OncallTrigger()
+		trig.TrustedSenders = nil
+		set.Triggers[assistantwire.UrgentTriggerOncall] = trig
+		if ok, why := EvaluateOncall(set, baseIn(), assistantwire.UrgentCallPresence{}, nil, daytime, loc); ok || why != SkipNoTrustedSource {
+			t.Fatalf("empty trusted_senders got ok=%v why=%q, want %s", ok, why, SkipNoTrustedSource)
+		}
+
+		set = baseSet()
+		untrusted := baseIn()
+		untrusted.SenderApp = "cli_other_bot"
+		if ok, why := EvaluateOncall(set, untrusted, assistantwire.UrgentCallPresence{}, nil, daytime, loc); ok || why != SkipUntrustedSource {
+			t.Fatalf("untrusted sender got ok=%v why=%q, want %s", ok, why, SkipUntrustedSource)
+		}
+
+		external := baseIn()
+		external.Source = "lark"
+		if ok, why := EvaluateOncall(set, external, assistantwire.UrgentCallPresence{}, nil, daytime, loc); ok || why != SkipNoRule {
+			t.Fatalf("non-larkcli external source got ok=%v why=%q, want %s", ok, why, SkipNoRule)
+		}
+
+		stale := baseIn()
+		stale.SentAt = daytime.Add(-30 * time.Minute)
+		if ok, why := EvaluateOncall(set, stale, assistantwire.UrgentCallPresence{}, nil, daytime, loc); ok || why != SkipStale {
+			t.Fatalf("stale card got ok=%v why=%q, want %s", ok, why, SkipStale)
 		}
 	})
 
@@ -273,6 +309,7 @@ func TestOncallPushWindowAndEscalationLifecycle(t *testing.T) {
 		Enabled:           true,
 		PushWindowMinutes: 3,
 		MinSeverity:       connectorwire.OncallSeverityP1,
+		TrustedSenders:    []string{"cli_example_oncall"},
 	}
 	if err := st.PutSetting(ctx, SettingsKey, set); err != nil {
 		t.Fatal(err)
@@ -282,12 +319,15 @@ func TestOncallPushWindowAndEscalationLifecycle(t *testing.T) {
 	c.ObserveOncallInbox(ctx, []assistantwire.UrgentCallOncallInput{{
 		ItemKey:   "lark:oc_idx:42",
 		Source:    "larkcli",
-		Title:     "IndexService Oncall Notice",
+		Title:     "Oncall Notice",
 		Summary:   "High error rate https://internal.invalid/alert/42 by Alice",
-		ChatName:  "IndexService Oncall Notice",
+		SenderApp: "cli_example_oncall",
+		Chat:      "oc_idx",
+		ChatName:  "Oncall Notice",
 		TicketRef: "INC-42",
 		Severity:  connectorwire.OncallSeverityP0,
 		Assigned:  true,
+		SentAt:    t0,
 	}}, t0)
 
 	// Push first, no ring yet.
@@ -313,7 +353,7 @@ func TestOncallPushWindowAndEscalationLifecycle(t *testing.T) {
 		t.Fatalf("at +3m: rings=%d, want 1", len(h.ringer.rings))
 	}
 	ringID := h.ringer.rings[0].ID.String()
-	rt := c.loadRuntime(ctx)
+	rt, _ := c.loadRuntime(ctx)
 	pkt, ok := rt.Packets[ringID]
 	if !ok || pkt.Purpose != assistantwire.OutboundPurposeOncall || pkt.FallbackAfterMS != DefaultRealtimeFallbackMS {
 		t.Fatalf("unexpected context packet: ok=%v pkt=%+v", ok, pkt)
@@ -325,12 +365,15 @@ func TestOncallPushWindowAndEscalationLifecycle(t *testing.T) {
 	// Second item handled within window must NOT escalate to a call.
 	t1 := t0.Add(20 * time.Minute)
 	c.ObserveOncallInbox(ctx, []assistantwire.UrgentCallOncallInput{{
-		ItemKey:  "lark:oc_idx:43",
-		Source:   "larkcli",
-		ChatName: "IndexService Oncall Notice",
-		Summary:  "Handled quickly",
-		Severity: connectorwire.OncallSeverityP1,
-		Assigned: true,
+		ItemKey:   "lark:oc_idx:43",
+		Source:    "larkcli",
+		SenderApp: "cli_example_oncall",
+		Chat:      "oc_idx",
+		ChatName:  "Oncall Notice",
+		Summary:   "Handled quickly",
+		Severity:  connectorwire.OncallSeverityP1,
+		Assigned:  true,
+		SentAt:    t1,
 	}}, t1)
 	h.presence.ItemHandled = true
 	c.processPendingEscalations(ctx, t1.Add(3*time.Minute))

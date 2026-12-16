@@ -36,21 +36,7 @@ func (s *Service) urgentRulesSetting() ownSetting {
 }
 
 func (s *Service) getUrgentRules(ctx context.Context) (string, error) {
-	set, err := s.urgentcall().Settings(ctx)
-	if err != nil {
-		return "", err
-	}
-	var b strings.Builder
-	if set.Enabled {
-		b.WriteString("Urgent calls are on. What counts as urgent (id: rule):\n")
-	} else {
-		b.WriteString("Urgent calls are off (the owner turns them on in Settings › Urgent calls). The rules would be (id: rule):\n")
-	}
-	language := s.urgentcall().Language(ctx)
-	for _, r := range set.Rules {
-		fmt.Fprintf(&b, "- %s: %s\n", r.ID, urgentcall.RuleText(r, language))
-	}
-	return b.String(), nil
+	return s.urgentcall().FormatRulesSummary(ctx)
 }
 
 func (s *Service) changeUrgentRules(ctx context.Context, action string, raw json.RawMessage) (*ownChange, error) {
@@ -87,9 +73,7 @@ func (s *Service) changeUrgentRules(ctx context.Context, action string, raw json
 		return &ownChange{cardText: func(l i18n.Lang) string {
 			return i18n.T(l, "assistant-urgent_call.rule_add", i18n.Args{"text": v.Text})
 		}, apply: func(ctx context.Context) (string, error) {
-			return s.editUrgentRules(ctx, func(rules []urgentcall.Rule) ([]urgentcall.Rule, error) {
-				return append(rules, urgentcall.Rule{ID: id, Text: v.Text}), nil
-			}, fmt.Sprintf("Added rule %s: %s", id, v.Text))
+			return s.urgentcall().AddRule(ctx, id, v.Text)
 		}}, nil
 	case "update", "remove":
 		if at < 0 {
@@ -103,47 +87,14 @@ func (s *Service) changeUrgentRules(ctx context.Context, action string, raw json
 				cardText: func(l i18n.Lang) string {
 					return i18n.T(l, "assistant-urgent_call.rule_update", i18n.Args{"old": old, "text": v.Text})
 				}, apply: func(ctx context.Context) (string, error) {
-					return s.editUrgentRules(ctx, func(rules []urgentcall.Rule) ([]urgentcall.Rule, error) {
-						i := slices.IndexFunc(rules, func(r urgentcall.Rule) bool { return r.ID == v.ID })
-						if i < 0 {
-							return nil, fmt.Errorf("rule %s is gone", v.ID)
-						}
-						rules[i].Text = v.Text
-						return rules, nil
-					}, fmt.Sprintf("Rule %s now says: %s", v.ID, v.Text))
+					return s.urgentcall().UpdateRule(ctx, v.ID, v.Text)
 				}}, nil
 		}
 		return &ownChange{cardText: func(l i18n.Lang) string {
 			return i18n.T(l, "assistant-urgent_call.rule_remove", i18n.Args{"text": old})
 		}, apply: func(ctx context.Context) (string, error) {
-			return s.editUrgentRules(ctx, func(rules []urgentcall.Rule) ([]urgentcall.Rule, error) {
-				return slices.DeleteFunc(rules, func(r urgentcall.Rule) bool { return r.ID == v.ID }), nil
-			}, fmt.Sprintf("Removed rule %s.", v.ID))
+			return s.urgentcall().RemoveRule(ctx, v.ID)
 		}}, nil
 	}
 	return nil, fmt.Errorf("unknown action %q", action)
-}
-
-// editUrgentRules changes the stored list and answers done.
-func (s *Service) editUrgentRules(ctx context.Context, edit func([]urgentcall.Rule) ([]urgentcall.Rule, error), done string) (string, error) {
-	st := s.store()
-	if st == nil {
-		return "", errors.New("no database on this hub")
-	}
-	set, err := s.urgentcall().Settings(ctx)
-	if err != nil {
-		return "", err
-	}
-	rules, err := edit(slices.Clone(set.Rules))
-	if err != nil {
-		return "", err
-	}
-	set.Rules = rules
-	if err := set.Check(); err != nil {
-		return "", errors.New("the rule list would not be valid")
-	}
-	if err := st.PutSetting(ctx, urgentcall.SettingsKey, set); err != nil {
-		return "", err
-	}
-	return done, nil
 }

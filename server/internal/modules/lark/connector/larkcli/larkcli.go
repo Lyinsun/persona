@@ -54,23 +54,26 @@ type Connector struct {
 	managedInboxVisibilityInvalid  bool
 	// triageRules are the user's triage rules for lark-cli's Inbox items, in their words (options.triage_rules): the
 	// Inbox's triage reads them instead of the global inbox.rules.
-	releaseCardRules  []ReleaseCardRule
-	triageRules       string
-	inboxState        persistedInboxState
-	inboxStateLoaded  bool
-	inboxCollecting   bool
-	inboxPendingMove  bool
-	inboxSavedThings  [sha256.Size]byte
-	inboxSavedState   [sha256.Size]byte
-	inboxLegacyState  *persistedInboxState // fallback until the first separate progress write
-	inboxStore        StateStore
-	inboxPrefer       string
-	gatewayAvailable  func(context.Context) bool
-	inboxPoll         time.Duration
-	inboxPageLimit    int
-	inboxDirectOffset int
-	inboxBotAppID     string
-	inboxBotOpenID    string
+	releaseCardRules []ReleaseCardRule
+	triageRules      string
+	// Explicit trusted oncall bot senders (app_id/open_bot_id) and optional chat IDs; empty means no card triggers oncall.
+	oncallTrustedSenders map[string]struct{}
+	oncallTrustedChats   map[string]struct{}
+	inboxState           persistedInboxState
+	inboxStateLoaded     bool
+	inboxCollecting      bool
+	inboxPendingMove     bool
+	inboxSavedThings     [sha256.Size]byte
+	inboxSavedState      [sha256.Size]byte
+	inboxLegacyState     *persistedInboxState // fallback until the first separate progress write
+	inboxStore           StateStore
+	inboxPrefer          string
+	gatewayAvailable     func(context.Context) bool
+	inboxPoll            time.Duration
+	inboxPageLimit       int
+	inboxDirectOffset    int
+	inboxBotAppID        string
+	inboxBotOpenID       string
 
 	// chatRecords are the chats' own records a conversation page read (threads.go conversationChat), by chat id.
 	recordsMu   sync.Mutex

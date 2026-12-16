@@ -15,6 +15,36 @@ import (
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
+const (
+	// maxOncallCardAge limits how old an oncall card may be and still escalate to a phone call (S2).
+	// Older replayed/edited cards push only, never ring.
+	maxOncallCardAge = 15 * time.Minute
+	// oncallCalledRetention keeps called item keys for 7 days to prevent replay calls across day boundaries (S2).
+	oncallCalledRetention = 7 * 24 * time.Hour
+	maxCalledKeys         = 256
+	maxOncallCandidates   = 16
+)
+
+// pendingOncallEscalation holds an oncall alert that was pushed first and will escalate to a call
+// at EscalateAt unless handled before then or suppressed by presence/quiet/cap gates.
+type pendingOncallEscalation struct {
+	Key          string                       `json:"key"`
+	SenderApp    string                       `json:"sender_app,omitempty"`
+	Chat         string                       `json:"chat_id,omitempty"`
+	ChatName     string                       `json:"chat"`
+	TicketRef    string                       `json:"ticket_ref,omitempty"`
+	Title        string                       `json:"title"`
+	Summary      string                       `json:"summary"`
+	Severity     connectorwire.OncallSeverity `json:"severity"`
+	Assigned     bool                         `json:"assigned"`
+	Mentioned    bool                         `json:"mentioned"`
+	SentAt       time.Time                    `json:"sent_at,omitzero"`
+	Machine      wireids.MachineID            `json:"machine,omitempty"`
+	Conversation wireids.ConversationID       `json:"conversation,omitempty"`
+	PushedAt     time.Time                    `json:"pushed_at"`
+	EscalateAt   time.Time                    `json:"escalate_at"`
+}
+
 // PresenceOf builds UrgentCallPresence from desktop activity, calendar, active recording, and item state.
 func PresenceOf(desktop bool, cal *prompts.SnapshotCalendar, activeRec, handled bool, now time.Time) assistantwire.UrgentCallPresence {
 	return assistantwire.UrgentCallPresence{
@@ -24,13 +54,20 @@ func PresenceOf(desktop bool, cal *prompts.SnapshotCalendar, activeRec, handled 
 	}
 }
 
-// ActiveMeeting reports whether cal contains a calendar event in progress at now.
+// ActiveMeeting reports whether cal contains a non-all-day calendar event in progress at now.
 func ActiveMeeting(cal *prompts.SnapshotCalendar, now time.Time) bool {
 	if cal == nil {
 		return false
 	}
 	for _, e := range cal.Events {
-		if !e.Start.IsZero() && !e.End.IsZero() && !now.Before(e.Start) && now.Before(e.End) {
+		if e.Start.IsZero() || e.End.IsZero() {
+			continue
+		}
+		// Exclude all-day events (>= 23h) so an all-day calendar block does not silence calls all day (S3).
+		if e.End.Sub(e.Start) >= 23*time.Hour {
+			continue
+		}
+		if !now.Before(e.Start) && now.Before(e.End) {
 			return true
 		}
 	}
@@ -43,31 +80,16 @@ func NewOncallInput(key, source, title, summary, preview string, oc *connectorwi
 		summary = preview
 	}
 	return assistantwire.UrgentCallOncallInput{
-		ItemKey: key, Source: source, Title: title, Summary: summary, ChatName: oc.ChatName, TicketRef: oc.TicketRef,
+		ItemKey: key, Source: source, Title: title, Summary: summary,
+		SenderApp: oc.SenderApp, SenderName: oc.SenderName, Chat: oc.Chat, ChatName: oc.ChatName, TicketRef: oc.TicketRef,
 		Severity: oc.Severity, Assigned: oc.Assigned || assigned, Mentioned: oc.Mentioned || mentioned, Handled: handled,
+		SentAt: oc.SentAt,
 	}
 }
 
-// pendingOncallEscalation holds an oncall alert that was pushed first and will escalate to a call
-// at EscalateAt unless handled before then or suppressed by presence/quiet/cap gates.
-type pendingOncallEscalation struct {
-	Key          string                       `json:"key"`
-	Chat         string                       `json:"chat"`
-	TicketRef    string                       `json:"ticket_ref,omitempty"`
-	Title        string                       `json:"title"`
-	Summary      string                       `json:"summary"`
-	Severity     connectorwire.OncallSeverity `json:"severity"`
-	Assigned     bool                         `json:"assigned"`
-	Mentioned    bool                         `json:"mentioned"`
-	Machine      wireids.MachineID            `json:"machine,omitempty"`
-	Conversation wireids.ConversationID       `json:"conversation,omitempty"`
-	PushedAt     time.Time                    `json:"pushed_at"`
-	EscalateAt   time.Time                    `json:"escalate_at"`
-}
-
-func isFeishuSource(source string) bool {
-	s := strings.ToLower(strings.TrimSpace(source))
-	return s == "lark" || s == "larkcli" || s == "feishu"
+// isBuiltinLarkCLISource accepts ONLY the built-in larkcli connector (S11), never arbitrary external connectors.
+func isBuiltinLarkCLISource(source string) bool {
+	return strings.EqualFold(strings.TrimSpace(source), "larkcli")
 }
 
 func severityAllowed(sev, minSev connectorwire.OncallSeverity) bool {
@@ -78,6 +100,23 @@ func severityAllowed(sev, minSev connectorwire.OncallSeverity) bool {
 		return sev == connectorwire.OncallSeverityP0
 	}
 	return sev == connectorwire.OncallSeverityP0 || sev == connectorwire.OncallSeverityP1
+}
+
+func trustedSourceAllowed(trig assistantwire.UrgentCallTriggerConfig, senderApp, chat string) (bool, string) {
+	if len(trig.TrustedSenders) == 0 {
+		return false, SkipNoTrustedSource
+	}
+	senderApp = strings.TrimSpace(senderApp)
+	if senderApp == "" || !slices.Contains(trig.TrustedSenders, senderApp) {
+		return false, SkipUntrustedSource
+	}
+	if len(trig.TrustedChats) > 0 {
+		chat = strings.TrimSpace(chat)
+		if chat == "" || !slices.Contains(trig.TrustedChats, chat) {
+			return false, SkipUntrustedSource
+		}
+	}
+	return true, ""
 }
 
 // EvaluateOncall checks every hard gate for escalating a Feishu oncall notice to a phone call.
@@ -100,8 +139,14 @@ func EvaluateOncall(
 	if in.Handled || presence.ItemHandled {
 		return false, SkipAlreadyHandled
 	}
-	if !isFeishuSource(in.Source) {
+	if !isBuiltinLarkCLISource(in.Source) {
 		return false, SkipNoRule
+	}
+	if ok, reason := trustedSourceAllowed(trig, in.SenderApp, in.Chat); !ok {
+		return false, reason
+	}
+	if !in.SentAt.IsZero() && now.Sub(in.SentAt) > maxOncallCardAge {
+		return false, SkipStale
 	}
 	if !severityAllowed(in.Severity, trig.MinSeverity) {
 		return false, SkipSeverityFiltered
@@ -148,9 +193,49 @@ func EvaluateOncall(
 	return true, ""
 }
 
-// ObserveOncallInbox inspects newly collected Feishu inbox items for structured oncall P0/P1 alerts.
-// Qualifying alerts push immediately and schedule escalation to a call after the configured 2-5 minute
-// window (default 3 min). Handled items cancel any pending escalation.
+// RecordOncallCandidates saves recently observed Feishu bot senders that posted structured P0/P1 cards
+// so Settings can pre-populate selectable trusted sources without exposing message text (M1).
+func (s *Component) RecordOncallCandidates(ctx context.Context, candidates []connectorwire.OncallSourceCandidate) {
+	if len(candidates) == 0 {
+		return
+	}
+	_ = s.mutateRuntime(ctx, func(rt *urgentRuntime) bool {
+		changed := false
+		for _, cand := range candidates {
+			cand.SenderApp = strings.TrimSpace(cand.SenderApp)
+			if cand.SenderApp == "" {
+				continue
+			}
+			idx := slices.IndexFunc(rt.Candidates, func(existing connectorwire.OncallSourceCandidate) bool {
+				return existing.SenderApp == cand.SenderApp && existing.Chat == cand.Chat
+			})
+			if idx >= 0 {
+				if rt.Candidates[idx].SenderName != cand.SenderName || rt.Candidates[idx].ChatName != cand.ChatName {
+					rt.Candidates[idx] = cand
+					changed = true
+				}
+				continue
+			}
+			rt.Candidates = append(rt.Candidates, cand)
+			if len(rt.Candidates) > maxOncallCandidates {
+				rt.Candidates = rt.Candidates[len(rt.Candidates)-maxOncallCandidates:]
+			}
+			changed = true
+		}
+		return changed
+	})
+}
+
+func (s *Component) redactOncallNotice(ctx context.Context, conv, title, body string) (string, string) {
+	if space, _ := s.host.SelfSpace(ctx, conv); s.host.ExitRedacts(ctx, title+"\n"+body, conv, space) {
+		return s.host.RedactedNotice(ctx, s.host.Lang(ctx), space)
+	}
+	return title, body
+}
+
+// ObserveOncallInbox inspects newly collected built-in larkcli inbox items for trusted structured oncall P0/P1 alerts.
+// Qualifying alerts push immediately and schedule escalation to a call after the configured 2-5 minute window
+// (default 3 min). Handled items cancel any pending escalation. Stale cards push only without scheduling a call (S2).
 func (s *Component) ObserveOncallInbox(ctx context.Context, items []assistantwire.UrgentCallOncallInput, now time.Time) {
 	if len(items) == 0 {
 		return
@@ -160,134 +245,178 @@ func (s *Component) ObserveOncallInbox(ctx context.Context, items []assistantwir
 		return
 	}
 	trig := set.OncallTrigger()
-	changed := false
-	wake := false
+	var recent []db.UrgentCall
+	if st := s.CallStore(); st != nil {
+		recent, _ = st.UrgentCallsSince(ctx, s.startOfDay(ctx, now).Add(-24*time.Hour))
+	}
 
-	s.runtimeMu.Lock()
-	rt := s.loadRuntimeLocked(ctx)
-	for _, in := range items {
-		if in.ItemKey == "" {
-			continue
-		}
-		if in.Handled {
-			before := len(rt.Pending)
-			rt.Pending = slices.DeleteFunc(rt.Pending, func(p pendingOncallEscalation) bool { return p.Key == in.ItemKey })
-			if len(rt.Pending) != before {
-				changed = true
+	var toPush []assistantwire.Notification
+	wake := false
+	_ = s.mutateRuntime(ctx, func(rt *urgentRuntime) bool {
+		changed := false
+		pruneCalledKeys(rt, now)
+		for _, in := range items {
+			if in.ItemKey == "" {
+				continue
 			}
-			continue
-		}
-		if !set.Enabled || !trig.Enabled || !isFeishuSource(in.Source) || !severityAllowed(in.Severity, trig.MinSeverity) || (!in.Assigned && !in.Mentioned) {
-			continue
-		}
-		if slices.ContainsFunc(rt.Pending, func(p pendingOncallEscalation) bool { return p.Key == in.ItemKey }) {
-			continue
-		}
-		if st := s.CallStore(); st != nil {
-			if recent, rerr := st.UrgentCallsSince(ctx, s.startOfDay(ctx, now).Add(-24*time.Hour)); rerr == nil {
-				matter := "oncall:" + in.ItemKey
-				if slices.ContainsFunc(recent, func(c db.UrgentCall) bool { return c.Matter == matter && c.State != CallFailed }) {
-					continue
+			if in.Handled {
+				before := len(rt.Pending)
+				rt.Pending = slices.DeleteFunc(rt.Pending, func(p pendingOncallEscalation) bool { return p.Key == in.ItemKey })
+				if len(rt.Pending) != before {
+					changed = true
+				}
+				continue
+			}
+			if !set.Enabled || !trig.Enabled || !isBuiltinLarkCLISource(in.Source) {
+				continue
+			}
+			if ok, _ := trustedSourceAllowed(trig, in.SenderApp, in.Chat); !ok {
+				continue
+			}
+			if !severityAllowed(in.Severity, trig.MinSeverity) || (!in.Assigned && !in.Mentioned) {
+				continue
+			}
+			if slices.ContainsFunc(rt.Pending, func(p pendingOncallEscalation) bool { return p.Key == in.ItemKey }) {
+				continue
+			}
+			if calledAt, seen := rt.CalledKeys[in.ItemKey]; seen && now.Sub(calledAt) < oncallCalledRetention {
+				continue
+			}
+			matter := "oncall:" + in.ItemKey
+			if slices.ContainsFunc(recent, func(c db.UrgentCall) bool { return c.Matter == matter && c.State != CallFailed }) {
+				continue
+			}
+
+			machine, conv := string(in.Machine), string(in.Conversation)
+			if machine == "" || conv == "" {
+				m, mainConv := s.host.MainConversation(ctx)
+				if machine == "" {
+					machine = m
+				}
+				if conv == "" {
+					conv = mainConv
 				}
 			}
-		}
-		machine, conv := string(in.Machine), string(in.Conversation)
-		if machine == "" || conv == "" {
-			m, mainConv := s.host.MainConversation(ctx)
-			if machine == "" {
-				machine = m
+			windowMin := trig.PushWindowMinutes
+			if windowMin < OncallPushWindowMin || windowMin > OncallPushWindowMax {
+				windowMin = OncallPushWindowDefault
 			}
-			if conv == "" {
-				conv = mainConv
+			l := s.host.Lang(ctx)
+			chatLabel := sanitizeSpoken(in.ChatName, 30)
+			if chatLabel == "" {
+				chatLabel = "Oncall"
 			}
+			title := textfmt.Cut(i18n.T(l, "assistant-urgent_call.oncall_title", i18n.Args{
+				"severity": string(in.Severity),
+				"chat":     chatLabel,
+			}), TitleMax)
+			// Stale card (S2): push only, never schedule a call.
+			if !in.SentAt.IsZero() && now.Sub(in.SentAt) > maxOncallCardAge {
+				redTitle, redBody := s.redactOncallNotice(ctx, conv, title, sanitizeSpoken(in.Summary, 180))
+				toPush = append(toPush, assistantwire.Notification{
+					Subtitle: "Persona", DeviceID: machine, SessionID: conv,
+					Title: redTitle, Body: redBody, Level: assistantwire.LevelP0, RelatedKey: "oncall:stale:" + in.ItemKey,
+				})
+				s.host.Logf("assistant: urgent_call oncall skipped (severity=%s reason=%s)", in.Severity, SkipStale)
+				continue
+			}
+			pushBody := i18n.T(l, "assistant-urgent_call.oncall_push_body", i18n.Args{
+				"severity": string(in.Severity),
+				"chat":     chatLabel,
+				"minutes":  windowMin,
+			})
+			redTitle, redPushBody := s.redactOncallNotice(ctx, conv, title, pushBody)
+			toPush = append(toPush, assistantwire.Notification{
+				Subtitle:   "Persona",
+				DeviceID:   machine,
+				SessionID:  conv,
+				Title:      redTitle,
+				Body:       redPushBody,
+				Level:      assistantwire.LevelP0,
+				RelatedKey: "oncall:" + in.ItemKey,
+			})
+			rt.Pending = append(rt.Pending, pendingOncallEscalation{
+				Key:          in.ItemKey,
+				SenderApp:    strings.TrimSpace(in.SenderApp),
+				Chat:         strings.TrimSpace(in.Chat),
+				ChatName:     chatLabel,
+				TicketRef:    sanitizeSpoken(in.TicketRef, 48),
+				Title:        title,
+				Summary:      sanitizeSpoken(in.Summary, 180),
+				Severity:     in.Severity,
+				Assigned:     in.Assigned,
+				Mentioned:    in.Mentioned,
+				SentAt:       in.SentAt,
+				Machine:      wireids.MachineID(machine),
+				Conversation: wireids.ConversationID(conv),
+				PushedAt:     now.UTC(),
+				EscalateAt:   now.Add(time.Duration(windowMin) * time.Minute).UTC(),
+			})
+			if len(rt.Pending) > maxPendingEscalations {
+				rt.Pending = rt.Pending[len(rt.Pending)-maxPendingEscalations:]
+			}
+			changed = true
+			wake = true
+			// Privacy: log only severity and window, never message text, names, or links.
+			s.host.Logf("assistant: urgent_call oncall queued (severity=%s window_min=%d)", in.Severity, windowMin)
 		}
-		windowMin := trig.PushWindowMinutes
-		if windowMin < OncallPushWindowMin || windowMin > OncallPushWindowMax {
-			windowMin = OncallPushWindowDefault
-		}
-		l := s.host.Lang(ctx)
-		chatLabel := sanitizeSpoken(in.ChatName, 30)
-		if chatLabel == "" {
-			chatLabel = "Oncall"
-		}
-		title := textfmt.Cut(i18n.T(l, "assistant-urgent_call.oncall_title", i18n.Args{
-			"severity": string(in.Severity),
-			"chat":     chatLabel,
-		}), TitleMax)
-		pushBody := i18n.T(l, "assistant-urgent_call.oncall_push_body", i18n.Args{
-			"severity": string(in.Severity),
-			"chat":     chatLabel,
-			"minutes":  windowMin,
-		})
-		// Push first; escalate only after the push window expires without being handled.
-		_, _ = s.host.PushResult(ctx, assistantwire.Notification{
-			Subtitle:   "Persona",
-			DeviceID:   machine,
-			SessionID:  conv,
-			Title:      title,
-			Body:       pushBody,
-			Level:      assistantwire.LevelP0,
-			RelatedKey: "oncall:" + in.ItemKey,
-		})
-		rt.Pending = append(rt.Pending, pendingOncallEscalation{
-			Key:          in.ItemKey,
-			Chat:         chatLabel,
-			TicketRef:    sanitizeSpoken(in.TicketRef, 48),
-			Title:        title,
-			Summary:      sanitizeSpoken(in.Summary, 180),
-			Severity:     in.Severity,
-			Assigned:     in.Assigned,
-			Mentioned:    in.Mentioned,
-			Machine:      wireids.MachineID(machine),
-			Conversation: wireids.ConversationID(conv),
-			PushedAt:     now.UTC(),
-			EscalateAt:   now.Add(time.Duration(windowMin) * time.Minute).UTC(),
-		})
-		if len(rt.Pending) > maxPendingEscalations {
-			rt.Pending = rt.Pending[len(rt.Pending)-maxPendingEscalations:]
-		}
-		changed = true
-		wake = true
-		// Privacy: log only severity and window, never message text, names, or links.
-		s.host.Logf("assistant: urgent_call oncall queued (severity=%s window_min=%d)", in.Severity, windowMin)
+		return changed
+	})
+	for _, n := range toPush {
+		_, _ = s.host.PushResult(ctx, n)
 	}
-	if changed {
-		s.saveRuntimeLocked(ctx, rt)
-	}
-	s.runtimeMu.Unlock()
 	if wake {
 		s.wakeUrgent()
 	}
 }
 
+func pruneCalledKeys(rt *urgentRuntime, now time.Time) {
+	if len(rt.CalledKeys) == 0 {
+		return
+	}
+	for k, at := range rt.CalledKeys {
+		if now.Sub(at) >= oncallCalledRetention {
+			delete(rt.CalledKeys, k)
+		}
+	}
+	for len(rt.CalledKeys) > maxCalledKeys {
+		var oldestKey string
+		var oldestAt time.Time
+		for k, at := range rt.CalledKeys {
+			if oldestKey == "" || at.Before(oldestAt) {
+				oldestKey, oldestAt = k, at
+			}
+		}
+		delete(rt.CalledKeys, oldestKey)
+	}
+}
+
 // processPendingEscalations checks due push-first oncall escalations and returns the next due time.
 func (s *Component) processPendingEscalations(ctx context.Context, now time.Time) time.Time {
-	s.runtimeMu.Lock()
-	rt := s.loadRuntimeLocked(ctx)
-	if len(rt.Pending) == 0 {
-		s.runtimeMu.Unlock()
-		return time.Time{}
-	}
 	var due []pendingOncallEscalation
-	var keep []pendingOncallEscalation
 	var next time.Time
-	for _, p := range rt.Pending {
-		if !p.EscalateAt.After(now) {
-			due = append(due, p)
-			continue
+	err := s.mutateRuntime(ctx, func(rt *urgentRuntime) bool {
+		if len(rt.Pending) == 0 {
+			return false
 		}
-		keep = append(keep, p)
-		if next.IsZero() || p.EscalateAt.Before(next) {
-			next = p.EscalateAt
+		var keep []pendingOncallEscalation
+		for _, p := range rt.Pending {
+			if !p.EscalateAt.After(now) {
+				due = append(due, p)
+				continue
+			}
+			keep = append(keep, p)
+			if next.IsZero() || p.EscalateAt.Before(next) {
+				next = p.EscalateAt
+			}
 		}
-	}
-	if len(due) > 0 {
+		if len(due) == 0 {
+			return false
+		}
 		rt.Pending = keep
-		s.saveRuntimeLocked(ctx, rt)
-	}
-	s.runtimeMu.Unlock()
-
-	if len(due) == 0 {
+		return true
+	})
+	if err != nil || len(due) == 0 {
 		return next
 	}
 	set, err := s.Settings(ctx)
@@ -310,12 +439,15 @@ func (s *Component) processPendingEscalations(ctx context.Context, now time.Time
 			Source:       "larkcli",
 			Title:        p.Title,
 			Summary:      p.Summary,
-			ChatName:     p.Chat,
+			SenderApp:    p.SenderApp,
+			Chat:         p.Chat,
+			ChatName:     p.ChatName,
 			TicketRef:    p.TicketRef,
 			Severity:     p.Severity,
 			Assigned:     p.Assigned,
 			Mentioned:    p.Mentioned,
 			Handled:      presence.ItemHandled,
+			SentAt:       p.SentAt,
 			Conversation: p.Conversation,
 			Machine:      p.Machine,
 		}
@@ -328,28 +460,30 @@ func (s *Component) processPendingEscalations(ctx context.Context, now time.Time
 			})
 			// Privacy: log only reason and severity, never message text, names, or links.
 			s.host.Logf("assistant: urgent_call oncall skipped (severity=%s reason=%s)", p.Severity, reason)
-			if reason == SkipAtComputer || reason == SkipInMeeting || reason == SkipQuiet || reason == SkipCap || reason == SkipSpacing {
+			if reason == SkipAtComputer || reason == SkipInMeeting || reason == SkipQuiet || reason == SkipCap || reason == SkipSpacing || reason == SkipStale {
+				redTitle, redBody := s.redactOncallNotice(ctx, string(p.Conversation), p.Title, p.Summary)
 				_, _ = s.host.PushResult(ctx, assistantwire.Notification{
 					Subtitle:   "Persona",
 					DeviceID:   string(p.Machine),
 					SessionID:  string(p.Conversation),
-					Title:      p.Title,
-					Body:       p.Summary,
+					Title:      redTitle,
+					Body:       redBody,
 					Level:      assistantwire.LevelP0,
 					RelatedKey: "oncall:suppressed:" + p.Key,
 				})
 			}
 			continue
 		}
+		callTitle, callBody := s.redactOncallNotice(ctx, string(p.Conversation), p.Title, p.Summary)
 		packet := assistantwire.OutboundCallContextPacket{
 			Kind:            assistantwire.UrgentCallKindUrgent,
 			Purpose:         assistantwire.OutboundPurposeOncall,
 			Rule:            string(assistantwire.UrgentTriggerOncall),
 			RuleText:        "Feishu oncall " + string(p.Severity),
-			Title:           p.Title,
-			OpeningLine:     s.defaultOpeningLine(ctx, p.Title, p.Summary, p.Severity, p.Chat),
-			Reason:          p.Summary,
-			Body:            p.Summary,
+			Title:           callTitle,
+			OpeningLine:     s.defaultOpeningLine(ctx, callTitle, callBody, p.Severity, p.ChatName),
+			Reason:          callBody,
+			Body:            callBody,
 			Severity:        p.Severity,
 			SourceRef:       p.TicketRef,
 			ConversationID:  p.Conversation,
@@ -363,6 +497,15 @@ func (s *Component) processPendingEscalations(ctx context.Context, now time.Time
 		}
 		if res.Devices == 0 {
 			s.urgentPush(ctx, call, call.Title, call.Body)
+		} else {
+			_ = s.mutateRuntime(ctx, func(rt *urgentRuntime) bool {
+				if rt.CalledKeys == nil {
+					rt.CalledKeys = map[string]time.Time{}
+				}
+				rt.CalledKeys[p.Key] = now.UTC()
+				pruneCalledKeys(rt, now)
+				return true
+			})
 		}
 	}
 	return next

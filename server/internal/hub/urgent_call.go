@@ -184,14 +184,6 @@ func (p *Pusher) ringCall(ctx context.Context, manager string, call assistantwir
 	return assistantwire.CallRingResult{Reason: assistantwire.CallRefused}
 }
 
-// voipTTL is the push's lifetime in seconds: the call's, within what the relay takes.
-func voipTTL(ttl int) int {
-	if ttl <= 0 {
-		return relayproto.DefaultVoIPTTL
-	}
-	return min(ttl, relayproto.MaxVoIPTTL)
-}
-
 // ringOne rings d: sealed to its key through its relay, or with the hub's own key (sealed too when the phone has a key,
 // so the app opens every ring the same way). nil: APNs (or the relay) took it.
 func (p *Pusher) ringOne(d Device, payload map[string]any, call assistantwire.CallRing) error {
@@ -218,7 +210,7 @@ func (p *Pusher) ringOne(d Device, payload map[string]any, call assistantwire.Ca
 		body, _ = json.Marshal(stamped)
 	}
 	r := apns.Request{Token: d.VoIPToken, Env: d.APNSEnv, Topic: d.Topic, PushType: pushTypeVoIP, Priority: "10",
-		CollapseID: "call:" + call.ID.String(), Expiration: p.now().Add(time.Duration(voipTTL(call.TTL)) * time.Second).Unix(), Body: body}
+		CollapseID: "call:" + call.ID.String(), Expiration: p.now().Add(time.Duration(relayproto.ClampVoIPTTL(call.TTL)) * time.Second).Unix(), Body: body}
 	res, err := p.direct.Send(context.Background(), r)
 	for _, wait := range p.retryWaits {
 		if (err == nil && !directRetryable(res.Status)) || errors.Is(err, apns.ErrInvalidDeviceToken) {

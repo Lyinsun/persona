@@ -171,14 +171,22 @@ export function useVoiceEntry(o: VoiceOwner & { session: Session | undefined; it
       check();
     });
   } : null;
+  const unavailableNow = !starter && availability.kind !== "unknown" && mode !== "start";
   useEffect(() => {
     const take = () => {
-      const req = startHere.current ? takeVoiceCallRequest(mid, sid) : null;
-      if (req && startHere.current) startHere.current(req.outbound);
+      if (startHere.current) {
+        const req = takeVoiceCallRequest(mid, sid);
+        if (req) startHere.current(req.outbound);
+        return;
+      }
+      if (unavailableNow) {
+        const req = takeVoiceCallRequest(mid, sid);
+        if (req?.outbound?.onOutcome) req.outbound.onOutcome("fallback");
+      }
     };
     take();
     return onVoiceRequest(take);
-  }, [mid, sid, mode]);
+  }, [mid, sid, mode, unavailableNow]);
   // the button explains: what its click opens starts loading now, so the click draws it at once
   const explains = mode === "explain";
   useEffect(() => {

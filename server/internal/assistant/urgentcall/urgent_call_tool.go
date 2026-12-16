@@ -48,6 +48,9 @@ const (
 	SkipAlreadyHandled   = "already_handled"
 	SkipAtComputer       = "at_computer"
 	SkipInMeeting        = "in_meeting"
+	SkipNoTrustedSource  = "no_trusted_source"
+	SkipUntrustedSource  = "untrusted_source"
+	SkipStale            = "stale"
 )
 
 // Limits of the gates.

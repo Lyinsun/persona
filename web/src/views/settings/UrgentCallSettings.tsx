@@ -1,8 +1,9 @@
 // Emergency / urgent call settings rows (Settings › Notifications):
 // master switch (default off), ring computers too, per-trigger switches (Feishu oncall built now;
 // structured as an extensible list so future triggers like agent_stuck plug in cleanly),
+// trusted oncall bot source selection (pre-filled from recently observed P0/P1 bots),
 // push-before-calling window (2-5 min, default 3), oncall P0 quiet-hours override (default off),
-// daily cap (1-10, default 3), call quiet hours (default unset), and auto-tightening notices with Undo.
+// daily cap (1-10, default 3), call quiet hours (default unset), and auto-tightening notices with per-record Undo.
 import { useEffect, useRef, useState } from "react";
 import { t } from "../../i18n";
 import { api } from "../../lib/api";
@@ -15,9 +16,19 @@ export interface UrgentTriggerConfig {
   enabled: boolean;
   push_window_minutes?: number;
   min_severity?: "P0" | "P1";
+  trusted_senders?: string[];
+  trusted_chats?: string[];
+}
+
+export interface OncallSourceCandidate {
+  sender_app: string;
+  sender_name?: string;
+  chat_id?: string;
+  chat_name?: string;
 }
 
 export interface UrgentAutoTightenRecord {
+  id?: string;
   rule_id: string;
   change:
     | "severity_p0_only"
@@ -47,6 +58,7 @@ interface UrgentCallSettingsResponse {
   settings?: UrgentCallSettingsData;
   today?: number;
   can_write?: boolean;
+  oncall_candidates?: OncallSourceCandidate[];
 }
 
 const DEFAULT_CALL_QUIET = { start: "23:00", end: "07:00" };
@@ -89,8 +101,13 @@ function validUrgentSettings(v: unknown): v is UrgentCallSettingsData {
 }
 
 export function UrgentCallSettingsRows({ compactHint, wrapGroup }: { compactHint?: boolean; wrapGroup?: boolean }) {
-  const [data, setData] = useState<{ settings: UrgentCallSettingsData; today: number } | null>(null);
+  const [data, setData] = useState<{
+    settings: UrgentCallSettingsData;
+    today: number;
+    candidates: OncallSourceCandidate[];
+  } | null>(null);
   const [saving, setSaving] = useState(false);
+  const [customSource, setCustomSource] = useState("");
   const mountedRef = useRef(true);
   const savingRef = useRef(false);
 
@@ -99,12 +116,14 @@ export function UrgentCallSettingsRows({ compactHint, wrapGroup }: { compactHint
     let live = true;
     api<UrgentCallSettingsResponse>("/assistant/urgent-call").then(
       (r) => {
-        if (!live || !r || typeof r !== "object" || r.can_write === false || !r.settings || typeof r.settings !== "object") {
+        if (!live || !r || typeof r !== "object" || r.can_write === false || !validUrgentSettings(r.settings)) {
           return;
         }
-        const s = r.settings;
-        if (typeof s.ring_computers !== "boolean" && typeof s.enabled !== "boolean") return;
-        setData({ settings: s, today: typeof r.today === "number" ? r.today : 0 });
+        setData({
+          settings: r.settings,
+          today: typeof r.today === "number" ? r.today : 0,
+          candidates: Array.isArray(r.oncall_candidates) ? r.oncall_candidates : [],
+        });
       },
       () => {},
     );
@@ -115,17 +134,37 @@ export function UrgentCallSettingsRows({ compactHint, wrapGroup }: { compactHint
   }, []);
 
   if (!data) return null;
-  const { settings, today } = data;
+  const { settings, today, candidates } = data;
   const hasFullSettings = typeof settings.enabled === "boolean";
   const masterOn = settings.enabled === true;
   const oncallCfg: UrgentTriggerConfig = {
     enabled: settings.triggers?.oncall?.enabled === true,
     push_window_minutes: settings.triggers?.oncall?.push_window_minutes ?? 3,
     min_severity: settings.triggers?.oncall?.min_severity ?? "P1",
+    trusted_senders: settings.triggers?.oncall?.trusted_senders ?? [],
+    trusted_chats: settings.triggers?.oncall?.trusted_chats ?? [],
   };
+  const trustedSenders = oncallCfg.trusted_senders ?? [];
   const quiet = settings.quiet ?? null;
   const dailyCap = settings.daily_cap ?? 3;
   const tightenings = settings.auto_tightenings ?? [];
+
+  // Deduplicated selectable bot list: observed P0/P1 bot candidates plus any already-trusted IDs.
+  const sourceOptions: { id: string; label: string }[] = [];
+  const seenSources = new Set<string>();
+  for (const c of candidates) {
+    const id = c.sender_app?.trim();
+    if (!id || seenSources.has(id)) continue;
+    seenSources.add(id);
+    const label = c.sender_name ? `${c.sender_name} (${id})` : id;
+    sourceOptions.push({ id, label });
+  }
+  for (const id of trustedSenders) {
+    const trimmed = id.trim();
+    if (!trimmed || seenSources.has(trimmed)) continue;
+    seenSources.add(trimmed);
+    sourceOptions.push({ id: trimmed, label: trimmed });
+  }
 
   const put = async (next: UrgentCallSettingsData) => {
     if (savingRef.current) return;
@@ -138,7 +177,11 @@ export function UrgentCallSettingsRows({ compactHint, wrapGroup }: { compactHint
       });
       if (!mountedRef.current) return;
       if (r && typeof r === "object" && validUrgentSettings(r.settings)) {
-        setData({ settings: r.settings, today: typeof r.today === "number" ? r.today : today });
+        setData({
+          settings: r.settings,
+          today: typeof r.today === "number" ? r.today : today,
+          candidates: Array.isArray(r.oncall_candidates) ? r.oncall_candidates : candidates,
+        });
       }
     } catch {
       // Keep the saved state displayed.
@@ -148,18 +191,22 @@ export function UrgentCallSettingsRows({ compactHint, wrapGroup }: { compactHint
     }
   };
 
-  const undoTighten = async (ruleID: string) => {
+  const undoTighten = async (rec: UrgentAutoTightenRecord) => {
     if (savingRef.current) return;
     savingRef.current = true;
     setSaving(true);
     try {
       const r = await api<UrgentCallSettingsResponse>("/assistant/urgent-call/undo-tighten", {
         method: "POST",
-        json: { rule_id: ruleID },
+        json: { ...(rec.id ? { id: rec.id } : {}), rule_id: rec.rule_id },
       });
       if (!mountedRef.current) return;
       if (r && typeof r === "object" && validUrgentSettings(r.settings)) {
-        setData({ settings: r.settings, today: typeof r.today === "number" ? r.today : today });
+        setData({
+          settings: r.settings,
+          today: typeof r.today === "number" ? r.today : today,
+          candidates: Array.isArray(r.oncall_candidates) ? r.oncall_candidates : candidates,
+        });
       }
     } catch {
       // Keep current state on transient failure.
@@ -178,6 +225,20 @@ export function UrgentCallSettingsRows({ compactHint, wrapGroup }: { compactHint
         [id]: { ...base, ...patch },
       },
     });
+  };
+
+  const toggleTrustedSender = (senderID: string, checked: boolean) => {
+    const next = checked
+      ? Array.from(new Set([...trustedSenders, senderID]))
+      : trustedSenders.filter((x) => x !== senderID);
+    updateTrigger("oncall", { trusted_senders: next });
+  };
+
+  const addCustomSender = () => {
+    const trimmed = customSource.trim();
+    if (!trimmed) return;
+    setCustomSource("");
+    toggleTrustedSender(trimmed, true);
   };
 
   const rows = (
@@ -241,6 +302,69 @@ export function UrgentCallSettingsRows({ compactHint, wrapGroup }: { compactHint
 
           {oncallCfg.enabled && (
             <>
+              <div
+                data-row=""
+                data-settings-row="notify-urgent-oncall-sources"
+                className="flex flex-col gap-2 px-4 py-2.5"
+              >
+                <div className="min-w-0">
+                  <div data-row-label="" className="text-meta text-ink">
+                    {t("settings-notifications.urgent_oncall_sources")}
+                  </div>
+                  <div data-row-hint="" className="mt-0.5 text-submeta text-ink-3">
+                    {t("settings-notifications.urgent_oncall_sources_hint")}
+                  </div>
+                </div>
+                {trustedSenders.length === 0 && (
+                  <div data-testid="urgent-oncall-sources-empty" className="text-submeta text-orange">
+                    {t("settings-notifications.urgent_oncall_sources_empty")}
+                  </div>
+                )}
+                {sourceOptions.length > 0 && (
+                  <div className="flex flex-col gap-1.5">
+                    {sourceOptions.map((opt) => {
+                      const checked = trustedSenders.includes(opt.id);
+                      return (
+                        <label key={opt.id} className="flex items-center gap-2 text-meta text-ink">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            disabled={saving}
+                            data-testid={`urgent-oncall-source-${opt.id}`}
+                            onChange={(e) => toggleTrustedSender(opt.id, e.target.checked)}
+                          />
+                          <span className="truncate">{opt.label}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                )}
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={customSource}
+                    disabled={saving}
+                    onChange={(e) => setCustomSource(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") addCustomSender();
+                    }}
+                    placeholder={t("settings-notifications.urgent_oncall_source_placeholder")}
+                    aria-label={t("settings-notifications.urgent_oncall_source_placeholder")}
+                    data-testid="urgent-oncall-source-input"
+                    className={cx(settingsFieldClass, "flex-1")}
+                  />
+                  <Button
+                    tone="secondary"
+                    size="sm"
+                    disabled={saving || !customSource.trim()}
+                    testId="urgent-oncall-source-add"
+                    onClick={addCustomSender}
+                  >
+                    {t("settings-notifications.urgent_oncall_source_add")}
+                  </Button>
+                </div>
+              </div>
+
               <Row
                 anchor="notify-urgent-oncall-window"
                 label={t("settings-notifications.urgent_oncall_window")}
@@ -364,23 +488,26 @@ export function UrgentCallSettingsRows({ compactHint, wrapGroup }: { compactHint
             </>
           )}
 
-          {tightenings.map((rec, idx) => (
-            <Row
-              key={`${rec.rule_id}-${rec.applied_at}-${idx}`}
-              anchor={`notify-urgent-tighten-${rec.rule_id}`}
-              label={t("settings-notifications.urgent_auto_tightened", { detail: tightenDescription(rec) })}
-            >
-              <Button
-                tone="secondary"
-                size="sm"
-                disabled={saving}
-                testId={`urgent-undo-tighten-${rec.rule_id}`}
-                onClick={() => void undoTighten(rec.rule_id)}
+          {tightenings.map((rec, idx) => {
+            const key = rec.id || `${rec.rule_id}-${idx}`;
+            return (
+              <Row
+                key={`${key}-${rec.applied_at}`}
+                anchor={`notify-urgent-tighten-${key}`}
+                label={t("settings-notifications.urgent_auto_tightened", { detail: tightenDescription(rec) })}
               >
-                {t("settings-notifications.urgent_undo")}
-              </Button>
-            </Row>
-          ))}
+                <Button
+                  tone="secondary"
+                  size="sm"
+                  disabled={saving}
+                  testId={`urgent-undo-tighten-${rec.id || rec.rule_id}`}
+                  onClick={() => void undoTighten(rec)}
+                >
+                  {t("settings-notifications.urgent_undo")}
+                </Button>
+              </Row>
+            );
+          })}
         </>
       )}
     </>

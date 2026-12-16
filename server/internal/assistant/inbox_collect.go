@@ -11,8 +11,10 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/urgentcall"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
+	"github.com/nwverse/persona/server/internal/connectorwire"
 )
 
+// larkRequestAccount sets a Feishu item's OLAccount for the lark.account the hub runs with now.
 func (b *inboxBook) larkRequestAccount(it *InboxItem) {
 	if it.Lark == nil {
 		return
@@ -23,6 +25,8 @@ func (b *inboxBook) larkRequestAccount(it *InboxItem) {
 	}
 }
 
+// larkItemAccount is the gateway account a Feishu item came from; zero in rows from before accounts were recorded
+// is account 1.
 func larkItemAccount(it *InboxItem) int {
 	if it.Lark == nil {
 		return 0
@@ -30,6 +34,10 @@ func larkItemAccount(it *InboxItem) int {
 	return max(it.Lark.AccountID, 1)
 }
 
+// InboxCollected is inbox.collected: what one collection of the hub read. It applies what changed; the items a
+// plugin's connector starts enter the list once triaged (admitInbox, in the background): until then nothing lists,
+// stores or works on them. A round older than the last one applied of the hub's run is dropped (it was held up on the
+// way); while what the inbox keeps can't be read the round is refused (errInboxUnavailable: the hub hands it again).
 func (s *Service) InboxCollected(ctx context.Context, r assistantwire.InboxRound) error {
 	if err := s.inboxReady(ctx); err != nil {
 		return err
@@ -103,8 +111,10 @@ func (s *Service) InboxCollected(ctx context.Context, r assistantwire.InboxRound
 	}
 	for _, src := range r.Sources {
 		if src.ReadError != "" && len(src.Things) == 0 {
-			continue
+			continue // not read, and nothing held for it: what it had stays, and so does its held-back count
 		}
+		// A failed source may still carry what an earlier round read while the manager was away (the hub's held round,
+		// mergeRounds): those things are applied; the failure is noted below either way.
 		changed = append(changed, s.collectSource(ctx, src)...)
 	}
 	b.mu.Lock()
@@ -125,12 +135,15 @@ func (s *Service) InboxCollected(ctx context.Context, r assistantwire.InboxRound
 			}
 		}
 	}
+	// Done past inboxForget leaves memory; its row stays as history until purgeInboxHistory (below) deletes it.
 	for id, it := range b.items {
 		if !r.Replay && it.DoneAt != nil && time.Since(*it.DoneAt) > inboxForget {
 			b.drop(id)
 		}
 	}
 	now := time.Now()
+	// The round's last step files and tiers what it changed: those writes are taken up again (roundWrite), and the
+	// mutes' filings join them. A row that fails is undone to what it holds, and the sources bring it again (#91).
 	for _, it := range changed {
 		b.roundWrite(it)
 	}
@@ -182,18 +195,30 @@ func (s *Service) InboxCollected(ctx context.Context, r assistantwire.InboxRound
 		// Recovery must not wake or maintain any unrelated Inbox item.
 		return nil
 	}
+	// Provider details already fetched for these Inbox moves can refresh task-bound criterion evidence without a
+	// model turn, an Agent delivery or another GitHub request. Do this only for newly collected events, not replay.
 	saved := s.savedInboxItems(changed, failed)
 	s.observeCriterionInboxEvents(ctx, saved)
-	var inputs []assistantwire.UrgentCallOncallInput
+	var oncallInputs []assistantwire.UrgentCallOncallInput
+	var oncallCandidates []connectorwire.OncallSourceCandidate
 	for _, it := range saved {
-		if it != nil && it.Connector != nil && it.Connector.Oncall != nil {
-			inputs = append(inputs, urgentcall.NewOncallInput(it.ID, it.Source, it.Title, it.Summary, it.Preview, it.Connector.Oncall,
-				it.Connector.OwnerAssigned, it.Kind == KindMention || (it.Lark != nil && it.Lark.AtMe),
+		if it == nil || it.Connector == nil {
+			continue
+		}
+		if it.Connector.OncallCandidate != nil {
+			oncallCandidates = append(oncallCandidates, *it.Connector.OncallCandidate)
+		}
+		if it.Connector.Oncall != nil {
+			oncallInputs = append(oncallInputs, urgentcall.NewOncallInput(it.ID, it.Source, it.Title, it.Summary, it.Preview, it.Connector.Oncall,
+				it.Connector.OwnerAssigned, it.Connector.Oncall.Mentioned,
 				it.DoneAt != nil || it.Read || it.OwnerResponse != nil || it.SettledOf != ""))
 		}
 	}
-	if len(inputs) > 0 {
-		s.urgentcall().ObserveOncallInbox(ctx, inputs, now)
+	if len(oncallCandidates) > 0 {
+		s.urgentcall().RecordOncallCandidates(ctx, oncallCandidates)
+	}
+	if len(oncallInputs) > 0 {
+		s.urgentcall().ObserveOncallInbox(ctx, oncallInputs, now)
 	}
 	s.ageOutInboxNoise(ctx, now)
 	s.handoffLarkMentions(ctx)

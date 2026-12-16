@@ -256,6 +256,24 @@ func (c *conversation) lastUserLine() string {
 	return ""
 }
 
+// lastUserLineAfter returns the latest owner transcript/typed line recorded strictly after since (mu held).
+func (c *conversation) lastUserLineAfter(since time.Time) (string, bool) {
+	if c.user != nil && strings.TrimSpace(c.user.text) != "" && c.userAt.After(since) {
+		return strings.TrimSpace(c.user.text), true
+	}
+	for i := len(c.history) - 1; i >= 0; i-- {
+		if c.history[i].Role == "user" && c.history[i].at.After(since) && strings.TrimSpace(c.history[i].Text) != "" {
+			return strings.TrimSpace(c.history[i].Text), true
+		}
+	}
+	return "", false
+}
+
+// hasUserSpoken reports whether the owner has spoken or typed at least one turn in this call (mu held).
+func (c *conversation) hasUserSpoken() bool {
+	return c.lastUserLine() != ""
+}
+
 func clipHistory(lines []prompts.VoiceLine) []prompts.VoiceLine {
 	out := make([]prompts.VoiceLine, len(lines))
 	for i, l := range lines {

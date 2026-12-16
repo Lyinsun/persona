@@ -65,7 +65,7 @@ func (c *conversation) connect(woken bool) error {
 	}
 	style := tone()
 	c.mu.Lock()
-	snap, waiting, hasTTS, avatar, outbound := c.snap, c.waiting(), c.tts != nil, c.avatarAtStart(c.w), c.outboundCall.promptData()
+	snap, waiting, hasTTS, avatar, outbound := c.snap, c.waiting(), c.tts != nil, c.avatarAtStart(c.w), c.outboundCall.promptData(c.language())
 	c.mu.Unlock()
 	in := prompts.VoiceInstructions{
 		Lang: string(c.language()), Owner: c.pl.cfg.Owner, Assistant: style.AssistantName, ToneCard: style.Block,

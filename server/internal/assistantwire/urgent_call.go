@@ -1,6 +1,8 @@
 package assistantwire
 
 import (
+	"time"
+
 	"github.com/nwverse/persona/server/internal/buswire"
 	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/wireids"
@@ -84,10 +86,13 @@ type UrgentCallTriggerConfig struct {
 	Enabled           bool                         `json:"enabled"`
 	PushWindowMinutes int                          `json:"push_window_minutes,omitempty"`
 	MinSeverity       connectorwire.OncallSeverity `json:"min_severity,omitempty"`
+	TrustedSenders    []string                     `json:"trusted_senders,omitempty"`
+	TrustedChats      []string                     `json:"trusted_chats,omitempty"`
 }
 
 // UrgentCallAutoTighten records one automatic tightening applied to a rule so the owner can inspect and undo it.
 type UrgentCallAutoTighten struct {
+	Entry                 string                       `json:"id,omitempty"`
 	Rule                  string                       `json:"rule_id"`
 	Action                UrgentCallTightenAction      `json:"change"`
 	AppliedAt             string                       `json:"applied_at"`
@@ -110,12 +115,16 @@ type UrgentCallOncallInput struct {
 	Source       string                       `json:"source"`
 	Title        string                       `json:"title"`
 	Summary      string                       `json:"summary"`
+	SenderApp    string                       `json:"sender_app,omitempty"`
+	SenderName   string                       `json:"sender_name,omitempty"`
+	Chat         string                       `json:"chat_id,omitempty"`
 	ChatName     string                       `json:"chat_name"`
 	TicketRef    string                       `json:"ticket_ref,omitempty"`
 	Severity     connectorwire.OncallSeverity `json:"severity"`
 	Assigned     bool                         `json:"assigned"`
 	Mentioned    bool                         `json:"mentioned"`
 	Handled      bool                         `json:"handled"`
+	SentAt       time.Time                    `json:"sent_at,omitzero"`
 	Conversation wireids.ConversationID       `json:"conversation_id,omitempty"`
 	Machine      wireids.MachineID            `json:"machine_id,omitempty"`
 }

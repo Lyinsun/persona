@@ -200,11 +200,15 @@ func (k *asker) look(ctx context.Context) {
 	outboundConfirm := false
 	highRiskScreen := false
 	inCall := k.t.c.outboundCall != nil
+	k.t.c.mu.Lock()
+	gateOff := k.t.c.gate.off
+	k.t.c.mu.Unlock()
 	for _, ix := range fresh {
 		k.seen[ix.ID] = true
 		if inCall && (ix.Kind == proto.IxPermission || ix.Kind == proto.IxPlan) {
 			tier := classifyCallApproval(ix)
-			if tier == tierLow || tier == tierMedium {
+			// When the user-speech gate is turned off on this device, medium-risk actions stay on screen (M3).
+			if tier == tierLow || (tier == tierMedium && !gateOff) {
 				k.queue = append(k.queue, ix)
 				continue
 			}
@@ -229,7 +233,7 @@ func (k *asker) look(ctx context.Context) {
 		if outboundConfirm {
 			text += "\n" + i18n.T(c.language(), "voice-session.outbound_approval_on_screen")
 		} else if highRiskScreen {
-			text += "\n" + i18n.T(c.language(), "voice-session.call_high_risk_on_screen")
+			text += "\n" + prompts.RenderVoiceCallApproval(prompts.VoiceCallApproval{Lang: string(c.language()), Action: "on_screen"})
 		}
 		c.deliver(&sentWords{words: plainWords(text), cards: ids, prio: prioCard})
 	}
@@ -257,12 +261,17 @@ func (k *asker) next() {
 	k.t.c.startAsk(ix.ID)
 	if k.t.c.outboundCall != nil && (ix.Kind == proto.IxPermission || ix.Kind == proto.IxPlan) {
 		cur.confirmTarget = approvalTargetSummary(ix)
-		if cur.tier == tierMedium {
+		k.t.c.mu.Lock()
+		ownerSpoke := k.t.c.hasUserSpoken()
+		k.t.c.mu.Unlock()
+		if cur.tier == tierMedium || !ownerSpoke {
 			cur.awaitingConfirm = true
-			k.say(plainWords(i18n.T(k.t.c.language(), "voice-session.call_confirm_readback", i18n.Args{"target": cur.confirmTarget})), ix.ID, true)
+			k.say(plainWords(prompts.RenderVoiceCallApproval(prompts.VoiceCallApproval{
+				Lang: string(k.t.c.language()), Action: "readback", Target: cur.confirmTarget,
+			})), ix.ID, true)
 			return
 		}
-		// Tier 1 (low-risk read-only permission): resolve directly without requiring a confirmation round-trip.
+		// Tier 1 (low-risk read-only permission requested during active conversation): resolve directly.
 		cur.resolving = true
 		go func() {
 			allow := true
@@ -300,7 +309,9 @@ func (k *asker) question(again bool) words {
 		if target == "" {
 			target = approvalTargetSummary(cur.ix)
 		}
-		return plainWords(i18n.T(l, "voice-session.call_confirm_readback", i18n.Args{"target": target}))
+		return plainWords(prompts.RenderVoiceCallApproval(prompts.VoiceCallApproval{
+			Lang: string(l), Action: "readback", Target: target,
+		}))
 	}
 	q := cur.a.Questions[min(cur.a.Step, len(cur.a.Questions)-1)]
 	spoken := func(s string, most int) string { return clipRunes(oneLine(speakable(l, s)), most) }
@@ -399,19 +410,27 @@ func (k *asker) answer(card, text, delegation string, gen int) {
 }
 
 // answerOutboundApproval enforces the three-tier spoken approval rules during an outbound call (mode: "call"):
-//   - tierHigh (delete, outward send, deploy, forms/secrets): strictly on-screen only;
-//   - tierMedium (non-destructive plans / local writes): read back target and require explicit "confirm";
-//   - tierLow (verified read-only permissions): run directly.
+//   - tierHigh (delete, outward send, deploy, forms/secrets, hub DecisionClass, or unknown): strictly on-screen only;
+//   - tierMedium (strictly whitelisted local edits / local test-build commands / non-destructive plans):
+//     requires speech gate on, verbatim target read-back delivered, and the owner's actual transcribed utterance
+//     after read-back to be an exact explicit confirm word;
+//   - tierLow (verified read-only permissions): runs directly once the owner has spoken in the call.
 func (k *asker) answerOutboundApproval(cur *askState, card, text, delegation string, gen int, reply func(words, bool, string)) {
 	c := k.t.c
 	tier := classifyCallApproval(cur.ix)
-	if tier == tierHigh || requiresScreenConfirm(cur.ix) {
+	c.mu.Lock()
+	gateOff := c.gate.off
+	toldAt := c.askToldAt
+	ownerAfter, hasOwnerAfter := c.lastUserLineAfter(toldAt)
+	c.mu.Unlock()
+
+	if tier == tierHigh || requiresScreenConfirm(cur.ix) || (tier == tierMedium && gateOff) {
 		k.end(askReleased, "", false)
 		reply(plainWords(prompts.RenderVoiceRefused(prompts.VoiceRefused{
 			Lang:   string(c.language()),
 			Code:   "on_screen",
 			Task:   clipRunes(strings.TrimSpace(text), taskMost),
-			Reason: i18n.T(c.language(), "voice-session.call_high_risk_on_screen"),
+			Reason: prompts.RenderVoiceCallApproval(prompts.VoiceCallApproval{Lang: string(c.language()), Action: "on_screen"}),
 			To:     k.to(),
 		})), false, "")
 		k.next()
@@ -422,7 +441,7 @@ func (k *asker) answerOutboundApproval(cur *askState, card, text, delegation str
 		return
 	}
 	trimmed := strings.TrimSpace(text)
-	if isDenyWord(trimmed) {
+	if isDenyWord(trimmed) || (hasOwnerAfter && isDenyWord(ownerAfter)) {
 		cur.resolving = true
 		cur.lastText = clipRunes(trimmed, taskMost)
 		go func() {
@@ -435,28 +454,32 @@ func (k *asker) answerOutboundApproval(cur *askState, card, text, delegation str
 		}()
 		return
 	}
-	if tier == tierMedium {
+	if tier == tierMedium || cur.awaitingConfirm {
 		if cur.confirmTarget == "" {
 			cur.confirmTarget = approvalTargetSummary(cur.ix)
 		}
-		if !cur.awaitingConfirm {
+		readback := plainWords(prompts.RenderVoiceCallApproval(prompts.VoiceCallApproval{
+			Lang: string(c.language()), Action: "readback", Target: cur.confirmTarget,
+		}))
+		if !cur.awaitingConfirm || toldAt.IsZero() {
 			cur.awaitingConfirm = true
-			reply(plainWords(i18n.T(c.language(), "voice-session.call_confirm_readback", i18n.Args{"target": cur.confirmTarget})), true, card)
+			reply(readback, true, card)
 			return
 		}
-		if !isExplicitConfirmWord(trimmed) {
+		// Match ONLY the owner's actual transcript/typed line after the read-back was delivered, never the model's paraphrase (M3).
+		if !hasOwnerAfter || !isExplicitConfirmWord(ownerAfter) {
 			if cur.again++; cur.again >= askAgainMost {
 				k.end(askReleased, "", false)
 				reply(k.answered(saidScreen), false, "")
 				k.next()
 				return
 			}
-			reply(plainWords(i18n.T(c.language(), "voice-session.call_confirm_readback", i18n.Args{"target": cur.confirmTarget})), true, card)
+			reply(readback, true, card)
 			return
 		}
 	}
 	cur.resolving = true
-	cur.lastText = clipRunes(trimmed, taskMost)
+	cur.lastText = clipRunes(firstNonEmpty(ownerAfter, trimmed), taskMost)
 	go func() {
 		allow := true
 		out := resolveCard(c.ctx, c.pl.hub, c.language(), card, proto.Resolution{Allow: &allow})
@@ -725,6 +748,7 @@ func (c *conversation) told(card string) {
 		return
 	}
 	c.askGen = c.gen
+	c.askToldAt = time.Now()
 	if c.askTold {
 		return
 	}
@@ -745,7 +769,7 @@ func (c *conversation) endAsk(card, state, by string) bool {
 		return false
 	}
 	told := c.askTold
-	c.askCur, c.askTold = "", false
+	c.askCur, c.askTold, c.askToldAt = "", false, time.Time{}
 	c.queue = slices.DeleteFunc(c.queue, func(s *sentWords) bool { return s.card == card && s.delegation == "" })
 	switch {
 	case !told:

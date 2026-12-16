@@ -19,7 +19,7 @@ import { getState, onHubEvent } from "../../lib/store";
 import { requestVoiceCall, type OutboundCallContextPacket } from "../../lib/voice-request";
 import { Button } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
-import { DEFAULT_REALTIME_FALLBACK_MS } from "./outbound-call";
+import { DEFAULT_REALTIME_FALLBACK_MS, launchOutboundCall } from "./outbound-call";
 
 /** GET /api/v1/assistant/calls/{id}: what the card reads of a call. */
 export interface IncomingCallView {
@@ -127,13 +127,16 @@ export function IncomingCall({ id, onGone, onFallback }: { id: string; onGone: (
     const s = getState();
     if (call.machine_id && call.conversation_id) {
       const fallbackAfterMs = call.context_packet?.fallback_after_ms ?? DEFAULT_REALTIME_FALLBACK_MS;
-      requestVoiceCall(call.machine_id, call.conversation_id, undefined, {
+      // Start the 2 s fallback deadline immediately at answer time through the reusable outbound block (M6).
+      void launchOutboundCall({
         callID: call.id,
+        machineID: call.machine_id,
+        conversationID: call.conversation_id,
         contextPacket: call.context_packet,
-        fallbackAfterMs,
-        onOutcome: (outcome) => {
-          if (outcome === "fallback") onFallback?.(call);
-        },
+        timeoutMs: fallbackAfterMs,
+        requestRealtime: (mid, sid, outbound) => requestVoiceCall(mid, sid, undefined, outbound),
+      }).then((mode) => {
+        if (mode === "walkie_talkie") onFallback?.(call);
       });
       navigate(conversationRoute(call.machine_id, call.conversation_id, s.sessions, s.assistant));
     }

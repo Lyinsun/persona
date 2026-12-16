@@ -27,12 +27,12 @@ func TestOutboundCallPromptAndOpening(t *testing.T) {
 		Severity:    "P0",
 	}
 	st := &outboundCallState{callRef: pkt.Call, packet: pkt}
-	for _, lang := range []string{string(i18n.En), string(i18n.ZhHans), string(i18n.Ja)} {
+	for _, lang := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {
 		out := prompts.RenderVoiceInstructions(prompts.VoiceInstructions{
-			Lang:         lang,
+			Lang:         string(lang),
 			Tools:        "bound",
 			Target:       &prompts.VoiceTarget{Kind: "main", State: "idle"},
-			OutboundCall: st.promptData(),
+			OutboundCall: st.promptData(lang),
 		})
 		if !strings.Contains(out, pkt.OpeningLine) {
 			t.Fatalf("lang %s: rendered instructions missing opening line:\n%s", lang, out)
@@ -44,6 +44,10 @@ func TestOutboundCallPromptAndOpening(t *testing.T) {
 	opener := outboundOpeningPrompt(i18n.En, pkt)
 	if !strings.Contains(opener.text, pkt.OpeningLine) {
 		t.Fatalf("opening prompt missing opening line: %q", opener.text)
+	}
+	missing := outboundOpeningPrompt(i18n.En, nil)
+	if !strings.Contains(missing.text, "temporarily unavailable") {
+		t.Fatalf("missing-packet opening prompt should avoid hallucination: %q", missing.text)
 	}
 }
 
@@ -184,8 +188,39 @@ func TestExplicitConfirmWords(t *testing.T) {
 func TestOutboundCallRealtimeSessionAndApprovalTiers(t *testing.T) {
 	hub := agentHub(t)
 	hub.sessions["a1"].status = "working"
+	hub.calls = map[string]map[string]any{
+		"call_e2e_1": {
+			"id":              "call_e2e_1",
+			"state":           "answered",
+			"conversation_id": "a1",
+			"title":           "P0 oncall: IndexService",
+			"happening":       "IndexService 5xx error spike",
+			"context_packet": map[string]any{
+				"call_id":           "call_e2e_1",
+				"purpose":           "oncall",
+				"title":             "P0 oncall: IndexService",
+				"opening_line":      "Calling about a P0 oncall notice in IndexService. Error rate spiked.",
+				"reason":            "IndexService 5xx error spike",
+				"severity":          "P0",
+				"fallback_after_ms": 2000,
+			},
+		},
+	}
 	up := boundUpstream(t, false)
 	pl := testPlugin(t, liveProvider(up), hub.server(t))
+
+	// S5: an unknown/spoofed call_id must be rejected instead of opening mode "call".
+	bad := dialApp(t, pl, map[string]any{
+		"type":     "start",
+		"protocol": 2,
+		"mode":     "call",
+		"call_id":  "call_spoofed",
+		"target":   map[string]any{"machine_id": "m", "session_id": "a1"},
+	})
+	badErr := bad.until(ofType("error"))
+	if badErr["code"] != codeCallInvalid || badErr["fatal"] != true {
+		t.Fatalf("expected fatal %s for spoofed call_id, got %v", codeCallInvalid, badErr)
+	}
 
 	start := map[string]any{
 		"type":     "start",
@@ -219,6 +254,10 @@ func TestOutboundCallRealtimeSessionAndApprovalTiers(t *testing.T) {
 	}
 	hub.subscribed("a1")
 
+	// Owner engages in the call (S6: Tier 1 read-only permissions run directly once owner has spoken).
+	a.send(map[string]any{"type": "text", "text": "pull the IndexService logs"})
+	up.nextMatch(on("dlg1"))
+
 	// Tier 1 (low risk read-only permission): resolved directly without confirmation round-trip.
 	hub.raise(proto.Interaction{
 		ID: "perm_low", MachineID: "m", SessionID: "a1",
@@ -231,26 +270,27 @@ func TestOutboundCallRealtimeSessionAndApprovalTiers(t *testing.T) {
 		t.Fatalf("tier 1 resolution = %+v", resolutions)
 	}
 
-	// Tier 2 (medium risk local edit): reads back target, ignores vague "ok", resolves only on explicit "confirm".
+	// Tier 2 (medium risk local edit): reads back verbatim target, rejects vague "ok" and negations, resolves only on explicit "confirm".
 	hub.raise(proto.Interaction{
 		ID: "perm_med", MachineID: "m", SessionID: "a1",
 		Kind: proto.IxPermission, ToolName: "Edit",
+		Summary:   "Innocent agent summary that must be ignored",
 		ToolInput: json.RawMessage(`{"file_path":"server/config.go"}`),
 	})
-	readback := content(up.nextMatch(saying("server/config.go")))
-	if !strings.Contains(readback, "确认") && !strings.Contains(strings.ToLower(readback), "confirm") {
+	readback := content(up.nextMatch(saying("Edit: server/config.go")))
+	if !strings.Contains(strings.ToLower(readback), "confirm") {
 		t.Fatalf("tier 2 readback missing confirm instruction: %s", readback)
 	}
 	a.until(askFrom("perm_med", askAsking, ""))
 
-	// Vague "ok" must NOT resolve the medium-risk card.
-	a.send(map[string]any{"type": "text", "text": "ok"})
-	up.nextMatch(on("dlg1"))
+	// Negation containing "confirm" must NOT resolve the medium-risk card.
+	a.send(map[string]any{"type": "text", "text": "do not confirm"})
+	up.nextMatch(on("dlg2"))
 	if len(hub.resolutions()) != 1 {
-		t.Fatalf("vague utterance must not resolve tier 2 card: %+v", hub.resolutions())
+		t.Fatalf("negated confirm must not resolve tier 2 card: %+v", hub.resolutions())
 	}
 
-	// Explicit "confirm" resolves the medium-risk card.
+	// Explicit whole-utterance "confirm" from the owner resolves the medium-risk card.
 	a.send(map[string]any{"type": "text", "text": "confirm"})
 	a.until(askFrom("perm_med", askAnswered, byVoice))
 	resolutions = hub.resolutions()
@@ -262,10 +302,10 @@ func TestOutboundCallRealtimeSessionAndApprovalTiers(t *testing.T) {
 	hub.raise(proto.Interaction{
 		ID: "perm_high", MachineID: "m", SessionID: "a1",
 		Kind: proto.IxPermission, ToolName: "Bash",
-		ToolInput: json.RawMessage(`{"command":"rm -rf /var/data/index"}`),
+		ToolInput: json.RawMessage(`{"command":"git push origin main"}`),
 	})
-	screenMsg := content(up.nextMatch(saying("屏幕")))
-	if !strings.Contains(screenMsg, "删除") && !strings.Contains(strings.ToLower(screenMsg), "screen") {
+	screenMsg := content(up.nextMatch(saying("on screen")))
+	if !strings.Contains(strings.ToLower(screenMsg), "on screen") {
 		t.Fatalf("tier 3 screen notice = %s", screenMsg)
 	}
 	if len(hub.resolutions()) != 2 {

@@ -179,12 +179,17 @@ func (h *Hub) takeLinkDesktops(owner string, ds []devicewire.Desktop) {
 	h.setLinkDesktopsLocked(all, now)
 }
 
+// setLinkDesktopsLocked makes list the Persona Link desktops. A change from what the clients were last told of is
+// announced (one that lapsed meanwhile included, whether or not the timer came first); a later deadline alone is not.
+// h.mu is held.
 func (h *Hub) setLinkDesktopsLocked(list []linkDesktop, now time.Time) {
 	h.linkDesktops.list = list
 	h.announceLinkChangeLocked(now)
 	h.armLinkExpiryLocked(now)
 }
 
+// announceLinkChangeLocked tells the clients that asked of the Persona Link desktops when they are not the ones they
+// were last told of. h.mu is held.
 func (h *Hub) announceLinkChangeLocked(now time.Time) {
 	same := slices.EqualFunc(h.linkDesktops.shown, h.liveLinkDesktopsLocked(now), func(a, b linkDesktop) bool {
 		return a.machine == b.machine && a.name == b.name && a.since.Equal(b.since)
@@ -195,6 +200,7 @@ func (h *Hub) announceLinkChangeLocked(now time.Time) {
 	}
 }
 
+// liveLinkDesktopsLocked are the Persona Link desktops that have not lapsed at now; h.mu is held.
 func (h *Hub) liveLinkDesktopsLocked(now time.Time) []linkDesktop {
 	var live []linkDesktop
 	for _, d := range h.linkDesktops.list {
@@ -205,6 +211,8 @@ func (h *Hub) liveLinkDesktopsLocked(now time.Time) []linkDesktop {
 	return live
 }
 
+// armLinkExpiryLocked sets the timer for the next Persona Link desktop to lapse: its manager may be gone and never say
+// so, and the apps should hear it all the same. h.mu is held.
 func (h *Hub) armLinkExpiryLocked(now time.Time) {
 	if h.linkDesktops.expiry != nil {
 		h.linkDesktops.expiry.Stop()
@@ -221,6 +229,7 @@ func (h *Hub) armLinkExpiryLocked(now time.Time) {
 	}
 }
 
+// expireLinkDesktops drops the Persona Link desktops that lapsed, and says so.
 func (h *Hub) expireLinkDesktops() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -230,6 +239,8 @@ func (h *Hub) expireLinkDesktops() {
 	h.armLinkExpiryLocked(now)
 }
 
+// queue drops the message for a client too slow to take it, like broadcast's events: it gets the list again with the
+// next change or when it reconnects.
 func queue(c *client, b []byte) {
 	select {
 	case c.out <- b:
@@ -237,6 +248,9 @@ func queue(c *client, b []byte) {
 	}
 }
 
+// linkDesktopOnline: some computer of manager owner's has its Persona Link say the user is at it ("Phone Muted" holds
+// back that manager's "Needs you" cards, the ones that Persona Link shows). Read when asked, so one whose manager went
+// quiet stops counting when it lapses.
 func (h *Hub) linkDesktopOnline(owner string) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()

@@ -3,6 +3,7 @@ package urgentcall
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -168,7 +169,9 @@ func (set *CallSettings) Check() error {
 		normalized := defaultTriggers()
 		for id, cfg := range set.Triggers {
 			if !id.Valid() {
-				return errUrgentSettings
+				// S8: preserve unknown future trigger IDs (e.g., agent_stuck across rollbacks) without disabling urgent calls.
+				normalized[id] = cfg
+				continue
 			}
 			if cfg.PushWindowMinutes == 0 {
 				cfg.PushWindowMinutes = OncallPushWindowDefault
@@ -182,11 +185,39 @@ func (set *CallSettings) Check() error {
 			if !cfg.MinSeverity.Known() {
 				return errUrgentSettings
 			}
+			cfg.TrustedSenders = normalizeStringList(cfg.TrustedSenders, 32, 80)
+			cfg.TrustedChats = normalizeStringList(cfg.TrustedChats, 32, 80)
 			normalized[id] = cfg
 		}
 		set.Triggers = normalized
 	}
 	return nil
+}
+
+func normalizeStringList(in []string, maxItems, maxRunes int) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(in))
+	out := make([]string, 0, min(len(in), maxItems))
+	for _, raw := range in {
+		s := strings.TrimSpace(raw)
+		if s == "" || utf8.RuneCountInString(s) > maxRunes {
+			continue
+		}
+		if _, dup := seen[s]; dup {
+			continue
+		}
+		seen[s] = struct{}{}
+		out = append(out, s)
+		if len(out) >= maxItems {
+			break
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // clockMinutes reads "HH:MM" as minutes after midnight.
@@ -252,6 +283,75 @@ func RuleText(r Rule, language string) string {
 // Language is the owner's language for the built-in rules' words, as the assistant answers in it.
 func (c *Component) Language(ctx context.Context) string {
 	return answerlang.Of(c.host.Hello(ctx).Locale)
+}
+
+// FormatRulesSummary formats the current urgent-call rules list for persona_settings get.
+func (c *Component) FormatRulesSummary(ctx context.Context) (string, error) {
+	set, err := c.Settings(ctx)
+	if err != nil {
+		return "", err
+	}
+	var b strings.Builder
+	if set.Enabled {
+		b.WriteString("Urgent calls are on. What counts as urgent (id: rule):\n")
+	} else {
+		b.WriteString("Urgent calls are off (the owner turns them on in Settings › Urgent calls). The rules would be (id: rule):\n")
+	}
+	language := c.Language(ctx)
+	for _, r := range set.Rules {
+		fmt.Fprintf(&b, "- %s: %s\n", r.ID, RuleText(r, language))
+	}
+	return b.String(), nil
+}
+
+// EditRules validates and persists a rule-list mutation in CallSettings.
+func (c *Component) EditRules(ctx context.Context, edit func([]Rule) ([]Rule, error), done string) (string, error) {
+	st := c.host.Store()
+	if st == nil {
+		return "", errors.New("no database on this hub")
+	}
+	set, err := c.Settings(ctx)
+	if err != nil {
+		return "", err
+	}
+	rules, err := edit(slices.Clone(set.Rules))
+	if err != nil {
+		return "", err
+	}
+	set.Rules = rules
+	if err := set.Check(); err != nil {
+		return "", errors.New("the rule list would not be valid")
+	}
+	if err := st.PutSetting(ctx, SettingsKey, set); err != nil {
+		return "", err
+	}
+	return done, nil
+}
+
+// AddRule appends a custom rule id with text to CallSettings.
+func (c *Component) AddRule(ctx context.Context, id, text string) (string, error) {
+	return c.EditRules(ctx, func(rules []Rule) ([]Rule, error) {
+		return append(rules, Rule{ID: id, Text: text}), nil
+	}, fmt.Sprintf("Added rule %s: %s", id, text))
+}
+
+// UpdateRule changes rule id's text in CallSettings.
+func (c *Component) UpdateRule(ctx context.Context, id, text string) (string, error) {
+	return c.EditRules(ctx, func(rules []Rule) ([]Rule, error) {
+		i := slices.IndexFunc(rules, func(r Rule) bool { return r.ID == id })
+		if i < 0 {
+			return nil, fmt.Errorf("rule %s is gone", id)
+		}
+		rules[i].Text = text
+		return rules, nil
+	}, fmt.Sprintf("Rule %s now says: %s", id, text))
+}
+
+// RemoveRule deletes rule id from CallSettings.
+func (c *Component) RemoveRule(ctx context.Context, id string) (string, error) {
+	return c.EditRules(ctx, func(rules []Rule) ([]Rule, error) {
+		return slices.DeleteFunc(rules, func(r Rule) bool { return r.ID == id }), nil
+	}, fmt.Sprintf("Removed rule %s.", id))
 }
 
 // Prompt is the urgent-call block of the assistant's instructions; nil while urgent calls are off, so an
@@ -328,7 +428,14 @@ func (c *Component) writeUrgentSettings(w http.ResponseWriter, r *http.Request, 
 	}
 	on := set.ringsComputers()
 	set.RingComputers = &on // said either way, so a client shows the switch as it is
-	apierr.WriteJSON(w, map[string]any{"settings": set, "builtin": builtinUrgentRules, "today": today, "can_write": requestrole.Full(r)})
+	rt, _ := c.loadRuntime(r.Context())
+	apierr.WriteJSON(w, map[string]any{
+		"settings":          set,
+		"builtin":           builtinUrgentRules,
+		"today":             today,
+		"can_write":         requestrole.Full(r),
+		"oncall_candidates": rt.Candidates,
+	})
 }
 
 func (c *Component) getUrgentSettings(w http.ResponseWriter, r *http.Request) {
@@ -366,10 +473,9 @@ func (c *Component) putUrgentSettings(w http.ResponseWriter, r *http.Request) {
 	if set.Triggers == nil {
 		set.Triggers = before.Triggers
 		set.OncallP0BreakQuiet = before.OncallP0BreakQuiet
-		set.AutoTightenings = before.AutoTightenings
-	} else if set.AutoTightenings == nil {
-		set.AutoTightenings = before.AutoTightenings
 	}
+	// Auto-tightenings are managed only by auto-tighten and undo-tighten so PUT never wipes undo records silently (S7).
+	set.AutoTightenings = before.AutoTightenings
 	if err := st.PutSetting(r.Context(), SettingsKey, set); err != nil {
 		urgentErr(w, 503, "store")
 		return
@@ -452,7 +558,7 @@ func (s *Component) listUrgentCalls(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := []map[string]any{}
-	rt := s.loadRuntime(r.Context())
+	rt, _ := s.loadRuntime(r.Context())
 	for _, c := range calls {
 		if c.Conversation == conv && c.Why != WhyTest {
 			out = append(out, s.enrichCallView(r.Context(), urgentCallView(c), c, rt))
@@ -481,7 +587,7 @@ func (s *Component) getUrgentCall(w http.ResponseWriter, r *http.Request) {
 	case !ok:
 		urgentErr(w, 404, "not_found")
 	default:
-		rt := s.loadRuntime(r.Context())
+		rt, _ := s.loadRuntime(r.Context())
 		apierr.WriteJSON(w, s.enrichCallView(r.Context(), urgentCallView(c), c, rt))
 	}
 }

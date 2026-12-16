@@ -64,6 +64,7 @@ type VoiceInstructions struct {
 
 // VoiceOutboundCall is the context packet injected into voice/instructions for mode "call".
 type VoiceOutboundCall struct {
+	Lang        string
 	Ref         string
 	Purpose     string
 	Title       string
@@ -72,6 +73,25 @@ type VoiceOutboundCall struct {
 	Body        string
 	Severity    string
 }
+
+// VoiceCallOpening renders the immediate opening cue when an outbound call connects (voice/call_opening).
+type VoiceCallOpening struct {
+	Lang        string
+	OpeningLine string
+}
+
+// RenderVoiceCallOpening renders voice/call_opening in English with explicit output language guidance.
+func RenderVoiceCallOpening(d VoiceCallOpening) string { return render("voice/call_opening", d) }
+
+// VoiceCallApproval renders medium-risk verbatim target read-back or high-risk on-screen refusal (voice/call_approval).
+type VoiceCallApproval struct {
+	Lang   string
+	Action string // readback | on_screen
+	Target string
+}
+
+// RenderVoiceCallApproval renders voice/call_approval in English with explicit output language guidance.
+func RenderVoiceCallApproval(d VoiceCallApproval) string { return render("voice/call_approval", d) }
 
 // VoiceTarget is the conversation a call is bound to, as its session starts (voice/target, docs/assistant/voice.md "Context for the
 // fast layer"). Title, Goal, Work, the recent turns, the cards' questions and the agents' titles are other people's words:

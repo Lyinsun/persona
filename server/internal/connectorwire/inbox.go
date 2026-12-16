@@ -32,13 +32,26 @@ const (
 // Known reports whether s is a supported oncall severity.
 func (s OncallSeverity) Known() bool { return s == OncallSeverityP0 || s == OncallSeverityP1 }
 
-// OncallSignal carries structured oncall alert attributes from a Feishu card or source extension.
+// OncallSignal carries structured oncall alert attributes from a verified built-in Feishu card.
 type OncallSignal struct {
-	Severity  OncallSeverity `json:"severity"`
-	ChatName  string         `json:"chat_name,omitempty"`
-	TicketRef string         `json:"ticket_ref,omitempty"`
-	Assigned  bool           `json:"assigned,omitempty"`
-	Mentioned bool           `json:"mentioned,omitempty"`
+	Severity   OncallSeverity `json:"severity"`
+	SenderApp  string         `json:"sender_app,omitempty"`
+	SenderName string         `json:"sender_name,omitempty"`
+	Chat       string         `json:"chat_id,omitempty"`
+	ChatName   string         `json:"chat_name,omitempty"`
+	TicketRef  string         `json:"ticket_ref,omitempty"`
+	Assigned   bool           `json:"assigned,omitempty"`
+	Mentioned  bool           `json:"mentioned,omitempty"`
+	SentAt     time.Time      `json:"sent_at,omitzero"`
+}
+
+// OncallSourceCandidate records a Feishu bot that recently sent the owner a structured P0/P1 card,
+// used only to pre-fill trusted source options in Settings without enabling calls automatically.
+type OncallSourceCandidate struct {
+	SenderApp  string `json:"sender_app"`
+	SenderName string `json:"sender_name,omitempty"`
+	Chat       string `json:"chat_id,omitempty"`
+	ChatName   string `json:"chat_name,omitempty"`
 }
 
 // ConnectorCommitOID is an observed Git commit object ID (SHA), not an entity ID. Empty means unknown.
@@ -100,10 +113,10 @@ type InboxThing struct {
 	// in a responsibility role. The built-in Lark source uses it to override
 	// sender mutes only; chat mutes and already handled state still apply.
 	OwnerAssigned bool `json:"owner_assigned,omitempty"`
-	// Oncall holds structured oncall alert metadata extracted from a source card or extension
-	// (never guessed from free text): severity (P0/P1), chat name, optional ticket ref, and
-	// whether the owner was explicitly assigned or mentioned.
+	// Oncall holds structured oncall alert metadata extracted from a trusted built-in Feishu card.
 	Oncall *OncallSignal `json:"oncall,omitempty"`
+	// OncallCandidate identifies a bot that recently sent a structured P0/P1 card (for Settings pre-fill only).
+	OncallCandidate *OncallSourceCandidate `json:"oncall_candidate,omitempty"`
 	// Rules are the user's own triage rules for this thing, in their words (a source's or an account's): when set
 	// the model gets them instead of the hub's inbox.rules; the default criteria stay underneath. "" uses inbox.rules.
 	Rules string `json:"rules,omitempty"`
