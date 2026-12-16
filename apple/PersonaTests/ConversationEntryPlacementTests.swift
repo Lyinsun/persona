@@ -31,9 +31,44 @@ struct ConversationEntryPlacementTests {
             #expect(reader.projection != nil)
             #expect(reader.projection(in: MessageProcessBlock.regionID) != nil)
             #expect(reader.projection(in: SecondaryPlacementRegion.inboxList.id) != nil)
+            let sidebar = try #require(reader.currentProjection(in: SidebarConversationPlacement.region.id))
+            #expect(!SidebarConversationPlacement.directionBadge.shows(in: sidebar))
             #expect((reader.projection(in: MessageFooterPlacement.region.id) != nil) == (scope != .mac))
             #expect((reader.projection(in: ComposerActionPlacement.region.id) != nil) == (scope != .mac))
             #expect((reader.projection(in: PhoneTabPlacement.region.id) != nil) == (scope == .iPhone))
+        }
+    }
+
+    @Test func directionBadgeFollowsOnlyTheSelectedDeviceAndClearsOnLegacyHello() async throws {
+        struct Snapshot: Encodable {
+            let layout: UIPlacementLayout
+            let recommendation: UIPlacementRecommendation
+        }
+        let badge = SidebarConversationPlacement.directionBadge
+        let region = SidebarConversationPlacement.region.id
+        let owner = UIPlacementOwnerRef(kind: .hubPublic, hubScope: "example", managerId: .init("layout"))
+        let hello = UIPlacementHello(features: [UIPlacementHello.feature], owner: owner)
+        let baseline = UIPlacementBucket(scope: .init("global"), regionId: region, entries: [
+            .init(id: badge.id, binding: .init(hosts: ["ios", "macos"]), visibility: .hidden),
+        ])
+        for scope in AppleUIPlacementScope.allCases {
+            let reader = HubLink.placementReader(for: scope)
+            func visible() -> Bool { badge.shows(in: reader.currentProjection(in: region)) }
+            #expect(!visible())
+            for target in AppleUIPlacementScope.allCases {
+                let choice = UIPlacementBucket(scope: .init(target.rawValue), regionId: region,
+                                               entries: [.init(id: badge.id, visibility: .pinned)])
+                let layout = UIPlacementLayout(owner: owner, revision: .init("1"), baseline: [baseline], overrides: [choice])
+                let state = Snapshot(layout: layout, recommendation: .init(digest: "test", baseline: [baseline]))
+                let data = try JSONEncoder().encode(state)
+                await reader.hello(hello) { data }?.value
+                #expect(visible() == (target == scope))
+            }
+            reader.hello(.init(features: [], owner: nil)) {
+                Issue.record("Legacy hubs do not read placements")
+                return Data()
+            }
+            #expect(!visible())
         }
     }
 

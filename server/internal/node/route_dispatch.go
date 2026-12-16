@@ -24,7 +24,6 @@ var errCodexMultipleOwners = errors.New("仅查看：多个 app-server 声称运
 const codeRouteUnavailable = "route_unavailable"
 
 type sessionRouteKey struct{}
-type routeEpochCheckedKey struct{}
 
 func withSessionRoute(ctx context.Context, route proto.SessionRouteRef) context.Context {
 	return context.WithValue(ctx, sessionRouteKey{}, route)
@@ -33,15 +32,6 @@ func withSessionRoute(ctx context.Context, route proto.SessionRouteRef) context.
 func sessionRouteFrom(ctx context.Context) (proto.SessionRouteRef, bool) {
 	route, ok := ctx.Value(sessionRouteKey{}).(proto.SessionRouteRef)
 	return route, ok && route.Valid()
-}
-
-func withRouteEpochChecked(ctx context.Context) context.Context {
-	return context.WithValue(ctx, routeEpochCheckedKey{}, true)
-}
-
-func routeEpochChecked(ctx context.Context) bool {
-	checked, _ := ctx.Value(routeEpochCheckedKey{}).(bool)
-	return checked
 }
 
 func routeUnavailable(route proto.SessionRouteRef) error {
@@ -263,14 +253,14 @@ func parseRouteParam(params json.RawMessage) (proto.SessionRouteRef, bool) {
 // cleanRuntimeRouteParams strips the manager's `route` and `route_epoch` fields before forwarding to an external
 // runtime and rewrites `session_id` when the leased runtime knows the session under targetSID.
 func cleanRuntimeRouteParams(params json.RawMessage, targetSID string) json.RawMessage {
-	var m map[string]any
-	if json.Unmarshal(params, &m) != nil {
+	var m map[string]json.RawMessage
+	if json.Unmarshal(params, &m) != nil || m == nil {
 		return params
 	}
 	delete(m, "route")
 	delete(m, "route_epoch")
 	if targetSID != "" {
-		m["session_id"] = targetSID
+		m["session_id"], _ = json.Marshal(targetSID)
 	}
 	raw, err := json.Marshal(m)
 	if err != nil {

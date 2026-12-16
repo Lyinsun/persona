@@ -82,8 +82,6 @@ type Host interface {
 	IsStopping() bool
 	// KeepNoticeLater is Service.keepNoticeLater (2 uses).
 	KeepNoticeLater(to string, src string, title string, text string) (int, bool)
-	// KeepTrainingChat links a newly started conversation to the workout's local start day.
-	KeepTrainingChat(ctx context.Context, day string, ref assistantwire.SessionRef, replace bool)
 	// KeepWorkoutReceipt must succeed before deletion or pruning can remove the upload's deduplication key.
 	KeepWorkoutReceipt(ctx context.Context, t Task) error
 	// KnownMain is Service.knownMain (4 uses).
@@ -125,7 +123,7 @@ type Host interface {
 	PrepareSpace(ctx context.Context, machine string, space string) (string, error)
 	// PrepareWorkoutRun assembles the report and selects the training chat for its local start day.
 	// Without a fresh report it returns the original task and an empty day.
-	PrepareWorkoutRun(ctx context.Context, t Task) (Task, string)
+	PrepareWorkoutRun(ctx context.Context, t Task) (Task, WorkoutRouting)
 	// PublishSessions is Service.publishSessions (1 uses).
 	PublishSessions(machine string)
 	// QuietRow is Service.quietRow (1 uses).

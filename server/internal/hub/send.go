@@ -710,14 +710,14 @@ func (h *Hub) deliverOnce(ctx context.Context, m *Machine, p map[string]any) (in
 	if sid != "" {
 		// Arm before calling the node so fast streaming deltas emitted while session.send is still
 		// in flight are captured; definitive non-delivery or queued responses disarm below.
-		h.ttft.arm(m.cfg.ID, sid, sentAt)
+		h.ttft.Arm(m.cfg.ID, sid, sentAt)
 	}
 	err := m.call(ctx, "session.send", p, &out)
 	sendTimingOf(ctx).mark("node_returned", err == nil)
 	switch outcome := sendOutcome(err); {
 	case err == nil:
 		if sid != "" && sendReturnedQueued(out) {
-			h.ttft.disarm(m.cfg.ID, sid, sentAt)
+			h.ttft.Disarm(m.cfg.ID, sid, sentAt)
 		}
 		if len(out) == 0 {
 			out = json.RawMessage("{}")
@@ -725,7 +725,7 @@ func (h *Hub) deliverOnce(ctx context.Context, m *Machine, p map[string]any) (in
 		return http.StatusOK, append(out, '\n'), outcome
 	case rpcCodeOf(err) == devicewire.CodeHeld && holdOf(ctx) != nil:
 		if sid != "" {
-			h.ttft.disarm(m.cfg.ID, sid, sentAt)
+			h.ttft.Disarm(m.cfg.ID, sid, sentAt)
 		}
 		// The machine's manager holds it until the computer is back (withHold, #10661): nothing was typed, it goes by
 		// itself, and a retry of the id is answered as kept (sendLater). Only for a send that asked to be held: any other
@@ -738,7 +738,7 @@ func (h *Hub) deliverOnce(ctx context.Context, m *Machine, p map[string]any) (in
 		return status, body, outcome
 	default:
 		if sid != "" && outcome == "" {
-			h.ttft.disarm(m.cfg.ID, sid, sentAt)
+			h.ttft.Disarm(m.cfg.ID, sid, sentAt)
 			err = m.withSendDialog(ctx, sid, err)
 		}
 		if outcome == "" && errors.Is(err, errManagerOffline) {

@@ -183,7 +183,7 @@ func AddAgyProfile(home, id, name string, priority int) error {
 		return err
 	}
 	if slices.ContainsFunc(profiles, func(p agyProfile) bool { return p.ID == id }) {
-		return errors.New("agy-profile: profile already exists")
+		return agyprofile.ErrExists
 	}
 	if err := prepareAgyProfileHome(root, home, id, true); err != nil {
 		return err
@@ -200,14 +200,17 @@ func RemoveAgyProfile(home, id string, purge bool) error {
 	if purge {
 		cleanup = func(root *os.Root, id string) error { return root.RemoveAll(id) }
 	}
-	return removeAgyProfile(home, id, func(id string) error { return drainLocalAgyProfile(home, id) }, cleanup)
+	return removeAgyProfile(home, id, func(id string) error { return drainLocalAgyProfile(home, id) }, cleanup, purge)
 }
 
-func removeAgyProfile(home, id string, drain func(string) error, cleanup func(*os.Root, string) error) error {
+func removeAgyProfile(home, id string, drain func(string) error, cleanup func(*os.Root, string) error, allowUnregistered bool) error {
 	if !validAgyProfileID(id) {
 		return errors.New("agy-profile: invalid profile ID")
 	}
 	root, err := openAgyProfileRegistry(home, false)
+	if errors.Is(err, os.ErrNotExist) {
+		return agyprofile.ErrNotFound
+	}
 	if err != nil {
 		return err
 	}
@@ -217,42 +220,30 @@ func removeAgyProfile(home, id string, drain func(string) error, cleanup func(*o
 		return err
 	}
 	defer lock.Close()
-	login, err := lockAgyProfiles(root, id+".login.lock")
-	if err != nil {
-		return err
-	}
-	defer login.Close()
 	profiles, err := readAgyProfiles(root)
 	if err != nil {
 		return err
 	}
-	index := slices.IndexFunc(profiles, func(p agyProfile) bool { return p.ID == id })
-	if index < 0 && cleanup == nil {
-		return errors.New("agy-profile: unknown profile")
-	}
-	disabled := false
-	if index >= 0 && profiles[index].Enabled {
-		profiles[index].Enabled = false
-		if err := writeAgyProfiles(root, profiles); err != nil {
-			return err
-		}
-		disabled = true
-	}
-	if err := drain(id); err != nil {
-		if disabled {
-			return agyprofile.WrapDrainAfterCommit(err)
-		}
-		return err
-	}
+	var clean func() error
 	if cleanup != nil {
-		if err := cleanup(root, id); err != nil {
-			return err
-		}
+		clean = func() error { return cleanup(root, id) }
 	}
-	if index >= 0 {
-		return writeAgyProfiles(root, slices.Delete(profiles, index, index+1))
-	}
-	return nil
+	return agyprofile.ApplyRemove(
+		profiles, id, allowUnregistered,
+		func() (bool, error) {
+			_, err := root.Lstat(id)
+			if errors.Is(err, os.ErrNotExist) {
+				return false, nil
+			}
+			return err == nil, err
+		},
+		func() (io.Closer, error) { return lockAgyProfiles(root, id+".login.lock") },
+		func(p agyProfile) string { return p.ID },
+		func(p agyProfile) bool { return p.Enabled },
+		func(p *agyProfile) { p.Enabled = false },
+		func(next []agyProfile) error { return writeAgyProfiles(root, next) },
+		drain, clean,
+	)
 }
 
 func loadAgyProfiles(home string) ([]agyProfile, error) {

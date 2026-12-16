@@ -81,7 +81,12 @@ type conversationHistoryBook struct {
 	reads       histguard.Reads[Page]
 	pressure    histguard.Pressure
 	archiveSync singleflight.Group
+	deltaSync   singleflight.Group
 	persisting  histguard.PersistGate[searchKey]
+	// deltaPending and deltaWorker coalesce active-conversation rev/activity hints into one bounded incremental
+	// catch-up worker (delta_sync.go).
+	deltaPending map[searchKey]struct{}
+	deltaWorker  bool
 	// remembered, when set (tests), is told each time a background store ends.
 	remembered func(searchKey, error)
 	// durableRead, when set (tests), replaces historyDurableReadTimeout.
@@ -419,6 +424,33 @@ func (s *Component) Answer(ctx context.Context, machine, method string, raw json
 				}
 				histguard.RecordPageMeta(ctx, coveragePartial, payloadIncomplete)
 				return out, true, nil
+			}
+		}
+		if !fresh && !offline && !frozenCovered && listed && method == assistantwire.DeviceSessionItems &&
+			newestHistoryRead(p) && h.History != "" && h.TailSeq != nil && *h.TailSeq > 0 {
+			res := s.catchUpHistoryDelta(ctx, st, machine, p.SessionID, h)
+			switch res.kind {
+			case deltaPersisted:
+				if res.updated != nil {
+					h = res.updated
+					s.noteDeltaSynced(searchKey{machine, p.SessionID}, res.change, res.revision)
+					s.startDeltaUpgrade(ctx, st, machine, p.SessionID, h, res)
+					if out, coveragePartial, payloadIncomplete, ok := s.historyPage(ctx, st, h, p, true, false); ok {
+						histguard.RecordPageMeta(ctx, coveragePartial, payloadIncomplete)
+						return out, true, nil
+					}
+				}
+				// Not enough stored turns coverage: read the full source page below.
+			case deltaSourceError:
+				if ctx.Err() != nil {
+					return nil, true, ctx.Err()
+				}
+				s.Wake()
+				return nil, true, res.err
+			case deltaPersistError:
+				// Database failure while storing the delta: keep the runtime read path below.
+			case deltaFallback:
+				// Generation change, rewind, clear floor, overflow or too little coverage: read the source as before.
 			}
 		}
 	}
@@ -1068,6 +1100,7 @@ func (c *Component) Signal(machine, event string, raw json.RawMessage) {
 	}
 	c.history.mu.Unlock()
 	c.Wake()
+	c.promptDeltaSync(keys)
 }
 
 // Sweep stores what changed of every listed assistant conversation on the machines that are online or reachable, and

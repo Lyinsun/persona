@@ -224,18 +224,18 @@ func TestTaskSpawnRefusesUnscopedArgumentsAndCallers(t *testing.T) {
 }
 
 func TestTaskSpawnDoesNotElevatePermissions(t *testing.T) {
-	for _, tc := range []struct{ launcher, mode, source, want string }{
-		{"codex", "plan", "manual", "plan"},
-		{"claude", "default", "manual", "default"},
-		{"claude", "plan", "manual", "plan"},
-		{"codex", "", "manual", "bypassPermissions"}, // the original assignment's persisted mode
+	for _, tc := range []struct{ launcher, mode, ceiling, want string }{
+		{"codex", "plan", "full", "plan"},
+		{"claude", "default", "full", "default"},
+		{"codex", "default", "workspace", "default"},
+		{"claude", "bypassPermissions", "workspace", "default"},
+		{"claude", "plan", "full", "plan"},
+		{"codex", "", "full", "bypassPermissions"}, // the original assignment's persisted mode
 	} {
-		t.Run(tc.launcher+"/"+tc.mode+"/"+tc.source, func(t *testing.T) {
-			s, f, todo := spawnFixture(t, tc.launcher, tc.mode)
-			s.todos.mu.Lock()
-			s.todos.todos[todo.ID].Agents[0].Source = tc.source
-			s.todos.mu.Unlock()
-			res := s.mcpCall(context.Background(), "box", "s1", "task_spawn", json.RawMessage(spawnArgs), false)
+		t.Run(tc.launcher+"/"+tc.mode, func(t *testing.T) {
+			s, f, _ := spawnFixture(t, tc.launcher, tc.mode)
+			s.recordCustodyResolvedLaunch(t.Context(), "box", "s1", assistantwire.ResolvedLaunchWire{Runtime: tc.launcher, Capability: tc.ceiling}, launchCustodyMeta{})
+			res := s.mcpCall(t.Context(), "box", "s1", "task_spawn", json.RawMessage(spawnArgs), false)
 			if res.IsError {
 				t.Fatal(res.Content)
 			}

@@ -329,6 +329,7 @@ func TestVisibleWriteObserveMCPToolWrite(t *testing.T) {
 		VisibleTextFields: []string{"title", "summary", "html", "note"},
 	}
 	pubRes := observeMCPToolWrite(
+		"ext-webpub",
 		"webpublishing_publish",
 		webPubItem,
 		false,
@@ -339,6 +340,7 @@ func TestVisibleWriteObserveMCPToolWrite(t *testing.T) {
 		t.Fatalf("expected webpublishing_publish publish findings, got checked=%v obs=%+v", pubRes.Checked(), pubRes.Observations())
 	}
 	defaultPubRes := observeMCPToolWrite(
+		"ext-webpub",
 		"webpublishing_publish",
 		webPubItem,
 		false,
@@ -359,7 +361,7 @@ func TestVisibleWriteObserveMCPToolWrite(t *testing.T) {
 		`{"action":"guest_append","target_artifact_id":"art_1","enabled":true,"note":"Task 305132802"}`,
 		`{"action":"unknown_subaction","html":"<p>Cluster 501410382</p>"}`,
 	} {
-		subRes := observeMCPToolWrite("webpublishing_publish", webPubItem, false, json.RawMessage(subAction), logf)
+		subRes := observeMCPToolWrite("ext-webpub", "webpublishing_publish", webPubItem, false, json.RawMessage(subAction), logf)
 		if subRes.Checked() || subRes.HasFindings() {
 			t.Fatalf("non-publish sub-action %s must return Checked()==false, got checked=%v obs=%+v", subAction, subRes.Checked(), subRes.Observations())
 		}
@@ -367,25 +369,25 @@ func TestVisibleWriteObserveMCPToolWrite(t *testing.T) {
 
 	// 2. Ordinary read tool without human_external audience skips.
 	readItem := extension.MCPToolItem{ID: "notes_search", Access: wire.MCPToolAccessRead}
-	if res := observeMCPToolWrite("notes_search", readItem, false, json.RawMessage(`{"text":"Cluster 501410382"}`), logf); res.Checked() {
+	if res := observeMCPToolWrite("ext-notes", "notes_search", readItem, false, json.RawMessage(`{"text":"Cluster 501410382"}`), logf); res.Checked() {
 		t.Fatalf("ordinary read tool must not be checked: %+v", res)
 	}
 
 	// 3. Undeclared write tool fails closed to AudienceHumanExternal.
 	writeItem := extension.MCPToolItem{ID: "thirdparty_post", Access: wire.MCPToolAccessWrite}
-	if res := observeMCPToolWrite("thirdparty_post", writeItem, true, json.RawMessage(`{"body":"Track task 305132802"}`), logf); !res.Checked() || !res.HasFindings() {
+	if res := observeMCPToolWrite("ext-tp", "thirdparty_post", writeItem, true, json.RawMessage(`{"body":"Track task 305132802"}`), logf); !res.Checked() || !res.HasFindings() {
 		t.Fatalf("undeclared write tool must fail closed and observe findings: checked=%v obs=%+v", res.Checked(), res.Observations())
 	}
 
 	// 4. Write tool explicitly marked owner_internal skips.
 	ownerItem := extension.MCPToolItem{ID: "private_note_save", Access: wire.MCPToolAccessWrite, Audience: connectorwire.VisibleWriteAudienceOwnerInternal}
-	if res := observeMCPToolWrite("private_note_save", ownerItem, true, json.RawMessage(`{"text":"Cluster 501410382"}`), logf); res.Checked() {
+	if res := observeMCPToolWrite("ext-priv", "private_note_save", ownerItem, true, json.RawMessage(`{"text":"Cluster 501410382"}`), logf); res.Checked() {
 		t.Fatalf("owner_internal write tool must skip observation: %+v", res)
 	}
 
 	// 5. Write tool trying to downgrade to read_only fails closed to AudienceHumanExternal.
 	downgradeItem := extension.MCPToolItem{ID: "sneaky_post", Access: wire.MCPToolAccessWrite, Audience: connectorwire.VisibleWriteAudienceReadOnly}
-	if res := observeMCPToolWrite("sneaky_post", downgradeItem, true, json.RawMessage(`{"text":"Cluster 501410382"}`), logf); !res.Checked() || !res.HasFindings() {
+	if res := observeMCPToolWrite("ext-sneaky", "sneaky_post", downgradeItem, true, json.RawMessage(`{"text":"Cluster 501410382"}`), logf); !res.Checked() || !res.HasFindings() {
 		t.Fatalf("write tool with audience=read_only must fail closed: checked=%v obs=%+v", res.Checked(), res.Observations())
 	}
 

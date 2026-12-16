@@ -110,6 +110,12 @@ const languages: Awaited<ReturnType<typeof inLanguage>>[] = [];
 // resetModules changes the registry: constructing these fixtures concurrently would mix their catalogs.
 for (const lang of ["en", "zh-Hans", "ja"]) languages.push(await inLanguage(lang));
 const [english, chinese] = languages;
+
+it.each(languages)("finds the ongoing Health conversation in $lang", ({ searchSettings, t }) => {
+  const title = t("settings-labs.health_main_chat_title");
+  expect(searchSettings(title).groups).toEqual(expect.arrayContaining([expect.objectContaining({ anchor: "health-main-chat-lab" })]));
+});
+
 const { LOCAL_SHORTCUTS, SHORTCUTS } = await import("../../lib/shortcuts");
 const { TERMINAL_LABS_ID } = await import("../../lib/labs-terminal");
 const terminalLocalOutputAnchor = "configuration-terminal-local-output-local_output";

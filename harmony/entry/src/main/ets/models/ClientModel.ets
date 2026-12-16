@@ -4022,7 +4022,7 @@ export class ClientModel {
     const conversations = Wire.rows(assistant, 'conversations')
       .filter((data: Record<string, Object>) => !Wire.bool(data, 'deleted'))
       .map((data: Record<string, Object>) => {
-        const row = ResourceRow.from(data, 'conversation'); row.manager = this.profile.manager;
+        const row = ResourceRow.from(data, 'conversation'); row.group = this.profile.id; row.manager = this.profile.manager;
         if (!row.machine) row.machine = Wire.text(assistant, 'machine_id');
         if (!row.session) row.session = row.id;
         return membership.apply(this.profile.id, this.profile.manager || this.rosterDefaultId, row);
@@ -4911,6 +4911,7 @@ export class ClientModel {
     if (!row) {
       row = await this.repo().newConversation(true, util.generateRandomUUID());
       if (!this.owns(generation, scope) || this.repository !== repository) throw new Error('request_updated');
+      row.group = this.profile.id;
       await this.refresh();
     }
     if (!this.owns(generation, scope) || this.repository !== repository) throw new Error('request_updated');
@@ -5444,13 +5445,17 @@ export class ClientModel {
     }
     return session;
   }
+  private allowsAssistantHeld(row: ResourceRow, sourceData?: Record<string, Object>): boolean {
+    return row.kind === 'conversation' || Wire.bool(sourceData || this.heldSourceRow(row).data(), 'assistant') || Wire.bool(row.data(), 'assistant');
+  }
   private heldMessages(row: ResourceRow = this.selected): HeldAgentMessage[] {
     if (row.kind !== 'session' && row.kind !== 'conversation') return [];
     const data = this.heldSourceRow(row).data();
+    const allowEmptyComputer = this.allowsAssistantHeld(row, data);
     const seen = new Set<string>(), held: HeldAgentMessage[] = [];
     for (const raw of Wire.rows(data, 'undelivered')) {
       const message = HeldAgentMessage.from(raw);
-      if (message && !seen.has(message.id)) {
+      if (message && (allowEmptyComputer || !!message.computer.trim()) && !seen.has(message.id)) {
         seen.add(message.id);
         held.push(message);
       }
@@ -6404,7 +6409,7 @@ export class ClientModel {
       this.feedbackChanged();
       if (reply && (row.kind === 'session' || row.kind === 'conversation') && Wire.text(reply, 'delivered') === 'later') {
         const raw = Wire.object(reply, 'undelivered'), held = HeldAgentMessage.from(raw);
-        if (held?.id === entry.id) {
+        if (held?.id === entry.id && (this.allowsAssistantHeld(row) || !!held.computer.trim())) {
           if (!paired()) { this.activeMessages.delete(entry.id); return true; }
           this.heldOwner().heldChanged(scope);
           if (entry.state !== 'done' && this.owns(generation, scope) && this.repository === repo) {
@@ -7393,7 +7398,7 @@ export class ClientModel {
   }
   private heldActionPath(id: string, held?: HeldAgentMessage): string {
     const row = this.selected;
-    if (row.kind === 'conversation' || (held && !held.computer.trim() && Wire.bool(this.heldSourceRow(row).data(), 'assistant'))) {
+    if (row.kind === 'conversation' || (held && !held.computer.trim() && this.allowsAssistantHeld(row))) {
       return '/api/v1/assistant/conversations/' + segment(row.session || row.id) + '/undelivered/' + segment(id);
     }
     return '/api/v1/sessions/' + segment(row.machine) + '/' + segment(row.session || row.id) + '/held/' + segment(id);

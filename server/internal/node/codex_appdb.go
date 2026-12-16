@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,6 +16,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/sqlitecli"
 )
 
 // The Codex App keeps its threads in <CODEX_HOME>/state_<n>.sqlite (table threads). Since it moved their history into
@@ -273,31 +273,7 @@ func cachedCodexArchivedInDB(home, thread string) bool {
 	return maps[0][thread] || maps[1][thread]
 }
 
-// codexDBTarget is what sqlite3 -readonly is given to open the App's database at db. The App keeps its databases in WAL
-// mode and removes their -wal and -shm when it closes one (it quit, or the database was idle); a read-only connection
-// cannot open a WAL database whose -shm is gone ("unable to open database file", seen with macOS's sqlite3 3.51), so such
-// a database is opened as immutable — without locks or a -shm — and read as it was last checkpointed: with the App's
-// connection closed, the file holds every change it committed. The path otherwise (the App has it open, or it is not in
-// WAL mode).
-func codexDBTarget(db string) string {
-	if _, err := os.Stat(db + "-shm"); err == nil {
-		return db
-	}
-	f, err := os.Open(db)
-	if err != nil {
-		return db
-	}
-	defer f.Close()
-	var header [20]byte // bytes 18 and 19, the file format's write and read versions, are 2 in WAL mode
-	if _, err := io.ReadFull(f, header[:]); err != nil || header[18] != 2 || header[19] != 2 {
-		return db
-	}
-	p := filepath.ToSlash(db)
-	if !strings.HasPrefix(p, "/") {
-		p = "/" + p // C:/… on Windows: file:///C:/…
-	}
-	return (&url.URL{Scheme: "file", Path: p, RawQuery: "immutable=1"}).String()
-}
+func codexDBTarget(db string) string { return sqlitecli.Target(db) }
 
 func fileStamp(path string) string {
 	st, err := os.Stat(path)
@@ -486,20 +462,7 @@ func readSQLiteJSON(ctx context.Context, db string, input io.Reader, into any, q
 	if err != nil {
 		return err
 	}
-	cctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	args := []string{"-readonly", "-bail", "-json", "-cmd", ".timeout 2000", codexDBTarget(db)}
-	cmd := exec.CommandContext(cctx, sqlite, append(args, query...)...)
-	cmd.Stdin = input
-	hideCodexSQLiteWindow(cmd)
-	out, err := cmd.Output()
-	if err != nil {
-		return err
-	}
-	if len(bytes.TrimSpace(out)) == 0 {
-		return nil
-	}
-	return json.Unmarshal(out, into)
+	return sqlitecli.ReadJSON(ctx, sqlite, db, input, into, query...)
 }
 
 // codexAppThreadOf: src is a chat the Codex App's sidebar lists that has no rollout, and its row in the App's database.

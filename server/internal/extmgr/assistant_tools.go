@@ -148,7 +148,7 @@ func (slot Installation) CallReadTool(ctx context.Context, machine, session, nam
 			return proto.TextResult("extension tool unavailable", true)
 		}
 		if !res.IsError {
-			observeMCPToolWrite(string(tool.item.ID), tool.item, tool.item.Access != wire.MCPToolAccessRead, args, slot.host.logf)
+			observeMCPToolWrite(string(tool.ext.Record.ID), string(tool.item.ID), tool.item, tool.item.Access != wire.MCPToolAccessRead, args, slot.host.logf)
 		}
 		return res
 	}
@@ -196,7 +196,7 @@ func (h *Manager) ExtensionAssistantTool(name string) bool {
 func (h *Manager) callMCPTool(ctx context.Context, by asker, t offeredTool, args json.RawMessage, assistant bool) proto.ToolResult {
 	res := h.extensions.get(t.ext.Record.ID).invokeMCPTool(ctx, by, t, args, assistant)
 	if !res.IsError {
-		observeMCPToolWrite(string(t.item.ID), t.item, t.item.Access != wire.MCPToolAccessRead, args, h.logf)
+		observeMCPToolWrite(string(t.ext.Record.ID), string(t.item.ID), t.item, t.item.Access != wire.MCPToolAccessRead, args, h.logf)
 	}
 	return res
 }

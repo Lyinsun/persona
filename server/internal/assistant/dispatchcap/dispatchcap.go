@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // EchoTask is Echo for a plan task's persisted resolved-launch snapshot and settled permission mode.
@@ -49,10 +50,13 @@ func Echo(capability, deliveredMode string) string {
 
 // ExplicitModeNames are the fine-grained permission modes a caller may name explicitly. An explicit value from
 // this set is the resolved authority and must not be absorbed into a launcher's allow-all default (X3).
-var ExplicitModeNames = map[string]bool{
-	"plan": true, "default": true, "acceptEdits": true, "auto": true,
-	"dontAsk": true, "bypassPermissions": true,
-}
+var ExplicitModeNames = func() map[string]bool {
+	names := map[string]bool{"dontAsk": true} // Legacy explicit input, never advertised as a standard mode.
+	for _, mode := range proto.PermissionModes {
+		names[mode] = true
+	}
+	return names
+}()
 
 // CallerNamedMode reports whether raw is a caller-explicit fine permission mode (trimmed, case-sensitive as the
 // wire modes are). Empty or unknown text is not an explicit choice.

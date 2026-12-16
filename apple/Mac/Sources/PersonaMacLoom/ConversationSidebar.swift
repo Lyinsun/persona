@@ -228,7 +228,7 @@ public enum ConversationSidebar {
         return .record([
             "id": .string(id), "path": .string(path),
             "title": .string(title ?? ""),
-            "isDirection": .bool(directionRow),
+            "isDirection": .bool(directionRow), "external": .bool(external),
             "running": .bool(running(home) || chat?["state"]?.asString == "working"),
             "needsYou": .int(needsYou), "stuck": .int(count(counts["stuck"])),
             "review": .int(max(0, review - userCheck)), "userCheck": .int(userCheck),

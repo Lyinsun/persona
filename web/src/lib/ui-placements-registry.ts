@@ -128,6 +128,7 @@ export const WEB_UI_PLACEMENT_REGISTRY = {
       "core/conversation.goal-bar",
       "core/conversation.running-status-bar",
       "core/conversation.queue-strip",
+      "core/conversation.leader-timeline",
     ),
     items(
       "core/conversation.task-tray",
@@ -478,6 +479,8 @@ export const WEB_UI_PLACEMENT_REGISTRY = {
         "web/src/views/SidebarDerived.tsx",
         "web/src/views/SidebarDisplayControls.tsx",
         "web/src/views/SidebarRail.tsx",
+        "web/src/views/SidebarRows.tsx",
+        "web/src/views/assistant/AllChatsPopover.tsx",
       ],
     },
     items(

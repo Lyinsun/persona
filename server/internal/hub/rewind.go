@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/hub/rewind"
 )
 
@@ -42,7 +43,11 @@ func (p rewindPort) CallNode(w http.ResponseWriter, r *http.Request, method stri
 	if onErr != nil {
 		handle = append(handle, onErr)
 	}
-	return p.h.callNode(w, r, p.m, method, params, timeout, outdated, nil, handle...)
+	out, ok := p.h.callNode(w, r, p.m, method, params, timeout, outdated, nil, handle...)
+	if ok && method == assistantwire.DeviceSessionRewind {
+		p.h.sessionCache.Invalidate(p.m.cfg.ID, r.PathValue("sid"))
+	}
+	return out, ok
 }
 
 func (p rewindPort) WriteErr(w http.ResponseWriter, status int, err error) { writeErr(w, status, err) }

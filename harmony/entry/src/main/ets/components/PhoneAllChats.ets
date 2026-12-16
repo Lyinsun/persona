@@ -43,6 +43,7 @@ import { PersonaSkeleton } from './PersonaSkeleton';
 @ComponentV2
 export struct PhoneAllChats {
   @Require @Param model: ClientModel;
+  @Require @Param showDirectionBadges: boolean;
   @Require @Param history: SidebarTaskHistory;
   @Param keyboardCommand: string = '';
   @Param keyboardSeq: number = 0;
@@ -550,6 +551,7 @@ export struct PhoneAllChats {
       }
       Column({space:3}) {
         AssistantChatTitle({title:sidebarConversationTitle(binding.value,tr),source:this.source(binding.value),
+          showDirectionBadges: this.showDirectionBadges,
           isDirection:isDirectionLeader(Wire.parse(this.model.sidebarConfig), binding.value.session || binding.value.id),
           identity:'all_chats.mark.'+(binding.value.session || binding.value.id)}).width('100%')
         if (this.detail(binding.value)) Text(this.detail(binding.value)).fontSize(Tokens.typeSize('caption', this.isCompact)).minFontScale(Tokens.typeMinScale('caption')).maxFontScale(Tokens.typeMaxScale('caption'))

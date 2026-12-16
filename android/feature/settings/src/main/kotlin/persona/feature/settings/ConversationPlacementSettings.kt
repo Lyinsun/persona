@@ -53,6 +53,7 @@ import persona.core.designsystem.Status
 import persona.core.designsystem.Tokens
 import persona.core.designsystem.icons.PersonaIcons
 import persona.core.designsystem.rememberToastState
+import persona.core.moduleapi.SecondaryAction
 import persona.core.moduleapi.SecondaryPlacement
 import persona.core.moduleapi.SecondaryPlacementRegion
 import persona.core.moduleapi.secondaryPlacementSnapshot
@@ -383,7 +384,10 @@ private fun PlacementSettingsSection(
             onDismiss = { editing = null },
             multilineActions = true,
             actions = buildList {
-                UIPlacementVisibility.ALL.forEach { choice ->
+                val choices = if (picked.id == SecondaryAction.ConversationDirectionMark.id) {
+                    listOf(UIPlacementVisibility.Pinned, UIPlacementVisibility.Hidden)
+                } else UIPlacementVisibility.ALL
+                choices.forEach { choice ->
                     add(JAction(labels.getValue(choice), checked = picked.choice == choice,
                         enabled = picked.choice != choice || !target.hasOverride, onClick = { save(target.change(choice)) }))
                 }

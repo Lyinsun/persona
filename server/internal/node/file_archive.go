@@ -27,6 +27,7 @@ import (
 	"github.com/ulikunitz/xz"
 
 	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/localpath"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -317,7 +318,7 @@ func cleanArchivePath(raw string) (clean string, dirHint bool, ok bool) {
 	if strings.HasPrefix(s, "/") {
 		return "", false, false
 	}
-	if len(s) >= 2 && isWinDriveLetter(s[0]) && s[1] == ':' {
+	if len(s) >= 2 && localpath.IsWinDriveLetter(s[0]) && s[1] == ':' {
 		return "", false, false
 	}
 	// Strip harmless leading "./" segments from archives created with `tar czf out.tgz .`.

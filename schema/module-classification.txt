@@ -100,6 +100,7 @@ go server/cmd/volc volc
 go server/cmd/web-publishing web-publishing
 go server/cmd/weekly-review weekly-review
 go server/internal/acceptloop core
+go server/internal/agentexec core
 go server/internal/agentprompt core
 go server/internal/agentref core
 go server/internal/agentref/agentrefadapt core
@@ -207,6 +208,7 @@ go server/internal/assistant/conversationtopics core
 go server/internal/assistant/conversationtopics/conversationtopicsadapt core
 go server/internal/assistant/conversationtopics/topicprogress core
 go server/internal/assistant/convinturn core
+go server/internal/assistant/convorganize core
 go server/internal/assistant/convpins core
 go server/internal/assistant/convpins/integration core
 go server/internal/assistant/convproject core
@@ -240,6 +242,7 @@ go server/internal/assistant/donealert core
 go server/internal/assistant/duphints core
 go server/internal/assistant/durablehistory core
 go server/internal/assistant/entitylinks core
+go server/internal/assistant/entitylinks/entitylinkstest core
 go server/internal/assistant/entries core
 go server/internal/assistant/entrysources core
 go server/internal/assistant/externalbinding core
@@ -549,6 +552,8 @@ go server/internal/assistant/usagelimit core
 go server/internal/assistant/views core
 go server/internal/assistant/visualanswers core
 go server/internal/assistant/visualevidence core
+go server/internal/assistant/watchstall core
+go server/internal/assistant/watchstall/integration core
 go server/internal/assistant/webfonts core
 go server/internal/assistant/webpublishadapt core
 go server/internal/assistant/webpublishadapt/integration core
@@ -652,6 +657,10 @@ go server/internal/hub/clientop core
 go server/internal/hub/clientop/clientoptest core
 go server/internal/hub/federation core
 go server/internal/hub/httpauth core
+go server/internal/hub/keptentry core
+go server/internal/hub/machinecards core
+go server/internal/hub/machineid core
+go server/internal/hub/machineremove core
 go server/internal/hub/peercount core
 go server/internal/hub/publicshare core
 go server/internal/hub/pushburst core
@@ -688,7 +697,9 @@ go server/internal/lcuconfirm core
 go server/internal/link core
 go server/internal/linktray core
 go server/internal/linkwire core
+go server/internal/localpath core
 go server/internal/machineops core
+go server/internal/machineops/probe core
 go server/internal/mailwire core
 go server/internal/manager core
 go server/internal/managercli core
@@ -712,6 +723,8 @@ go server/internal/netproxy core
 go server/internal/netshape core
 go server/internal/node core
 go server/internal/node/agycompactiontest core
+go server/internal/node/agyfilelinks core
+go server/internal/node/agyfulltext core
 go server/internal/node/agypanebind core
 go server/internal/node/agyplan core
 go server/internal/node/agyprofile core
@@ -756,10 +769,10 @@ go server/internal/node/t3codevisit core
 go server/internal/node/t3codevisit/t3codevisittest core
 go server/internal/node/tailcatnode core
 go server/internal/node/toolpath core
+go server/internal/node/transcriptindex core
 go server/internal/node/transcripttail core
 go server/internal/node/tuisubmit core
 go server/internal/node/usagezst core
-go server/internal/node/usagezst/usageintegration core
 go server/internal/node/usagezst/zsttest core
 go server/internal/node/vizguard core
 go server/internal/nodeclient core
@@ -830,6 +843,7 @@ go server/internal/shellcmd core
 go server/internal/shellread core
 go server/internal/slowlinksoak core
 go server/internal/spendcap core
+go server/internal/sqlitecli core
 go server/internal/startdir core
 go server/internal/startdir/settle core
 go server/internal/streams core
@@ -853,6 +867,7 @@ go server/internal/toolfold core
 go server/internal/toolschema core
 go server/internal/transcribejob core
 go server/internal/transcript core
+go server/internal/transcript/diskindex core
 go server/internal/tunnel core
 go server/internal/tzguard core
 go server/internal/update core
@@ -860,6 +875,7 @@ go server/internal/update/updatetest core
 go server/internal/updatelayers core
 go server/internal/upgrade core
 go server/internal/usagemeter core
+go server/internal/usagemeter/local core
 go server/internal/usagesource core
 go server/internal/visiblewrite core
 go server/internal/voicelint core

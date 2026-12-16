@@ -51,6 +51,9 @@ import persona.core.contracts.ExternalDirection
 import persona.core.contracts.HubScope
 import persona.core.contracts.Session
 import persona.core.contracts.SessionKey
+import persona.core.contracts.UIPlacementAccess
+import persona.core.contracts.UIPlacementEditorState
+import persona.core.contracts.UIPlacementSnapshot
 import persona.core.contracts.api.AssistantManagement
 import persona.core.contracts.api.AssistantManagerChoice
 import persona.core.contracts.api.AssistantNotes
@@ -64,8 +67,18 @@ import persona.core.contracts.api.MemoryFile
 import persona.core.contracts.api.OutboxMessage
 import persona.core.contracts.api.Run
 import persona.core.contracts.api.ScheduledTask
+import persona.core.contracts.generated.UIPlacementBinding
+import persona.core.contracts.generated.UIPlacementBucket
+import persona.core.contracts.generated.UIPlacementEntry
+import persona.core.contracts.generated.UIPlacementLayout
+import persona.core.contracts.generated.UIPlacementRecommendation
+import persona.core.contracts.generated.UIPlacementRevision
+import persona.core.contracts.generated.UIPlacementScope
+import persona.core.contracts.generated.UIPlacementVisibility
 import persona.core.designsystem.AppStyle
 import persona.core.designsystem.PersonaTheme
+import persona.core.moduleapi.LocalUIPlacementState
+import persona.core.moduleapi.SecondaryAction
 import persona.core.navigation.AssistantRoute
 import persona.core.navigation.TodoDetailRoute
 
@@ -682,9 +695,13 @@ class AssistantSidebarContentTest {
                 assistant.value = snapshot
             }
         }
+        val placements = MutableStateFlow(UIPlacementEditorState())
         rule.setContent {
             PersonaTheme(style = AppStyle.Brief, reduceMotion = true) {
-                CompositionLocalProvider(LocalAssistantHost provides testBindings(management, repository)) {
+                CompositionLocalProvider(
+                    LocalAssistantHost provides testBindings(management, repository),
+                    LocalUIPlacementState provides placements,
+                ) {
                     Box(Modifier.width(400.dp).height(1600.dp)) {
                         AssistantSidebarContent(
                             snapshot, repository, null, operations, demo = false,
@@ -702,9 +719,24 @@ class AssistantSidebarContentTest {
         // Orthogonal mode removes standalone Directions section while keeping Pinned + Recent.
         rule.onAllNodesWithTag("sidebar-directions-heading").assertCountEquals(0)
         rule.onNodeWithTag("sidebar-pinned-heading").assertExists()
-        // Both pinned direction and unpinned direction render direction indicators and appear once.
+        // The same live layout controls Pinned and Recent, independently of direction membership.
+        rule.onNodeWithTag("conversation-direction-mark-dir-1", useUnmergedTree = true).assertDoesNotExist()
+        rule.onNodeWithTag("conversation-direction-mark-dir-2", useUnmergedTree = true).assertDoesNotExist()
+        val badge = SecondaryAction.ConversationDirectionMark
+        val bucket = UIPlacementBucket(UIPlacementScope("global"), badge.surface.region.id, entries = listOf(
+            UIPlacementEntry(badge.id, UIPlacementBinding(hosts = listOf("android")), UIPlacementVisibility.Hidden),
+        ))
+        val pin = bucket.copy(scope = UIPlacementScope("android:compact"),
+            entries = listOf(UIPlacementEntry(badge.id, visibility = UIPlacementVisibility.Pinned)))
+        val layout = UIPlacementLayout(revision = UIPlacementRevision("edited"), baseline = listOf(bucket), overrides = listOf(pin))
+        placements.value = UIPlacementEditorState(
+            UIPlacementSnapshot(layout, UIPlacementRecommendation("current", listOf(bucket))), UIPlacementAccess.Ready,
+        )
         rule.onNodeWithTag("conversation-direction-mark-dir-1", useUnmergedTree = true).assertExists()
         rule.onNodeWithTag("conversation-direction-mark-dir-2", useUnmergedTree = true).assertExists()
+        rule.onNodeWithTag("conversation-direction-mark-pin-1", useUnmergedTree = true).assertDoesNotExist()
+        placements.value = UIPlacementEditorState()
+        rule.onNodeWithTag("conversation-direction-mark-dir-1", useUnmergedTree = true).assertDoesNotExist()
         rule.onAllNodesWithText("产品研发").assertCountEquals(1)
         rule.onAllNodesWithText("增长实验").assertCountEquals(1)
 

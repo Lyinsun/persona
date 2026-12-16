@@ -162,7 +162,7 @@ func (s *Service) hydrateTodoReadRows(ctx context.Context, list []listedTodo, br
 			list[i].Todo = s.withBriefFrom(list[i].Todo, links)
 		}
 		if a := piece.Ask; a != nil {
-			a.Card = projection.DecisionCard(projectionFacts(*piece, nil, loc), len(a.Questions) > 0)
+			a.Card = projection.DecisionCardWithDirection(projectionFacts(*piece, nil, loc), len(a.Questions) > 0, func(id string) bool { return s.supervisionRoleOf(ctx, id).IsLeader() })
 		}
 		if o, ok := s.orphanOf(list[i].ID); ok && list[i].DoneAt == nil {
 			list[i].Orphaned = &o

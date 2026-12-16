@@ -34,6 +34,12 @@ struct ConversationLayoutSettingsPage: View {
             }
             Section {
                 if scope == .iPhone { group(.phoneTabs) }
+                NavigationLink {
+                    SecondaryLayoutRegionView(region: .sidebarConversations)
+                } label: {
+                    Text("Conversation Rows")
+                }
+                .accessibilityIdentifier("interface-layout-sidebar-conversations")
                 #if canImport(PersonaNavigationSchedules)
                 NavigationLink {
                     SidebarPagesSettingsView()
@@ -343,7 +349,7 @@ struct LayoutPlacementRow: View {
         let current = native ? Text("Default") : state(value)
         Menu {
             ForEach(editor?.visibilities ?? [], id: \.self) { visibility in
-                if !fixedPosition || visibility == defaultVisibility || visibility == .hidden {
+                if !fixedPosition || visibility == .hidden || visibility == (defaultVisibility == .more ? .more : .pinned) {
                     Button {
                         edit(.setVisibility(visibility))
                     } label: {

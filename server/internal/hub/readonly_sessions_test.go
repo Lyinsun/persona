@@ -739,8 +739,8 @@ func TestReadOnlySuppressesFiveSideEffectsAndFiltersData(t *testing.T) {
 	})
 
 	// Side effect ②: GET /items forces allowBind=false for roleReadOnly so pending TTFT stays unbound until a real client reads it.
-	h.ttft.arm("m1", "s1", t0)
-	if _, ok := h.ttft.firstToken("m1", "s1", t0.Add(220*time.Millisecond)); !ok {
+	h.ttft.Arm("m1", "s1", t0)
+	if _, ok := h.ttft.FirstToken("m1", "s1", t0.Add(220*time.Millisecond)); !ok {
 		t.Fatal("failed to arm pending ttft")
 	}
 	rec = doReadOnlyReq(t, mux, http.MethodGet, "/api/v1/sessions/m1/s1/items", ro.Token, "", "127.0.0.1:42000", nil, nil)

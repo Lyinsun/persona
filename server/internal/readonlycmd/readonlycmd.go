@@ -109,15 +109,7 @@ func (policy scope) safeReadonlySegment(words []string, cwd string) bool {
 	case "ps":
 		return shellread.ProcessQuery(words)
 	case "jq", "yq", "sed", "awk":
-		query := shellread.StreamFilter
-		if words[0] == "yq" {
-			query = shellread.YqQuery
-		}
-		if query(words) {
-			return true
-		}
-		last := words[len(words)-1]
-		return len(words) >= 3 && query(words[:len(words)-1]) && !strings.HasPrefix(last, "-") && !strings.Contains(last, "=") && policy.readPath(last, cwd, false)
+		return policy.safeReadonlyFilterWithFiles(words, cwd)
 	case "which", "type", "command":
 		return shellread.CommandLookup(words)
 	case "du":
@@ -1186,10 +1178,16 @@ func (policy scope) safeReadonlyStrictFileTool(args []string, cwd, shortBool, sh
 		seenOperand = true
 		files = append(files, fileOperand{val: arg, afterEnd: afterEnd})
 	}
-	if policy.stdinOnly && len(files) > 0 || maxFiles >= 0 && len(files) > maxFiles {
+	if maxFiles >= 0 && len(files) > maxFiles {
 		return false
 	}
 	for _, f := range files {
+		if policy.stdinOnly {
+			if f.afterEnd || f.val != "-" {
+				return false
+			}
+			continue
+		}
 		if (f.afterEnd || f.val != "-") && !policy.workspacePath(f.val, cwd) {
 			return false
 		}
@@ -1852,6 +1850,52 @@ func readonlyCredentialSegment(seg string) bool {
 	return false
 }
 
+// safeReadonlyFilterWithFiles accepts a stdin-only jq/yq/sed/awk filter or one
+// followed by one or more safe workspace file operands (with optional `--`).
+func (policy scope) safeReadonlyFilterWithFiles(words []string, cwd string) bool {
+	query := shellread.StreamFilter
+	if words[0] == "yq" {
+		query = shellread.YqQuery
+	}
+	if query(words) {
+		return true
+	}
+	isAwk := words[0] == "awk"
+	for split := len(words) - 1; split >= 2; split-- {
+		if !query(words[:split]) {
+			continue
+		}
+		rest := words[split:]
+		afterDashDash := false
+		if rest[0] == "--" {
+			afterDashDash = true
+			rest = rest[1:]
+		}
+		if len(rest) == 0 {
+			continue
+		}
+		allOK := true
+		for _, f := range rest {
+			if !afterDashDash && strings.HasPrefix(f, "-") {
+				allOK = false
+				break
+			}
+			if isAwk && strings.Contains(f, "=") {
+				allOK = false
+				break
+			}
+			if !policy.readPath(f, cwd, false) {
+				allOK = false
+				break
+			}
+		}
+		if allOK {
+			return true
+		}
+	}
+	return false
+}
+
 // Additional stdin consumers still pass through the full argument checks.
 func stdinStage(w []string) bool {
 	a := w[1:]
@@ -1860,9 +1904,9 @@ func stdinStage(w []string) bool {
 		return len(a) == 3 && a[0] == "tool" && isReadonlyPersonaTool(a[1]) && a[2] == "-"
 	case "rev", "tr":
 		return w[0] == "tr" || len(a) == 0
-	case "paste":
-		return len(a) == 3 && a[0] == "-sd" && a[2] == "-"
-	case "expand", "unexpand", "sort", "uniq", "cut", "nl", "tac", "fold", "fmt":
+	case "yq":
+		return shellread.YqQuery(w)
+	case "paste", "expand", "unexpand", "sort", "uniq", "cut", "nl", "tac", "fold", "fmt":
 		return scope{stdinOnly: true}.safeReadonlySegment(w, "")
 	}
 	return shellread.StreamFilter(w)
@@ -1882,6 +1926,7 @@ func isUnsignedDigits(s string) bool {
 
 func (policy scope) safeReadonlyDu(args []string, cwd string) bool {
 	afterEnd := false
+	found := false
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		if !afterEnd && a == "--" {
@@ -1934,11 +1979,12 @@ func (policy scope) safeReadonlyDu(args []string, cwd string) bool {
 			}
 			continue
 		}
+		found = true
 		if !policy.readPath(a, cwd, true) {
 			return false
 		}
 	}
-	return policy.readPath(".", cwd, true)
+	return found || policy.readPath(".", cwd, true)
 }
 
 func (policy scope) safeReadonlyDf(args []string, cwd string) bool {

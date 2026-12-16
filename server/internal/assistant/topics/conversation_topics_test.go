@@ -12,11 +12,60 @@ import (
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/ai"
+	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
+
+type topicAliasHost struct{ *tp1Host }
+
+func (topicAliasHost) PhysicalAliases(machine string) []string      { return []string{machine, "old"} }
+func (topicAliasHost) IsGuest(context.Context, string, string) bool { return false }
+
+type topicAliasStore struct {
+	platform.Store
+	conversationTopicStore
+	rows map[[2]string]*db.LogicalConversation
+}
+
+func (s topicAliasStore) LogicalConversation(_ context.Context, machine, session string) (*db.LogicalConversation, error) {
+	return s.rows[[2]string{machine, session}], nil
+}
+
+// A live match on the first machine must not hide a deletion or a different root on a later alias.
+func TestConversationTopicsRejectUnsafeAliases(t *testing.T) {
+	for _, tc := range []struct {
+		name                string
+		old                 db.LogicalConversation
+		lookupErr, routeErr error
+	}{
+		{"deleted", db.LogicalConversation{MachineID: "old", SessionID: "chat", Deleted: true}, db.ErrConversationDeleted, errConversationTopicsNotFound},
+		{"different machine", db.LogicalConversation{MachineID: "old", SessionID: "chat"}, db.ErrConversationEpoch, ErrUnavailable},
+		{"different session", db.LogicalConversation{MachineID: "current", SessionID: "other"}, db.ErrConversationEpoch, ErrUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := topicAliasHost{newTP1Host(t)}
+			st := topicAliasStore{rows: map[[2]string]*db.LogicalConversation{
+				{"current", "chat"}: {MachineID: "current", SessionID: "chat"},
+				{"old", "chat"}:     &tc.old,
+			}}
+			h.SetStore(st)
+			c := New(h)
+			ctx := t.Context()
+			if row, err := c.ReadPhysicalLogicalConversation(ctx, st, "current", "chat"); row != nil || !errors.Is(err, tc.lookupErr) {
+				t.Fatalf("alias lookup = %+v, %v", row, err)
+			}
+			if _, err := c.resolveConversationTopicsEnsuringLogical(ctx, "current", "chat"); !errors.Is(err, tc.routeErr) {
+				t.Fatalf("board resolution = %v, want %v", err, tc.routeErr)
+			}
+			if snap, id := c.conversationTopicsForContext(ctx, "current", "chat", ""); snap != nil || id != "" {
+				t.Fatalf("unsafe context returned %+v for %q", snap, id)
+			}
+		})
+	}
+}
 
 func TestConversationTopicsOversizeGoalCommitsFailure(t *testing.T) {
 	s, f, d, runtime, model := conversationTopicIntegrationFixtureTP1(t)

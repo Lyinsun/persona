@@ -31,13 +31,6 @@ func ReparentSessions(sessions []proto.Session, claims map[string]Claim, agyRunt
 	for i := range sessions {
 		present[sessions[i].SessionID] = true
 	}
-	var inPane map[string]bool
-	if len(agyRuntimeIDs) > 0 {
-		inPane = make(map[string]bool, len(agyRuntimeIDs))
-		for _, runtimeID := range agyRuntimeIDs {
-			inPane[runtimeID] = true
-		}
-	}
 	var reparent map[string]string
 	setTarget := func(from, to string) {
 		if reparent == nil {
@@ -58,7 +51,8 @@ func ReparentSessions(sessions []proto.Session, claims map[string]Claim, agyRunt
 	}
 	for conv, claim := range claims {
 		agyID := "agy-" + conv
-		if present[agyID] || !present[claim.session] || (inPane[agyID] && !claim.live) {
+		_, paneClaimed := reparent[agyID]
+		if present[agyID] || !present[claim.session] || (paneClaimed && !claim.live) {
 			continue
 		}
 		setTarget(agyID, claim.session)

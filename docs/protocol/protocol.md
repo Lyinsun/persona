@@ -446,6 +446,7 @@ The authenticated WS `hello.features` lists server capabilities. Trusted `/healt
   - `recording_day` only while the default manager names it in its `manager.hello` capabilities, the same way (an extension's report cannot add it): all-day recordings and their daily recap (#4741): the upload's `kind: "day"` with `day`, `tz`, `part` and `coverage`, `POST …/segments`, `detail.recap`, `recap_state`, `recap_final` and `recap_final_at`; see "All-day recordings (#4741)". The phone uploads a day recording only to a hub that lists it, since an older hub refuses the kind.
   - `assistant_search` only while the default manager names it in its `manager.hello` capabilities, the same way (an extension's report cannot add it): `GET /api/v1/assistant/search`, the assistant's chats found by what was said in them (see "Assistant chat search (#6282)"). Without it the apps filter titles and last messages as before; a non-default manager from before it answers the route 404, which the apps take the same way.
   - `conversation_topics` only while the connected default manager names it in `manager.hello`; extension reports cannot add it. It gates the four conversation-review routes and `conversation_topics` invalidations below. Without it, or when the manager's durable store is not ready, clients show **unavailable**: never substitute an empty board or zero counts.
+  - `conversation_organize` only while the connected default manager names it in `manager.hello` (#32854); extension reports cannot add it. It gates Organize chats: `POST /api/v1/assistant/conversations/organize` and `POST /api/v1/assistant/conversation-groups/apply` (`docs/assistant/assistant.md` "Organize chats"). Without it, clients do not offer the action.
   - `assistant_pages` only while the default manager names it in its `manager.hello` capabilities, the same way (an extension's report cannot add it; #15017, #13020, [dashboards.md](../assistant/dashboards.md)): the assistant's pages, Dashboards. The built-in manager names it whenever it keeps pages, the switch on or off: the reserved extension `-pages` among `GET /api/v1/extensions/-/ui`'s places (including `overview_card` places `g_<16 hex>` for kept pages marked `on_overview` when requested with `?pages_overview=1`) and its pages at `POST /api/v1/extensions/-pages/-/ui/{index|pg_…|g_…}`, the top-level boolean `dashboards` of `GET` / `PUT /api/v1/assistant` (absent or false: off) and the `assistant_pages` event. The apps show the **Let Persona make dashboards** switch in Settings › Assistant only while the hub lists it.
   - `health_tell` only while the default manager is connected and names it in `manager.hello`; extension reports cannot enable it. The core keeps it available without the Health data module. See "Tell Health".
   - `health_items` only while the default manager names it in its hello: ordered health items and revisions (see "Health items"). Extension reports cannot enable it.
@@ -4094,6 +4095,20 @@ already opened the new day's chat. A new sentence at 00:10 starts the new day; w
 report opens a separate chat. Only the latest day's pointer is retained; an older late report cannot replace it. Simultaneous
 first messages and reports can start separate chats. Tell Health and its capability stay available without the
 Health data module; strength report assembly and its training-chat selection require that module.
+
+## Ongoing Health conversation
+
+The assistant profile can include `health_main_chat`. New managers return `null` until
+the owner saves a boolean with `PUT /api/v1/assistant`. That request may include
+`expected_ui_labs: {"health_main_chat": <last value>}` to detect a concurrent change.
+Older managers omit the field. The default is off.
+
+For full-access reads of `GET /api/v1/assistant?space=health`, the optional
+`main_session_id` names the current ongoing Health conversation when the switch is on
+and the conversation is available. It matches a logical session ID. The session row's
+`machine_id` is the public routing machine even if a later segment runs elsewhere.
+Existing clients may ignore the field. The ordinary `main` value and the validation of
+`main: true` on conversation creation are independent of this setting.
 
 ## Health intake
 

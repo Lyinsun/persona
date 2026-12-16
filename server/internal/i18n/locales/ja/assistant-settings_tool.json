@@ -517,6 +517,7 @@
   "labs.focused_directions": "進行中の方向を優先",
   "labs.task_detail_tabs": "タスクの詳細をタブで表示",
   "labs.rpg_role_icons": "RPG ピクセルロールアイコン",
+  "labs.health_main_chat": "ヘルスケアの継続チャット",
   "labs.main_context_menu": "メインチャットメニューでコンテキスト操作を「コンテキスト」にまとめる",
   "labs.hide_leader_view_bar": "方向会話の「フォーカス/全ログ」切替バーを隠す",
   "labs.workspace_checkpoint_rewind": "ワークスペース・チェックポイントの巻き戻し",

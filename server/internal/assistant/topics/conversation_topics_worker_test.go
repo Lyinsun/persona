@@ -14,6 +14,26 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
+type topicModelHost struct {
+	Host
+	model JSONModel
+}
+
+func (h topicModelHost) KnowledgeModel() JSONModel { return h.model }
+
+func TestConversationTopicsModelOverride(t *testing.T) {
+	configured, override := &conversationTopicIntegrationModelTP1{}, &conversationTopicIntegrationModelTP1{}
+	c := New(topicModelHost{model: configured})
+	c.SetJSONModel(override)
+	if c.conversationTopicModel() != override {
+		t.Fatal("model override was ignored")
+	}
+	c.SetJSONModel(nil)
+	if c.conversationTopicModel() != configured {
+		t.Fatal("clearing the override did not restore the knowledge model")
+	}
+}
+
 func TestConversationTopicsMixedProposalsPreserveSavedTopics(t *testing.T) {
 	h := newConversationTopics22454Harness(t)
 	saved := conversationTopicRow("saved", "Previously saved topic", "needs_action")

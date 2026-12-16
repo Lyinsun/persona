@@ -62,12 +62,7 @@ func Covers(ceiling, requested string) bool {
 // ExitPlanMode. Unknown runtimes fail closed, as do the prompt-only/no-mode work agents, so capability=plan can never
 // silently become an ordinary writable start.
 func PlanRuntimeSupported(runtime string) bool {
-	switch strings.ToLower(strings.TrimSpace(runtime)) {
-	case "claude", "codex":
-		return true
-	default:
-		return false
-	}
+	return profile(strings.ToLower(strings.TrimSpace(runtime))).planPhase
 }
 
 // WorkspacePlanThen clamps the mode a plan-phase session continues in after approval to a workspace-level

@@ -26,7 +26,8 @@ var (
 	uuidExactRe       = lazyre.New(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 	embeddedUUIDRe    = lazyre.New(`(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b`)
 	subagentIdleRe    = lazyre.New(`(?i)\bSubagent ([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}) has gone idle\b`)
-	subagentMsgRe     = lazyre.New(`(?is)\[Message\]\s+(?:timestamp=([^\s]+)\s+)?sender=([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\s+(?:priority=[^\s]+\s+)?content=(.*)`)
+	msgBlockStartRe   = lazyre.New(`(?i)\[Message\]\s+(?:timestamp=[^\s]+\s+)?sender=`)
+	subagentMsgRe     = lazyre.New(`(?is)^\[Message\]\s+(?:timestamp=([^\s]+)\s+)?sender=([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\s+(?:priority=[^\s]+\s+)?content=(.*)`)
 	serverRestartRe   = lazyre.New(`(?i)All your subagents and background tasks have been stopped due to server restart\b`)
 	emptySubagentList = lazyre.New(`^You have 0 active subagent\(s\):(?:\s*\[\])?$`)
 )
@@ -110,14 +111,17 @@ func SplitID(id string) (parent, subUUID string, ok bool) {
 }
 
 type pendingCall struct {
-	name      string
-	role      string
-	typeName  string
-	toolUseID string
-	action    string
-	targetIDs []string
-	calledAt  time.Time
-	used      bool
+	name            string
+	role            string
+	typeName        string
+	toolUseID       string
+	action          string
+	targetIDs       []string
+	sendRecipient   string
+	sendPrevRunning bool
+	sendOK          bool
+	calledAt        time.Time
+	used            bool
 }
 
 type subRecord struct {
@@ -219,6 +223,22 @@ func Extract(parent string, steps []Step, readExternal func(stepSeq int) string,
 					if recipient := toolString(args["Recipient"]); recipient != "" {
 						res.hasInvoke = true
 						if id, ok := addChild(recipient); ok {
+							prevRunning := false
+							inherited := false
+							for j := range k {
+								if slots[j].sendRecipient == id {
+									prevRunning = slots[j].sendPrevRunning
+									inherited = true
+									break
+								}
+							}
+							if !inherited {
+								if prevRec := records[id]; prevRec != nil {
+									prevRunning = prevRec.sub.Running
+								}
+							}
+							pc.sendRecipient = id
+							pc.sendPrevRunning = prevRunning
 							rec := ensureRecord(id, stepAt, stepIdx)
 							rec.sub.Running = true
 						}
@@ -244,20 +264,29 @@ func Extract(parent string, steps []Step, readExternal func(stepSeq int) string,
 			sawOther = false
 		case "SYSTEM_MESSAGE", "CORTEX_STEP_TYPE_SYSTEM_MESSAGE":
 			sawOther = true
-			if strings.Contains(step.content, "has gone idle") {
-				if m := subagentIdleRe.FindStringSubmatchIndex(step.content); m != nil {
-					rawID := step.content[m[2]:m[3]]
-					if id, ok := addChild(rawID); ok {
-						rec := ensureRecord(id, stepAt, stepIdx)
-						rec.sub.Running = false
-						if preview := extractIdlePreview(step.content[m[1]:]); preview != "" {
-							rec.sub.LastText = preview
-						}
+			lower := strings.ToLower(step.content)
+			var idleMatches, msgStarts [][]int
+			if strings.Contains(lower, "has gone idle") {
+				idleMatches = subagentIdleRe.FindAllStringSubmatchIndex(step.content, -1)
+			}
+			if strings.Contains(lower, "[message]") && strings.Contains(lower, "sender=") {
+				msgStarts = msgBlockStartRe.FindAllStringIndex(step.content, -1)
+			}
+			for _, m := range idleMatches {
+				rawID := step.content[m[2]:m[3]]
+				if id, ok := addChild(rawID); ok {
+					rec := ensureRecord(id, stepAt, stepIdx)
+					rec.sub.Running = false
+					end := nextNoticeBound(m[1], len(step.content), idleMatches, msgStarts)
+					tail := strings.TrimPrefix(step.content[m[1]:end], ".")
+					if preview := extractIdlePreview(tail); preview != "" {
+						rec.sub.LastText = preview
 					}
 				}
 			}
-			if strings.Contains(step.content, "[Message]") && strings.Contains(step.content, "sender=") {
-				if m := subagentMsgRe.FindStringSubmatch(step.content); m != nil {
+			for _, b := range msgStarts {
+				end := nextNoticeBound(b[0]+1, len(step.content), msgStarts, idleMatches)
+				if m := subagentMsgRe.FindStringSubmatch(step.content[b[0]:end]); m != nil {
 					id := strings.ToLower(m[2])
 					if rec := records[id]; rec != nil {
 						msgAt := stepAt
@@ -272,7 +301,7 @@ func Extract(parent string, steps []Step, readExternal func(stepSeq int) string,
 					}
 				}
 			}
-			if strings.Contains(step.content, "server restart") && serverRestartRe.MatchString(step.content) {
+			if strings.Contains(lower, "server restart") && serverRestartRe.MatchString(step.content) {
 				for _, rec := range ordered {
 					if rec.sub.Running {
 						rec.sub.Running = false
@@ -322,6 +351,29 @@ func Extract(parent string, steps []Step, readExternal func(stepSeq int) string,
 						rec.sub.ToolUseID = strings.Clone(pc.toolUseID)
 					}
 					rec.sub.Running = !failed
+				}
+			case "send_message":
+				if pc.sendRecipient == "" {
+					continue
+				}
+				if !failed {
+					pc.sendOK = true
+					continue
+				}
+				if pc.sendPrevRunning {
+					continue
+				}
+				keepRunning := false
+				for i := range slots {
+					if slots[i].sendRecipient == pc.sendRecipient && (slots[i].sendOK || !slots[i].used) {
+						keepRunning = true
+						break
+					}
+				}
+				if !keepRunning {
+					if rec := records[pc.sendRecipient]; rec != nil {
+						rec.sub.Running = false
+					}
 				}
 			case "manage_subagents":
 				if failed {
@@ -511,6 +563,19 @@ func stripGenericHeader(content string) string {
 		i++
 	}
 	return strings.Join(lines[i:], "\n")
+}
+
+func nextNoticeBound(after, total int, lists ...[][]int) int {
+	end := total
+	for _, list := range lists {
+		for _, span := range list {
+			if len(span) > 0 && span[0] >= after && span[0] < end {
+				end = span[0]
+				break
+			}
+		}
+	}
+	return end
 }
 
 func extractIdlePreview(tail string) string {

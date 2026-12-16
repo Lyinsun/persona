@@ -517,6 +517,7 @@
   "labs.focused_directions": "优先显示活跃方向",
   "labs.task_detail_tabs": "任务详情分标签显示",
   "labs.rpg_role_icons": "RPG 像素风角色图标",
+  "labs.health_main_chat": "持续健康对话",
   "labs.main_context_menu": "在主对话菜单中将上下文操作归入「上下文」",
   "labs.hide_leader_view_bar": "隐藏方向对话的「精简视图/完整日志」切换条",
   "labs.workspace_checkpoint_rewind": "工作区检查点回退",

@@ -127,6 +127,8 @@
   "Layout.Customize": "Customize",
   "Layout.MoveToMore": "Move to More",
   "Layout.Hide": "Hide",
+  "Layout.ConversationRows": "Conversation Rows",
+  "Layout.Secondary.core/navigation.conversation-row-direction-badge": "Direction Badge",
   "Layout.Secondary.core/inbox.history": "History",
   "Layout.Secondary.core/agents.directory-search": "Search",
   "Layout.Secondary.core/agents.directory-filters": "Filters",

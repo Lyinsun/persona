@@ -187,13 +187,13 @@ func readTaskReviewArgs(ctx context.Context, args json.RawMessage, modelLed bool
 		return taskReviewCall{}, fmt.Errorf("arguments: %v", err)
 	}
 	if len(a.Links) > 0 {
-		strictLinks, linkErr := cardreport.Strict(a.Links)
+		// Keep a distinct legacy link via normalizedCardLinks' dedup policy (#33237).
+		strictLinks, linkErr := cardreport.StrictWithLegacy(a.Link, a.Links)
 		if linkErr != nil {
 			return taskReviewCall{}, linkErr
 		}
 		a.Links = strictLinks
-	}
-	if linkErr := cardreport.ValidateLegacy(a.Link); linkErr != nil {
+	} else if linkErr := cardreport.ValidateLegacy(a.Link); linkErr != nil {
 		return taskReviewCall{}, linkErr
 	}
 	if a.Link == "" && len(a.Links) > 0 {

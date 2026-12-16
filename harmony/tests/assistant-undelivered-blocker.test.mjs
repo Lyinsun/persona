@@ -349,6 +349,24 @@ test('ClientModel surfaces assistant-kept background-blocked messages, routes ac
     method: 'POST'
   });
 
+  // Non-assistant Agent session rows ignore empty/whitespace computer entries while keeping computer-bound entries.
+  const agentSession = ResourceRow.from({
+    id: 'agent-sess-1',
+    session_id: 'agent-sess-1',
+    machine_id: 'mac-1',
+    state: 'idle',
+    capabilities: { can_read: true, can_send: true },
+    undelivered: [
+      { id: 'u-agent-ok', text: 'For Desk', state: 'waiting', computer: 'Desk', error: 'Will send later.' },
+      { id: 'u-agent-empty', text: 'Persona kept', state: 'failed', computer: '', error: 'Should drop' },
+      { id: 'u-agent-blank', text: 'Blank computer', state: 'waiting', computer: '   ', error: 'Should drop' }
+    ]
+  }, 'session');
+  client.sessions = [agentSession];
+  client.selected = agentSession;
+  client.publishMessages();
+  assert.deepEqual(client.messages.map((m) => m.held?.id), ['u-agent-ok']);
+
   // heldBlockerFor must never resurrect a cached blocker once a message becomes unblocked or failed.
   const unblockedMsg = {
     held: HeldAgentMessage.from({ id: 'u-bg-1', text: 'Now failed', state: 'failed', blocker: 'background_tasks' })

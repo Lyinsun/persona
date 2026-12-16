@@ -41,6 +41,7 @@ const (
 	searchRetryAfter   = time.Minute    // a conversation whose read failed (its computer offline) waits this long
 	searchGoneAfter    = 24 * time.Hour // a conversation absent from the list this long leaves the index
 	searchPagesPerRun  = 400            // pages of about 500 items one read takes at most before the next sweep
+	searchPageLimit    = 500            // >= 200 so devices/read_priority marks incremental after_seq reads as backfill
 	searchCallTimeout  = 30 * time.Second
 )
 
@@ -537,7 +538,12 @@ func (c *Component) searchFetch(ctx context.Context, machine, session string, af
 	ctx, cancel := context.WithTimeout(ctx, searchCallTimeout)
 	defer cancel()
 	var p searchPage
-	err := c.host.Call(ctx, machine, assistantwire.DeviceSessionItems, map[string]any{"session_id": session, "after_seq": afterSeq, "lazy_images": true}, &p)
+	err := c.host.Call(ctx, machine, assistantwire.DeviceSessionItems, map[string]any{
+		"session_id":  session,
+		"after_seq":   afterSeq,
+		"limit":       searchPageLimit,
+		"lazy_images": true,
+	}, &p)
 	return p, err
 }
 

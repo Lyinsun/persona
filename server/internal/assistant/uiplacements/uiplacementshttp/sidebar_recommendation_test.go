@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
@@ -157,6 +158,18 @@ func TestDirectionBadgeDefaultsHiddenAndAdoptsPerScope(t *testing.T) {
 		got := placementsOn(fresh.Effective, scope, conversations, "web")
 		if !slices.Contains(got, badge.String()+"=hidden") {
 			t.Fatalf("%s fresh install placements = %v, want %s=hidden", scope, got, badge)
+		}
+	}
+
+	// Only the badge is offered to native conversation lists.
+	for _, scope := range []assistantwire.UIPlacementScope{
+		"android:compact", "android:regular", "harmony:compact", "harmony:regular",
+		"ios:compact", "ios:regular", "macos:regular",
+	} {
+		host, _, _ := strings.Cut(scope.String(), ":")
+		got := placementsOn(fresh.Effective, scope, conversations, host)
+		if !slices.Equal(got, []string{badge.String() + "=hidden"}) {
+			t.Fatalf("%s fresh install placements = %v, want just the hidden badge", scope, got)
 		}
 	}
 

@@ -1009,7 +1009,7 @@ func (c *Component) conversationTopicModel() JSONModel {
 	if c.conversationTopicJSON != nil {
 		return c.conversationTopicJSON
 	}
-	return c.host.Models().PurposeModel("kb")
+	return c.host.KnowledgeModel()
 }
 
 func (c *Component) organizeConversationTopics(ctx context.Context, resolved ConversationTopicResolved) error {

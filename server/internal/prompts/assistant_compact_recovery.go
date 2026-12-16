@@ -124,11 +124,11 @@ func compactSizeText(maxBytes int, english bool) string {
 // RecoveryEntry keeps a source reference and its exact text together under one byte budget.
 type RecoveryEntry struct{ Source, Text string }
 type CompactRecovery struct {
-	WaitCount                     int // Before fitting entries, so truncation never implies an empty ledger.
-	Language, ID, About, Unknown  string
-	Waits, Active, Legacy         []RecoveryEntry
-	More                          [7]int
-	State, Rules, Decisions, Pins []RecoveryEntry
+	WaitCount                              int // Before fitting entries, so truncation never implies an empty ledger.
+	Language, ID, About, Unknown, Promises string
+	Waits, Active, Legacy                  []RecoveryEntry
+	More                                   [7]int
+	State, Rules, Decisions, Pins          []RecoveryEntry
 }
 
 func RenderCompactRecovery(d CompactRecovery) string { return render("assistant/compact_recovery", d) }

@@ -230,140 +230,6 @@ func (s *Service) holdUnroutedInternalAgentCard(ix proto.Interaction, reason str
 	return true
 }
 
-// ownerQuestionRingFor is how long a pushed owner-turn question still counts as that session's open ask after its
-// card has left the pending map. A hook card that replaces the terminal dialog arrives in this window and must not
-// ring again. A later, different question is not held back past it.
-const ownerQuestionRingFor = 2 * time.Minute
-
-// ownerQuestionRing is the owner question already pushed for one session.
-type ownerQuestionRing struct {
-	id      string
-	toolUse string
-	texts   []string
-	at      time.Time
-}
-
-func ownerQuestionSessionKey(ix proto.Interaction) string {
-	if ix.SessionID == "" {
-		return ""
-	}
-	return ix.MachineID + "\x00" + ix.SessionID
-}
-
-// ownerAskRelation is how a new owner-turn card relates to the one already pushed for that session, a closed set with
-// one constructor per value (docs/server/architecture.md "Closed sets and lifecycles"). It is comparable. The zero
-// ownerAskRelation is ownerAskHold.
-type ownerAskRelation struct{ relation uint8 }
-
-// ownerAskHold is the same ask: do not ring.
-func ownerAskHold() ownerAskRelation { return ownerAskRelation{} }
-
-// ownerAskPush is a different ask: ring, and remember this card.
-func ownerAskPush() ownerAskRelation { return ownerAskRelation{relation: 1} }
-
-// ownerAskCheckLive is the same wording past the window: ring only if the remembered card is gone.
-func ownerAskCheckLive() ownerAskRelation { return ownerAskRelation{relation: 2} }
-
-// takeOwnerQuestionPush reports whether ix should ring. The first card of an owner-turn question does. A second card
-// for the same ask — the same tool call, or the hook that replaces the terminal dialog — does not.
-// ownerQuestionMu is never held across fleet.mu: a live-card check drops the ring lock first.
-func (s *Service) takeOwnerQuestionPush(ix proto.Interaction) bool {
-	if s.inputCardSource(ix, false) != cardOwnerTurnQuestion {
-		return true
-	}
-	key := ownerQuestionSessionKey(ix)
-	if key == "" {
-		return true
-	}
-	for {
-		now := time.Now()
-		s.ownerQuestionMu.Lock()
-		if s.ownerQuestionRings == nil {
-			s.ownerQuestionRings = map[string]ownerQuestionRing{}
-		}
-		ring, ok := s.ownerQuestionRings[key]
-		if !ok {
-			s.ownerQuestionRings[key] = newOwnerQuestionRing(ix, now)
-			s.ownerQuestionMu.Unlock()
-			return true
-		}
-		switch ownerAskRelationOf(ring, ix, now) {
-		case ownerAskPush():
-			s.ownerQuestionRings[key] = newOwnerQuestionRing(ix, now)
-			s.ownerQuestionMu.Unlock()
-			return true
-		case ownerAskHold():
-			s.ownerQuestionRings[key] = ring.takenBy(ix)
-			s.ownerQuestionMu.Unlock()
-			return false
-		}
-		remembered := ring.id
-		s.ownerQuestionMu.Unlock()
-		s.fleet.mu.Lock()
-		_, live := s.fleet.interactions[remembered]
-		s.fleet.mu.Unlock()
-		s.ownerQuestionMu.Lock()
-		ring, ok = s.ownerQuestionRings[key]
-		if !ok || ring.id != remembered {
-			s.ownerQuestionMu.Unlock()
-			continue
-		}
-		if live {
-			s.ownerQuestionRings[key] = ring.takenBy(ix)
-			s.ownerQuestionMu.Unlock()
-			return false
-		}
-		s.ownerQuestionRings[key] = newOwnerQuestionRing(ix, now)
-		s.ownerQuestionMu.Unlock()
-		return true
-	}
-}
-
-func newOwnerQuestionRing(ix proto.Interaction, now time.Time) ownerQuestionRing {
-	return ownerQuestionRing{id: ix.ID, toolUse: ix.ToolUseID, texts: cardburst.QuestionTexts(ix), at: now}
-}
-
-// takenBy keeps the remembered wording and moves the ring onto ix, the card now open for that ask.
-func (ring ownerQuestionRing) takenBy(ix proto.Interaction) ownerQuestionRing {
-	ring.id = ix.ID
-	if ix.ToolUseID != "" {
-		ring.toolUse = ix.ToolUseID
-	}
-	return ring
-}
-
-// ownerAskRelationOf reports whether ring is the same ask as ix. Two different tool calls are different asks. The
-// same wording within ownerQuestionRingFor is the same ask. Past that window the caller checks the pending map.
-func ownerAskRelationOf(ring ownerQuestionRing, ix proto.Interaction, now time.Time) ownerAskRelation {
-	if ring.toolUse != "" && ix.ToolUseID != "" && ring.toolUse != ix.ToolUseID {
-		return ownerAskPush()
-	}
-	sameTool := ring.toolUse != "" && ring.toolUse == ix.ToolUseID
-	if !sameTool && !cardburst.QuestionTextsOverlap(ring.texts, cardburst.QuestionTexts(ix)) {
-		return ownerAskPush()
-	}
-	if sameTool || now.Sub(ring.at) <= ownerQuestionRingFor {
-		return ownerAskHold()
-	}
-	return ownerAskCheckLive()
-}
-
-// clearOwnerQuestionRing forgets a session's open ask when the card that owns the ring was answered or expired.
-// A successor that already took the ring is left in place.
-func (s *Service) clearOwnerQuestionRing(ix proto.Interaction) {
-	key := ownerQuestionSessionKey(ix)
-	if key == "" {
-		return
-	}
-	s.ownerQuestionMu.Lock()
-	defer s.ownerQuestionMu.Unlock()
-	ring, ok := s.ownerQuestionRings[key]
-	if !ok || ring.id != ix.ID {
-		return
-	}
-	delete(s.ownerQuestionRings, key)
-}
-
 // tell is announce once nothing is in the way: the card on the apps, the push, the channels, or the main conversation
 // for a quiet task.
 func (s *Service) tell(ix proto.Interaction) {
@@ -411,7 +277,7 @@ func (s *Service) tellUser(ix proto.Interaction, push bool) {
 		return
 	}
 	s.recordConfirmationNotification(ix)
-	if push && !s.muted(ix.MachineID, ix.SessionID) && s.takeOwnerQuestionPush(ix) {
+	if push && !s.muted(ix.MachineID, ix.SessionID) && s.ownerQuestions.Take(ix) {
 		if esc, ok := s.escalatedCardOf(context.Background(), ix); ok && esc.explicit {
 			s.notifyInteractionWithEscalation(ix, s.machineName(ix.MachineID), s.fleetLive().LinkCovers(ix), true, esc.level, esc.key, esc.whyOwner)
 		} else {
@@ -2002,7 +1868,7 @@ func (s *Service) finished(p *pending) {
 	// An owner answer or an expiry ends the ask. A replacement (the hook card after the terminal dialog) leaves the
 	// ring, so the successor does not ring again.
 	if p.claimed || p.expired || p.answeredBy != "" {
-		s.clearOwnerQuestionRing(ix)
+		s.ownerQuestions.Clear(ix)
 	}
 	s.cardBurstTracker().OnFinished(ix.ID)
 	if v, ok := s.cardAsks.Load(ix.ID); ok {

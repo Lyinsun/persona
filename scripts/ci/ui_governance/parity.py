@@ -414,6 +414,9 @@ def apple_registry(sources, host, size):
     enums = {match[1]: enum for match, enum in blocks(r"\benum\s+(\w+)[^{]*\{", sources[APPLE_SECONDARY])}
     secondary = enums["SecondaryPlacementRegion"]
     regions = swift_cases(secondary)
+    if mac:
+        mac_default = required(r"\bisHostedOnMac\s*\?\s*(macDefaultVisibility|\.\w+)\s*:\s*defaultVisibility\b",
+                               sources[APPLE_SECONDARY])
     for key, name in re.findall(r"case\s+\.(\w+):\s*(\w+)\.allCases", secondary):
         enum = enums[name]
         cases = swift_cases(enum)
@@ -422,8 +425,11 @@ def apple_registry(sources, host, size):
         if mac:
             predicate = re.search(r"var isHostedOnMac:\s*Bool\s*\{([^}]+)\}", enum)
             names = hosted_cases(cases, predicate[1]) if predicate else []
-            mac_default = required(r"isHostedOnMac\s*\?\s*\.(\w+)\s*:\s*defaultVisibility", sources[APPLE_SECONDARY])
-            defaults = dict.fromkeys(names, visibility(mac_default))
+            if mac_default == "macDefaultVisibility":
+                if override := re.search(r"var macDefaultVisibility:\s*UIPlacementVisibility\s*\{\s*\.(\w+)\s*\}", enum):
+                    defaults = dict.fromkeys(names, visibility(override[1]))
+            else:
+                defaults = dict.fromkeys(names, visibility(mac_default[1:]))
         for action in names:
             yield regions[key], cases[action], Default(True, defaults[action])
 

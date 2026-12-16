@@ -235,10 +235,10 @@ func TestCodexReadThreadsStripsWinExtendedPaths(t *testing.T) {
 		}
 		return prevLookPath(file)
 	}
-	resetCodexSQLiteProgramCache()
+	codexSQLiteResolver.Reset()
 	t.Cleanup(func() {
 		codexSQLiteLookPath = prevLookPath
-		resetCodexSQLiteProgramCache()
+		codexSQLiteResolver.Reset()
 	})
 
 	dbPath := filepath.Join(t.TempDir(), "state_5.sqlite")

@@ -23,7 +23,7 @@ import WaitingTaskRow from "./WaitingTaskRow";
 import { FailedTaskRow } from "./FailedTaskRow";
 import RuleSuggestionLine from "./RuleSuggestionLine";
 import type { RuleCard } from "../../lib/rule-suggestion";
-import { useAskAboutDecision } from "./AskAboutDecision";
+import { useAskAboutDecision, useAskAboutDirection } from "./AskAboutDecision";
 import { cardOffer, declaresActions } from "../../lib/card-actions";
 import type { MenuItem } from "../../ui/menu-model";
 import { todoWithDetail, useTodoDetail } from "../../features/tasks/todo-reads";
@@ -130,14 +130,22 @@ export function TaskDecision({ todo, rowKey, hideTitle = false, onOpenChat, dock
   </div>;
   // a decision with options keeps them in its ⋯ menu (#23314): one place for "not one of these answers"
   const askInMain = useAskAboutDecision({ todo, ask, disabled: busy, onOpenChat });
+  const askInDirection = useAskAboutDirection({ todo, ask, disabled: busy, onOpenChat });
+  const askDirectionOffer = cardOffer(ask?.card, "ask_in_direction", false);
   const moreItems: { aside: MenuItem[]; another: MenuItem[] } = {
     aside: [
       ...(offersLater ? [{ key: "later", label: t("assistant-task-actions.later"), detail: t("assistant-task-actions.decision_later_detail"), disabled: busy, onSelect: defer }] : []),
       ...(offersDismiss ? [{ key: "dismiss", label: t("assistant-task-actions.dismiss_draft"), detail: kept ? t("assistant-task-actions.dismiss_blocked_detail", { option: kept }) : t("assistant-task-actions.dismiss_decision_detail"), disabled: busy || dismissBlocked, onSelect: () => void dismiss() }] : []),
     ],
-    another: cardOffer(ask?.card, "ask_in_main", askInMain.available).offered
-      ? [{ key: "ask-main", label: t("assistant-decisionrow.ask_in_main_chat"), detail: t("assistant-decisionrow.ask_in_main_detail"), disabled: busy || askInMain.busy, onSelect: askInMain.run }]
-      : [],
+    another: [
+      ...(cardOffer(ask?.card, "ask_in_main", askInMain.available).offered
+        ? [{ key: "ask-main", label: t("assistant-decisionrow.ask_in_main_chat"), detail: t("assistant-decisionrow.ask_in_main_detail"), disabled: busy || askInMain.busy, onSelect: askInMain.run }]
+        : []),
+      // Only a direction-owned decision carries the hub's ask_in_direction action with its leader conversation target.
+      ...(askDirectionOffer.offered && askInDirection.available && askInDirection.target
+        ? [{ key: "ask-direction", label: t("assistant-decisionrow.ask_in_direction_chat"), detail: t("assistant-decisionrow.ask_in_direction_detail"), disabled: busy || askInDirection.busy || askDirectionOffer.disabled, onSelect: askInDirection.run }]
+        : []),
+    ],
   };
   // a decision that offers a go-ahead the owner gave three times carries a suggested rule: its line goes under the
   // row (#5802; always mounted here), answered through the to-do's manager as the row's own answers are

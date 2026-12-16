@@ -42,6 +42,10 @@ func (s *Service) acceptLoop(ctx context.Context) {
 		case <-deploys.C:
 			s.sweepDeploys(time.Now()) // held tasks whose deploy landed (deploy_check.go)
 		case <-tick.C:
+			s.retireOpenPlans(ctx, "")
+			if st, ok := s.store().(interface{ ExpirePromiseReceipts(context.Context) error }); ok && st.ExpirePromiseReceipts(ctx) != nil {
+				s.logf("promise check: expiry sweep unavailable")
+			}
 			now := time.Now()
 			s.verifySupervisedAsks(ctx)
 			s.retryAcceptance(now)

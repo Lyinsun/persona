@@ -108,7 +108,7 @@ func TestAgyProfileDeletionWaitsForDrainBeforeCleanup(t *testing.T) {
 			t.Fatal("accepted a new request while draining")
 		}
 		return failed
-	}, clearAgyProfileSignInAndIndex)
+	}, clearAgyProfileSignInAndIndex, false)
 	if !errors.Is(err, failed) {
 		t.Fatalf("drain error = %v", err)
 	}

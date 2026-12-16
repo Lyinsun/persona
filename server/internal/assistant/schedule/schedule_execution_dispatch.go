@@ -10,12 +10,33 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/callerror"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/modelhttp"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
+
+// WorkoutRouting is the destination policy for one automatic workout report.
+type WorkoutRouting struct {
+	Err     error
+	Ongoing bool
+	Release func()
+	Keep    func(ref assistantwire.SessionRef, replacedSource bool)
+}
+
+func (t Task) HealthWorkoutReport() bool {
+	return t.WorkoutID != "" && t.Space == identity.SpaceHealth
+}
+
+func ongoingWorkoutUnavailable(err error, sid string) bool {
+	var refusal *rpc.Error
+	return err != nil && (err.Error() == "conversation "+sid+" is gone" ||
+		errors.Is(err, assistantwire.ErrNoDevice) || errors.Is(err, db.ErrConversationDeleted) ||
+		errors.As(err, &refusal) && refusal.Code == "conversation_deleted")
+}
 
 // followupCompact reports whether a follow-up into machine/sid should ask the runtime to compact before the text
 // goes in: the conversation's latest reply filled most of its context window, so a message sent into it as it is can

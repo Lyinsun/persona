@@ -179,7 +179,7 @@ ZStack {
                     Row(title: l10n("Layout.MessageBlocks"))
                     Row(title: l10n("Layout.AssistantReply"), subtitle: l10n("Layout.AlwaysShown")).id("message-block-answer")
                 }
-                for region in slice(secondaryLayout, 0, 2) key region.id {
+                for region in slice(secondaryLayout, 0, 3) key region.id {
                     Card {
                         HStack(spacing: 10) {
                             Text(l10n(region.title)).grow()
@@ -194,9 +194,11 @@ ZStack {
                                     if action.visibility == "default" {
                                         Text(l10n("Layout.Default")).font(.caption).color(.secondary)
                                     }
-                                    Segments(titles: [l10n("Layout.ShowPrompt"), l10n("Layout.MoveToMore"), l10n("Layout.Hide")],
-                                             selected: indexOf(placementChoices, action.visibility))
-                                        .onChange { emit("editSecondaryPlacement", region.id, action.id, placementChoices[newValue]) }
+                                    let choices = action.allowsMore == false ? ["pinned", "hidden"] : placementChoices
+                                    let titles = action.allowsMore == false ? [l10n("Layout.ShowPrompt"), l10n("Layout.Hide")]
+                                        : [l10n("Layout.ShowPrompt"), l10n("Layout.MoveToMore"), l10n("Layout.Hide")]
+                                    Segments(titles: titles, selected: indexOf(choices, action.visibility))
+                                        .onChange { emit("editSecondaryPlacement", region.id, action.id, choices[newValue]) }
                                         .disabled(action.status != "ready").accessibilityLabel(l10n("Layout.Secondary.\(action.id)"))
                                         .frame(width: 300).id("placement-\(action.id)")
                                 }.padding(h: 14, v: 8)

@@ -280,7 +280,23 @@ internal fun ShellChat(route: ChatRoute, session: ShellSession, navigator: Navig
                     terminalPanes = session.panes.takeIf { session.demo == null },
                     onOpenHomeTerminal = if (session.demo == null) ({ mid, tid ->
                         navigator.navigate(HomeTerminalRoute(machineId = mid, terminal = tid))
-                    }) else null),
+                    }) else null,
+                    // Ask in the owning direction chat (#33365): carry the decision quote into that conversation's
+                    // composer without sending, then open it; the card itself stays pending.
+                    onAskDecisionInChat = { targetSid, quote ->
+                        val targetMachine = assistantSnapshot.conversations.firstOrNull { it.sessionId == targetSid }?.machineId
+                            ?.takeIf { it.isNotBlank() }
+                            ?: sessions.firstOrNull { it.sessionId == targetSid }?.machineId?.takeIf { it.isNotBlank() }
+                            ?: assistantSnapshot.mainSession?.machineId?.takeIf { it.isNotBlank() }
+                            ?: key.machineId
+                        val target = SessionKey(targetMachine, targetSid)
+                        AssistDraftBus.publish(
+                            id = "ask-direction:$targetSid:${java.util.UUID.randomUUID()}",
+                            text = quote,
+                        )
+                        AssistDraftBus.claim(AssistDraftTarget.Session(target))
+                        navigator.navigate(conversationRoute(target, assistant = true))
+                    }),
                 renderStyle = if (assistant) ChatRenderStyle.Assistant else ChatRenderStyle.Agent,
                 composerState = composer, composerService = wiring?.composer,
                 onDraftChanged = editor?.let { it::changed },

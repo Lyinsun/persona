@@ -117,12 +117,6 @@ func (h *Hub) invalidateSignedDevice(id string) {
 	h.urlSign.mu.Unlock()
 }
 
-func (h *Hub) clearSignedDeviceCache() {
-	h.urlSign.mu.Lock()
-	clear(h.urlSign.deviceActive)
-	h.urlSign.mu.Unlock()
-}
-
 func (h *Hub) isSignedDeviceActive(ctx context.Context, id string) (bool, error) {
 	if id == "" {
 		return true, nil

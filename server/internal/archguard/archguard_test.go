@@ -159,9 +159,10 @@ func TestContractsArePure(t *testing.T) {
 
 // The parts and the packages they are made of (their roots; everything those import counts too).
 var (
-	hubPart     = []string{"internal/hub", "internal/hubedge"}
-	managerPart = []string{"internal/assistant", "internal/devices", "internal/extmgr", "internal/manager"}
-	nodePart    = []string{"internal/node"}
+	hubPart          = []string{"internal/hub", "internal/hubedge"}
+	managerPart      = []string{"internal/assistant", "internal/devices", "internal/extmgr", "internal/manager"}
+	executionDomains = []string{"internal/agentexec", "internal/sessionexec", "internal/hooks", "internal/execpolicy"}
+	nodePart         = slices.Concat([]string{"internal/node"}, executionDomains)
 )
 
 // The parts import each other only through the contract packages: the hub imports no manager or node package, a
@@ -184,7 +185,12 @@ func TestPartsStayApart(t *testing.T) {
 	used := map[string]bool{}
 	for _, r := range rules {
 		for _, root := range r.roots {
-			for _, dep := range goList(t, "{{.ImportPath}}", true, root) {
+			// Include adapters even before the composition root wires them in.
+			pattern := root
+			if slices.Contains(executionDomains, root) {
+				pattern += "/..."
+			}
+			for _, dep := range goList(t, "{{.ImportPath}}", true, pattern) {
 				rel, ok := strings.CutPrefix(dep, modulePath)
 				if !ok || slices.ContainsFunc(r.roots, func(own string) bool { return under(rel, own) }) {
 					continue

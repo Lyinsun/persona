@@ -178,7 +178,13 @@ def check(root, base_ref=None, update=False):
     if base:
         previous = base.texts([BASELINE_REL, slots.PATH])
         if slots.PATH in previous:
-            problems.extend(slots.Catalog(previous[slots.PATH]).losses(catalog))
+            original = slots.Catalog(previous[slots.PATH])
+            moves = catalog.moves_from(original)
+            paths = {path for pair in moves.items() for path in pair if slots.valid_source(path)}
+            before = {path: text.encode() for path, text in base.texts(paths).items()}
+            after = {path: (root / path).read_bytes() for path in paths
+                     if (root / path).is_file() and (root / path).resolve() == root.resolve() / path}
+            problems.extend(original.losses(catalog, before=before, after=after))
         if BASELINE_REL in previous:
             problems.extend(baseline_raises(parse_baseline(previous[BASELINE_REL]), baseline))
             changed = actual.keys() & base.changed() & baseline.keys()

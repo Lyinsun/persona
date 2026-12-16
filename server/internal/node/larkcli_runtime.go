@@ -82,7 +82,7 @@ func (n *Node) handleLarkCLIReadonlyCheck(ctx context.Context, c net.Conn, req s
 	if _, err := exec.LookPath(bin); !filepath.IsAbs(bin) || err != nil {
 		return refuse("node-larkgate.readonly_unavailable")
 	}
-	if reason := proveLarkCLIReadOnlyArgs(in.Args, gatewayRequest{config: cfg, risk: n.larkCLIRiskIn(ctx, cfg, true)}, true); reason != "" {
+	if reason := proveLarkCLIReadOnlyArgs(cfg, in.Args, n.larkCLIRiskIn(ctx, cfg, true), false, true); reason != "" {
 		return refuse(reason)
 	}
 	reply := n.larkCLIReadonlyReply(ctx, cfg, gen, bin)

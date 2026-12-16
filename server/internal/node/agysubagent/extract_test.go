@@ -250,3 +250,165 @@ func TestExtractSystemMessageSubagentReplies(t *testing.T) {
 		t.Fatalf("second reply subagent = %+v", s)
 	}
 }
+
+func TestExtractBatchedSystemMessagesAndMixedNotices(t *testing.T) {
+	const (
+		parentID  = "11111111-1111-4111-8111-111111111111"
+		sub1      = "22222222-2222-4222-8222-222222222222"
+		sub2      = "33333333-3333-4333-8333-333333333333"
+		sub3      = "44444444-4444-4444-8444-444444444444"
+		unrelated = "99999999-9999-4999-8999-999999999999"
+	)
+	now := time.Date(2026, 12, 15, 19, 10, 0, 0, time.UTC)
+	idx := func(n int) *int { return &n }
+
+	baseSteps := []Step{
+		{
+			seq: 1, index: idx(0), typ: "PLANNER_RESPONSE", createdAt: "2026-12-15T19:00:00Z", key: "1",
+			toolCalls: []*ToolCall{
+				NewToolCall("invoke_subagent", json.RawMessage(`{"Role":"Worker 1","TypeName":"research"}`)),
+				NewToolCall("invoke_subagent", json.RawMessage(`{"Role":"Worker 2","TypeName":"research"}`)),
+				NewToolCall("invoke_subagent", json.RawMessage(`{"Role":"Worker 3","TypeName":"self"}`)),
+			},
+		},
+		{seq: 2, index: idx(1), typ: "GENERIC", status: "DONE", createdAt: "2026-12-15T19:00:01Z", content: `{"conversationId":"` + sub1 + `"}`},
+		{seq: 3, index: idx(2), typ: "GENERIC", status: "DONE", createdAt: "2026-12-15T19:00:02Z", content: `{"conversationId":"` + sub2 + `"}`},
+		{seq: 4, index: idx(3), typ: "GENERIC", status: "DONE", createdAt: "2026-12-15T19:00:03Z", content: `{"conversationId":"` + sub3 + `"}`},
+	}
+
+	// Batched [Message] blocks with a background task and an unknown UUID sender ahead of sub1/sub2,
+	// plus an empty-content sub1 message that must not bleed into sub2's [Message] header.
+	msgSteps := append(append([]Step(nil), baseSteps...), Step{
+		seq: 5, index: idx(4), typ: "SYSTEM_MESSAGE", createdAt: "2026-12-15T19:01:00Z",
+		content: "<SYSTEM_MESSAGE>\n" +
+			"[Message] timestamp=2026-12-15T19:01:00Z sender=" + parentID + "/task-1 priority=MESSAGE_PRIORITY_LOW content=Task done\n" +
+			"[Message] timestamp=2026-12-15T19:01:01Z sender=" + unrelated + " priority=MESSAGE_PRIORITY_HIGH content=Spoofed\n" +
+			"[Message] timestamp=2026-12-15T19:01:05Z sender=" + sub1 + " priority=MESSAGE_PRIORITY_HIGH content=\n" +
+			"[Message] timestamp=2026-12-15T19:01:06Z sender=" + sub2 + " priority=MESSAGE_PRIORITY_HIGH content=Worker 2 finished.\n" +
+			"Subagent " + sub3 + " has gone idle.\n" +
+			"</SYSTEM_MESSAGE>",
+	})
+	res := Extract(parentID, msgSteps, nil, now)
+	if res.Children()[unrelated] {
+		t.Fatalf("unknown sender %s must not be authorized in Children", unrelated)
+	}
+	byID := make(map[string]struct {
+		running  bool
+		lastText string
+		updated  time.Time
+	})
+	for _, s := range res.Subagents() {
+		byID[s.ID] = struct {
+			running  bool
+			lastText string
+			updated  time.Time
+		}{s.Running, s.LastText, s.UpdatedAt}
+	}
+	if byID[sub1].running || byID[sub1].lastText != "" {
+		t.Fatalf("sub1 = %+v, want idle with empty LastText (no bleed from next [Message])", byID[sub1])
+	}
+	if byID[sub2].running || byID[sub2].lastText != "Worker 2 finished." || !byID[sub2].updated.Equal(time.Date(2026, 12, 15, 19, 1, 6, 0, time.UTC)) {
+		t.Fatalf("sub2 = %+v, want idle with own preview and timestamp", byID[sub2])
+	}
+	if byID[sub3].running || byID[sub3].lastText != "" {
+		t.Fatalf("sub3 = %+v, want idle with empty LastText (not bare '.')", byID[sub3])
+	}
+
+	// Multiple Subagent ... has gone idle notices in a single SYSTEM_MESSAGE.
+	idleSteps := append(append([]Step(nil), baseSteps...), Step{
+		seq: 5, index: idx(4), typ: "SYSTEM_MESSAGE", createdAt: "2026-12-15T19:02:00Z",
+		content: "<SYSTEM_MESSAGE>\n" +
+			"Subagent " + sub1 + " has gone idle.\n" +
+			"Subagent " + sub2 + " has gone idle. This was the subagent's most recent response:\nSecond idle summary.\n" +
+			"</SYSTEM_MESSAGE>",
+	})
+	idleRes := Extract(parentID, idleSteps, nil, now)
+	idleByID := make(map[string]struct {
+		running  bool
+		lastText string
+	})
+	for _, s := range idleRes.Subagents() {
+		idleByID[s.ID] = struct {
+			running  bool
+			lastText string
+		}{s.Running, s.LastText}
+	}
+	if idleByID[sub1].running || idleByID[sub1].lastText != "" {
+		t.Fatalf("batched idle sub1 = %+v, want idle with empty LastText", idleByID[sub1])
+	}
+	if idleByID[sub2].running || idleByID[sub2].lastText != "Second idle summary." {
+		t.Fatalf("batched idle sub2 = %+v, want idle with own preview", idleByID[sub2])
+	}
+	if !idleByID[sub3].running {
+		t.Fatalf("batched idle sub3 = %+v, want still running", idleByID[sub3])
+	}
+}
+
+func TestExtractFailedSendMessageRestoresRunningState(t *testing.T) {
+	const (
+		parentID = "11111111-1111-4111-8111-111111111111"
+		subIdle  = "22222222-2222-4222-8222-222222222222"
+		subBusy  = "33333333-3333-4333-8333-333333333333"
+	)
+	now := time.Date(2026, 12, 15, 19, 10, 0, 0, time.UTC)
+	idx := func(n int) *int { return &n }
+
+	steps := []Step{
+		{
+			seq: 1, index: idx(0), typ: "PLANNER_RESPONSE", createdAt: "2026-12-15T19:00:00Z", key: "1",
+			toolCalls: []*ToolCall{
+				NewToolCall("invoke_subagent", json.RawMessage(`{"Role":"Idle Worker"}`)),
+				NewToolCall("invoke_subagent", json.RawMessage(`{"Role":"Busy Worker"}`)),
+			},
+		},
+		{seq: 2, index: idx(1), typ: "GENERIC", status: "DONE", createdAt: "2026-12-15T19:00:01Z", content: `{"conversationId":"` + subIdle + `"}`},
+		{seq: 3, index: idx(2), typ: "GENERIC", status: "DONE", createdAt: "2026-12-15T19:00:02Z", content: `{"conversationId":"` + subBusy + `"}`},
+		{
+			seq: 4, index: idx(3), typ: "SYSTEM_MESSAGE", createdAt: "2026-12-15T19:01:00Z",
+			content: "<SYSTEM_MESSAGE>\nSubagent " + subIdle + " has gone idle. This was the subagent's most recent response:\nDone.\n</SYSTEM_MESSAGE>",
+		},
+		// Failed send_message to subIdle (must revert to idle) and failed send_message to subBusy (must remain running).
+		{
+			seq: 5, index: idx(4), typ: "PLANNER_RESPONSE", createdAt: "2026-12-15T19:02:00Z", key: "5",
+			toolCalls: []*ToolCall{
+				NewToolCall("send_message", json.RawMessage(`{"Recipient":"`+subIdle+`","Message":"ping"}`)),
+				NewToolCall("send_message", json.RawMessage(`{"Recipient":"`+subBusy+`","Message":"ping"}`)),
+			},
+		},
+		{seq: 6, index: idx(5), typ: "GENERIC", status: "ERROR", createdAt: "2026-12-15T19:02:01Z", errText: "recipient terminated"},
+		{seq: 7, index: idx(6), typ: "GENERIC", status: "ERROR", createdAt: "2026-12-15T19:02:02Z", errText: "temporary delivery failure"},
+	}
+
+	res := Extract(parentID, steps, nil, now)
+	running := map[string]bool{}
+	for _, s := range res.Subagents() {
+		running[s.ID] = s.Running
+	}
+	if running[subIdle] {
+		t.Fatalf("failed send_message left idle subagent stuck running: %+v", res.Subagents())
+	}
+	if !running[subBusy] {
+		t.Fatalf("failed send_message falsely stopped already-running subagent: %+v", res.Subagents())
+	}
+
+	// Two send_message calls to subIdle in one PLANNER_RESPONSE where one succeeds and one fails must keep subIdle running.
+	mixed := append(append([]Step(nil), steps...),
+		Step{
+			seq: 8, index: idx(7), typ: "PLANNER_RESPONSE", createdAt: "2026-12-15T19:03:00Z", key: "8",
+			toolCalls: []*ToolCall{
+				NewToolCall("send_message", json.RawMessage(`{"Recipient":"`+subIdle+`","Message":"first"}`)),
+				NewToolCall("send_message", json.RawMessage(`{"Recipient":"`+subIdle+`","Message":"second"}`)),
+			},
+		},
+		Step{seq: 9, index: idx(8), typ: "GENERIC", status: "DONE", createdAt: "2026-12-15T19:03:01Z", content: "delivered"},
+		Step{seq: 10, index: idx(9), typ: "GENERIC", status: "ERROR", createdAt: "2026-12-15T19:03:02Z", errText: "second failed"},
+	)
+	mixedRes := Extract(parentID, mixed, nil, now)
+	mixedRunning := map[string]bool{}
+	for _, s := range mixedRes.Subagents() {
+		mixedRunning[s.ID] = s.Running
+	}
+	if !mixedRunning[subIdle] {
+		t.Fatalf("sibling send_message failure clobbered succeeded send_message: %+v", mixedRes.Subagents())
+	}
+}

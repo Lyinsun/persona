@@ -23,10 +23,11 @@ import (
 	"github.com/nwverse/persona/server/internal/node/agyplan"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
+	usagemeterlocal "github.com/nwverse/persona/server/internal/usagemeter/local"
 )
 
-const agyTranscriptPath = ".system_generated/logs/transcript.jsonl"
-const agyFullTranscriptPath = ".system_generated/logs/transcript_full.jsonl"
+const agyTranscriptPath = usagemeterlocal.AgyTranscriptPath
+const agyFullTranscriptPath = usagemeterlocal.AgyFullTranscriptPath
 const agyWakeReceipts = ".persona-observed-wakes"
 
 type agyStepUsage struct {

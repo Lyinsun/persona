@@ -234,7 +234,7 @@ func (n *Node) backfillFilesFor(ctx context.Context, since time.Time, lim *readL
 		if ctx.Err() != nil {
 			break
 		}
-		if agents != nil && !hasAgentRange(agents, p.ad.agent()) {
+		if agents != nil && !hasAgentRange(agents, p.ad.Agent()) {
 			continue
 		}
 		f := backfillFile{usagePath: p}
@@ -392,7 +392,7 @@ func (m *usageMeter) scanSlice(ctx context.Context, f usagePath, start, end time
 
 func (m *usageMeter) newBackfillZstFile(n *Node, f *backfillFile) *usageFile {
 	uf := newUsageFile(f.usagePath, 0)
-	if m.legacyCodex != "" && f.ad.agent() == tokenuse.Codex {
+	if m.legacyCodex != "" && f.ad.Agent() == tokenuse.Codex {
 		uf.session = codexUsageSource(f.path, m.legacyCodex)
 	}
 	if m.fileDir == nil {
@@ -404,7 +404,7 @@ func (m *usageMeter) newBackfillZstFile(n *Node, f *backfillFile) *usageFile {
 	}
 	if n != nil && f.cwd != "" {
 		if dirs := n.usageDirs.get(); dirs != nil {
-			uf.dir = n.usageSessionDir(f.ad.session(f.path), f.cwd, dirs.temps)
+			uf.dir = n.usageSessionDir(f.ad.Session(f.path), f.cwd, dirs.temps)
 		}
 	}
 	if uf.dir == "" {

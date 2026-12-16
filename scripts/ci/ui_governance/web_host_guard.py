@@ -48,12 +48,15 @@ class Entry:
     condition: str = ""
 
 
-def violations(before, after):
+def violations(before, after, moved=()):
     """Match identical occurrences first. Hiding a permanent entry is not an addition."""
     base, head = Counter(before), Counter(after)
     removed = base - head
     offered = {entry.identity for entry in base if entry.surface == "offers"}
     failures = []
+    if moved:
+        previous, current = (Counter((e.path, e) for e in entries if e.path in moved) for entries in (before, after))
+        failures.extend(f"{path}: migration loses {entry.identity} on {entry.surface}" for path, entry in previous - current)
     for entry, count in (head - base).items():
         if entry.guarded:
             for old in removed:
@@ -177,15 +180,13 @@ def header_ids(text):
 
 def relevant(before, changed, config):
     """Route existing roots and their local dependencies by path; discover new JSX callers in edited blobs."""
-    host, bindings = config["container"]["path"], config["bindings"]
-    paths = {host, bindings["placements"], *bindings["children"], *bindings["renderers"],
-             *config["container"]["shellHeaders"], *config["builders"]["arrays"], *config["builders"]["callers"]}
-    if paths.intersection(changed):
+    if slots.web_paths(config).intersection(changed):
         return True
     if parity.WEB in changed:
         original, merged = before.get(parity.WEB), changed[parity.WEB]
         if not original or not merged or header_ids(original.decode()) != header_ids(merged.decode()):
             return True
+    host = config["container"]["path"]
     for files in (before, changed):
         for path, data in files.items():
             if not data or not caller_path(path) or b"ChatView" not in data:
@@ -419,7 +420,7 @@ def compare(base, head):
         return violations(snapshot(lambda requested: base, parse, paths), snapshot(lambda requested: head, parse, paths))
 
 
-def check(change, config, discover=(), owners=None, catalog=None, *, exact=True, extended=False):
+def check(change, config, discover=(), owners=None, catalog=None, *, exact=True, extended=False, moved=()):
     """Read just the two reachable graphs. A child-only edit can affect an unchanged host."""
     touched = set(change.touched)
     if not discover and not any(caller_path(path) or path.endswith(".ts") for path in touched):
@@ -430,6 +431,8 @@ def check(change, config, discover=(), owners=None, catalog=None, *, exact=True,
         blobs = change.repo.blobs(change.base, [path for path in paths if path not in updated])
         if updated:
             blobs.update(change.as_merged(sorted(updated)))
+        for path in set(paths).intersection(moved):
+            blobs[path] = moved[path][1 if merged else 0]
         texts = {}
         for path, data in blobs.items():
             if data is not None:
@@ -441,16 +444,21 @@ def check(change, config, discover=(), owners=None, catalog=None, *, exact=True,
     with locked_parser(change, config) as parse:
         failures = []
         if exact:
+            binding = config["bindings"]["placements"]
+            if binding in moved:
+                old, new = (parse(binding, data.decode())["registered"] for data in moved[binding])
+                if not old or old != new:
+                    failures.append(f"{binding}: migration changes header placement bindings")
             original = (lambda p, t: parse(p, t, True)) if extended else parse
             before = snapshot(read, original, touched, config, optional=extended)
             after = snapshot(lambda paths: read(paths, merged=True), parse, touched, config)
-            failures.extend(violations(before, after))
+            failures.extend(violations(before, after, moved))
         if discover:
             prior = read(discover)
             old, filters = page_entries(prior, parse, owners, catalog)
             new, kept = page_entries(read(discover, merged=True), parse, owners, catalog,
                                      lambda paths: read(paths, merged=True), prior)
-            failures.extend(violations(old, new))
+            failures.extend(violations(old, new, moved))
             failures.extend(f"{path}: lost action visibility filter {value[:80]}" for path, value in filters - kept)
         return failures
 

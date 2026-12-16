@@ -45702,6 +45702,28 @@
         }
       }
     },
+    "Conversation Rows": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conversation Rows"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "会話の行"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "对话行"
+          }
+        }
+      }
+    },
     "Conversation Header": {
       "localizations": {
         "en": {
@@ -83944,6 +83966,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "直连 · Tailscale · UDP"
+          }
+        }
+      }
+    },
+    "Direction Badge": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Direction Badge"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "方向バッジ"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "方向标识"
           }
         }
       }
