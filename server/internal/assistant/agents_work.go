@@ -793,7 +793,7 @@ func (s *Service) putWorkWith(ctx context.Context, key [2]string, cas bool, reso
 	s.work.mu.Unlock()
 	s.cardSuperseded(next, old, out)
 	if cas {
-		agentdelivery.PersistWakeIfDue(ctx, s.store(), next, s.saveWork)
+		agentdelivery.PersistWakeIfDue(s.runCtx(), s.store(), next, func(c context.Context) (func(), error) { return s.lockWorkWrite(c, key) }, s.logf, s.saveWork)
 	} else {
 		s.saveWork(next)
 	}

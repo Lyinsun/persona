@@ -3,6 +3,7 @@ package agentdelivery_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -454,6 +455,83 @@ func TestDeliverWakeLoserCannotRearmAfterWinnerAck(t *testing.T) {
 	if m.pending() {
 		t.Fatalf("acknowledged wake re-armed by the losing attempt: WakeAt=%v", m.row.WakeAt)
 	}
+}
+
+type fakeCASStore struct {
+	fn func(context.Context, db.SessionWork) (bool, error)
+}
+
+func (f fakeCASStore) PutSessionWorkIfWakeDue(ctx context.Context, e db.SessionWork) (bool, error) {
+	return f.fn(ctx, e)
+}
+
+func TestPersistWakeIfDueRetriesLogsAndHonorsLock(t *testing.T) {
+	e := wakeFixture("continued")
+
+	t.Run("transient_retry_then_applied", func(t *testing.T) {
+		var calls, locked, unlocked int
+		var logs []string
+		st := fakeCASStore{fn: func(context.Context, db.SessionWork) (bool, error) {
+			calls++
+			if calls == 1 {
+				return false, context.DeadlineExceeded
+			}
+			return true, nil
+		}}
+		agentdelivery.PersistWakeIfDue(context.Background(), st, e,
+			func(context.Context) (func(), error) { locked++; return func() { unlocked++ }, nil },
+			func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) },
+			func(db.SessionWork) { t.Fatal("fallback called on CAS store") },
+		)
+		if calls != 2 || locked != 1 || unlocked != 1 || len(logs) != 0 {
+			t.Fatalf("calls=%d locked=%d unlocked=%d logs=%v", calls, locked, unlocked, logs)
+		}
+	})
+
+	t.Run("write_error_logged", func(t *testing.T) {
+		var logs []string
+		st := fakeCASStore{fn: func(context.Context, db.SessionWork) (bool, error) {
+			return false, errors.New("disk full")
+		}}
+		agentdelivery.PersistWakeIfDue(context.Background(), st, e, nil,
+			func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) },
+			func(db.SessionWork) { t.Fatal("fallback called on CAS store") },
+		)
+		if len(logs) != 1 || !strings.Contains(logs[0], "disk full") {
+			t.Fatalf("expected error log, got %v", logs)
+		}
+	})
+
+	t.Run("not_applied_logged_once", func(t *testing.T) {
+		var logs []string
+		st := fakeCASStore{fn: func(context.Context, db.SessionWork) (bool, error) {
+			return false, nil
+		}}
+		agentdelivery.PersistWakeIfDue(context.Background(), st, e, nil,
+			func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) },
+			func(db.SessionWork) { t.Fatal("fallback called on CAS store") },
+		)
+		if len(logs) != 1 || !strings.Contains(logs[0], "not applied") {
+			t.Fatalf("expected divergence log, got %v", logs)
+		}
+	})
+
+	t.Run("lock_error_logged_and_skips_write", func(t *testing.T) {
+		var calls int
+		var logs []string
+		st := fakeCASStore{fn: func(context.Context, db.SessionWork) (bool, error) {
+			calls++
+			return true, nil
+		}}
+		agentdelivery.PersistWakeIfDue(context.Background(), st, e,
+			func(context.Context) (func(), error) { return nil, context.Canceled },
+			func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) },
+			func(db.SessionWork) { t.Fatal("fallback called on CAS store") },
+		)
+		if calls != 0 || len(logs) != 1 || !strings.Contains(logs[0], "context canceled") {
+			t.Fatalf("calls=%d logs=%v", calls, logs)
+		}
+	})
 }
 
 func TestReanswerReentrantReservation(t *testing.T) {

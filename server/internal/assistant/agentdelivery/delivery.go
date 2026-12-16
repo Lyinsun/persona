@@ -96,7 +96,9 @@ func sameActiveTurn(latest db.SessionWork, ok bool, turnAt time.Time) bool {
 	return ok && latest.TurnAt.Equal(turnAt) && latest.WakeAt != nil && latest.Work.RetiredAt.IsZero() && !latest.Work.Deferred
 }
 
-// RetiredRetry retires a transient retry when a later stopped row no longer carries its model failure.
+// RetiredRetry retires a transient retry when a later stopped row no longer carries its model failure. The node has
+// already required closing evidence before dropping an old error-only preview; an offline or running row is not recovery.
+// With no newer words the work stays unsure rather than becoming an invented textual conclusion.
 func RetiredRetry(c proto.Session, e db.SessionWork, failure string, rateLimited bool) (db.SessionWork, bool) {
 	retry := e.Work.On == proto.WaitTransient || e.Work.On == proto.WaitUser && e.Retries > 0
 	if !retry || c.Status != proto.StatusDone || !c.UpdatedAt.After(e.TurnAt) || failure != "" || rateLimited {
@@ -123,7 +125,8 @@ func WorkRetiredForTurn(w proto.WorkState, turnAt time.Time) bool {
 	return !w.RetiredAt.IsZero() && (w.RetiredTurnAt.IsZero() || turnAt.Before(w.RetiredTurnAt.Add(2*time.Second)))
 }
 
-// SameTurn reports whether session update time c matches turnAt within two seconds.
+// SameTurn reports whether session update time updatedAt is still on the turn that ended at turnAt
+// (a stopped transcript does not change).
 func SameTurn(updatedAt, turnAt time.Time) bool {
 	d := updatedAt.Sub(turnAt)
 	return d > -2*time.Second && d < 2*time.Second
@@ -139,17 +142,45 @@ func ResolveActiveWake(cur db.SessionWork, has bool, apply func(db.SessionWork, 
 }
 
 // PersistWakeIfDue writes next through store's conditional PutSessionWorkIfWakeDue
-// when supported, falling back to fallback for minimal in-memory stores.
-func PersistWakeIfDue(ctx context.Context, st any, next db.SessionWork, fallback func(db.SessionWork)) {
-	if cas, ok := st.(interface {
+// when supported, serializing with lock, retrying transient database errors under
+// runCtx, logging write errors or non-applied CAS divergence, and falling back to
+// fallback for minimal in-memory stores.
+func PersistWakeIfDue(runCtx context.Context, st any, next db.SessionWork,
+	lock func(context.Context) (func(), error), logf func(string, ...any), fallback func(db.SessionWork)) {
+	cas, ok := st.(interface {
 		PutSessionWorkIfWakeDue(context.Context, db.SessionWork) (bool, error)
-	}); ok {
-		writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		_, _ = cas.PutSessionWorkIfWakeDue(writeCtx, next)
-		cancel()
+	})
+	if !ok {
+		fallback(next)
 		return
 	}
-	fallback(next)
+	ctx, cancel := context.WithTimeout(runCtx, db.BackgroundWriteTimeout)
+	defer cancel()
+	if lock != nil {
+		unlock, err := lock(ctx)
+		if err != nil {
+			if logf != nil {
+				logf("work: save %s/%s: %v", next.MachineID, next.SessionID, err)
+			}
+			return
+		}
+		defer unlock()
+	}
+	var applied bool
+	if err := db.RetryBackgroundWrite(ctx, func(attempt context.Context) error {
+		var err error
+		applied, err = cas.PutSessionWorkIfWakeDue(attempt, next)
+		return err
+	}); err != nil {
+		if logf != nil {
+			logf("work: save %s/%s: %v", next.MachineID, next.SessionID, err)
+		}
+		return
+	}
+	if !applied && logf != nil {
+		logf("work: wake CAS %s/%s not applied (turn %s already settled or replaced in store)",
+			next.MachineID, next.SessionID, next.TurnAt.UTC().Format(time.RFC3339Nano))
+	}
 }
 
 // ReanswerKey identifies one changed answer independently of delivery language.
