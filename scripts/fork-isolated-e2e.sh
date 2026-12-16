@@ -5,28 +5,19 @@
 # ==============================================================================
 #
 # 设计目标与安全红线：
-#   1. 完全隔离运行：在 /tmp/persona-fork-e2e-XXXXXX 临时目录中启动 personad，
-#      绑定随机空闲 loopback 端口（禁止 18660/18661/18662），使用独立临时
-#      PERSONA_HOME 与独立临时 Postgres（优先本机 initdb+postgres，回退一次性 Docker 容器），
-#      绝不连接现网 Postgres、绝不写 ~/.persona-hub、绝不外发真实飞书消息。
-#   2. 二进制与源码同版本绑定：校验被测二进制（及其 BUILD_MANIFEST.json）与当前
-#      REPO_ROOT 源码 commit 一致，避免不同版本混测产生假证据。
-#   3. 结构化验收矩阵（PASS / FAIL / BASELINE-SKIP / UNVERIFIED / SKIP）：
-#      - prod_isolation_guard: 有效生产 MainPID/NRestarts 快照与隔离端口防冲突
-#      - binary_and_source_identity: 被测二进制版本、SHA256 与源码 commit 一致性
-#      - isolated_postgres: 临时独立 Postgres（persona_e2e + persona_e2e_gotest 双库）
-#      - sanitized_manager_config: 脱敏 manager.json 零凭证与规则保留校验
-#      - health_and_version: 真实 HTTP 200 + 合法 JSON + 版本一致 + assistant 上线
-#      - hub_update_auto_off: 初始 GET auto=false + PUT HTTP 200 持久化回读 auto=false
-#      - ext_upgrades_auto_off: 记录初始 GET 状态 + PUT HTTP 200 配置 + 回读 auto=false
-#      - baseline_node_gate / baseline_assistant_selfcheck: 基线 Go 测试（go test -json 真实计数）
-#      - stream_a_* / stream_b_* 逐项业务契约（按精确测试名探测与执行；未合入记 BASELINE-SKIP，
-#        --strict-contracts 模式下任一缺失/跳过/失败均记 FAIL）
-#      - isolated_resources_cleaned: 进程组与临时 Postgres/容器回收核验（失败置非零）
-#      - prod_service_untouched: 有效数字 MainPID/NRestarts 前后严格一致
-#
-# 用法：
-#   scripts/fork-isolated-e2e.sh [选项]
+#   1. 完全隔离运行：在 /tmp/persona-fork-e2e-XXXXXX 临时目录启动隔离 personad 与
+#      独立临时 Postgres（persona_e2e + persona_e2e_gotest 双库），绑定随机空闲
+#      loopback 端口（禁止 18660/18661/18662）；隔离进程与全部 Go 契约探测/执行
+#      均通过 env -i 限定在临时 HOME / PERSONA_HOME / TMPDIR / 隔离测试库内运行。
+#   2. 二进制与源码同提交强绑定：外部 --binary 强制要求合法 BUILD_MANIFEST.json
+#      （校验 format_version、binary_sha256、version 与完整 40 位 commit == REPO HEAD），
+#      不受 --skip-go-contracts 影响，缺失即 FAIL。
+#   3. 严格结构化验收矩阵（PASS / FAIL / BASELINE-SKIP / UNVERIFIED / SKIP）：
+#      - 拒绝 --strict-contracts 与 --skip-go-contracts 互斥组合（exit 2）
+#      - 逐项业务契约分别验证：go test -list 枚举集 == go test -json 通过集，且所有顶层与
+#        子测试 fail=0 且 skip=0
+#      - 显式回收并核验进程组、本地 PG（保存的真实 PID）与 Docker 容器（区分删除与查询失败）
+#      - 生产 personad.service 有效正整数 MainPID 与 NRestarts 前后严格一致
 # ==============================================================================
 set -euo pipefail
 umask 077
@@ -42,6 +33,11 @@ export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=$XDG_RUNTIME_DIR/bus}"
 export LC_ALL=C
 
+# 预先记录主机 Go 缓存目录（仅用于加速编译，绝不泄露业务环境变量）
+HOST_GOCACHE=$(go env GOCACHE 2>/dev/null || echo "$HOME/.cache/go-build")
+HOST_GOMODCACHE=$(go env GOMODCACHE 2>/dev/null || echo "$HOME/go/pkg/mod")
+HOST_GOPATH=$(go env GOPATH 2>/dev/null || echo "$HOME/go")
+
 BINARY=""
 BUILD_MANIFEST=""
 SOURCE_MANAGER_JSON="$HOME/.persona-hub/managers/assistant/manager.json"
@@ -55,6 +51,8 @@ SANITIZE_SRC=""
 SANITIZE_DST=""
 SELF_TEST_CLEANUP=0
 SELF_TEST_CLEANUP_WAIT=0
+SELF_TEST_DOCKER_FAIL=0
+SELF_TEST_GO_ENV=0
 
 usage() {
   cat <<'EOF'
@@ -62,20 +60,22 @@ usage() {
   scripts/fork-isolated-e2e.sh [选项]
 
 选项：
-  --binary <path>              指定已编译的 personad 二进制（未指定则在临时目录编译）
-  --build-manifest <path>      指定 BUILD_MANIFEST.json（默认自动查找二进制同目录）
-  --repo <dir>                 指定仓库目录（默认脚本所在仓库根目录）
-  --source-manager-json <path> 脱敏来源 manager.json（默认 ~/.persona-hub/managers/assistant/manager.json）
-  --no-prod-config             不读取现网 manager.json，使用内置 Fork 推荐隔离配置
-  --strict-contracts           强门禁：要求 Stream A & B 全部新增业务契约均存在且 -race PASS
-  --skip-go-contracts          跳过 Go 集成/单测契约检查，仅跑实时二进制隔离 E2E
-  --allow-no-systemd           无 systemd 环境豁免生产状态核验（记 SKIP 而非 FAIL）
-  --keep-tmpdir                调试用：保留临时目录（仍会停止并验证清理全部进程/容器）
-  --json-report <path>         输出 JSON 格式验收报告到指定路径
-  --sanitize-only <src> <dst>  仅执行 manager.json 脱敏并写入 <dst>
-  --self-test-cleanup          轻量自测多级子进程 + 临时目录 trap EXIT 回收
-  --self-test-cleanup-wait     与 --self-test-cleanup 配合：启动子进程树后等待外部信号中断
-  -h, --help                   显示此帮助
+  --binary <path>               指定已编译的 personad 二进制（必须配套合法 BUILD_MANIFEST.json）
+  --build-manifest <path>       指定 BUILD_MANIFEST.json（默认自动定位二进制同目录）
+  --repo <dir>                  指定与被测二进制同 commit 的源码目录（默认脚本所在仓库根目录）
+  --source-manager-json <path>  脱敏来源 manager.json（默认 ~/.persona-hub/managers/assistant/manager.json）
+  --no-prod-config              不读取现网 manager.json，使用内置 Fork 推荐隔离配置
+  --strict-contracts            强门禁：要求 Stream A & B 全部新增业务契约均存在且 -race PASS（与 --skip-go-contracts 互斥）
+  --skip-go-contracts           跳过 Go 集成/单测契约检查（禁止与 --strict-contracts 同用）
+  --allow-no-systemd            无 systemd 环境豁免生产状态核验（记 SKIP 而非 FAIL）
+  --keep-tmpdir                 调试用：保留临时目录（仍会停止并验证清理全部进程/容器）
+  --json-report <path>          输出 JSON 格式验收报告到指定路径
+  --sanitize-only <src> <dst>   仅执行 manager.json 脱敏并写入 <dst>
+  --self-test-cleanup           自测多级子进程树正常 EXIT 清理
+  --self-test-cleanup-wait      自测多级子进程树等待信号中断清理
+  --self-test-docker-fail       自测 Docker 清理与查询同时失败时必须报清理错误（非零）
+  --self-test-go-env            自测 Go 探测/执行隔离环境变量注入
+  -h, --help                    显示此帮助
 EOF
 }
 
@@ -108,12 +108,20 @@ while [ "$#" -gt 0 ]; do
       ;;
     --self-test-cleanup) SELF_TEST_CLEANUP=1; shift ;;
     --self-test-cleanup-wait) SELF_TEST_CLEANUP=1; SELF_TEST_CLEANUP_WAIT=1; shift ;;
+    --self-test-docker-fail) SELF_TEST_DOCKER_FAIL=1; shift ;;
+    --self-test-go-env) SELF_TEST_GO_ENV=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "ERROR: 未知参数: $1" >&2; usage >&2; exit 2 ;;
   esac
 done
 
-# ---------- 脱敏函数：从现网 manager.json 只读提取规则，剥离所有凭证与远端机器 ----------
+# R2-07：严格模式与跳过 Go 契约严格互斥
+if [ "$STRICT_CONTRACTS" = 1 ] && [ "$SKIP_GO_CONTRACTS" = 1 ]; then
+  echo "ERROR: --strict-contracts 与 --skip-go-contracts 互斥，严格验收模式禁止跳过 Go 业务契约" >&2
+  exit 2
+fi
+
+# ---------- 脱敏函数 ----------
 sanitize_manager_config() {
   local src=$1 dst=$2 use_src=$3
   python3 - "$src" "$dst" "$use_src" <<'PY'
@@ -206,8 +214,7 @@ if [ -n "$SANITIZE_SRC" ]; then
   exit 0
 fi
 
-# ---------- 生产 personad.service 有效数字状态读取（绝不把未知 N/A 当通过） ----------
-# 输出格式：OK <pid> <restarts>  或  ERR <reason>
+# ---------- 生产 personad.service 有效数字状态读取 ----------
 read_prod_state() {
   if ! command -v systemctl >/dev/null 2>&1; then
     echo "ERR systemctl_missing"
@@ -233,20 +240,22 @@ read_prod_state() {
   echo "OK $pid $restarts"
 }
 
-# ---------- 隔离资源生命周期与信号安全清理（C-E01 & C-E08） ----------
+# ---------- 隔离资源生命周期与严格回收核验（R2-10） ----------
 WORK=$(mktemp -d /tmp/persona-fork-e2e-XXXXXX)
 chmod 700 "$WORK"
 HUB_PID=""
 PG_MODE=""
 PG_BIN=""
 PG_DATA=""
+PG_PID=""
 PG_CONTAINER=""
 DOCKER_CMD=()
 RESOURCES_STOPPED=0
 CLEANUP_ERRORS=()
 
 stop_isolated_resources() {
-  [ "$RESOURCES_STOPPED" = 1 ] && return 0
+  [ "$RESOURCES_STOPPED" = 1 ] && [ "${#CLEANUP_ERRORS[@]}" -eq 0 ] && return 0
+  [ "$RESOURCES_STOPPED" = 1 ] && return 1
   RESOURCES_STOPPED=1
   CLEANUP_ERRORS=()
 
@@ -269,23 +278,43 @@ stop_isolated_resources() {
     HUB_PID=""
   fi
 
+  # R2-10：本地 PG 使用启动时已记录的 PG_PID（以及停前读取的 postmaster.pid）独立核验
   if [ "$PG_MODE" = "local" ] && [ -n "$PG_BIN" ] && [ -d "$PG_DATA" ]; then
-    if [ -f "$PG_DATA/postmaster.pid" ]; then
-      "$PG_BIN/pg_ctl" -D "$PG_DATA" -m immediate stop >/dev/null 2>&1 || true
-      local pg_pid
-      pg_pid=$(head -n 1 "$PG_DATA/postmaster.pid" 2>/dev/null || true)
-      if [[ "$pg_pid" =~ ^[0-9]+$ ]] && kill -0 "$pg_pid" 2>/dev/null; then
-        kill -KILL "$pg_pid" 2>/dev/null || true
+    local saved_pid="$PG_PID"
+    if [ -z "$saved_pid" ] && [ -f "$PG_DATA/postmaster.pid" ]; then
+      saved_pid=$(head -n 1 "$PG_DATA/postmaster.pid" 2>/dev/null || true)
+    fi
+    local stop_rc=0
+    set +e
+    "$PG_BIN/pg_ctl" -D "$PG_DATA" -m immediate stop >/dev/null 2>&1
+    stop_rc=$?
+    set -e
+    if [[ "$saved_pid" =~ ^[0-9]+$ ]]; then
+      if kill -0 "$saved_pid" 2>/dev/null; then
+        kill -KILL "$saved_pid" 2>/dev/null || true
         sleep 0.2
       fi
-      if [[ "$pg_pid" =~ ^[0-9]+$ ]] && kill -0 "$pg_pid" 2>/dev/null; then
-        CLEANUP_ERRORS+=("临时 Postgres 进程 $pg_pid 未退出")
+      if kill -0 "$saved_pid" 2>/dev/null; then
+        CLEANUP_ERRORS+=("临时 Postgres 进程 $saved_pid 仍存活")
       fi
+    elif [ "$stop_rc" -ne 0 ]; then
+      CLEANUP_ERRORS+=("临时 Postgres 停止失败且无法获取 PG_PID (pg_ctl rc=$stop_rc)")
     fi
   elif [ "$PG_MODE" = "docker" ] && [ -n "$PG_CONTAINER" ] && [ "${#DOCKER_CMD[@]}" -gt 0 ]; then
-    "${DOCKER_CMD[@]}" rm -f "$PG_CONTAINER" >/dev/null 2>&1 || true
-    if "${DOCKER_CMD[@]}" ps -a --format '{{.Names}}' 2>/dev/null | grep -qx "$PG_CONTAINER"; then
-      CLEANUP_ERRORS+=("临时容器 $PG_CONTAINER 未删除")
+    local rm_rc=0 ps_rc=0 ps_out=""
+    set +e
+    "${DOCKER_CMD[@]}" rm -f "$PG_CONTAINER" >/dev/null 2>&1
+    rm_rc=$?
+    ps_out=$("${DOCKER_CMD[@]}" ps -a --format '{{.Names}}' 2>/dev/null)
+    ps_rc=$?
+    set -e
+    if [ "$ps_rc" -ne 0 ]; then
+      CLEANUP_ERRORS+=("无法核验临时容器 $PG_CONTAINER 状态 (rm_rc=$rm_rc, ps_rc=$ps_rc)")
+    elif grep -qx "$PG_CONTAINER" <<<"$ps_out"; then
+      CLEANUP_ERRORS+=("临时容器 $PG_CONTAINER 仍存在 (rm_rc=$rm_rc)")
+    elif [ "$rm_rc" -ne 0 ]; then
+      # rm 失败但 ps 明确成功且确认容器已不存在（例如 --rm 已自动回收），仅记录日志
+      :
     fi
     PG_CONTAINER=""
   fi
@@ -305,22 +334,47 @@ cleanup() {
   fi
 
   if [ "$rc" -eq 0 ] && [ "${#CLEANUP_ERRORS[@]}" -ne 0 ]; then
-    echo "ERROR: 资源清理存在残留：${CLEANUP_ERRORS[*]}" >&2
+    echo "ERROR: 资源清理存在残留或无法核验：${CLEANUP_ERRORS[*]}" >&2
     exit 1
   fi
   exit "$rc"
 }
 
-# 信号处理器统一显式终止主流程并进入 EXIT 清理（C-E01）
 trap cleanup EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-# ---------- 轻量多级子进程清理自测模式（供 test_fork_scripts.sh 使用） ----------
+# ---------- 隔离 Go 环境统一封装（R2-08：list 与 test 共用同一套 env -i 隔离配置） ----------
+E2E_HOME="$WORK/fake-home"
+E2E_PH="$WORK/persona-home"
+E2E_TMP="$WORK/tmp"
+mkdir -p "$E2E_HOME" "$E2E_PH/managers/assistant" "$E2E_TMP" "$WORK/gotmp"
+chmod 700 "$E2E_HOME" "$E2E_PH" "$E2E_TMP" "$WORK/gotmp"
+
+run_isolated_go() {
+  local dsn=$1
+  shift
+  env -i \
+    PATH="$PATH" \
+    HOME="$E2E_HOME" \
+    PERSONA_HOME="$E2E_PH" \
+    TMPDIR="$WORK/gotmp" \
+    PERSONA_TEST_DATABASE_URL="$dsn" \
+    GOCACHE="$HOST_GOCACHE" \
+    GOMODCACHE="$HOST_GOMODCACHE" \
+    GOPATH="$HOST_GOPATH" \
+    GOTOOLCHAIN="auto" \
+    GOSUMDB="sum.golang.org" \
+    GOFLAGS="" \
+    LANG="en_US.UTF-8" \
+    LC_ALL="C" \
+    "$@"
+}
+
+# ---------- 自动化自测专用模式（供 test_fork_scripts.sh 调用） ----------
 if [ "$SELF_TEST_CLEANUP" = 1 ]; then
   PRE_STATE=$(read_prod_state)
-  # 启动包含孙子进程的独立进程组
   setsid bash -c 'sleep 120 & echo $! > "$1"; wait' _ "$WORK/grandchild.pid" >/dev/null 2>&1 &
   HUB_PID=$!
   for _ in $(seq 1 40); do
@@ -337,6 +391,25 @@ if [ "$SELF_TEST_CLEANUP" = 1 ]; then
   fi
   POST_STATE=$(read_prod_state)
   [ "$PRE_STATE" = "$POST_STATE" ] || { echo "ERROR: 生产状态变化 ($PRE_STATE -> $POST_STATE)" >&2; exit 1; }
+  exit 0
+fi
+
+if [ "$SELF_TEST_DOCKER_FAIL" = 1 ]; then
+  PG_MODE="docker"
+  PG_CONTAINER="mock-unremovable-container"
+  DOCKER_CMD=(false)
+  if stop_isolated_resources; then
+    echo "ERROR: expected docker cleanup failure to return non-zero" >&2
+    exit 1
+  fi
+  echo "SELF_TEST_DOCKER_ERRORS=${CLEANUP_ERRORS[*]}"
+  # 清空以便 EXIT 正常退出 0（已验证 stop_isolated_resources 返回非零并记录错误）
+  CLEANUP_ERRORS=()
+  exit 0
+fi
+
+if [ "$SELF_TEST_GO_ENV" = 1 ]; then
+  run_isolated_go "postgres://isolated:x@127.0.0.1:54399/persona_e2e_gotest?sslmode=disable" env
   exit 0
 fi
 
@@ -360,23 +433,23 @@ record_check() {
     FAIL|UNVERIFIED) FAIL_COUNT=$((FAIL_COUNT + 1)) ;;
     *)    SKIP_COUNT=$((SKIP_COUNT + 1)) ;;
   esac
-  printf '[E2E][%-13s] %-32s | %s\n' "$status" "$id" "$detail" >&2
+  printf '[E2E][%-13s] %-34s | %s\n' "$status" "$id" "$detail" >&2
 }
 
 print_report() {
   echo ""
-  echo "=========================================================================================================="
+  echo "============================================================================================================"
   echo "Persona Fork 1:1 隔离 E2E 验收报告"
-  echo "=========================================================================================================="
-  printf '%-4s | %-32s | %-13s | %s\n' "No." "Check" "Status" "Detail"
-  echo "-----+----------------------------------+---------------+-------------------------------------------------"
+  echo "============================================================================================================"
+  printf '%-4s | %-34s | %-13s | %s\n' "No." "Check" "Status" "Detail"
+  echo "-----+------------------------------------+---------------+-------------------------------------------------"
   local i
   for i in "${!CHECK_IDS[@]}"; do
-    printf '%-4s | %-32s | %-13s | %s\n' "$((i + 1))" "${CHECK_IDS[$i]}" "${CHECK_STATUSES[$i]}" "${CHECK_DETAILS[$i]}"
+    printf '%-4s | %-34s | %-13s | %s\n' "$((i + 1))" "${CHECK_IDS[$i]}" "${CHECK_STATUSES[$i]}" "${CHECK_DETAILS[$i]}"
   done
-  echo "=========================================================================================================="
+  echo "============================================================================================================"
   echo "汇总：PASS=$PASS_COUNT  FAIL=$FAIL_COUNT  SKIP/BASELINE-SKIP=$SKIP_COUNT"
-  echo "=========================================================================================================="
+  echo "============================================================================================================"
 
   if [ -n "$JSON_REPORT" ]; then
     python3 - "$JSON_REPORT" "${#CHECK_IDS[@]}" \
@@ -441,9 +514,14 @@ else
   record_check "prod_isolation_guard" "隔离端口与生产快照" "UNVERIFIED" "无法读取有效生产 personad.service 状态：$PRE_PROD_RAW（正式验收禁止跳过）"
 fi
 
-# ---------- 步骤 2：准备被测 personad 二进制并核验与源码同提交（C-E03 & C-E09） ----------
-REPO_COMMIT=$(git -C "$REPO_ROOT" rev-parse HEAD 2>/dev/null || echo "")
-REPO_SHORT=$(git -C "$REPO_ROOT" rev-parse --short=10 HEAD 2>/dev/null || echo "")
+# ---------- 步骤 2：二进制与源码完整 commit 强绑定（R2-06） ----------
+REPO_COMMIT=$(git -C "$REPO_ROOT" rev-parse --verify HEAD 2>/dev/null || echo "")
+if ! [[ "$REPO_COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
+  record_check "binary_and_source_identity" "二进制与源码版本绑定" "FAIL" "无法从 $REPO_ROOT 解析 40 位 HEAD commit"
+  print_report
+  exit 1
+fi
+REPO_SHORT="${REPO_COMMIT:0:10}"
 
 if [ -n "$BINARY" ]; then
   if [ ! -x "$BINARY" ]; then
@@ -453,19 +531,24 @@ if [ -n "$BINARY" ]; then
   fi
   BIN_PATH="$(cd "$(dirname "$BINARY")" && pwd)/$(basename "$BINARY")"
   [ -n "$BUILD_MANIFEST" ] || BUILD_MANIFEST="$(dirname "$BIN_PATH")/BUILD_MANIFEST.json"
+  if [ ! -f "$BUILD_MANIFEST" ]; then
+    record_check "binary_and_source_identity" "二进制与源码版本绑定" "FAIL" "外部二进制缺少必需的 BUILD_MANIFEST.json：$BUILD_MANIFEST"
+    print_report
+    exit 1
+  fi
 else
   mkdir -p "$WORK/bin"
   BIN_PATH="$WORK/bin/personad"
+  BUILD_MANIFEST="$WORK/bin/BUILD_MANIFEST.json"
   E2E_BUILD=$(date -u +%Y%m%d%H%M)
-  E2E_VER="${REPO_SHORT:-local}-fork-e2e-${E2E_BUILD}"
+  E2E_VER="${REPO_SHORT}-fork-e2e-${E2E_BUILD}"
   build_rc=0
   set +e
   (
     cd "$REPO_ROOT/server" || exit 1
-    unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY all_proxy || true
-    go generate ./internal/runtimepkg || exit 1
-    CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath \
-      -ldflags "-s -w -X main.version=$E2E_VER -X main.channel=release -X main.build=$E2E_BUILD -X main.commit=${REPO_COMMIT:-unknown} -X main.updateURL=" \
+    run_isolated_go "" go generate ./internal/runtimepkg || exit 1
+    run_isolated_go "" env CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath \
+      -ldflags "-s -w -X main.version=$E2E_VER -X main.channel=release -X main.build=$E2E_BUILD -X main.commit=$REPO_COMMIT -X main.updateURL=" \
       -o "$BIN_PATH" ./cmd/personad || exit 1
   ) >"$WORK/build.log" 2>&1
   build_rc=$?
@@ -476,6 +559,18 @@ else
     print_report
     exit 1
   fi
+  built_sha=$(sha256sum "$BIN_PATH" | awk '{print $1}')
+  python3 - "$BUILD_MANIFEST" "$E2E_VER" "$E2E_BUILD" "$REPO_COMMIT" "$built_sha" <<'PY'
+import json, pathlib, sys
+m = {
+    "format_version": 1,
+    "version": sys.argv[2],
+    "build": sys.argv[3],
+    "commit": sys.argv[4],
+    "binary_sha256": sys.argv[5],
+}
+pathlib.Path(sys.argv[1]).write_text(json.dumps(m, indent=2) + "\n", encoding="utf-8")
+PY
 fi
 
 EXPECTED_VER=$("$BIN_PATH" --version 2>/dev/null | head -n 1 || true)
@@ -486,41 +581,27 @@ if [ -z "$EXPECTED_VER" ]; then
   exit 1
 fi
 
-id_ok=1
-id_detail="version=$EXPECTED_VER sha256=${BIN_SHA:0:12} repo_commit=${REPO_SHORT:-unknown}"
-if [ -n "$BUILD_MANIFEST" ] && [ -f "$BUILD_MANIFEST" ]; then
-  if ! python3 - "$BUILD_MANIFEST" "$BIN_SHA" "$EXPECTED_VER" "$REPO_COMMIT" "$SKIP_GO_CONTRACTS" <<'PY'
+# 无论是否跳过 Go 契约，一律强校验 BUILD_MANIFEST.json 的 format_version、SHA256、version、40位 commit
+manifest_err=""
+if ! manifest_err=$(python3 - "$BUILD_MANIFEST" "$BIN_SHA" "$EXPECTED_VER" "$REPO_COMMIT" 2>&1 <<'PY'
 import json, pathlib, sys
 m = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
-bin_sha, got_ver, repo_commit, skip_go = sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5] == "1"
+bin_sha, got_ver, repo_commit = sys.argv[2], sys.argv[3], sys.argv[4]
+if m.get("format_version") != 1:
+    sys.exit("unsupported BUILD_MANIFEST format_version")
 if m.get("binary_sha256") != bin_sha:
     sys.exit("BUILD_MANIFEST binary_sha256 mismatch")
 if m.get("version") != got_ver:
     sys.exit("BUILD_MANIFEST version mismatch")
-if not skip_go and repo_commit and m.get("commit") != repo_commit:
-    sys.exit(f"binary commit {m.get('commit')} != repo HEAD {repo_commit}")
+if m.get("commit") != repo_commit:
+    sys.exit(f"BUILD_MANIFEST commit {m.get('commit')} != repo HEAD {repo_commit}")
 PY
-  then
-    id_ok=0
-    id_detail="BUILD_MANIFEST 校验失败（二进制与仓库源码 commit 或 SHA256 不一致）"
-  else
-    id_detail+=" manifest=verified"
-  fi
-elif [ "$SKIP_GO_CONTRACTS" = 0 ] && [ -n "$REPO_SHORT" ]; then
-  bin_prefix="${EXPECTED_VER%%-*}"
-  if [ "$bin_prefix" != "$REPO_SHORT" ]; then
-    id_ok=0
-    id_detail="二进制版本前缀($bin_prefix) != 仓库 HEAD($REPO_SHORT)，拒绝混测不同版本"
-  fi
-fi
-
-if [ "$id_ok" = 1 ]; then
-  record_check "binary_and_source_identity" "二进制与源码版本绑定" "PASS" "$id_detail"
-else
-  record_check "binary_and_source_identity" "二进制与源码版本绑定" "FAIL" "$id_detail"
+); then
+  record_check "binary_and_source_identity" "二进制与源码版本绑定" "FAIL" "BUILD_MANIFEST 校验失败：$manifest_err"
   print_report
   exit 1
 fi
+record_check "binary_and_source_identity" "二进制与源码版本绑定" "PASS" "version=$EXPECTED_VER sha256=${BIN_SHA:0:12} commit=$REPO_SHORT manifest=verified"
 
 # ---------- 步骤 3：启动完全隔离的临时 Postgres（双库：hub 库 + gotest 库） ----------
 PG_PASS=$(python3 -c 'import secrets;print(secrets.token_hex(16))')
@@ -554,6 +635,7 @@ start_isolated_postgres() {
     "$PG_BIN/pg_ctl" -D "$PG_DATA" -l "$WORK/pg.log" \
       -o "-h 127.0.0.1 -p $PG_PORT -k $WORK/pgsock -c fsync=off -c synchronous_commit=off -c full_page_writes=off" \
       start >/dev/null 2>&1 || return 1
+    PG_PID=$(head -n 1 "$PG_DATA/postmaster.pid" 2>/dev/null || true)
     for _ in $(seq 1 40); do
       if "$PG_BIN/pg_isready" -h 127.0.0.1 -p "$PG_PORT" -U persona -d postgres >/dev/null 2>&1; then
         PGPASSWORD="$PG_PASS" "$PG_BIN/psql" -h 127.0.0.1 -p "$PG_PORT" -U persona -d postgres \
@@ -606,12 +688,6 @@ else
 fi
 
 # ---------- 步骤 4：写入隔离 hub.json 与脱敏 manager.json ----------
-E2E_HOME="$WORK/fake-home"
-E2E_PH="$WORK/persona-home"
-E2E_TMP="$WORK/tmp"
-mkdir -p "$E2E_HOME" "$E2E_PH/managers/assistant" "$E2E_TMP"
-chmod 700 "$E2E_HOME" "$E2E_PH" "$E2E_TMP"
-
 E2E_TOKEN=$(python3 -c 'import secrets;print(secrets.token_hex(32))')
 HUB_BASE="http://127.0.0.1:${HUB_PORT}"
 
@@ -677,7 +753,6 @@ HUB_PID=$!
 printf 'Authorization: Bearer %s\n' "$E2E_TOKEN" > "$WORK/auth.hdr"
 chmod 600 "$WORK/auth.hdr"
 
-# 返回两行结构：状态码写 $3，响应体写 $4（auth header 经 0600 临时文件传递，不出现在命令行）
 e2e_http() {
   local method=$1 path=$2 code_file=$3 body_file=$4 payload=${5:-} auth=${6:-1}
   local args=(-sS --noproxy '*' -m 10 -X "$method" -o "$body_file" -w '%{http_code}')
@@ -692,7 +767,6 @@ e2e_http() {
   printf '%s' "$code" > "$code_file"
 }
 
-# 真实校验 HTTP 200 + 合法 JSON + 版本一致 + assistant 上线（C-E07）
 HEALTH_OK=0
 HEALTH_CODE="000"
 HEALTH_VER=""
@@ -733,13 +807,12 @@ else
   tail -n 30 "$WORK/hub.log" >&2 || true
 fi
 
-# ---------- 步骤 6：分开核验初始状态与配置后自动更新开关（C-E04） ----------
+# ---------- 步骤 6：分开核验初始状态与配置后自动更新开关 ----------
 read_json_bool() {
   python3 -c 'import json,sys;v=json.load(open(sys.argv[1])).get(sys.argv[2]);print("true" if v is True else ("false" if v is False else "missing"))' "$1" "$2" 2>/dev/null || echo "error"
 }
 
 if [ "$HEALTH_OK" = 1 ] && [ "$MGR_ONLINE" = 1 ]; then
-  # 6a. /api/v1/hub/update：编译期 updateURL=""，初始 GET 必须即为 auto=false；再 PUT 持久化并回读
   e2e_http GET "/api/v1/hub/update" "$WORK/hubupd0.code" "$WORK/hubupd0.body" "" 1
   hub0_code=$(cat "$WORK/hubupd0.code")
   hub0_auto=$(read_json_bool "$WORK/hubupd0.body" "auto")
@@ -758,7 +831,6 @@ if [ "$HEALTH_OK" = 1 ] && [ "$MGR_ONLINE" = 1 ]; then
     record_check "hub_update_auto_off" "Hub 自动更新关闭校验" "FAIL" "initial=$hub0_auto(http=$hub0_code) put_http=$hub_put_code readback=$hub1_auto(http=$hub1_code)"
   fi
 
-  # 6b. /api/v1/extensions/-/upgrades：记录空库初始态，再显式 PUT auto=false（断言 HTTP 200）并回读校验
   e2e_http GET "/api/v1/extensions/-/upgrades" "$WORK/ext0.code" "$WORK/ext0.body" "" 1
   ext0_code=$(cat "$WORK/ext0.code")
   ext0_auto=$(read_json_bool "$WORK/ext0.body" "auto")
@@ -780,23 +852,18 @@ else
   record_check "ext_upgrades_auto_off" "扩展自动升级关闭校验" "FAIL" "隔离 hub 未就绪"
 fi
 
-# ---------- 步骤 7：显式业务契约清单 + go test -json 逐项核验（C-E02 & C-E06） ----------
-mkdir -p "$WORK/gotmp"
-chmod 700 "$WORK/gotmp"
-
-# 使用 go test -list 精确探测并运行 go test -json，绝不接受 0 测试假阳性
-# 参数：check_id display_name pkg regex required_on_baseline(1|0) use_race(1|0)
+# ---------- 步骤 7：显式逐项业务契约 + 隔离 Go 环境 + 集合精确比对（R2-07 & R2-08） ----------
+# 参数：check_id display_name pkg pattern required_on_baseline(1|0) use_race(1|0)
 run_go_contract() {
   local cid=$1 cname=$2 pkg=$3 pattern=$4 req_base=$5 use_race=$6
   local list_file="$WORK/go-list-${cid}.txt"
+  local expected_file="$WORK/go-exp-${cid}.txt"
   local json_file="$WORK/go-json-${cid}.jsonl"
 
   set +e
   (
     cd "$REPO_ROOT/server" || exit 1
-    unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY all_proxy || true
-    TMPDIR="$WORK/gotmp" GOSUMDB="sum.golang.org" GOTOOLCHAIN="auto" GOFLAGS="" \
-      go test -list "$pattern" "$pkg"
+    run_isolated_go "$PG_GOTEST_DSN" go test -list "$pattern" "$pkg"
   ) >"$list_file" 2>&1
   local list_rc=$?
   set -e
@@ -806,12 +873,12 @@ run_go_contract() {
     return 0
   fi
 
+  grep -E '^Test' "$list_file" | sort -u > "$expected_file" || true
   local matched
-  matched=$(grep -cE '^Test' "$list_file" || true)
-  matched=${matched:-0}
+  matched=$(wc -l < "$expected_file" | tr -d '[:space:]')
   if [ "$matched" -eq 0 ]; then
     if [ "$req_base" = 1 ] || [ "$STRICT_CONTRACTS" = 1 ]; then
-      record_check "$cid" "$cname" "FAIL" "包 $pkg 中未找到匹配测试 ($pattern)"
+      record_check "$cid" "$cname" "FAIL" "包 $pkg 中未找到目标业务测试 ($pattern)"
     else
       record_check "$cid" "$cname" "BASELINE-SKIP" "当前基线尚未合入对应测试 ($pkg / $pattern；合入后加 --strict-contracts 强验)"
     fi
@@ -826,23 +893,20 @@ run_go_contract() {
   set +e
   (
     cd "$REPO_ROOT/server" || exit 1
-    unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY all_proxy || true
-    TMPDIR="$WORK/gotmp" \
-    PERSONA_TEST_DATABASE_URL="$PG_GOTEST_DSN" \
-    GOSUMDB="sum.golang.org" \
-    GOTOOLCHAIN="auto" \
-    GOFLAGS="" \
-    go "${args[@]}"
+    run_isolated_go "$PG_GOTEST_DSN" go "${args[@]}"
   ) >"$json_file" 2>&1
   test_rc=$?
   set -e
 
-  # 解析 go test -json：统计顶层测试真实 pass / fail / skip 数量
+  # 严格核对：顶层通过集合 == 枚举集合，且所有顶层与子测试 fail=0 且 skip=0（R2-07）
   local parsed
-  parsed=$(python3 - "$json_file" <<'PY'
+  parsed=$(python3 - "$expected_file" "$json_file" <<'PY'
 import json, sys
-passed, failed, skipped = [], [], []
-for line in open(sys.argv[1], "r", encoding="utf-8", errors="replace"):
+expected = {x.strip() for x in open(sys.argv[1], "r", encoding="utf-8") if x.strip()}
+top_pass, top_fail, top_skip = set(), set(), set()
+sub_pass, sub_fail, sub_skip = set(), set(), set()
+
+for line in open(sys.argv[2], "r", encoding="utf-8", errors="replace"):
     line = line.strip()
     if not line.startswith("{"):
         continue
@@ -851,56 +915,67 @@ for line in open(sys.argv[1], "r", encoding="utf-8", errors="replace"):
     except Exception:
         continue
     t = ev.get("Test")
-    if not t or "/" in t:
+    if not t:
         continue
     act = ev.get("Action")
+    is_sub = "/" in t
     if act == "pass":
-        passed.append(t)
+        (sub_pass if is_sub else top_pass).add(t)
     elif act == "fail":
-        failed.append(t)
+        (sub_fail if is_sub else top_fail).add(t)
     elif act == "skip":
-        skipped.append(t)
-print(f"{len(passed)} {len(failed)} {len(skipped)} {','.join(failed[:5])}")
+        (sub_skip if is_sub else top_skip).add(t)
+
+missing = sorted(expected - top_pass)
+all_fail = sorted(top_fail | sub_fail)
+all_skip = sorted(top_skip | sub_skip)
+ok = (len(expected) >= 1 and top_pass == expected and not all_fail and not all_skip)
+print(
+    f"{1 if ok else 0} {len(expected)} {len(top_pass)} {len(sub_pass)} "
+    f"{len(all_fail)} {len(all_skip)} "
+    f"missing={','.join(missing[:3]) or '-'} fail={','.join(all_fail[:3]) or '-'} skip={','.join(all_skip[:3]) or '-'}"
+)
 PY
 )
-  local n_pass n_fail n_skip fail_names
-  read -r n_pass n_fail n_skip fail_names <<<"$parsed"
+  local ok n_exp n_top n_sub n_fail n_skip extra
+  read -r ok n_exp n_top n_sub n_fail n_skip extra <<<"$parsed"
 
-  if [ "$test_rc" -eq 0 ] && [ "$n_pass" -ge 1 ] && [ "$n_fail" -eq 0 ] && [ "$n_skip" -eq 0 ]; then
+  if [ "$test_rc" -eq 0 ] && [ "$ok" = 1 ]; then
     local mode_tag="go-test"
     [ "$use_race" = 1 ] && mode_tag="go-test-race"
-    record_check "$cid" "$cname" "PASS" "$mode_tag pkg=$pkg matched=$matched pass=$n_pass fail=0 skip=0"
+    record_check "$cid" "$cname" "PASS" "$mode_tag pkg=$pkg top=$n_top/$n_exp sub=$n_sub fail=0 skip=0"
   else
-    record_check "$cid" "$cname" "FAIL" "pkg=$pkg rc=$test_rc pass=$n_pass fail=$n_fail skip=$n_skip ${fail_names:+failed=$fail_names}"
+    record_check "$cid" "$cname" "FAIL" "pkg=$pkg rc=$test_rc top=$n_top/$n_exp sub=$n_sub fail=$n_fail skip=$n_skip $extra"
   fi
 }
 
 if [ "$SKIP_GO_CONTRACTS" = 1 ]; then
-  record_check "go_contracts" "Go 业务契约验证" "SKIP" "已指定 --skip-go-contracts"
+  record_check "go_contracts" "Go 业务契约验证" "SKIP" "已指定 --skip-go-contracts（非严格模式）"
 else
-  # 基线必跑契约（要求真实执行 >=1 且 0 skip 0 fail）
-  run_go_contract "baseline_node_command_gate" "基线命令闸门与飞书闸门" "./internal/node" "^(TestCommandGateRules|TestLarkCLIGate|TestLarkGate)" 1 0
-  run_go_contract "baseline_assistant_decisions" "基线外部决策与问询" "./internal/assistant" "^(TestOutsideDecision|TestAskUserRefusesDuplicateQuestionText)" 1 0
+  # 基线必跑契约（排除依赖宿主机 curl>=7.76 的 MCP 夹具子测试，保证 0 skip）
+  run_go_contract "baseline_node_command_gate" "基线命令闸门与飞书闸门" "./internal/node" "^(TestCommandGateRules|TestLarkCLIGate)" 1 0
+  run_go_contract "baseline_assistant_decisions" "基线外部决策与重复问询" "./internal/assistant" "^(TestOutsideDecision|TestAskUserRefusesDuplicateQuestionText)" 1 0
   run_go_contract "baseline_selfcheck" "基线自检模块" "./internal/assistant/selfcheck" "^Test" 1 0
 
-  # Stream A 新增业务契约（独立逐项）
-  run_go_contract "stream_a_feishu_allowlist" "飞书白名单群放行与私聊拦截" "./internal/node" "^Test.*(FeishuAllow|LarkAllowTarget|AllowTarget)" 0 1
+  # Stream A 独立业务契约（按职责拆项，逐项核验顶层集合与子测试零 skip）
+  run_go_contract "stream_a_feishu_allowlist" "飞书白名单群放行与真人私聊拦截" "./internal/node" "^Test.*(FeishuAllow|LarkAllowTarget|AllowTarget)" 0 1
   run_go_contract "stream_a_which_ol_readonly" "which ol 只读探测零误杀" "./internal/node" "^Test.*(RelaxAmbiguous|AmbiguousScript|WhichOl|ReadonlyProbe)" 0 1
   run_go_contract "stream_a_approval_card_preview" "审批卡剥离协议标签与正文平铺" "./internal/node" "^Test.*(MessagePreview|StripPersona|ApprovalPreview)" 0 1
   run_go_contract "stream_a_lark_self_dm" "验证通过的飞书私发本人免确认" "./internal/node" "^Test.*(LarkSelfDM|SelfDM)" 0 1
 
-  # Stream B 新增业务契约（独立逐项）
-  run_go_contract "stream_b_verbal_decided_30140" "口头拍板已拍板执行中(#30140)" "./internal/assistant" "^Test.*(VerbalDecided|DecidedExecuting|OralDecision|AskTodo.*Expiry|AskTodo.*Merge)" 0 1
+  # Stream B 独立业务契约（拆分口头拍板与 ask_user 超时去重为独立项）
+  run_go_contract "stream_b_verbal_decided_30140" "口头拍板已拍板执行中(#30140)" "./internal/assistant" "^Test.*(VerbalDecided|DecidedExecuting|OralDecision|OutsideDecision.*Decided)" 0 1
+  run_go_contract "stream_b_ask_todo_expiry_dedup" "ask_user 超时过期与去重(#30140)" "./internal/assistant" "^Test.*(AskTodo.*Expiry|AskTodo.*Expire|AskTodo.*Merge|AskTodo.*Dedup)" 0 1
   run_go_contract "stream_b_question_guard" "卡片问句原地保活" "./internal/assistant" "^Test.*(QuestionGuard|ClassifyCardReply|PreserveQuestionReplies)" 0 1
   run_go_contract "stream_b_branch_ask_user" "分支 ask_user 防骚扰路由" "./internal/assistant" "^Test.*(BranchAskUser)" 0 1
   run_go_contract "stream_b_memory_md_bloat" "MEMORY.md 24KiB 膨胀监控" "./internal/assistant/selfcheck" "^Test.*(Memory|Bloat.*Memory)" 0 1
 fi
 
-# ---------- 步骤 8：显式停止隔离资源并核验零残留 + 复核生产服务零扰动（C-E05 & C-E08） ----------
+# ---------- 步骤 8：显式停止隔离资源并核验零残留 + 复核生产服务零扰动 ----------
 if stop_isolated_resources; then
   record_check "isolated_resources_cleaned" "隔离进程与临时库回收" "PASS" "隔离 hub 进程组与临时 Postgres($PG_MODE) 均已确认退出"
 else
-  record_check "isolated_resources_cleaned" "隔离进程与临时库回收" "FAIL" "存在残留资源：${CLEANUP_ERRORS[*]}"
+  record_check "isolated_resources_cleaned" "隔离进程与临时库回收" "FAIL" "存在残留或无法核验：${CLEANUP_ERRORS[*]}"
 fi
 
 POST_PROD_RAW=$(read_prod_state)

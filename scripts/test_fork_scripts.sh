@@ -5,20 +5,26 @@
 #
 # 覆盖范围：
 #   1. bash -n 语法检查 + shellcheck（如本机已安装）+ umask 077 基线
-#   2. Fork 远端 URL 白名单 Fail-Closed（含精确阶段断言，杜绝假通过）
-#   3. 严格手动触发闸门（无 --confirm-manual / BOTMUX_AUTO / CRON_RUNNING 必拒）
-#   4. 全隔离替身状态机测试（绝不触碰现网）：
-#      - --dry-run 正常通过 (rc=0) 与预检阻断失败 (rc=1)
-#      - --deploy 正常成功（含非业务库 postgres 结尾，回归 C-D03）与 MANIFEST.json 生成
-#      - 停服后 pg_dump 失败 -> 旧服务恢复、不留 COMPLETE 快照
-#      - 切换阶段远端替换失败 -> 触发完整回滚恢复旧版本
-#      - 健康检查超时失败 -> 自动回滚并恢复旧版本
-#      - 回滚阶段 pg_restore 失败 -> 服务保持停止，绝不报回滚成功
-#      - 停服备份阶段收到 SIGTERM -> 触发旧服务恢复
-#      - 缺失组件/篡改 SHA256SUMS 历史快照 -> 停服前拒绝（systemctl stop=0）
-#      - 手动 --rollback 完整快照 -> 先建 pre-rollback 恢复点、不擅改未知库、回滚成功
-#   5. 脱敏函数与多级子进程树正常退出 / SIGTERM 清理测试
-#   6. 有效生产 personad.service MainPID/NRestarts 全程未变核验
+#   2. 参数解析与互斥护栏（含 --strict-contracts 与 --skip-go-contracts 互斥）
+#   3. Fork 远端 URL 白名单 Fail-Closed（含精确阶段断言）
+#   4. 严格手动触发闸门（无 --confirm-manual / BOTMUX_AUTO / CRON_RUNNING 必拒）
+#   5. 全隔离替身状态机与二次故障测试（绝不触碰现网）：
+#      - dry-run 正常通过 (rc=0) 与 DB 不可达阻断 (rc=1)
+#      - deploy 含非业务库 postgres 结尾正常通过并生成版本化快照 (C-D03/C-D05)
+#      - 停服命令与状态查询同时失败 -> 禁止进入快照/DB 操作 (R2-01)
+#      - 备份阶段 pg_dump 失败 -> 重启旧服、清理未完成快照
+#      - 切换阶段远端替换失败 -> 完整回滚并核验本地/远端/网页/DB 全部恢复
+#      - 健康接口返回 HTTP 503 但带有效 JSON -> verify_live 拒绝 (R2-12)
+#      - 严格单调超时窗口：最后一次查询超截止时间 -> verify_live 拒绝 (R2-09)
+#      - 新版本健康失败 -> 回滚恢复旧版本；若回滚后验活再失败 -> 强制再次停服并确认停稳 (R2-02)
+#      - 回滚阶段 pg_restore 失败 -> 错误后不启动服务、保持停服、绝不报回滚成功 (C-D01)
+#      - 备份阶段 SIGTERM -> 精确返回 rc=143、恢复旧服并清理未完成快照 (R2-14)
+#      - deploy 与 build-only 并发操作同一 worktree -> 排他锁拒跑 (R2-04)
+#      - 快照篡改/缺 web.tgz/SHA256SUMS 缺条目/MANIFEST 与 dbs_backed 不一致 -> 停服前全拒 (R2-03)
+#      - 手工 --rollback 成功（建 pre-rollback、保留未知库）、目标失败回退 pre-rollback、双重失败确认停服 (C-D07/R2-02)
+#   6. E2E 脱敏、外部二进制缺 manifest 拒跑 (R2-06)、隔离 Go 环境校验 (R2-08)、
+#      Docker 清理查询失败校验 (R2-10)、多级子进程树正常 EXIT 与 SIGTERM 清理 (C-E01)
+#   7. 有效生产 personad.service MainPID/NRestarts 全程未变核验
 # ==============================================================================
 set -euo pipefail
 umask 077
@@ -170,6 +176,9 @@ assert_rc "deploy option-injection --ref rejected" 2 "$rc"
 rc=0; run_capture "$TMP_ROOT/e2e_help.out" "$E2E_SCRIPT" --help || rc=$?
 assert_rc "e2e --help" 0 "$rc"
 
+rc=0; run_capture "$TMP_ROOT/e2e_mutex.out" "$E2E_SCRIPT" --strict-contracts --skip-go-contracts || rc=$?
+assert_rc "e2e --strict-contracts + --skip-go-contracts rejected (R2-07)" 2 "$rc"
+
 echo "=== 3. Fork 远端 URL 白名单 Fail-Closed 测试 ==="
 BAD_URLS=(
   "https://github.com/nwverse/persona.git"
@@ -240,7 +249,7 @@ run_capture "$TMP_ROOT/cron-deploy.out" env CRON_RUNNING=1 "$DEPLOY_SCRIPT" --de
   --repo "$good_repo" --state-dir "$TMP_ROOT/state-cron" || rc=$?
 assert_rc "--deploy blocked when CRON_RUNNING=1" 4 "$rc" "$(cat "$TMP_ROOT/cron-deploy.out")"
 
-echo "=== 5. 全隔离替身状态机测试（dry-run / deploy / 故障回滚 / SIGTERM / manual rollback） ==="
+echo "=== 5. 全隔离替身状态机与二次故障测试 ==="
 setup_mock_env() {
   local name=$1
   local envdir="$TMP_ROOT/mock-$name"
@@ -251,12 +260,10 @@ setup_mock_env() {
   local base_sha
   base_sha=$(git -C "$envdir/repo" rev-parse --short=10 HEAD)
   local old_ver="${base_sha}-fork-202612150000"
-  # 再提交一个新 commit 作为待部署目标
   echo "v2" > "$envdir/repo/README.md"
   git -C "$envdir/repo" add README.md
   git -C "$envdir/repo" commit -q -m "feature commit"
 
-  # 初始本地与远端旧二进制、旧网页、hub.json
   cat > "$envdir/ph/bin/personad" <<EOF
 #!/usr/bin/env bash
 if [ "\${1:-}" = "--version" ]; then echo "$old_ver"; exit 0; fi
@@ -264,7 +271,7 @@ exit 0
 EOF
   chmod 755 "$envdir/ph/bin/personad"
   cp -p "$envdir/ph/bin/personad" "$envdir/d2/.persona-hub/bin/personad"
-  echo "old-web" > "$envdir/ph/web/index.html"
+  echo "old-web-marker" > "$envdir/ph/web/index.html"
   echo '{"token":"mock-token-only"}' > "$envdir/ph/hub.json"
   chmod 600 "$envdir/ph/hub.json"
   echo '{"ok":true}' > "$envdir/ph/managers/assistant/manager.json"
@@ -273,15 +280,24 @@ EOF
   : > "$envdir/logs/systemctl.log"
   : > "$envdir/logs/pg.log"
 
-  # mock systemctl
+  # mock systemctl（支持 show ActiveState 与精准停服时刻故障注入）
   cat > "$envdir/bin/systemctl" <<EOF
 #!/usr/bin/env bash
 echo "\$*" >> "$envdir/logs/systemctl.log"
 case "\$*" in
-  *"is-active"*)
-    [ "\$(cat "$envdir/service.state")" = "active" ]
+  *"show"*)
+    if [ "\${MOCK_SYSTEMCTL_SHOW_FAIL:-0}" = "1" ] || { [ "\${MOCK_SYSTEMCTL_FAIL_AT_STOP:-0}" = "1" ] && [ -f "$envdir/stop.attempted" ]; }; then
+      exit 1
+    fi
+    st=\$(cat "$envdir/service.state")
+    if [ "\$st" = "active" ]; then echo "active"; else echo "inactive"; fi
+    exit 0
     ;;
   *"stop"*)
+    touch "$envdir/stop.attempted"
+    if [ "\${MOCK_SYSTEMCTL_STOP_FAIL:-0}" = "1" ] || [ "\${MOCK_SYSTEMCTL_FAIL_AT_STOP:-0}" = "1" ]; then
+      exit 1
+    fi
     echo "stopped" > "$envdir/service.state"
     exit 0
     ;;
@@ -296,7 +312,7 @@ esac
 EOF
   chmod 755 "$envdir/bin/systemctl"
 
-  # mock curl（根据当前 service.state 和本地/远端二进制版本实时返回 health / machines）
+  # mock curl（支持 HTTP 状态码、单调超时延迟与回滚后验活失败注入）
   cat > "$envdir/bin/curl" <<EOF
 #!/usr/bin/env bash
 url=""
@@ -312,41 +328,61 @@ while [ "\$#" -gt 0 ]; do
   esac
 done
 if [ "\$(cat "$envdir/service.state")" != "active" ]; then
-  [ -n "\$write_fmt" ] && printf '000'
+  [ -n "\$write_fmt" ] && printf '\n000'
   exit 7
 fi
 local_v=\$("$envdir/ph/bin/personad" --version 2>/dev/null || echo "")
 d2_v=\$("$envdir/d2/.persona-hub/bin/personad" --version 2>/dev/null || echo "")
-if [ "\${MOCK_HEALTH_FAIL_NEW:-0}" = "1" ] && [ "\$local_v" != "$old_ver" ]; then
-  if [ -n "\$write_fmt" ]; then printf '503'; exit 0; fi
-  echo '{"version":"broken"}'
+
+# 模拟健康接口返回非 200 但 body 含有效 JSON（R2-12）
+if [ "\${MOCK_HTTP_503_VALID_JSON:-0}" = "1" ] && [[ "\$url" == */api/v1/health ]] && [ "\$local_v" != "$old_ver" ]; then
+  printf '{"version":"%s"}\n503' "\$local_v"
   exit 0
 fi
-if [ -n "\$write_fmt" ]; then
+
+# 模拟 machines 响应延迟超出截止时间（R2-09）
+if [ "\${MOCK_MACHINES_SLOW_SEC:-0}" != "0" ] && [[ "\$url" == */api/v1/machines ]] && [ "\$local_v" != "$old_ver" ]; then
+  sleep "\$MOCK_MACHINES_SLOW_SEC"
+fi
+
+# 模拟新版本健康失败，或回滚后旧版本验活也失败（R2-02）
+if [ "\${MOCK_HEALTH_FAIL_NEW:-0}" = "1" ] && [ "\$local_v" != "$old_ver" ]; then
+  if [ "\$out_file" = "/dev/null" ]; then printf '503'; exit 0; fi
+  printf '{"version":"broken"}\n200'
+  exit 0
+fi
+if [ "\${MOCK_HEALTH_FAIL_AFTER_RB:-0}" = "1" ] && grep -q 'rollback' "$envdir/logs/pg.log" 2>/dev/null; then
+  if [ "\$out_file" = "/dev/null" ]; then printf '503'; exit 0; fi
+  printf '{"version":"still-broken"}\n503'
+  exit 0
+fi
+
+if [ "\$out_file" = "/dev/null" ]; then
   printf '200'
   exit 0
 fi
+
 case "\$url" in
   */api/v1/health)
-    echo "{\"version\":\"\$local_v\"}"
+    printf '{"version":"%s"}\n200' "\$local_v"
     ;;
   */api/v1/machines)
-    echo "{\"machines\":[{\"id\":\"n36-003-181\",\"online\":true,\"node_version\":\"\$local_v\"},{\"id\":\"devbox2\",\"online\":true,\"node_version\":\"\$d2_v\"}]}"
+    printf '{"machines":[{"id":"n36-003-181","online":true,"node_version":"%s"},{"id":"devbox2","online":true,"node_version":"%s"}]}\n200' "\$local_v" "\$d2_v"
     ;;
   */api/v1/hub/update)
-    echo '{"auto":false}'
+    printf '{"auto":false}\n200'
     ;;
   */api/v1/extensions/-/upgrades)
-    echo '{"auto":false}'
+    printf '{"auto":false}\n200'
     ;;
   *)
-    echo '{}'
+    printf '{}\n200'
     ;;
 esac
 EOF
   chmod 755 "$envdir/bin/curl"
 
-  # mock pgx（注意 db_list 最后一个库固定为非业务库 postgres，精准回归 C-D03）
+  # mock pgx
   cat > "$envdir/bin/pgx" <<EOF
 #!/usr/bin/env bash
 echo "\$*" >> "$envdir/logs/pg.log"
@@ -394,8 +430,14 @@ case "\$cmd" in
       grep -q "MOCK_PG_DUMP_PAYLOAD"
       exit \$?
     fi
+    echo "rollback_pg_restore" >> "$envdir/logs/pg.log"
     if [ "\${MOCK_PG_RESTORE_FAIL:-0}" = "1" ]; then
       exit 1
+    fi
+    # 仅在第一次（目标快照）回滚时失败，第二次（恢复点）成功
+    if [ "\${MOCK_PG_RESTORE_FAIL_FIRST_ONLY:-0}" = "1" ]; then
+      cnt=\$(grep -c '^rollback_pg_restore$' "$envdir/logs/pg.log" || true)
+      if [ "\$cnt" -eq 1 ]; then exit 1; fi
     fi
     cat >/dev/null
     exit 0
@@ -407,7 +449,6 @@ esac
 EOF
   chmod 755 "$envdir/bin/pgx"
 
-  # mock ssh / scp（映射 devbox2 到 $envdir/d2）
   cat > "$envdir/bin/ssh" <<EOF
 #!/usr/bin/env bash
 while [[ "\${1:-}" == -* ]]; do
@@ -451,7 +492,7 @@ run_mock_deploy() {
     PERSONA_PGX_BIN="$envdir/bin/pgx" \
     PERSONA_SSH_BIN="$envdir/bin/ssh" \
     PERSONA_SCP_BIN="$envdir/bin/scp" \
-    PERSONA_VERIFY_TIMEOUT=3 \
+    PERSONA_VERIFY_TIMEOUT="${MOCK_VERIFY_TIMEOUT:-3}" \
     PERSONA_VERIFY_INTERVAL=1 \
     PERSONA_MIN_FREE_KB=1024 \
     "$DEPLOY_SCRIPT" \
@@ -471,102 +512,203 @@ else
   fail "mock --dry-run ok" "rc=$rc out=$(cat "$e/out.txt")"
 fi
 
-# 5b. --dry-run 遇到 DB 不可达 -> rc=1 且输出 DRY_RUN_BLOCKER（修复 C-D09）
+# 5b. --dry-run DB 不可达 -> rc=1
 e=$(setup_mock_env "dry-fail")
 rc=0; MOCK_PG_UNREACHABLE=1 run_mock_deploy "$e" "$e/out.txt" --dry-run || rc=$?
 if [ "$rc" -eq 1 ] && grep -q 'DRY_RUN_BLOCKER=.*postgres' "$e/out.txt"; then
-  pass "mock --dry-run fails with rc=1 on DB unreachable (C-D09)"
+  pass "mock --dry-run fails with rc=1 on DB unreachable"
 else
   fail "mock --dry-run blocker" "rc=$rc out=$(cat "$e/out.txt")"
 fi
 
-# 5c. 正常 --deploy（含 postgres 非业务库结尾，回归 C-D03）-> rc=0 + 完整 MANIFEST.json 快照
+# 5c. 停服与状态查询同时失败 -> 禁止进入快照/DB（R2-01：预检正常，在停服时刻触发 stop+show 双失败）
+e=$(setup_mock_env "stop-unknown")
+rc=0; MOCK_SYSTEMCTL_FAIL_AT_STOP=1 run_mock_deploy "$e" "$e/out.txt" --deploy --confirm-manual || rc=$?
+dump_cnt=$(grep -c 'pg_dump' "$e/logs/pg.log" || true)
+if [ "$rc" -eq 1 ] && [ "$dump_cnt" -eq 0 ] && grep -q '无法确认停服' "$e/out.txt"; then
+  pass "mock systemctl stop+show failure blocks snapshot & DB work (R2-01, pg_dump=0)"
+else
+  fail "mock stop+show failure" "rc=$rc dump_cnt=$dump_cnt out=$(cat "$e/out.txt")"
+fi
+
+# 5d. 正常 --deploy（含 postgres 非业务库结尾）-> rc=0 + 完整版本化快照
 e=$(setup_mock_env "deploy-ok")
 rc=0; run_mock_deploy "$e" "$e/out.txt" --deploy --confirm-manual || rc=$?
-bk_dir=$(ls -1d "$e/ph/backup-fork/"* 2>/dev/null | head -n 1 || true)
+bk_dir=$(ls -1d "$e/ph/backup-fork/"[0-9]* 2>/dev/null | head -n 1 || true)
 if [ "$rc" -eq 0 ] && [ -n "$bk_dir" ] && [ -f "$bk_dir/COMPLETE" ] && [ -f "$bk_dir/MANIFEST.json" ] && \
    [ -f "$bk_dir/SHA256SUMS" ] && [ -f "$bk_dir/web.tgz" ] && [ -f "$bk_dir/personad.devbox2" ]; then
-  pass "mock --deploy succeeds with non-app db 'postgres' and full versioned snapshot (C-D03/C-D05)"
+  pass "mock --deploy succeeds with non-app db 'postgres' and self-validated snapshot"
 else
   fail "mock --deploy ok" "rc=$rc bk=$bk_dir out=$(cat "$e/out.txt")"
 fi
 
-# 5d. 停服后 pg_dump 失败 -> 旧服务自动恢复、不留 COMPLETE 快照（C-D02）
+# 5e. 停服后 pg_dump 失败 -> 旧服务自动恢复、不留 COMPLETE 快照
 e=$(setup_mock_env "dump-fail")
 rc=0; MOCK_PG_DUMP_FAIL=1 run_mock_deploy "$e" "$e/out.txt" --deploy --confirm-manual || rc=$?
 complete_cnt=$(find "$e/ph/backup-fork" -name COMPLETE 2>/dev/null | wc -l | tr -d '[:space:]')
 if [ "$rc" -ne 0 ] && [ "$(cat "$e/service.state")" = "active" ] && [ "$complete_cnt" -eq 0 ]; then
-  pass "mock backup pg_dump failure restarts old service and leaves no COMPLETE snapshot"
+  pass "mock backup pg_dump failure restarts old service and cleans incomplete snapshot"
 else
   fail "mock backup pg_dump failure" "rc=$rc svc=$(cat "$e/service.state") complete=$complete_cnt"
 fi
 
-# 5e. 切换阶段 devbox2 替换失败 -> 自动回滚恢复旧版本并重启
+# 5f. 切换阶段 devbox2 替换失败 -> 触发完整回滚（验证本地/远端/网页/DB 均已恢复）（R2-14）
 e=$(setup_mock_env "switch-fail")
 old_v=$(cat "$e/old.ver")
 rc=0; MOCK_SSH_FAIL_MV=1 run_mock_deploy "$e" "$e/out.txt" --deploy --confirm-manual || rc=$?
 cur_v=$("$e/ph/bin/personad" --version)
-if [ "$rc" -ne 0 ] && [ "$(cat "$e/service.state")" = "active" ] && [ "$cur_v" = "$old_v" ]; then
-  pass "mock cutover failure automatically rolls back to old version ($old_v)"
+d2_v=$("$e/d2/.persona-hub/bin/personad" --version)
+restore_cnt=$(grep -c '^rollback_pg_restore$' "$e/logs/pg.log" || true)
+if [ "$rc" -ne 0 ] && [ "$(cat "$e/service.state")" = "active" ] && \
+   [ "$cur_v" = "$old_v" ] && [ "$d2_v" = "$old_v" ] && \
+   grep -q 'old-web-marker' "$e/ph/web/index.html" && [ "$restore_cnt" -ge 1 ] && \
+   grep -q 'rolled_back' "$e/out.txt"; then
+  pass "mock cutover failure performs full rollback (local/d2/web/DB verified)"
 else
-  fail "mock cutover failure" "rc=$rc svc=$(cat "$e/service.state") cur=$cur_v want=$old_v"
+  fail "mock cutover failure" "rc=$rc cur=$cur_v d2=$d2_v restore_cnt=$restore_cnt out=$(cat "$e/out.txt")"
 fi
 
-# 5f. 新版本健康检查超时失败 -> 自动回滚恢复旧版本（C-D08）
-e=$(setup_mock_env "health-fail")
+# 5g. 健康接口返回 HTTP 503 但含有效 JSON -> verify_live 必须拒绝并触发回滚（R2-12）
+e=$(setup_mock_env "http-503")
 old_v=$(cat "$e/old.ver")
-rc=0; MOCK_HEALTH_FAIL_NEW=1 run_mock_deploy "$e" "$e/out.txt" --deploy --confirm-manual || rc=$?
+rc=0; MOCK_HTTP_503_VALID_JSON=1 run_mock_deploy "$e" "$e/out.txt" --deploy --confirm-manual || rc=$?
 cur_v=$("$e/ph/bin/personad" --version)
-if [ "$rc" -ne 0 ] && [ "$(cat "$e/service.state")" = "active" ] && [ "$cur_v" = "$old_v" ] && grep -q 'rolled_back' "$e/out.txt"; then
-  pass "mock health failure triggers bounded rollback to $old_v"
+if [ "$rc" -ne 0 ] && [ "$cur_v" = "$old_v" ] && grep -q 'rolled_back' "$e/out.txt"; then
+  pass "mock HTTP 503 with valid JSON body rejected and rolled back (R2-12)"
 else
-  fail "mock health failure" "rc=$rc svc=$(cat "$e/service.state") cur=$cur_v out=$(cat "$e/out.txt")"
+  fail "mock HTTP 503" "rc=$rc cur=$cur_v out=$(cat "$e/out.txt")"
 fi
 
-# 5g. 回滚阶段 pg_restore 失败 -> 服务保持停止，绝不误报回滚成功（C-D01）
+# 5h. 严格单调截止时间复检：timeout=1s 且最后一次 machines 耗时 1.2s -> 必须判定超时回滚（R2-09）
+e=$(setup_mock_env "deadline-exceeded")
+old_v=$(cat "$e/old.ver")
+rc=0; MOCK_VERIFY_TIMEOUT=1 MOCK_MACHINES_SLOW_SEC=1.2 run_mock_deploy "$e" "$e/out.txt" --deploy --confirm-manual || rc=$?
+cur_v=$("$e/ph/bin/personad" --version)
+if [ "$rc" -ne 0 ] && [ "$cur_v" = "$old_v" ] && grep -q '硬上限\|超时' "$e/out.txt"; then
+  pass "mock verify_live rejects completion past monotonic deadline (R2-09)"
+else
+  fail "mock deadline" "rc=$rc cur=$cur_v out=$(cat "$e/out.txt")"
+fi
+
+# 5i. 回滚启动成功但回滚后健康检查再失败 -> 强制再次停服，真实终态与报告一致（R2-02）
+e=$(setup_mock_env "rb-verify-fail")
+rc=0; MOCK_HEALTH_FAIL_NEW=1 MOCK_HEALTH_FAIL_AFTER_RB=1 run_mock_deploy "$e" "$e/out.txt" --deploy --confirm-manual || rc=$?
+if [ "$rc" -ne 0 ] && [ "$(cat "$e/service.state")" = "stopped" ] && grep -q '服务已确认停止' "$e/out.txt"; then
+  pass "mock rollback post-start verify failure re-stops service accurately (R2-02)"
+else
+  fail "mock rb verify fail" "rc=$rc svc=$(cat "$e/service.state") out=$(cat "$e/out.txt")"
+fi
+
+# 5j. 回滚阶段 pg_restore 失败 -> 错误后不再启动服务、保持停服（C-D01 & R2-14）
 e=$(setup_mock_env "restore-fail")
 rc=0; MOCK_HEALTH_FAIL_NEW=1 MOCK_PG_RESTORE_FAIL=1 run_mock_deploy "$e" "$e/out.txt" --deploy --confirm-manual || rc=$?
-if [ "$rc" -ne 0 ] && [ "$(cat "$e/service.state")" = "stopped" ] && grep -q 'pg_restore 失败' "$e/out.txt"; then
-  pass "mock pg_restore failure keeps service stopped and refuses false rollback success (C-D01)"
+# 确认 pg_restore 之后最后一次 systemctl 动作是 stop 而非 start
+last_svc_act=$(grep -E 'stop|start' "$e/logs/systemctl.log" | tail -n 1 || true)
+if [ "$rc" -ne 0 ] && [ "$(cat "$e/service.state")" = "stopped" ] && \
+   grep -q 'pg_restore 失败' "$e/out.txt" && ! grep -q 'rolled_back' "$e/out.txt" && \
+   [[ "$last_svc_act" == *"stop"* ]]; then
+  pass "mock pg_restore failure never restarts service and refuses false rollback success"
 else
-  fail "mock pg_restore failure" "rc=$rc svc=$(cat "$e/service.state") out=$(cat "$e/out.txt")"
+  fail "mock pg_restore failure" "rc=$rc svc=$(cat "$e/service.state") last=$last_svc_act"
 fi
 
-# 5h. 停服备份中途收到 SIGTERM -> 触发旧服务恢复
+# 5k. 停服备份中途收到 SIGTERM -> 精确返回 143、恢复旧服并清理未完成快照（R2-14）
 e=$(setup_mock_env "sigterm-backup")
 rc=0; MOCK_SIGTERM_IN_DUMP=1 run_mock_deploy "$e" "$e/out.txt" --deploy --confirm-manual || rc=$?
-if [ "$rc" -ne 0 ] && [ "$(cat "$e/service.state")" = "active" ]; then
-  pass "mock SIGTERM during backup restores old service (rc=$rc)"
+bk_left=$(find "$e/ph/backup-fork" -mindepth 1 -maxdepth 1 2>/dev/null | wc -l | tr -d '[:space:]')
+if [ "$rc" -eq 143 ] && [ "$(cat "$e/service.state")" = "active" ] && [ "$bk_left" -eq 0 ]; then
+  pass "mock SIGTERM during backup returns rc=143, restores old service, removes incomplete backup"
 else
-  fail "mock SIGTERM during backup" "rc=$rc svc=$(cat "$e/service.state") out=$(cat "$e/out.txt")"
+  fail "mock SIGTERM during backup" "rc=$rc svc=$(cat "$e/service.state") bk_left=$bk_left"
 fi
 
-# 5i. 历史快照篡改 SHA256SUMS -> 停服前直接拒绝（systemctl stop=0！）（C-D05）
+# 5l. deploy 与 build-only 共享同一 worktree 并发互斥（R2-04）
+e=$(setup_mock_env "lock-conflict")
+MOCK_BUILD_SLEEP=3 run_mock_deploy "$e" "$e/bg.out" --deploy --confirm-manual &
+bg_pid=$!
+sleep 0.5
+rc2=0; run_mock_deploy "$e" "$e/fg.out" --build-only || rc2=$?
+wait "$bg_pid" || true
+if [ "$rc2" -eq 1 ] && grep -q '同一编译 worktree' "$e/fg.out"; then
+  pass "mock concurrent --build-only blocked by shared worktree lock during --deploy (R2-04)"
+else
+  fail "mock worktree lock conflict" "rc2=$rc2 fg=$(cat "$e/fg.out")"
+fi
+
+# 5m. 快照多类异常（篡改 / 缺 web.tgz / SHA256SUMS 缺条目 / dbs_backed 不一致）全部停服前拒跑（R2-03）
 e="$TMP_ROOT/mock-deploy-ok"
 bk_valid=$(ls -1d "$e/ph/backup-fork/"[0-9]* | head -n 1)
-cp -a "$bk_valid" "$e/ph/backup-fork/tampered-bk"
-echo "corrupted" >> "$e/ph/backup-fork/tampered-bk/version"
+
+# 1) 缺 web.tgz
+cp -a "$bk_valid" "$e/ph/backup-fork/bad-noweb"
+rm -f "$e/ph/backup-fork/bad-noweb/web.tgz"
 : > "$e/logs/systemctl.log"
-rc=0; run_mock_deploy "$e" "$e/rb-bad.out" --rollback "$e/ph/backup-fork/tampered-bk" --confirm-manual || rc=$?
-stop_calls=$(grep -c 'stop' "$e/logs/systemctl.log" || true)
-if [ "$rc" -eq 1 ] && [ "$stop_calls" -eq 0 ] && grep -q 'SHA256SUMS' "$e/rb-bad.out"; then
-  pass "mock tampered snapshot rejected pre-stop (systemctl stop=0)"
+rc=0; run_mock_deploy "$e" "$e/rb-noweb.out" --rollback "$e/ph/backup-fork/bad-noweb" --confirm-manual || rc=$?
+if [ "$rc" -eq 1 ] && [ "$(grep -c 'stop' "$e/logs/systemctl.log" || true)" -eq 0 ] && grep -q 'web.tgz' "$e/rb-noweb.out"; then
+  pass "mock snapshot missing web.tgz rejected pre-stop (R2-03)"
 else
-  fail "mock tampered snapshot" "rc=$rc stop_calls=$stop_calls out=$(cat "$e/rb-bad.out")"
+  fail "mock snapshot missing web.tgz" "rc=$rc out=$(cat "$e/rb-noweb.out")"
 fi
 
-# 5j. 完整快照手工 --rollback -> 建 pre-rollback 恢复点、保留未知库不改名、成功恢复旧版本（C-D06/C-D07）
+# 2) SHA256SUMS 删掉一行（校验和缺条目）
+cp -a "$bk_valid" "$e/ph/backup-fork/bad-sum"
+grep -v 'home.tgz' "$e/ph/backup-fork/bad-sum/SHA256SUMS" > "$e/ph/backup-fork/bad-sum/SHA256SUMS.tmp"
+mv "$e/ph/backup-fork/bad-sum/SHA256SUMS.tmp" "$e/ph/backup-fork/bad-sum/SHA256SUMS"
+: > "$e/logs/systemctl.log"
+rc=0; run_mock_deploy "$e" "$e/rb-sum.out" --rollback "$e/ph/backup-fork/bad-sum" --confirm-manual || rc=$?
+if [ "$rc" -eq 1 ] && [ "$(grep -c 'stop' "$e/logs/systemctl.log" || true)" -eq 0 ]; then
+  pass "mock snapshot with truncated SHA256SUMS rejected pre-stop (R2-03)"
+else
+  fail "mock truncated SHA256SUMS" "rc=$rc out=$(cat "$e/rb-sum.out")"
+fi
+
+# 3) dbs_backed 与 MANIFEST.json 不一致
+cp -a "$bk_valid" "$e/ph/backup-fork/bad-dbs"
+echo "persona" > "$e/ph/backup-fork/bad-dbs/dbs_backed"
+: > "$e/logs/systemctl.log"
+rc=0; run_mock_deploy "$e" "$e/rb-dbs.out" --rollback "$e/ph/backup-fork/bad-dbs" --confirm-manual || rc=$?
+if [ "$rc" -eq 1 ] && [ "$(grep -c 'stop' "$e/logs/systemctl.log" || true)" -eq 0 ]; then
+  pass "mock snapshot with dbs_backed vs MANIFEST mismatch rejected pre-stop (R2-03)"
+else
+  fail "mock dbs_backed mismatch" "rc=$rc out=$(cat "$e/rb-dbs.out")"
+fi
+
+# 5n. 手工 --rollback 目标恢复失败 -> 自动回退到 pre-rollback 恢复点并恢复上线（C-D07/R2-14）
+e_rb=$(setup_mock_env "manual-rb-recover")
+rc=0; run_mock_deploy "$e_rb" "$e_rb/dep.out" --deploy --confirm-manual || rc=$?
+new_v=$("$e_rb/ph/bin/personad" --version)
+bk_rb=$(ls -1d "$e_rb/ph/backup-fork/"[0-9]* | head -n 1)
+: > "$e_rb/logs/pg.log"
+rc=0; MOCK_PG_RESTORE_FAIL_FIRST_ONLY=1 run_mock_deploy "$e_rb" "$e_rb/rb-rec.out" --rollback "$bk_rb" --confirm-manual || rc=$?
+after_v=$("$e_rb/ph/bin/personad" --version)
+if [ "$rc" -ne 0 ] && [ "$(cat "$e_rb/service.state")" = "active" ] && [ "$after_v" = "$new_v" ] && \
+   grep -q 'recovered to pre-rollback state' "$e_rb/rb-rec.out"; then
+  pass "mock manual --rollback failure recovers cleanly to pre-rollback snapshot ($new_v)"
+else
+  fail "mock manual --rollback pre-rollback recovery" "rc=$rc svc=$(cat "$e_rb/service.state") after=$after_v want=$new_v out=$(cat "$e_rb/rb-rec.out")"
+fi
+
+# 5o. 手工 --rollback 双重失败（目标与恢复点 pg_restore 均失败）-> 确认停服（R2-02/R2-14）
+rc=0; MOCK_PG_RESTORE_FAIL=1 run_mock_deploy "$e_rb" "$e_rb/rb-dbl.out" --rollback "$bk_rb" --confirm-manual || rc=$?
+if [ "$rc" -ne 0 ] && [ "$(cat "$e_rb/service.state")" = "stopped" ] && grep -q '服务已确认停止' "$e_rb/rb-dbl.out"; then
+  pass "mock manual --rollback double failure keeps service confirmed stopped (R2-02)"
+else
+  fail "mock manual --rollback double failure" "rc=$rc svc=$(cat "$e_rb/service.state") out=$(cat "$e_rb/rb-dbl.out")"
+fi
+
+# 5p. 完整快照手工 --rollback 成功 -> 建 pre-rollback 恢复点、保留未知库不改名、成功恢复旧版本
+e="$TMP_ROOT/mock-deploy-ok"
 old_v=$(cat "$e/old.ver")
 rc=0; MOCK_EXTRA_DB=1 run_mock_deploy "$e" "$e/rb-ok.out" --rollback "$bk_valid" --confirm-manual || rc=$?
 cur_v=$("$e/ph/bin/personad" --version)
 pre_rb_cnt=$(find "$e/ph/backup-fork" -maxdepth 1 -name 'pre-rollback-*' -type d | wc -l | tr -d '[:space:]')
 if [ "$rc" -eq 0 ] && [ "$cur_v" = "$old_v" ] && [ "$pre_rb_cnt" -ge 1 ] && [ ! -f "$e/logs/pg_rename.log" ]; then
-  pass "mock manual --rollback creates pre-rollback snapshot, preserves unknown DBs, restores $old_v (C-D06/C-D07)"
+  pass "mock manual --rollback creates pre-rollback snapshot, preserves unknown DBs, restores $old_v"
 else
-  fail "mock manual --rollback" "rc=$rc cur=$cur_v want=$old_v pre_rb=$pre_rb_cnt rename_exists=$([ -f "$e/logs/pg_rename.log" ] && echo yes || echo no)"
+  fail "mock manual --rollback ok" "rc=$rc cur=$cur_v want=$old_v pre_rb=$pre_rb_cnt"
 fi
 
-echo "=== 6. E2E 脱敏剥离与多级子进程（正常退出 + SIGTERM）清理自测 ==="
+echo "=== 6. E2E 脱敏、身份强校验、隔离 Go 环境、Docker 清理失败与多级进程清理测试 ==="
 cat > "$TMP_ROOT/fake-prod-manager.json" <<'JSON'
 {
   "database_name": "persona_manager",
@@ -616,7 +758,46 @@ else
   fail "sanitize_manager_config" "脱敏校验失败"
 fi
 
-# 6a. 正常 EXIT 多级子进程清理
+# 6a. 外部二进制缺少 BUILD_MANIFEST.json -> 即使短 SHA 匹配也必须 FAIL（R2-06）
+mkdir -p "$TMP_ROOT/no-manifest-bin"
+head_short=$(git -C "$REPO_ROOT" rev-parse --short=10 HEAD)
+cat > "$TMP_ROOT/no-manifest-bin/personad" <<EOF
+#!/usr/bin/env bash
+echo "${head_short}-fork-202612160000"
+EOF
+chmod 755 "$TMP_ROOT/no-manifest-bin/personad"
+rc=0
+run_capture "$TMP_ROOT/nomanifest.out" "$E2E_SCRIPT" --binary "$TMP_ROOT/no-manifest-bin/personad" --skip-go-contracts --no-prod-config || rc=$?
+if [ "$rc" -ne 0 ] && grep -q '缺少必需的 BUILD_MANIFEST.json' "$TMP_ROOT/nomanifest.out"; then
+  pass "e2e rejects external --binary without BUILD_MANIFEST.json even with --skip-go-contracts (R2-06)"
+else
+  fail "e2e missing manifest rejection" "rc=$rc out=$(cat "$TMP_ROOT/nomanifest.out")"
+fi
+
+# 6b. 隔离 Go 环境变量校验（R2-08：确保 env -i 隔离 HOME/PERSONA_HOME/TMPDIR/DSN 且不泄露外层变量）
+rc=0
+run_capture "$TMP_ROOT/goenv.out" env HOST_SECRET_LEAK=SHOULD_NOT_APPEAR "$E2E_SCRIPT" --self-test-go-env || rc=$?
+if [ "$rc" -eq 0 ] && \
+   grep -q '^HOME=/tmp/persona-fork-e2e-' "$TMP_ROOT/goenv.out" && \
+   grep -q '^PERSONA_HOME=/tmp/persona-fork-e2e-' "$TMP_ROOT/goenv.out" && \
+   grep -q '^TMPDIR=/tmp/persona-fork-e2e-' "$TMP_ROOT/goenv.out" && \
+   grep -q '^PERSONA_TEST_DATABASE_URL=postgres://isolated:' "$TMP_ROOT/goenv.out" && \
+   ! grep -q 'HOST_SECRET_LEAK' "$TMP_ROOT/goenv.out"; then
+  pass "e2e run_isolated_go enforces clean isolated env for both list and test (R2-08)"
+else
+  fail "e2e isolated go env" "rc=$rc out=$(cat "$TMP_ROOT/goenv.out")"
+fi
+
+# 6c. Docker 清理与查询同时失败必须报错（R2-10）
+rc=0
+run_capture "$TMP_ROOT/dockerfail.out" "$E2E_SCRIPT" --self-test-docker-fail || rc=$?
+if [ "$rc" -eq 0 ] && grep -q 'SELF_TEST_DOCKER_ERRORS=.*无法核验临时容器' "$TMP_ROOT/dockerfail.out"; then
+  pass "e2e detects unverified Docker cleanup failure (R2-10)"
+else
+  fail "e2e docker cleanup failure detection" "rc=$rc out=$(cat "$TMP_ROOT/dockerfail.out")"
+fi
+
+# 6d. 正常 EXIT 多级子进程清理
 rc=0
 run_capture "$TMP_ROOT/cleanup.out" "$E2E_SCRIPT" --self-test-cleanup || rc=$?
 assert_rc "e2e --self-test-cleanup (multi-level process tree)" 0 "$rc" "$(cat "$TMP_ROOT/cleanup.out")"
@@ -625,10 +806,10 @@ st_gc=$(awk -F= '$1=="SELF_TEST_GRANDCHILD_PID"{print $2}' "$TMP_ROOT/cleanup.ou
 if [ -n "$st_work" ] && [ ! -d "$st_work" ] && [ -n "$st_gc" ] && ! kill -0 "$st_gc" 2>/dev/null; then
   pass "e2e normal EXIT cleaned temp dir and grandchild pid=$st_gc"
 else
-  fail "e2e normal EXIT cleanup" "work=$st_work exists=$([ -d "$st_work" ] && echo yes || echo no) gc=$st_gc"
+  fail "e2e normal EXIT cleanup" "work=$st_work gc=$st_gc"
 fi
 
-# 6b. SIGTERM 中断多级子进程清理与退出码 143（C-E01 & C-T03）
+# 6e. SIGTERM 中断多级子进程清理与退出码 143
 "$E2E_SCRIPT" --self-test-cleanup-wait >"$TMP_ROOT/cleanup-sig.out" 2>&1 &
 sig_runner=$!
 for _ in $(seq 1 50); do
@@ -644,12 +825,12 @@ set -e
 sig_work=$(awk -F= '$1=="SELF_TEST_WORK"{print $2}' "$TMP_ROOT/cleanup-sig.out")
 sig_gc=$(awk -F= '$1=="SELF_TEST_GRANDCHILD_PID"{print $2}' "$TMP_ROOT/cleanup-sig.out")
 if [ "$sig_rc" -eq 143 ] && [ -n "$sig_work" ] && [ ! -d "$sig_work" ] && [ -n "$sig_gc" ] && ! kill -0 "$sig_gc" 2>/dev/null; then
-  pass "e2e SIGTERM returned rc=143 and cleaned temp dir + grandchild pid=$sig_gc (C-E01)"
+  pass "e2e SIGTERM returned rc=143 and cleaned temp dir + grandchild pid=$sig_gc"
 else
-  fail "e2e SIGTERM cleanup" "rc=$sig_rc work=$sig_work gc=$sig_gc out=$(cat "$TMP_ROOT/cleanup-sig.out")"
+  fail "e2e SIGTERM cleanup" "rc=$sig_rc work=$sig_work gc=$sig_gc"
 fi
 
-echo "=== 7. 生产 personad.service 有效状态零变化校验 (C-T04) ==="
+echo "=== 7. 生产 personad.service 有效状态零变化校验 ==="
 POST_PROD=$(read_prod_state)
 if [[ "$PRE_PROD" == OK\ * ]] && [ "$PRE_PROD" = "$POST_PROD" ]; then
   pass "production personad.service untouched ($POST_PROD)"

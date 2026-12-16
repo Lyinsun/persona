@@ -69,7 +69,7 @@ git worktree remove /tmp/persona-cherrypick
 
 ## 3. 运行 1:1 隔离 E2E 验活（`scripts/fork-isolated-e2e.sh`）
 
-脚本在 `/tmp/persona-fork-e2e-XXXXXX` 中启动完全隔离的临时 Postgres（优先本机 `initdb + postgres`，无本地二进制时回退一次性 `postgres:18-alpine` 容器，建 `persona_e2e` 与 `persona_e2e_gotest` 两个独立库）和随机 loopback 端口的 `personad hub`，绝不连接生产 Postgres（18661）、绝不监听 18660、绝不写 `~/.persona-hub`、绝不外发飞书消息。
+脚本在 `/tmp/persona-fork-e2e-XXXXXX` 中启动完全隔离的临时 Postgres（优先本机 `initdb + postgres`，无本地二进制时回退一次性 `postgres:18-alpine` 容器，建 `persona_e2e` 与 `persona_e2e_gotest` 两个独立库）和随机 loopback 端口的 `personad hub`。隔离进程以及全部 Go 契约探测（`go test -list`）和执行（`go test -json`）均通过 `env -i` 统一运行在临时 `HOME` / `PERSONA_HOME` / `TMPDIR` / `PERSONA_TEST_DATABASE_URL` 环境中，绝不连接生产 Postgres（18661）、绝不监听 18660、绝不写 `~/.persona-hub`、绝不外发飞书消息。
 
 ### 常用命令
 
@@ -77,8 +77,9 @@ git worktree remove /tmp/persona-cherrypick
 # 方式 A：自动编译当前仓库并跑隔离 E2E（默认只读脱敏复用现网 manager.json 规则）
 ./scripts/fork-isolated-e2e.sh
 
-# 方式 B：验证 --build-only 产出的同一版本二进制（自动校验 BUILD_MANIFEST.json 与源码 SHA 一致）
+# 方式 B：验证 --build-only 产出的二进制（强制要求配套合法 BUILD_MANIFEST.json，并与 --repo HEAD 40位 commit 一致）
 ./scripts/fork-isolated-e2e.sh \
+  --repo /tmp/persona-e2e-wt \
   --binary ~/.local/state/persona-fork-deploy/build/<BUILD_ID>/personad \
   --strict-contracts
 
@@ -86,86 +87,96 @@ git worktree remove /tmp/persona-cherrypick
 ./scripts/fork-isolated-e2e.sh --no-prod-config --json-report /tmp/e2e-report.json
 ```
 
-### 验收表检查 ID 与判定规则
+> 说明：`--strict-contracts` 与 `--skip-go-contracts` 严格互斥，同时传入会立即返回退出码 `2`。
 
-所有 Go 契约均通过 `go test -list` 探测精确测试函数并用 `go test -json` 统计顶层用例实际 `pass/fail/skip` 数（0 测试或存在 skip 均不判通过）：
+### 验收表检查 ID（共 21 项）与判定规则
+
+所有 Go 业务契约均先通过隔离环境下的 `go test -list` 取得枚举集合，再用 `go test -json` 核对顶层通过集合与枚举集合逐名一致，且所有顶层测试与子测试均满足 `fail=0` 且 `skip=0`：
 
 | 检查 ID | 验证内容 | 默认模式（基线） | `--strict-contracts`（合入后强门禁） |
 | --- | --- | --- | --- |
-| `prod_isolation_guard` | 隔离端口不冲突 `18660/18661/18662`，读取有效数字 `MainPID`/`NRestarts` | 必过（读不到记 `UNVERIFIED` 导致失败） | 必过 |
-| `binary_and_source_identity` | 二进制 `--version`、`SHA256`、`BUILD_MANIFEST.json` 与仓库 `HEAD` 一致 | 必过 | 必过 |
-| `isolated_postgres` | 启动临时独立 Postgres 并创建双库 | 必过 | 必过 |
+| `prod_isolation_guard` | 隔离端口不冲突 `18660/18661/18662`，读取有效正整数 `MainPID` 与非负 `NRestarts` | 必过（读不到记 `UNVERIFIED` 失败） | 必过 |
+| `binary_and_source_identity` | 外部 `--binary` 强制校验 `BUILD_MANIFEST.json`（`format_version=1`、`SHA256`、`version` 与 40 位 `commit == REPO HEAD`） | 必过 | 必过 |
+| `isolated_postgres` | 启动临时独立 Postgres 并创建 `persona_e2e` 与 `persona_e2e_gotest` 双库 | 必过 | 必过 |
 | `sanitized_manager_config` | 脱敏 `manager.json`（`0600`）无凭证/生产地址，保留 `command_gate` 规则 | 必过 | 必过 |
 | `health_and_version` | `/api/v1/health` 实际 HTTP `200` + JSON 合法 + 版本一致 + `assistant` 上线 | 必过 | 必过 |
-| `hub_update_auto_off` | 初始 `GET /api/v1/hub/update` 即为 `auto=false` + `PUT` HTTP 200 回读 `false` | 必过 | 必过 |
+| `hub_update_auto_off` | 初始 `GET /api/v1/hub/update` 为 `auto=false` + `PUT` HTTP 200 回读 `false` | 必过 | 必过 |
 | `ext_upgrades_auto_off` | 记录空库初始 `GET` 状态 + `PUT /api/v1/extensions/-/upgrades {"auto":false}` HTTP 200 + 回读 `false` | 必过 | 必过 |
 | `baseline_node_command_gate` | `./internal/node` 基线命令闸门与飞书闸门测试 | 必过 | 必过 |
 | `baseline_assistant_decisions` | `./internal/assistant` 基线外部决策与重复问询测试 | 必过 | 必过 |
 | `baseline_selfcheck` | `./internal/assistant/selfcheck` 基线自检测试 | 必过 | 必过 |
-| `stream_a_feishu_allowlist` | 飞书白名单群放行与真人私聊拦截（`-race`） | 未合入记 `BASELINE-SKIP` | 缺失或失败即 `FAIL` |
-| `stream_a_which_ol_readonly` | `which ol` 只读探测零误杀（`-race`） | 未合入记 `BASELINE-SKIP` | 缺失或失败即 `FAIL` |
-| `stream_a_approval_card_preview` | 审批卡剥离 `<persona-*>` 与正文平铺（`-race`） | 未合入记 `BASELINE-SKIP` | 缺失或失败即 `FAIL` |
-| `stream_a_lark_self_dm` | 验证通过的飞书私发本人免确认（`-race`） | 未合入记 `BASELINE-SKIP` | 缺失或失败即 `FAIL` |
-| `stream_b_verbal_decided_30140` | 口头拍板「已拍板·执行中」与超时去重（`-race`） | 未合入记 `BASELINE-SKIP` | 缺失或失败即 `FAIL` |
-| `stream_b_question_guard` | 卡片问句原地保活（`-race`） | 未合入记 `BASELINE-SKIP` | 缺失或失败即 `FAIL` |
-| `stream_b_branch_ask_user` | 分支 `ask_user` 防骚扰路由（`-race`） | 未合入记 `BASELINE-SKIP` | 缺失或失败即 `FAIL` |
-| `stream_b_memory_md_bloat` | `MEMORY.md` 24 KiB 膨胀监控（`-race`） | 未合入记 `BASELINE-SKIP` | 缺失或失败即 `FAIL` |
-| `isolated_resources_cleaned` | 确认隔离进程组与临时 Postgres/容器已完全退出 | 必过（残留返回非零） | 必过 |
-| `prod_service_untouched` | 复核生产 `personad.service` 有效数字 `MainPID` 与 `NRestarts` 全程未变 | 必过 | 必过 |
+| `stream_a_feishu_allowlist` | 飞书白名单群放行与真人私聊拦截（`-race`） | 未合入记 `BASELINE-SKIP` | 缺失/跳过/失败即 `FAIL` |
+| `stream_a_which_ol_readonly` | `which ol` 只读探测零误杀（`-race`） | 未合入记 `BASELINE-SKIP` | 缺失/跳过/失败即 `FAIL` |
+| `stream_a_approval_card_preview` | 审批卡剥离 `<persona-*>` 与正文平铺（`-race`） | 未合入记 `BASELINE-SKIP` | 缺失/跳过/失败即 `FAIL` |
+| `stream_a_lark_self_dm` | 验证通过的飞书私发本人免确认（`-race`） | 未合入记 `BASELINE-SKIP` | 缺失/跳过/失败即 `FAIL` |
+| `stream_b_verbal_decided_30140` | 口头拍板「已拍板·执行中」（`#30140`，`-race`） | 未合入记 `BASELINE-SKIP` | 缺失/跳过/失败即 `FAIL` |
+| `stream_b_ask_todo_expiry_dedup` | `ask_user` 超时过期与合并去重（`#30140`，`-race`） | 未合入记 `BASELINE-SKIP` | 缺失/跳过/失败即 `FAIL` |
+| `stream_b_question_guard` | 卡片问句原地保活（`-race`） | 未合入记 `BASELINE-SKIP` | 缺失/跳过/失败即 `FAIL` |
+| `stream_b_branch_ask_user` | 分支 `ask_user` 防骚扰路由（`-race`） | 未合入记 `BASELINE-SKIP` | 缺失/跳过/失败即 `FAIL` |
+| `stream_b_memory_md_bloat` | `MEMORY.md` 24 KiB 膨胀监控（`-race`） | 未合入记 `BASELINE-SKIP` | 缺失/跳过/失败即 `FAIL` |
+| `isolated_resources_cleaned` | 核验隔离进程组、本地 PG（保存 PID）或 Docker 容器彻底退出（查询失败也报 FAIL） | 必过 | 必过 |
+| `prod_service_untouched` | 复核生产 `personad.service` 有效正整数 `MainPID` 与 `NRestarts` 全程未变 | 必过 | 必过 |
 
 ---
 
 ## 4. 手工部署与回滚（`deploy/persona-fork-deploy.sh`）
 
-### 安全闸门与退出码
+### 安全闸门、并发锁与退出码
+
+- **仓库白名单**：`origin` 的 fetch 与 push URL 必须精确匹配 GitHub `Lyinsun/persona`，否则 `exit 3`。
+- **手动触发闸门**：`--deploy` 与 `--rollback` 必须显式传 `--confirm-manual`，且禁止在 `CRON_RUNNING` / `BOTMUX_AUTO` / `PERSONA_AUTO_TRIGGER` 环境下执行，否则 `exit 4`。
+- **双层排他锁**：所有操作共享 worktree 的模式（`--build-only` / `--dry-run` / `--deploy`）共享同一把按 worktree 真实路径绑定的排他锁；`--deploy` 与 `--rollback` 另持有按目标 `PERSONA_HOME` 路径绑定的目标锁。
 
 | 退出码 | 含义 |
 | --- | --- |
-| `0` | 成功（`--dry-run` 表示全部必需预检均通过；`--deploy` / `--rollback` 表示服务已启动且 180 秒校验通过） |
-| `1` | 构建失败、`--dry-run` 存在阻断项、部署失败（可能已自动回滚或保持停服等待人工介入）、或回滚失败 |
-| `2` | 参数错误或非法选项组合（例如 `--deploy --skip-web`、互斥模式、非法 `--ref`） |
-| `3` | Fork 远端 URL 白名单校验失败（`origin` fetch/push 未精确指向 GitHub `Lyinsun/persona`，Fail-Closed 拒跑） |
-| `4` | 缺少 `--confirm-manual` 或检测到自动调度环境变量（`CRON_RUNNING` / `BOTMUX_AUTO` / `PERSONA_AUTO_TRIGGER`） |
-| `129` / `130` / `143` | 收到 `HUP` / `INT` / `TERM` 信号（已按所处阶段执行对应清理或回滚） |
+| `0` | 成功（`--build-only` 产出校验通过；`--dry-run` 全部必需预检通过；`--deploy` 与 `--rollback` 启动后严格 180 秒单调窗口内全部校验通过；若运行中提交与目标提交一致且未传 `--force`，`--deploy` 也会直接返回 `0` 且不重启） |
+| `1` | 构建失败、`--dry-run` 存在阻断项、停服无法确认、部署失败（已自动回滚或终态停服等待人工介入）、或回滚失败 |
+| `2` | 参数错误或非法选项组合（如 `--deploy --skip-web`、互斥模式、非法 `--ref`） |
+| `3` | Fork 远端 URL 白名单校验失败（Fail-Closed） |
+| `4` | 缺少 `--confirm-manual` 或检测到自动调度环境变量 |
+| `129` / `130` / `143` | 常规区间收到 `HUP` / `INT` / `TERM` 信号并完成对应阶段恢复后退出（注：在关键数据库/文件恢复区间内信号会暂缓至区间结束，避免半途破坏数据一致性） |
 
-### 标准上线 4 步流程（锁定同一个精确提交 SHA，杜绝版本漂移）
+### 标准上线 4 步流程（二进制与 E2E 源码同步锁定至同一 `TARGET_SHA`）
 
 ```bash
 cd /data00/home/jiangyongtao.von/Code/persona-fork
 
-# 第 0 步：先拉取自有 Fork 最新代码，并锁定本次发布的精确提交 SHA
+# 第 0 步：拉取自有 Fork 最新代码，锁定精确提交 SHA，并建立同提交独立只读验收 worktree
 git fetch origin von/main
 TARGET_SHA=$(git rev-parse origin/von/main)
-echo "LOCKED TARGET_SHA=$TARGET_SHA"
+git worktree add --detach /tmp/persona-e2e-wt "$TARGET_SHA"
 
 # 第 1 步：只编译输出到隔离目录，生成 BUILD_MANIFEST.json 与 SHA256SUMS（不碰现网）
 ./deploy/persona-fork-deploy.sh --build-only --no-fetch --ref "$TARGET_SHA"
 
-# 第 2 步：用刚编出的二进制跑 1:1 隔离 E2E（自动校验二进制与源码同 commit）
+# 第 2 步：在锁定到同一 TARGET_SHA 的验收 worktree 上跑 1:1 隔离 E2E 强门禁
 ./scripts/fork-isolated-e2e.sh \
+  --repo /tmp/persona-e2e-wt \
   --binary ~/.local/state/persona-fork-deploy/build/<BUILD_ID>/personad \
   --strict-contracts
+git worktree remove /tmp/persona-e2e-wt
 
-# 第 3 步：执行 --dry-run 只读预检（检查 hub、节点在线、DB 迁移、devbox2 SSH、磁盘 >= 2 GiB；有阻断项返回 exit 1）
+# 第 3 步：执行 --dry-run 只读预检（检查 hub HTTP 200、节点在线、DB 迁移、devbox2 SSH、web 目录与磁盘 >= 2 GiB）
 ./deploy/persona-fork-deploy.sh --dry-run --no-fetch --ref "$TARGET_SHA"
 
 # 第 4 步：人工确认后针对同一 TARGET_SHA 执行正式部署
 ./deploy/persona-fork-deploy.sh --deploy --confirm-manual --no-fetch --ref "$TARGET_SHA"
 ```
 
-### 备份快照结构与回滚保证边界
+### 版本化快照结构与真实回滚语义
 
-每次 `--deploy` 停服后会在 `~/.persona-hub/backup-fork/<YYYYMMDD-HHMMSS>/` 生成版本化快照（默认保留最近 5 份带 `COMPLETE` 的时间戳快照，不自动删除 `pre-rollback-*` 恢复点）：
+每次 `--deploy` 确认停服（要求 `systemctl stop` 返回 `0` 且 `personad.socket` 与 `personad.service` 均为 `STOPPED`）后，会在 `~/.persona-hub/backup-fork/<YYYYMMDD-HHMMSS>/` 创建快照并立即用同一校验函数自检通过（默认保留最近 5 份带 `COMPLETE` 的时间戳快照，不自动删除 `pre-rollback-*`）：
 
-- 必需文件：`COMPLETE`、`MANIFEST.json`（`format_version: 1`）、`SHA256SUMS`、`version`、`commit`、`databases`、`dbs_backed`（至少含核心库 `persona`，如 `persona_manager` 存在则一并强制备份）、`personad`、`personad.devbox2`、`home.tgz`、`web.tgz`（若现网存在 `web/`），以及各业务库的 `<db>.dump`、`<db>.props`、`<db>.migrations`。
-- **部署失败自动回滚**：
-  - 停服备份阶段失败或收到信号 → 清理未完成快照，重启旧服务并验证旧版本；
-  - 切换阶段失败、严格 180 秒校验超时或收到信号 → 停服并用本次快照还原 devbox2/devbox1 二进制、`web.tgz`、`home.tgz` 与业务数据库（`pg_restore --exit-on-error` 任一错误视为硬失败，且校验 `schema_migrations` 一致），再重启验证旧版本；
-  - 若回滚过程中任一步失败（例如 `pg_restore` 失败或服务无法停稳）→ **脚本不会启动服务，也不报告回滚成功**，而是保持服务停止、记录 `RB_ERR` 并在日志/通知中给出备份路径，等待人工介入。
+- **全部强制必需文件**：`COMPLETE`、`MANIFEST.json`（`format_version: 1`、`has_web: true`）、`SHA256SUMS`（覆盖全部组件与 `MANIFEST.json`，一不多一不少）、`version`、`commit`、`databases`、`dbs_backed`（与 `MANIFEST.json` 集合一致，必含核心库 `persona`）、`personad`、`personad.devbox2`、`home.tgz`、`web.tgz`，以及各业务库的 `<db>.dump`、`<db>.props`、`<db>.migrations`。
+- **部署失败处理**：
+  - 停服无法确认 → 立即中止，绝不进入备份、文件替换或数据库操作；
+  - 停服备份阶段失败或中断 → 清理未完成快照，重启旧服务并验证；
+  - 切换阶段失败（先登记网页恢复责任再动目录，无中断窗口）、严格 180 秒单调时间验活超时（含 `/api/v1/health` 与 `/api/v1/machines` HTTP 200 强校验）或中断 → 从本次快照恢复 devbox2/devbox1 二进制、`web.tgz`、`home.tgz` 与业务数据库（`pg_restore --exit-on-error` 失败计为硬错误并校验 `schema_migrations`）；
+  - 若回滚恢复失败或回滚启动后验证再次失败 → 显式再次停服并核验真实服务状态，如实报告「服务已确认停止」或「服务状态未知或仍在运行，需立即人工核验」，绝不虚报终态。
 
-### 手工一键回滚到指定历史快照
+### 手工回滚到指定历史快照
 
-手工回滚前会先校验目标快照的 `COMPLETE`、`MANIFEST.json`、`SHA256SUMS`、`tar -tzf` 与 `pg_restore -l`（任一不通过则在停服前直接拒绝）；停服后先在 `~/.persona-hub/backup-fork/pre-rollback-<TS>/` 建立当前状态的完整恢复点，再执行目标快照恢复；对快照之外已存在的未知数据库仅记日志告警、不自动改名。若回滚失败，会尝试自动恢复至 `pre-rollback-<TS>`；仍失败则保持停服并通知人工处理。
+手工回滚在停服前执行全量快照校验（缺任一必需组件、`web.tgz`、`SHA256SUMS` 缺条目或内容损坏均直接拒绝，不执行停服）；确认停服后先在 `~/.persona-hub/backup-fork/pre-rollback-<TS>/` 创建当前状态完整恢复点，再恢复目标快照；对快照外未知数据库仅记日志告警、不自动改名。若目标恢复失败，自动尝试恢复至 `pre-rollback-<TS>`；若二次恢复也失败，则显式再次停服并如实报告服务状态等待人工处理。
 
 ```bash
 # 查看可用快照
@@ -180,8 +191,8 @@ ls -1 ~/.persona-hub/backup-fork/
 ### 日志、结果摘要与脚本自测
 
 - 部署日志：`~/.local/state/persona-fork-deploy/deploy.log`
-- 最近一次结果摘要：`~/.local/state/persona-fork-deploy/last-result.txt`（含 `phase`、`exit` 与非阻断 `WARN:` 项）
-- 运行自动化脚本测试套（含隔离替身状态机测试）：
+- 最近一次结果摘要：`~/.local/state/persona-fork-deploy/last-result.txt`
+- 运行全隔离自动化测试套（含状态机替身与二次故障回归测试）：
 
 ```bash
 ./scripts/test_fork_scripts.sh

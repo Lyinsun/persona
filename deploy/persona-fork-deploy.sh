@@ -12,20 +12,20 @@
 #   2. 严格手动触发：--deploy 与 --rollback 必须显式传入 --confirm-manual；
 #      同时拒绝在 CRON_RUNNING / BOTMUX_AUTO / PERSONA_AUTO_TRIGGER 环境下运行。
 #   3. 四种互斥模式：
-#        --build-only                       仅在隔离 worktree 编译并输出 BUILD_MANIFEST.json + SHA256SUMS
+#        --build-only                       在排他锁保护的 worktree 编译并输出 BUILD_MANIFEST.json + SHA256SUMS
 #        --dry-run                          编译 + 现网只读预检（阻断项不通过返回 exit 1，不改动现网）
-#        --deploy --confirm-manual          完整停服备份 -> 替换启动 -> 严格 180s 校验 -> 失败按阶段回滚
-#        --rollback <dir> --confirm-manual  校验快照完整性 -> 建回滚前恢复点 -> 恢复快照 -> 180s 校验
+#        --deploy --confirm-manual          确认停服 -> 版本化完整快照 -> 切换启动 -> 严格 180s 单调校验 -> 失败回滚
+#        --rollback <dir> --confirm-manual  停服前全量校验快照 -> 确认停服建 pre-rollback 恢复点 -> 恢复目标快照 -> 校验
 #   4. 零明文泄露：全程 umask 077；hub.json token 与通知密钥仅通过 fd/stdin 传递，
 #      不出现在命令行参数或日志中；不输出 database_url 或凭证内容。
 #
 # 退出码约定：
 #   0  成功
-#   1  构建、预检、部署或回滚失败（回滚失败时服务保持停止并提示人工介入）
+#   1  构建、预检、部署或回滚失败（终态异常时尝试停服并如实报告服务是否确认停止）
 #   2  参数错误或非法选项组合
 #   3  Fork 仓库地址白名单安全校验失败（Fail-Closed）
 #   4  缺少 --confirm-manual 或命中自动调度防护闸门（Fail-Closed）
-#   129/130/143  收到 HUP/INT/TERM 中断信号（已触发对应阶段清理/恢复）
+#   129/130/143  收到 HUP/INT/TERM 中断信号（关键数据库恢复区间内暂缓，区间结束或正常态按信号退出）
 # ==============================================================================
 set -euo pipefail
 umask 077
@@ -61,7 +61,6 @@ SSH_BIN="${PERSONA_SSH_BIN:-ssh}"
 SCP_BIN="${PERSONA_SCP_BIN:-scp}"
 TEST_FAKE_BUILD="${PERSONA_TEST_FAKE_BUILD:-}"
 
-# 工具链与环境（固定无代理、无交互 git）
 export PATH="$HOME/.gvm/gos/go1.25.12/bin:$HOME/.nvm/versions/node/v22.22.2/bin:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin"
 unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY all_proxy || true
 export GOSUMDB="sum.golang.org"
@@ -253,23 +252,40 @@ if [ "$MODE" != "rollback" ]; then
   validate_fork_remote
 fi
 
-# ---------- 日志、锁与状态机 ----------
+# ---------- 日志与双层排他锁（R2-04：worktree 锁跨模式互斥 + 部署目标锁按目标路径绑定） ----------
 mkdir -p "$STATE"
 LOG_FILE="$STATE/deploy.log"
 RESULT=()
 POST_WARNINGS=()
 
-# 所有共享 worktree / 现网状态的操作统一加锁，防止并发构建或并发部署互相踩踏
-if [ "$MODE" = "deploy" ] || [ "$MODE" = "rollback" ]; then
-  exec 9>"$STATE/lock"
-  if ! flock -n 9; then
-    echo "ERROR: 已有另一个 persona-fork-deploy 实例正在运行（锁：$STATE/lock）" >&2
+LOCK_ROOT="/tmp/persona-fork-locks-$(id -u)"
+mkdir -p "$LOCK_ROOT"
+chmod 700 "$LOCK_ROOT"
+
+path_key() {
+  python3 - "$1" <<'PY'
+import hashlib, os, sys
+p = os.path.realpath(sys.argv[1])
+print(hashlib.sha256(p.encode("utf-8")).hexdigest()[:16])
+PY
+}
+
+# 1) 所有触及编译 worktree 的模式（build-only / dry-run / deploy）共享同一把 worktree 锁
+if [ "$MODE" != "rollback" ]; then
+  WT_LOCK="$LOCK_ROOT/worktree-$(path_key "$WT").lock"
+  exec 8>"$WT_LOCK"
+  if ! flock -n 8; then
+    echo "ERROR: 已有另一个任务正在使用同一编译 worktree（$WT，锁：$WT_LOCK），拒绝并发修改" >&2
     exit 1
   fi
-else
-  exec 9>"$STATE/build.lock"
+fi
+
+# 2) 所有触及部署目标目录的模式（deploy / rollback）共享按目标 PH 路径绑定的排他锁
+if [ "$MODE" = "deploy" ] || [ "$MODE" = "rollback" ]; then
+  TARGET_LOCK="$LOCK_ROOT/target-$(path_key "$PH").lock"
+  exec 9>"$TARGET_LOCK"
   if ! flock -n 9; then
-    echo "ERROR: 已有另一个构建/预检实例正在使用同一 state-dir（锁：$STATE/build.lock）" >&2
+    echo "ERROR: 已有另一个 deploy/rollback 任务正在操作目标目录（$PH，锁：$TARGET_LOCK）" >&2
     exit 1
   fi
 fi
@@ -286,9 +302,7 @@ result() {
   log "RESULT: $*"
 }
 
-# 统一状态机，用于 EXIT 处理器按所处阶段幂等恢复
-# 可选阶段：INIT | STOPPED_FOR_BACKUP | BACKED_UP | SWITCHING | VERIFIED |
-#          ROLLBACK_PREPARING | ROLLBACK_SWITCHING | ROLLBACK_DONE
+# ---------- 统一状态机与信号处理（R2-11：不可中断区间暂存信号、区间结束恢复处理） ----------
 DEPLOY_PHASE="INIT"
 RECOVERY_HANDLED=0
 BK=""
@@ -298,8 +312,26 @@ CUR_HASH=""
 CUR_COMMIT=""
 WEB_STAGE=0
 TERMINATION_REASON=""
+PENDING_SIG=""
 
-# ---------- 飞书通知（密钥经 stdin/fd 传递，绝不暴露于命令行或日志） ----------
+install_default_signal_traps() {
+  trap 'TERMINATION_REASON="收到 HUP 信号"; exit 129' HUP
+  trap 'TERMINATION_REASON="收到 INT 信号"; exit 130' INT
+  trap 'TERMINATION_REASON="收到 TERM 信号"; exit 143' TERM
+}
+
+enter_critical_section() {
+  PENDING_SIG=""
+  trap 'PENDING_SIG="HUP"' HUP
+  trap 'PENDING_SIG="INT"' INT
+  trap 'PENDING_SIG="TERM"' TERM
+}
+
+leave_critical_section() {
+  install_default_signal_traps
+}
+
+# ---------- 飞书通知（密钥经 stdin/fd 传递，不出现在命令行或日志） ----------
 lark_token() {
   [ -r "$LARK_ENV" ] || return 1
   (
@@ -335,7 +367,7 @@ fail_pre_cutover() {
   exit 1
 }
 
-# ---------- 现网只读探测与 DB 辅助函数 ----------
+# ---------- HTTP 200 强校验探针（R2-12） ----------
 hub_auth_header() {
   python3 - "$PH/hub.json" <<'PY'
 import json, sys
@@ -347,32 +379,56 @@ print("Authorization: Bearer " + tok)
 PY
 }
 
+# 返回 0 仅当 curl 成功且 HTTP==200，标准输出为响应体
+http_get_200() {
+  local url=$1 timeout=${2:-5} use_auth=${3:-0}
+  local out rc=0 code body
+  set +e
+  if [ "$use_auth" = 1 ]; then
+    out=$("$CURL_BIN" -sS --noproxy '*' -m "$timeout" -H @<(hub_auth_header) -w $'\n%{http_code}' "$url" 2>/dev/null)
+    rc=$?
+  else
+    out=$("$CURL_BIN" -sS --noproxy '*' -m "$timeout" -w $'\n%{http_code}' "$url" 2>/dev/null)
+    rc=$?
+  fi
+  set -e
+  [ "$rc" -eq 0 ] || return 1
+  code="${out##*$'\n'}"
+  [ "$code" = "200" ] || return 1
+  body="${out%$'\n'*}"
+  printf '%s' "$body"
+}
+
 health_version() {
-  local timeout=${1:-5}
-  "$CURL_BIN" -sS --noproxy '*' -m "$timeout" "$HUB_URL/api/v1/health" 2>/dev/null |
-    python3 -c 'import json,sys;print(json.load(sys.stdin).get("version",""))' 2>/dev/null || true
+  local timeout=${1:-5} body
+  body=$(http_get_200 "$HUB_URL/api/v1/health" "$timeout" 0) || return 1
+  python3 -c 'import json,sys;v=json.loads(sys.argv[1]).get("version","");assert isinstance(v,str) and v;print(v)' "$body" 2>/dev/null
 }
 
 hub_update_auto() {
-  local timeout=${1:-5}
-  "$CURL_BIN" -sS --noproxy '*' -m "$timeout" -H @<(hub_auth_header) "$HUB_URL/api/v1/hub/update" 2>/dev/null |
-    python3 -c 'import json,sys;v=json.load(sys.stdin).get("auto");print("true" if v is True else ("false" if v is False else "unknown"))' 2>/dev/null || echo "unknown"
+  local timeout=${1:-5} body
+  body=$(http_get_200 "$HUB_URL/api/v1/hub/update" "$timeout" 1) || { echo "unknown"; return 0; }
+  python3 -c 'import json,sys;v=json.loads(sys.argv[1]).get("auto");print("true" if v is True else ("false" if v is False else "unknown"))' "$body" 2>/dev/null || echo "unknown"
 }
 
 ext_upgrades_auto() {
-  local timeout=${1:-5}
-  "$CURL_BIN" -sS --noproxy '*' -m "$timeout" -H @<(hub_auth_header) "$HUB_URL/api/v1/extensions/-/upgrades" 2>/dev/null |
-    python3 -c 'import json,sys;v=json.load(sys.stdin).get("auto");print("true" if v is True else ("false" if v is False else "unknown"))' 2>/dev/null || echo "unknown"
+  local timeout=${1:-5} body
+  body=$(http_get_200 "$HUB_URL/api/v1/extensions/-/upgrades" "$timeout" 1) || { echo "unknown"; return 0; }
+  python3 -c 'import json,sys;v=json.loads(sys.argv[1]).get("auto");print("true" if v is True else ("false" if v is False else "unknown"))' "$body" 2>/dev/null || echo "unknown"
 }
 
 machines_status() {
-  local timeout=${1:-5}
-  "$CURL_BIN" -sS --noproxy '*' -m "$timeout" -H @<(hub_auth_header) "$HUB_URL/api/v1/machines" 2>/dev/null |
-    python3 -c 'import json,sys
-d=json.load(sys.stdin)
-m=d.get("machines", d) if isinstance(d, dict) else d
+  local timeout=${1:-5} body
+  body=$(http_get_200 "$HUB_URL/api/v1/machines" "$timeout" 1) || return 1
+  python3 - "$body" <<'PY'
+import json, sys
+d = json.loads(sys.argv[1])
+m = d.get("machines", d) if isinstance(d, dict) else d
+if not isinstance(m, list):
+    sys.exit(1)
 for x in m:
-    print(x.get("id", ""), str(x.get("online", False)).lower(), x.get("node_version") or "-")' 2>/dev/null || true
+    print(x.get("id", ""), str(x.get("online", False)).lower(), x.get("node_version") or "-")
+PY
 }
 
 pgx() {
@@ -395,58 +451,112 @@ migrations_list() {
   psql_q "$1" "select version from schema_migrations order by 1"
 }
 
-svc_active() {
-  "$SYSTEMCTL_BIN" --user is-active -q personad.service || "$SYSTEMCTL_BIN" --user is-active -q personad.socket
+# ---------- 服务三态模型：ACTIVE / STOPPED / UNKNOWN（R2-01） ----------
+unit_state() {
+  local unit=$1 out rc=0 st
+  set +e
+  out=$("$SYSTEMCTL_BIN" --user show "$unit" -p ActiveState --value 2>/dev/null)
+  rc=$?
+  set -e
+  if [ "$rc" -ne 0 ] || [ -z "$out" ]; then
+    echo "UNKNOWN"
+    return 0
+  fi
+  st=$(head -n 1 <<<"$out" | tr -d '[:space:]')
+  case "$st" in
+    active|activating|reloading|deactivating) echo "ACTIVE" ;;
+    inactive|failed) echo "STOPPED" ;;
+    *) echo "UNKNOWN" ;;
+  esac
 }
 
-# 严格单调时间上限验证（总耗时不超过 VERIFY_TIMEOUT 秒）
+STOP_ERR=""
+stop_and_confirm_stopped() {
+  STOP_ERR=""
+  local stop_rc=0 sock_st svc_st
+  set +e
+  "$SYSTEMCTL_BIN" --user stop personad.socket personad.service
+  stop_rc=$?
+  set -e
+  sock_st=$(unit_state personad.socket)
+  svc_st=$(unit_state personad.service)
+  if [ "$stop_rc" -eq 0 ] && [ "$sock_st" = "STOPPED" ] && [ "$svc_st" = "STOPPED" ]; then
+    return 0
+  fi
+  STOP_ERR="stop_rc=$stop_rc socket=$sock_st service=$svc_st"
+  return 1
+}
+
+# ---------- 严格毫秒级单调截止时间验证（R2-09 & R2-12） ----------
+monotonic_ms() {
+  python3 -c 'import time; print(int(time.monotonic() * 1000))'
+}
+
 VERIFY_ERR=""
 verify_live() {
   local want=$1
-  local deadline=$((SECONDS + VERIFY_TIMEOUT))
-  local rem req_t v page m id line bad=""
+  local now_ms deadline_ms rem_ms req_s v page m id line bad=""
+  now_ms=$(monotonic_ms)
+  deadline_ms=$((now_ms + VERIFY_TIMEOUT * 1000))
 
   while true; do
-    rem=$((deadline - SECONDS))
-    if [ "$rem" -le 0 ]; then
+    now_ms=$(monotonic_ms)
+    rem_ms=$((deadline_ms - now_ms))
+    if [ "$rem_ms" -le 0 ]; then
       break
     fi
-    req_t="$rem"
-    [ "$req_t" -gt 5 ] && req_t=5
+    req_s=$(( (rem_ms + 999) / 1000 ))
+    [ "$req_s" -gt 5 ] && req_s=5
 
-    v=$(health_version "$req_t")
-    if [ "$v" != "$want" ]; then
-      bad="health 版本=${v:-不通}（期望 $want）"
+    if ! v=$(health_version "$req_s"); then
+      bad="health HTTP 非 200 或不可达"
+    elif [ "$v" != "$want" ]; then
+      bad="health 版本=${v}（期望 $want）"
     else
-      rem=$((deadline - SECONDS))
-      [ "$rem" -le 0 ] && { bad="验证超时（总上限 ${VERIFY_TIMEOUT}s）"; break; }
-      req_t="$rem"; [ "$req_t" -gt 5 ] && req_t=5
-      page=$("$CURL_BIN" -sS --noproxy '*' -m "$req_t" -o /dev/null -w '%{http_code}' "$HUB_URL/" 2>/dev/null || echo "000")
+      now_ms=$(monotonic_ms); rem_ms=$((deadline_ms - now_ms))
+      [ "$rem_ms" -le 0 ] && { bad="验证超时（总上限 ${VERIFY_TIMEOUT}s）"; break; }
+      req_s=$(( (rem_ms + 999) / 1000 )); [ "$req_s" -gt 5 ] && req_s=5
+      page=$("$CURL_BIN" -sS --noproxy '*' -m "$req_s" -o /dev/null -w '%{http_code}' "$HUB_URL/" 2>/dev/null || echo "000")
       if [ "$page" != "200" ]; then
         bad="首页 HTTP=$page"
       else
-        rem=$((deadline - SECONDS))
-        [ "$rem" -le 0 ] && { bad="验证超时（总上限 ${VERIFY_TIMEOUT}s）"; break; }
-        req_t="$rem"; [ "$req_t" -gt 5 ] && req_t=5
-        m=$(machines_status "$req_t")
-        bad=""
-        for id in "${MACHINES[@]}"; do
-          line=$(awk -v id="$id" '$1==id' <<<"$m")
-          if [ "$line" != "$id true $want" ]; then
-            bad+="${id}(${line:-不在列表}) "
+        now_ms=$(monotonic_ms); rem_ms=$((deadline_ms - now_ms))
+        [ "$rem_ms" -le 0 ] && { bad="验证超时（总上限 ${VERIFY_TIMEOUT}s）"; break; }
+        req_s=$(( (rem_ms + 999) / 1000 )); [ "$req_s" -gt 5 ] && req_s=5
+        if ! m=$(machines_status "$req_s"); then
+          bad="machines 接口 HTTP 非 200 或不可达"
+        else
+          bad=""
+          for id in "${MACHINES[@]}"; do
+            line=$(awk -v id="$id" '$1==id' <<<"$m")
+            if [ "$line" != "$id true $want" ]; then
+              bad+="${id}(${line:-不在列表}) "
+            fi
+          done
+          if [ -z "$bad" ]; then
+            # 最终返回成功前强制复核截止时间（R2-09）
+            now_ms=$(monotonic_ms)
+            if [ "$now_ms" -le "$deadline_ms" ]; then
+              return 0
+            fi
+            bad="验证完成但已超出 ${VERIFY_TIMEOUT}s 硬上限"
+            break
           fi
-        done
-        if [ -z "$bad" ]; then
-          return 0
         fi
       fi
     fi
 
-    rem=$((deadline - SECONDS))
-    [ "$rem" -le 0 ] && break
-    local nap="$VERIFY_INTERVAL"
-    [ "$nap" -gt "$rem" ] && nap="$rem"
-    sleep "$nap"
+    now_ms=$(monotonic_ms)
+    rem_ms=$((deadline_ms - now_ms))
+    [ "$rem_ms" -le 0 ] && break
+    local nap_s="$VERIFY_INTERVAL"
+    local rem_s=$(( rem_ms / 1000 ))
+    if [ "$rem_s" -le 0 ]; then
+      sleep 0.2
+    else
+      [ "$nap_s" -gt "$rem_s" ] && nap_s="$rem_s"
+      sleep "$nap_s"
+    fi
   done
 
   VERIFY_ERR="${bad:-验证超时（上限 ${VERIFY_TIMEOUT}s）}"
@@ -454,8 +564,94 @@ verify_live() {
   return 1
 }
 
-# ---------- 统一快照创建与严格完整性校验 ----------
-# 创建版本化备份快照（调用前服务必须已停止）
+# ---------- 三位一体快照契约：创建、验证与恢复严格一致（R2-03） ----------
+validate_backup_dir() {
+  local bk=$1
+  if [ ! -d "$bk" ]; then
+    echo "ERROR: 备份目录不存在: $bk" >&2
+    return 1
+  fi
+  local req
+  for req in COMPLETE MANIFEST.json SHA256SUMS version commit databases dbs_backed personad personad.devbox2 home.tgz web.tgz; do
+    if [ ! -f "$bk/$req" ]; then
+      echo "ERROR: 备份快照不完整，缺少必需文件: $bk/$req" >&2
+      return 1
+    fi
+  done
+
+  if ! python3 - "$bk" <<'PY'
+import json, pathlib, re, sys
+bk = pathlib.Path(sys.argv[1])
+m = json.loads((bk / "MANIFEST.json").read_text(encoding="utf-8"))
+if m.get("format_version") != 1:
+    sys.exit("unsupported backup format_version")
+if m.get("has_web") is not True:
+    sys.exit("MANIFEST.json requires has_web=true")
+
+dbs_file = [x.strip() for x in (bk / "dbs_backed").read_text(encoding="utf-8").splitlines() if x.strip()]
+all_dbs = [x.strip() for x in (bk / "databases").read_text(encoding="utf-8").splitlines() if x.strip()]
+manifest_dbs = m.get("backed_dbs") or []
+
+if set(dbs_file) != set(manifest_dbs) or len(dbs_file) != len(manifest_dbs):
+    sys.exit(f"dbs_backed ({dbs_file}) != MANIFEST backed_dbs ({manifest_dbs})")
+if "persona" not in dbs_file:
+    sys.exit("core database 'persona' missing from backed databases")
+for db in dbs_file:
+    if not re.fullmatch(r"[a-zA-Z0-9_]+", db):
+        sys.exit(f"invalid db name: {db}")
+    if db not in all_dbs:
+        sys.exit(f"backed db {db} not present in databases list")
+
+comps = m.get("components") or []
+expected_comps = {"version", "commit", "databases", "dbs_backed", "personad", "personad.devbox2", "home.tgz", "web.tgz"}
+for db in dbs_file:
+    expected_comps.update({f"{db}.dump", f"{db}.props", f"{db}.migrations"})
+if set(comps) != expected_comps:
+    sys.exit(f"MANIFEST components mismatch: got={sorted(comps)} expected={sorted(expected_comps)}")
+for c in comps:
+    if "/" in c or ".." in c or not (bk / c).is_file():
+        sys.exit(f"missing or unsafe backup component: {c}")
+
+# 强核验 SHA256SUMS 覆盖全部组件 + MANIFEST.json，一不多一不少
+sum_files = []
+for line in (bk / "SHA256SUMS").read_text(encoding="utf-8").splitlines():
+    line = line.strip()
+    if not line:
+        continue
+    parts = line.split(None, 1)
+    if len(parts) != 2:
+        sys.exit(f"malformed SHA256SUMS line: {line}")
+    fname = parts[1].lstrip("*")
+    sum_files.append(fname)
+expected_sum_files = expected_comps | {"MANIFEST.json"}
+if set(sum_files) != expected_sum_files or len(sum_files) != len(expected_sum_files):
+    sys.exit(f"SHA256SUMS entries mismatch: got={sorted(sum_files)} expected={sorted(expected_sum_files)}")
+PY
+  then
+    echo "ERROR: 备份 MANIFEST.json / 清单 / SHA256SUMS 覆盖校验失败: $bk" >&2
+    return 1
+  fi
+
+  if ! ( cd "$bk" && sha256sum -c SHA256SUMS >/dev/null 2>&1 ); then
+    echo "ERROR: 备份目录 SHA256SUMS 内容校验失败（文件损坏或被篡改）: $bk" >&2
+    return 1
+  fi
+
+  tar -tzf "$bk/home.tgz" >/dev/null || { echo "ERROR: 无法读取 $bk/home.tgz" >&2; return 1; }
+  tar -tzf "$bk/web.tgz" >/dev/null || { echo "ERROR: 无法读取 $bk/web.tgz" >&2; return 1; }
+
+  local db
+  while IFS= read -r db; do
+    [ -n "$db" ] || continue
+    pgx pg_restore -l < "$bk/$db.dump" >/dev/null || {
+      echo "ERROR: pg_restore -l 无法读取 $bk/$db.dump" >&2
+      return 1
+    }
+  done < "$bk/dbs_backed"
+
+  return 0
+}
+
 create_backup_snapshot() {
   local bk=$1 ver=$2 commit_sha=${3:-unknown}
   mkdir -p "$bk" || return 1
@@ -479,7 +675,6 @@ create_backup_snapshot() {
       backed+=("$db")
     fi
   done
-  # 至少必须备份核心主库 persona（若 persona_manager 存在也已在上面强校验）
   if [ "${#backed[@]}" -eq 0 ] || ! grep -qx "persona" "$bk/dbs_backed"; then
     log "backup error: 核心业务库 persona 未备份成功（backed=${backed[*]:-none}）"
     return 1
@@ -487,14 +682,14 @@ create_backup_snapshot() {
 
   cp -p "$PH/bin/personad" "$bk/personad" || return 1
 
-  local has_web=0
-  if [ -d "$PH/web" ]; then
-    tar -C "$PH/web" -czf "$bk/web.tgz" . || return 1
-    tar -tzf "$bk/web.tgz" >/dev/null || return 1
-    has_web=1
+  # 强制要求现网 web 目录存在并完整打包为 web.tgz（R2-03）
+  if [ ! -d "$PH/web" ]; then
+    log "backup error: 现网目录 $PH/web 不存在，无法建立完整快照"
+    return 1
   fi
+  tar -C "$PH/web" -czf "$bk/web.tgz" . || return 1
+  tar -tzf "$bk/web.tgz" >/dev/null || return 1
 
-  # tar rc=1 表示归档期间存在外部非致命变更，必须通过 tar -tzf 验读才放行
   local tar_rc=0
   set +e
   tar -C "$PH" -czf "$bk/home.tgz" --exclude=./bin --exclude='./web' --exclude='./web.*' --exclude='./backup-*' \
@@ -510,123 +705,49 @@ create_backup_snapshot() {
   "${SCP[@]}" "$D2:.persona-hub/bin/personad.prev" "$bk/personad.devbox2" || return 1
   [ -s "$bk/personad.devbox2" ] || return 1
 
-  local components=(version commit databases dbs_backed personad personad.devbox2 home.tgz)
-  [ "$has_web" = 1 ] && components+=(web.tgz)
+  local components=(version commit databases dbs_backed personad personad.devbox2 home.tgz web.tgz)
   for db in "${backed[@]}"; do
     components+=("$db.dump" "$db.props" "$db.migrations")
   done
 
-  python3 - "$bk/MANIFEST.json" "$ver" "$commit_sha" "$has_web" "${backed[*]}" "${components[*]}" <<'PY'
+  python3 - "$bk/MANIFEST.json" "$ver" "$commit_sha" "${backed[*]}" "${components[*]}" <<'PY'
 import datetime, json, pathlib, sys
 manifest = {
     "format_version": 1,
     "created_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     "version": sys.argv[2],
     "commit": sys.argv[3],
-    "has_web": sys.argv[4] == "1",
-    "backed_dbs": [x for x in sys.argv[5].split() if x],
-    "components": [x for x in sys.argv[6].split() if x],
+    "has_web": True,
+    "backed_dbs": [x for x in sys.argv[4].split() if x],
+    "components": [x for x in sys.argv[5].split() if x],
     "sha256sums_file": "SHA256SUMS",
 }
 pathlib.Path(sys.argv[1]).write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 PY
-  components+=(MANIFEST.json)
 
-  ( cd "$bk" && sha256sum "${components[@]}" > SHA256SUMS ) || return 1
+  ( cd "$bk" && sha256sum "${components[@]}" MANIFEST.json > SHA256SUMS ) || return 1
   date -u '+%Y-%m-%dT%H:%M:%SZ' > "$bk/COMPLETE" || return 1
+
+  # 创建完成后复用同一份校验函数自验通过才放行（R2-03）
+  validate_backup_dir "$bk" || return 1
   return 0
 }
 
-# 严格校验历史快照目录（停服前运行，任一必需组件缺失或校验和失败直接拒绝）
-validate_backup_dir() {
-  local bk=$1
-  if [ ! -d "$bk" ]; then
-    echo "ERROR: 备份目录不存在: $bk" >&2
-    return 1
-  fi
-  local req
-  for req in COMPLETE MANIFEST.json SHA256SUMS version personad personad.devbox2 home.tgz databases dbs_backed; do
-    if [ ! -f "$bk/$req" ]; then
-      echo "ERROR: 备份快照不完整，缺少必需文件: $bk/$req" >&2
-      return 1
-    fi
-  done
-
-  # 校验 MANIFEST.json 结构与声明组件全部存在
-  if ! python3 - "$bk" <<'PY'
-import json, pathlib, sys
-bk = pathlib.Path(sys.argv[1])
-m = json.loads((bk / "MANIFEST.json").read_text(encoding="utf-8"))
-if m.get("format_version") != 1:
-    sys.exit("unsupported backup format_version")
-backed = m.get("backed_dbs") or []
-if "persona" not in backed:
-    sys.exit("MANIFEST.json missing required core db: persona")
-comps = m.get("components") or []
-must = {"version", "databases", "dbs_backed", "personad", "personad.devbox2", "home.tgz"}
-if m.get("has_web"):
-    must.add("web.tgz")
-for c in must:
-    if c not in comps:
-        sys.exit(f"MANIFEST.json missing component declaration: {c}")
-for c in comps:
-    if "/" in c or ".." in c or not (bk / c).is_file():
-        sys.exit(f"missing or unsafe backup component: {c}")
-PY
-  then
-    echo "ERROR: 备份 MANIFEST.json 校验失败: $bk" >&2
-    return 1
-  fi
-
-  # 强制 SHA256SUMS 完整性核验
-  if ! ( cd "$bk" && sha256sum -c SHA256SUMS >/dev/null 2>&1 ); then
-    echo "ERROR: 备份目录 SHA256SUMS 校验失败（可能损坏或被篡改）: $bk" >&2
-    return 1
-  fi
-
-  tar -tzf "$bk/home.tgz" >/dev/null || { echo "ERROR: 无法读取 $bk/home.tgz" >&2; return 1; }
-  if [ -f "$bk/web.tgz" ]; then
-    tar -tzf "$bk/web.tgz" >/dev/null || { echo "ERROR: 无法读取 $bk/web.tgz" >&2; return 1; }
-  fi
-
-  local db
-  while IFS= read -r db; do
-    [ -n "$db" ] || continue
-    if ! [[ "$db" =~ ^[a-zA-Z0-9_]+$ ]]; then
-      echo "ERROR: 备份清单含非法数据库名: $db" >&2
-      return 1
-    fi
-    for req in "$bk/$db.dump" "$bk/$db.props" "$bk/$db.migrations"; do
-      if [ ! -f "$req" ]; then
-        echo "ERROR: 缺少数据库备份文件: $req" >&2
-        return 1
-      fi
-    done
-    pgx pg_restore -l < "$bk/$db.dump" >/dev/null || {
-      echo "ERROR: pg_restore -l 无法读取 $bk/$db.dump" >&2
-      return 1
-    }
-  done < "$bk/dbs_backed"
-
-  return 0
-}
-
-# ---------- 统一回滚引擎 ----------
-# 参数：bk reason restore_web rename_unknown_dbs(1=仅本次部署窗口自动回滚; 0=手工历史回滚只告警不改名)
+# ---------- 统一回滚引擎（R2-01/R2-02/R2-11） ----------
 RB_ERR=()
 rollback_from_dir() {
   local bk=$1 why=$2 restore_web=${3:-1} rename_unknown_dbs=${4:-0}
-  trap '' INT TERM HUP
+  enter_critical_section
   log "rollback_from_dir: bk=$bk reason=$why restore_web=$restore_web rename_unknown=$rename_unknown_dbs"
   RB_ERR=()
 
-  "$SYSTEMCTL_BIN" --user stop personad.socket personad.service || RB_ERR+=("stop 失败")
-  if svc_active; then
-    RB_ERR+=("personad 停不下来，未动数据库")
+  # R2-01：必须确认 socket 和 service 均已 STOPPED，绝不在状态未知时动文件或数据库
+  if ! stop_and_confirm_stopped; then
+    RB_ERR+=("无法确认停服（$STOP_ERR），未改动文件与数据库")
+    leave_critical_section
     return 1
   fi
 
-  # 1) devbox2 二进制（强制使用该快照内的 personad.devbox2，禁止混用其它版本）
   if [ ! -f "$bk/personad.devbox2" ]; then
     RB_ERR+=("快照缺少 personad.devbox2")
   elif "${SCP[@]}" "$bk/personad.devbox2" "$D2:.persona-hub/bin/personad.rb.tmp" && \
@@ -636,14 +757,12 @@ rollback_from_dir() {
     RB_ERR+=("devbox2 二进制未换回")
   fi
 
-  # 2) devbox1 二进制（先复制到同目录临时文件再 mv，避免 Text file busy）
   if cp -p "$bk/personad" "$PH/bin/personad.rb.tmp" && mv -f "$PH/bin/personad.rb.tmp" "$PH/bin/personad"; then
     log "rollback: devbox1 personad restored"
   else
     RB_ERR+=("devbox1 二进制未换回")
   fi
 
-  # 3) 网页（强制使用快照内 web.tgz，不回退到可能跨版本的 web.prev）
   if [ "$restore_web" = 1 ]; then
     rm -rf -- "$PH/web.failed" "$PH/web.rb.tmp"
     if [ -f "$bk/web.tgz" ]; then
@@ -661,7 +780,6 @@ rollback_from_dir() {
     fi
   fi
 
-  # 4) 数据目录恢复（先解压到临时校验或按停服快照还原）
   rm -rf -- "$bk/managers.failed"
   if { [ ! -d "$PH/managers" ] || mv "$PH/managers" "$bk/managers.failed"; } && tar -xzf "$bk/home.tgz" -C "$PH"; then
     log "rollback: home.tgz restored"
@@ -669,7 +787,6 @@ rollback_from_dir() {
     RB_ERR+=("数据目录未恢复")
   fi
 
-  # 5) 数据库严格重建与恢复：pg_restore 非零即为硬失败，绝不吞错
   local db props enc coll ctype rb_ts rc got_mig want_mig
   rb_ts=$(date +%Y%m%d_%H%M%S)
   while IFS= read -r db; do
@@ -704,7 +821,6 @@ rollback_from_dir() {
     fi
   done < "$bk/dbs_backed"
 
-  # 6) 未知新增数据库处理：仅当次部署窗口自动回滚可改名，历史手工回滚仅告警不动未知库
   local all
   if all=$(db_list); then
     while IFS= read -r db; do
@@ -724,23 +840,36 @@ rollback_from_dir() {
   fi
 
   if [ "${#RB_ERR[@]}" -ne 0 ]; then
-    log "rollback incomplete (service kept stopped): ${RB_ERR[*]}"
+    log "rollback incomplete: ${RB_ERR[*]}"
+    leave_critical_section
     return 1
   fi
 
   "$SYSTEMCTL_BIN" --user reset-failed personad.service personad.socket 2>/dev/null || true
   if ! "$SYSTEMCTL_BIN" --user start personad.socket personad.service; then
     RB_ERR+=("回滚后 start 失败")
+    leave_critical_section
     return 1
   fi
+  leave_critical_section
   return 0
+}
+
+# 终态失败强制停服并给出与真实服务状态严格一致的描述（R2-02）
+FINAL_SVC_NOTE=""
+enforce_stopped_on_failure() {
+  if stop_and_confirm_stopped; then
+    FINAL_SVC_NOTE="服务已确认停止"
+  else
+    FINAL_SVC_NOTE="服务状态未知或仍在运行（$STOP_ERR），需立即人工核验"
+  fi
 }
 
 recover_stopped_backup() {
   local why=$1
   [ "$RECOVERY_HANDLED" = 1 ] && return 0
   RECOVERY_HANDLED=1
-  trap '' INT TERM HUP
+  enter_critical_section
   log "recover_stopped_backup: $why"
   if [ -n "$BK" ] && [ ! -f "$BK/COMPLETE" ] && [[ "$BK" == "$BK_ROOT/"* ]]; then
     rm -rf -- "$BK" 2>/dev/null || true
@@ -750,16 +879,17 @@ recover_stopped_backup() {
     result "backup failed: $why（旧服务 $CUR 已重新启动，线上未改动）"
     notify "Persona Fork（devbox1）在备份阶段失败：$why。已重启旧服务 $CUR，线上未改动。日志：$LOG_FILE"
   else
-    result "backup failed: $why；旧服务重启失败（${VERIFY_ERR:-systemctl start 失败}）"
-    notify "Persona Fork（devbox1）备份阶段失败且旧服务重启失败，请人工介入：$why；${VERIFY_ERR:-systemctl start 失败}。日志：$LOG_FILE"
+    enforce_stopped_on_failure
+    result "backup failed: $why；旧服务重启或验活失败（${VERIFY_ERR:-systemctl start 失败}；$FINAL_SVC_NOTE）"
+    notify "Persona Fork（devbox1）备份阶段失败且旧服务恢复未通过（$FINAL_SVC_NOTE），请人工介入：$why；${VERIFY_ERR:-systemctl start 失败}。日志：$LOG_FILE"
   fi
+  leave_critical_section
 }
 
 recover_deploy_rollback() {
   local why=$1
   [ "$RECOVERY_HANDLED" = 1 ] && return 0
   RECOVERY_HANDLED=1
-  trap '' INT TERM HUP
   local restore_web=0
   [ "$WEB_STAGE" -ge 1 ] && restore_web=1
   if rollback_from_dir "$BK" "$why" "$restore_web" 1 && verify_live "$CUR"; then
@@ -767,8 +897,9 @@ recover_deploy_rollback() {
     notify "Persona Fork（devbox1）手工部署失败并已回滚：$why。已恢复到 $CUR，校验通过。备份：$BK"
   else
     local err_detail="${RB_ERR[*]:-回滚后健康检查不通过（$VERIFY_ERR）}"
-    result "hub failed: $why；回滚不完整（服务保持停止）：$err_detail"
-    notify "Persona Fork（devbox1）部署失败且回滚不完整，服务保持停止，请人工介入：$why；$err_detail。备份：$BK；日志：$LOG_FILE"
+    enforce_stopped_on_failure
+    result "hub failed: $why；回滚失败（$FINAL_SVC_NOTE）：$err_detail"
+    notify "Persona Fork（devbox1）部署失败且回滚未通过（$FINAL_SVC_NOTE），请人工介入：$why；$err_detail。备份：$BK；日志：$LOG_FILE"
   fi
 }
 
@@ -776,7 +907,6 @@ recover_manual_rollback_failure() {
   local why=$1
   [ "$RECOVERY_HANDLED" = 1 ] && return 0
   RECOVERY_HANDLED=1
-  trap '' INT TERM HUP
   log "recover_manual_rollback_failure: $why (pre_rb_bk=${PRE_RB_BK:-none})"
   if [ -n "$PRE_RB_BK" ] && [ -f "$PRE_RB_BK/COMPLETE" ] && [ -n "$CUR" ]; then
     log "attempting recovery to pre-rollback snapshot $PRE_RB_BK ($CUR)"
@@ -787,8 +917,9 @@ recover_manual_rollback_failure() {
     fi
   fi
   local err_detail="${RB_ERR[*]:-$VERIFY_ERR}"
-  result "rollback failed ($why); recovery to pre-rollback incomplete (service kept stopped): $err_detail"
-  notify "Persona Fork（devbox1）手工回滚失败且未恢复至回滚前状态，服务保持停止，请人工介入：$why；$err_detail。回滚前恢复点：${PRE_RB_BK:-无}；日志：$LOG_FILE"
+  enforce_stopped_on_failure
+  result "rollback failed ($why); pre-rollback recovery incomplete ($FINAL_SVC_NOTE): $err_detail"
+  notify "Persona Fork（devbox1）手工回滚失败且恢复点回退未通过（$FINAL_SVC_NOTE），请人工介入：$why；$err_detail。回滚前恢复点：${PRE_RB_BK:-无}；日志：$LOG_FILE"
 }
 
 on_exit() {
@@ -830,16 +961,13 @@ on_exit() {
 }
 
 trap on_exit EXIT
-trap 'TERMINATION_REASON="收到 HUP 信号"; exit 129' HUP
-trap 'TERMINATION_REASON="收到 INT 信号"; exit 130' INT
-trap 'TERMINATION_REASON="收到 TERM 信号"; exit 143' TERM
+install_default_signal_traps
 
 # ==============================================================================
 # 模式分支 A：独立一键手工回滚 --rollback <backup_dir> --confirm-manual
 # ==============================================================================
 if [ "$MODE" = "rollback" ]; then
   log "=== start manual rollback from $ROLLBACK_DIR ==="
-  # 停服前强制校验目标快照与基础连通性
   validate_backup_dir "$ROLLBACK_DIR" || fail_pre_cutover rollback "备份快照完整性校验失败（停服前已拒绝，线上未改动）"
   db_list >/dev/null || fail_pre_cutover rollback "连不上数据库（persona-postgres）"
   "${SSH[@]}" "$D2" true || fail_pre_cutover rollback "ssh $D2 不通"
@@ -847,32 +975,33 @@ if [ "$MODE" = "rollback" ]; then
 
   TARGET_VER=$(tr -d '[:space:]' < "$ROLLBACK_DIR/version")
   [ -n "$TARGET_VER" ] || fail_pre_cutover rollback "备份目录 version 文件为空"
-  CUR=$(health_version 5)
+  CUR=$(health_version 5 || true)
   if [ -z "$CUR" ]; then
     CUR=$("$PH/bin/personad" --version 2>/dev/null | head -n 1 || echo "unknown")
   fi
 
-  # 停服并先建立当前状态的完整恢复点（C-D07）
+  # R2-01：先严格确认停服，未确认停服禁止建立恢复点或动任何数据
+  if ! stop_and_confirm_stopped; then
+    fail_pre_cutover rollback "无法确认服务已停止（$STOP_ERR），已中止且未改动任何文件或数据库"
+  fi
+
   TS_RB=$(date +%Y%m%d-%H%M%S)
   PRE_RB_BK="$BK_ROOT/pre-rollback-$TS_RB"
   DEPLOY_PHASE="ROLLBACK_PREPARING"
-  "$SYSTEMCTL_BIN" --user stop personad.socket personad.service || true
-  if svc_active; then
-    TERMINATION_REASON="停服失败，未改动任何数据"
-    exit 1
-  fi
   if ! create_backup_snapshot "$PRE_RB_BK" "$CUR" "pre-rollback"; then
     TERMINATION_REASON="建立回滚前恢复点 $PRE_RB_BK 失败"
     exit 1
   fi
   log "pre-rollback recovery snapshot ready: $PRE_RB_BK ($CUR)"
 
-  # 执行目标历史快照恢复（不擅动未知库）
   DEPLOY_PHASE="ROLLBACK_SWITCHING"
   if rollback_from_dir "$ROLLBACK_DIR" "manual rollback to $TARGET_VER" 1 0 && verify_live "$TARGET_VER"; then
     DEPLOY_PHASE="ROLLBACK_DONE"
     result "rollback ok -> $TARGET_VER (from $ROLLBACK_DIR; pre_rollback_snapshot=$PRE_RB_BK)"
     notify "Persona Fork（devbox1）手工回滚成功：已恢复到 $TARGET_VER。备份源：$ROLLBACK_DIR；回滚前恢复点：$PRE_RB_BK"
+    if [ -n "$PENDING_SIG" ]; then
+      log "note: 关键恢复区间内曾收到信号 $PENDING_SIG，恢复已完成并验活通过"
+    fi
     exit 0
   else
     TERMINATION_REASON="恢复到 $TARGET_VER 失败（${RB_ERR[*]:-$VERIFY_ERR}）"
@@ -923,7 +1052,7 @@ NEW_DESC=$(git describe --always)
 log "target commit=$NEW ($NEW_DESC)"
 
 # ==============================================================================
-# 步骤 2：现网状态只读检查（--dry-run 计数阻断项；--deploy 严格 fail-fast）
+# 步骤 2：现网状态只读检查
 # ==============================================================================
 AHEAD="?"
 DRY_BLOCKERS=()
@@ -940,13 +1069,12 @@ record_precheck_issue() {
 
 check_live_preconditions() {
   local strict=$1
-  CUR=$(health_version 5)
-  if [ -z "$CUR" ]; then
-    record_precheck_issue "$strict" "现网 hub 不通（$HUB_URL）"
+  if ! CUR=$(health_version 5); then
+    record_precheck_issue "$strict" "现网 hub HTTP 非 200 或不可达（$HUB_URL）"
     return 0
   fi
-  if ! "$SYSTEMCTL_BIN" --user is-active -q personad.service; then
-    record_precheck_issue "$strict" "systemctl --user 查不到 personad.service 在运行"
+  if [ "$(unit_state personad.service)" != "ACTIVE" ]; then
+    record_precheck_issue "$strict" "personad.service 当前非 ACTIVE（$(unit_state personad.service)）"
   fi
 
   CUR_HASH=${CUR%%-*}
@@ -972,17 +1100,20 @@ check_live_preconditions() {
   fi
 
   local pre_m id line
-  pre_m=$(machines_status 5)
-  for id in "${MACHINES[@]}"; do
-    if [ "$SKIP_REMOTE" = 1 ] && [ "$id" = "$D2" ]; then
-      DRY_NOTES+=("已跳过 $id 节点检查（--skip-remote）")
-      continue
-    fi
-    line=$(awk -v id="$id" '$1==id' <<<"$pre_m")
-    if [ "$line" != "$id true $CUR" ]; then
-      record_precheck_issue "$strict" "升级前节点 $id 不在线或版本不是 $CUR（当前：${line:-不在列表}）"
-    fi
-  done
+  if ! pre_m=$(machines_status 5); then
+    record_precheck_issue "$strict" "无法通过 HTTP 200 读取 /api/v1/machines"
+  else
+    for id in "${MACHINES[@]}"; do
+      if [ "$SKIP_REMOTE" = 1 ] && [ "$id" = "$D2" ]; then
+        DRY_NOTES+=("已跳过 $id 节点检查（--skip-remote）")
+        continue
+      fi
+      line=$(awk -v id="$id" '$1==id' <<<"$pre_m")
+      if [ "$line" != "$id true $CUR" ]; then
+        record_precheck_issue "$strict" "升级前节点 $id 不在线或版本不是 $CUR（当前：${line:-不在列表}）"
+      fi
+    done
+  fi
 
   local hub_auto ext_auto
   hub_auto=$(hub_update_auto 5)
@@ -995,7 +1126,7 @@ if [ "$MODE" = "deploy" ]; then
 fi
 
 # ==============================================================================
-# 步骤 3：编译 personad（禁用上游自更新 updateURL=""）与 web（显式每步检查错误）
+# 步骤 3：编译 personad（禁用上游自更新 updateURL=""）与 web
 # ==============================================================================
 B=$(date -u +%Y%m%d%H%M)
 BUILD_ID="${B}-$(date -u +%S)-$$"
@@ -1010,6 +1141,7 @@ log "build $V -> $OUT"
 
 build_personad() {
   if [ -n "$TEST_FAKE_BUILD" ]; then
+    [ -n "${MOCK_BUILD_SLEEP:-}" ] && sleep "$MOCK_BUILD_SLEEP"
     cat > "$OUT/personad" <<EOF
 #!/usr/bin/env bash
 if [ "\${1:-}" = "--version" ]; then echo "$V"; exit 0; fi
@@ -1089,7 +1221,6 @@ else
   ( cd "$OUT" && sha256sum personad BUILD_MANIFEST.json > SHA256SUMS ) || fail_pre_cutover build "生成 SHA256SUMS 失败"
 fi
 
-# 仅在默认构建目录清理旧缓存，保留最近 3 次
 if [ -z "$OUTPUT_DIR" ] && [ -d "$STATE/build" ]; then
   mapfile -t old_builds < <(ls -1 "$STATE/build" | grep -E '^[0-9]{12}(-[0-9]{2}-[0-9]+)?$' | sort | head -n -3 || true)
   for d in "${old_builds[@]}"; do
@@ -1108,7 +1239,7 @@ if [ "$MODE" = "build-only" ]; then
   exit 0
 fi
 
-# ---------- --dry-run 严格只读预检（有阻断项返回 exit 1） ----------
+# ---------- --dry-run 严格只读预检 ----------
 if [ "$MODE" = "dry-run" ]; then
   check_live_preconditions 0
   if db_list >/dev/null 2>&1; then
@@ -1135,8 +1266,8 @@ if [ "$MODE" = "dry-run" ]; then
     DRY_NOTES+=("已跳过 ssh $D2 连通检查（--skip-remote）")
   fi
 
-  if [ ! -d "$PH" ]; then
-    DRY_BLOCKERS+=("现网目录 $PH 不存在")
+  if [ ! -d "$PH" ] || [ ! -d "$PH/web" ]; then
+    DRY_BLOCKERS+=("现网目录 $PH 或 $PH/web 不存在")
   else
     avail_kb=$(df -Pk "$PH" | awk 'NR==2{print $4}')
     if [ -z "$avail_kb" ] || [ "$avail_kb" -le "$MIN_FREE_KB" ]; then
@@ -1178,6 +1309,7 @@ for db in "${DBS[@]}"; do
   migrations_list "$db" >/dev/null || fail_pre_cutover deploy "读不到 $db 迁移记录"
 done
 "${SSH[@]}" "$D2" true || fail_pre_cutover deploy "ssh $D2 不通"
+[ -d "$PH/web" ] || fail_pre_cutover deploy "现网 $PH/web 目录不存在"
 [ "$(df -Pk "$PH" | awk 'NR==2{print $4}')" -gt "$MIN_FREE_KB" ] || fail_pre_cutover deploy "$PH 所在磁盘剩余不足"
 
 TS=$(date +%Y%m%d-%H%M%S)
@@ -1185,15 +1317,13 @@ BK="$BK_ROOT/$TS"
 mkdir -p "$BK_ROOT" || fail_pre_cutover backup "创建备份根目录 $BK_ROOT 失败"
 
 # ==============================================================================
-# 步骤 5：停机并创建原子可回滚快照（任意异常均由 EXIT 状态机恢复旧服务）
+# 步骤 5：严格确认停服并创建版本化完整快照（R2-01 & R2-03）
 # ==============================================================================
 log "stop personad for consistent backup"
-DEPLOY_PHASE="STOPPED_FOR_BACKUP"
-"$SYSTEMCTL_BIN" --user stop personad.socket personad.service || true
-if svc_active; then
-  TERMINATION_REASON="personad 无法停止"
-  exit 1
+if ! stop_and_confirm_stopped; then
+  fail_pre_cutover backup "无法确认停服（$STOP_ERR），已中止且未改动数据"
 fi
+DEPLOY_PHASE="STOPPED_FOR_BACKUP"
 
 if ! create_backup_snapshot "$BK" "$CUR" "${CUR_COMMIT:-unknown}"; then
   TERMINATION_REASON="创建停服一致性备份快照 $BK 失败"
@@ -1201,10 +1331,10 @@ if ! create_backup_snapshot "$BK" "$CUR" "${CUR_COMMIT:-unknown}"; then
 fi
 mapfile -t BACKED < "$BK/dbs_backed"
 DEPLOY_PHASE="BACKED_UP"
-log "backup complete: $BK (dbs=${BACKED[*]})"
+log "backup complete & verified: $BK (dbs=${BACKED[*]})"
 
 # ==============================================================================
-# 步骤 6：切换二进制与网页、启动新版本（任意异常均由 EXIT 状态机回滚）
+# 步骤 6：切换二进制与网页、启动新版本（R2-05：先登记网页恢复责任再动目录）
 # ==============================================================================
 DEPLOY_PHASE="SWITCHING"
 if ! "${SSH[@]}" "$D2" 'mv -f ~/.persona-hub/bin/personad.new ~/.persona-hub/bin/personad'; then
@@ -1216,13 +1346,12 @@ if ! mv -f "$PH/bin/personad.new" "$PH/bin/personad"; then
   exit 1
 fi
 
+# R2-05：在第一个可能修改 $PH/web 的操作前标记 WEB_STAGE=1，彻底消除中断窗口
+WEB_STAGE=1
 rm -rf -- "$PH/web.prev"
-if [ -d "$PH/web" ]; then
-  if ! mv "$PH/web" "$PH/web.prev"; then
-    TERMINATION_REASON="移走旧 web 目录失败"
-    exit 1
-  fi
-  WEB_STAGE=1
+if ! mv "$PH/web" "$PH/web.prev"; then
+  TERMINATION_REASON="移走旧 web 目录失败"
+  exit 1
 fi
 if ! mv "$PH/web.new" "$PH/web"; then
   TERMINATION_REASON="替换新 web 目录失败"
@@ -1238,7 +1367,7 @@ if ! "$SYSTEMCTL_BIN" --user start personad.socket personad.service; then
 fi
 
 # ==============================================================================
-# 步骤 7：严格 180s 健康/节点校验
+# 步骤 7：严格 180s 单调上限健康/节点校验
 # ==============================================================================
 if ! verify_live "$V"; then
   TERMINATION_REASON="新版本 $NEW_DESC 健康检查不通过（$VERIFY_ERR）"
@@ -1247,7 +1376,7 @@ fi
 DEPLOY_PHASE="VERIFIED"
 
 # ==============================================================================
-# 步骤 8：部署后只读统计、通知与旧备份保留（非阻断，绝不把已 VERIFIED 部署判失败）
+# 步骤 8：部署后只读统计、通知与旧备份保留（非阻断）
 # ==============================================================================
 HUB_AUTO_AFTER=$(hub_update_auto 5)
 EXT_AUTO_AFTER=$(ext_upgrades_auto 5)
@@ -1302,7 +1431,6 @@ notify "Persona Fork（devbox1）手工部署成功：$CUR -> $V（+$AHEAD 提�
 数据库迁移：$NEW_MIG${NEW_DBS:+；新库：$NEW_DBS}
 回滚备份：$BK"
 
-# 独立清理超过 KEEP 份的完整历史时间戳快照（不触碰 pre-rollback-*，失败仅记告警）
 if [ -d "$BK_ROOT" ]; then
   mapfile -t complete_bks < <(
     for d in "$BK_ROOT"/[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]; do
