@@ -554,7 +554,7 @@ func (s *Service) buildStandingHoldTask(ctx context.Context, conversation string
 	return holdConv, holdTask
 }
 
-func (s *Service) createStandingHoldPlan(ctx context.Context, planID, conversation string, i int, t PlanTask, hold *standingLaunchHoldError) {
+func (s *Service) createStandingHoldPlan(ctx context.Context, planID, conversation string, i int, t PlanTask, hold *standingLaunchHoldError, release func()) {
 	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), taskFailTimeout)
 	defer cancel()
 	holdID := cardpolicy.StandingHoldPlanID(planID, i, t.TodoID)
@@ -574,6 +574,9 @@ func (s *Service) createStandingHoldPlan(ctx context.Context, planID, conversati
 	}
 	if t.Queue != nil {
 		s.todosChanged(wctx)
+	}
+	if release != nil {
+		release()
 	}
 	s.saveStandingHoldPlanIfAbsent(wctx, holdID, holdConv, holdTask)
 }
