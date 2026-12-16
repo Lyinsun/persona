@@ -293,7 +293,7 @@ func LocalUsageHome(t testing.TB) string {
 	for name, value := range map[string]string{
 		"HOME": home, "USERPROFILE": home, "PERSONA_HOME": filepath.Join(home, ".persona"),
 		"PERSONA_NODE_SESSION_DIR": "", "CLAUDE_CONFIG_DIR": filepath.Join(home, ".claude"),
-		"XDG_DATA_HOME": "", "PI_CODING_AGENT_DIR": "", "ANTIGRAVITY_CLI_CONFIG_DIR": "", "PERSONA_OPENCODE_DB": "",
+		"T3CODE_HOME": "", "XDG_DATA_HOME": "", "PI_CODING_AGENT_DIR": "", "ANTIGRAVITY_CLI_CONFIG_DIR": "", "PERSONA_OPENCODE_DB": "",
 	} {
 		t.Setenv(name, value)
 	}

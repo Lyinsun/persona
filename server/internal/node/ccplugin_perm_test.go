@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/hooks"
+	"github.com/nwverse/persona/server/internal/hooks/hookwire"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -374,6 +376,8 @@ func TestCCPluginClassicPassedOverDisablesPermissionBridge(t *testing.T) {
 	writeOutsideClaude(t, home, sidA, "claude-desktop-3p", "waiting", inbox, nil)
 	f.reply("session.snapshot", snapshot(nil, nil, nil, nil))
 	c := pluginSocket(t, n)
+	// Drain the pass-over publication before restoring the pane probe.
+	t.Cleanup(func() { <-n.notifySessionsSoon() })
 
 	poll := func(passedBy bool) (int, map[string]any) {
 		t.Helper()
@@ -923,8 +927,8 @@ func TestCCPluginPermissionConcurrentAlsoWaitingAndDoneWithdrawal(t *testing.T) 
 }
 
 func TestCCPluginPermissionDedupWithHookDecidedAndOutsideAskAndDesktopPersonOnly(t *testing.T) {
-	defer func(g time.Duration) { permissionGrace = g }(permissionGrace)
-	permissionGrace = 10 * time.Millisecond
+	defer func(g time.Duration) { hooks.PermissionGrace = g }(hooks.PermissionGrace)
+	hooks.PermissionGrace = 10 * time.Millisecond
 
 	n, f, home := herdrNode(t)
 	noPaneEnv(t)
@@ -1002,7 +1006,7 @@ func TestCCPluginPermissionDedupWithHookDecidedAndOutsideAskAndDesktopPersonOnly
 
 	// Another PermissionRequest hook already decided this tool call (hookdecided.go): no card created.
 	bashInput, _ := json.Marshal(map[string]any{"command": "echo bypass"})
-	n.decided.decide(hookInput{
+	n.decided.Decide(hookInput{
 		HookEventName: "PermissionRequest",
 		SessionID:     sidA,
 		ToolName:      "Bash",
@@ -1065,16 +1069,16 @@ func TestCCPluginInteractionIDIncludesProcessScope(t *testing.T) {
 		HookEventName: "PermissionRequest",
 		SessionID:     sidA,
 		ToolName:      "Bash",
-		ToolInput:     json.RawMessage(`{"command":"ls"}`),
+		ToolInput:     hookwire.Payload(`{"command":"ls"}`),
 	}
-	id1 := interactionID(in, ccPluginPermAttempt(1001, "p_1000_1"))
-	id1Renew := interactionID(in, ccPluginPermAttempt(1001, "p_1000_1"))
-	id2 := interactionID(in, ccPluginPermAttempt(1002, "p_1000_1"))
+	id1 := hooks.InteractionID(in, ccPluginPermAttempt(1001, "p_1000_1"))
+	id1Renew := hooks.InteractionID(in, ccPluginPermAttempt(1001, "p_1000_1"))
+	id2 := hooks.InteractionID(in, ccPluginPermAttempt(1002, "p_1000_1"))
 	if id1 != id1Renew {
-		t.Fatalf("same process renewal changed interactionID: %q vs %q", id1, id1Renew)
+		t.Fatalf("same process renewal changed hooks.InteractionID: %q vs %q", id1, id1Renew)
 	}
 	if id1 == id2 {
-		t.Fatalf("two processes sharing (session, req_id) collided on interactionID %q", id1)
+		t.Fatalf("two processes sharing (session, req_id) collided on hooks.InteractionID %q", id1)
 	}
 }
 

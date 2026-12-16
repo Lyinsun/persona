@@ -893,6 +893,12 @@ directory carry the assistant mark, real transcript/metadata mtimes and step tim
 (history never stamps read time as `now`), and the in-memory Persona session registry merges by id. A failed catalog
 scan falls back to the in-memory registry and answers `complete: false`.
 
+The live list holds the newest conversations of the last 14 days, up to 80 (`listDays` / `maxSessions`), plus those
+`rt.recent` always lists. Conversations in the assistant directory are always listed too, but on top of that window
+rather than inside it: however many accumulate, the other conversations still get all 80 places (#33405). Before,
+80 or more assistant conversations left no place for any other conversation, so a coding Agent the hub no longer kept
+(a finished task's) dropped out of the list and could not be opened.
+
 The companion lists the recent conversations in agy's data directory whoever ran them, also those an agy CLI in a
 terminal ran and has since left: its pane closed, agy quit, or another conversation started in it (#21257). A row for a
 conversation Persona neither started nor continued carries `agy_native: true`. Starting a conversation makes it

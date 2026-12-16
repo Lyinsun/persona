@@ -869,9 +869,7 @@ func TestLarkCheckProducesCleanGatewayCardSummary(t *testing.T) {
 	fh.mu.Lock()
 	fh.answer = func(proto.Interaction) proto.Resolution { return proto.Resolution{Allow: boolp(false)} }
 	fh.mu.Unlock()
-	n.mu.Lock()
-	n.larkCfg, n.larkCfgAt = proto.AssistantLark{Gates: []proto.CommandGate{gate}}, time.Now().Add(time.Hour)
-	n.mu.Unlock()
+	n.setPolicy(proto.AssistantLark{Gates: []proto.CommandGate{gate}}, time.Now().Add(time.Hour))
 	t.Cleanup(func() { n.gates().close() })
 
 	// 1) Resolved chat via gate HTTP

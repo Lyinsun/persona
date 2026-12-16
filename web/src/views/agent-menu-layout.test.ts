@@ -122,3 +122,15 @@ it("rejects unregistered fixed actions in each menu while keeping data-driven ch
   expect(rows(menu)).toEqual([picker.key]);
   expect(menu.find((item) => item.key === picker.key)?.children).toEqual(picker.children);
 });
+
+it("keeps Auto Rename beside Rename… while the top level has room, else first under More's organize section (#32843)", () => {
+  const roomy = groupAgentMenu(["seen", "rename", "auto-rename", "pin", "files", "mute", "close"].map(action));
+  expect(keys(roomy)).toEqual(["seen", "rename", "auto-rename", "pin", "more", "close"]);
+
+  // a browser's Open in new tab, Back to chat and Interrupt fill the top level: it steps under More, as on the iPhone
+  const full = groupAgentMenu(["open-tab", "back-to-chat", "stop", "seen", "rename", "auto-rename", "pin", "files", "mute", "close"].map(action));
+  expect(keys(full)).toEqual(["open-tab", "back-to-chat", "stop", "seen", "rename", "pin", "more", "close"]);
+  const more = full.find((it) => it.key === "more")!.children as MenuItem[];
+  const organize = more.findIndex((it) => it.heading && it.key === "section:agentmenus.section_organize");
+  expect(more[organize + 1]?.key).toBe("auto-rename");
+});

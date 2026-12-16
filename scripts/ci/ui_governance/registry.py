@@ -35,7 +35,7 @@ def placements(files):
     expected = {(key.region, key.entry_id, f"{key.host}:{key.form_factor}", value.default_visibility)
                 for key, value in parity.server_projection(sources).items() if value.supported}
     projected = {(region, entry, scope, visibility) for (region, entry), policy in policies.items()
-                 if region.startswith("core/") and entry.startswith("core/") for scope, visibility in policy.items()}
+                 if region.startswith("core/") for scope, visibility in policy.items()}
     same("scoped Core defaults vs Go projections", projected, expected)
     return policies
 

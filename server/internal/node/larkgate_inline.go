@@ -212,7 +212,7 @@ func larkInlineStdinProgram(stmt *syntax.Stmt) (dataFrom int, ok bool) {
 	switch {
 	case strings.HasPrefix(base, "python") && larkInterpreter.MatchString(base):
 	case base == "node" || base == "nodejs":
-		flag, flags = "-e", nil
+		flag, flags = "-e", larkNodeStdinFlags
 	default:
 		return -1, false
 	}
@@ -251,6 +251,10 @@ func larkInlineStdinProgram(stmt *syntax.Stmt) (dataFrom int, ok bool) {
 // larkPythonStdinFlags: python options before `-` that take no value and change neither where the program comes
 // from nor that it ends when its code does (-i would read more input).
 var larkPythonStdinFlags = lazyre.New(`^-[IEsSBuOqbdvP]+$`)
+
+// larkNodeStdinFlags: node options before `-` or a quoted here-document that take no value, suppress warnings only,
+// and match the flags larkInterpreterScripts already accepts for inline node invocations.
+var larkNodeStdinFlags = lazyre.New(`^--no-(?:warnings|deprecation)$`)
 
 // larkQuotedHeredoc is a here-document's text when its delimiter is quoted: the shell expands nothing in it.
 func larkQuotedHeredoc(r *syntax.Redirect) (string, bool) {

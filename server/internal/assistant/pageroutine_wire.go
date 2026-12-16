@@ -28,7 +28,7 @@ type pageRoutineHost struct {
 var _ pageroutine.Host = pageRoutineHost{}
 
 func (h pageRoutineHost) CanonicalMachine(machine string) string {
-	return h.s.canonicalMachine(machine)
+	return h.s.canonical(machine)
 }
 
 func (h pageRoutineHost) GuestOf(ctx context.Context, machine string, session string) ([]string, bool, error) {

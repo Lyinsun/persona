@@ -161,7 +161,6 @@ proto.MethodMachineFilesList
 proto.MethodMachineFilesPreview
 proto.MethodMachineFilesRoots
 proto.MethodMachineFilesTail
-proto.MethodMachineToolchain
 proto.MethodStartAnswer
 proto.MethodStartContinue
 
@@ -183,6 +182,4 @@ proto.MethodMachineFilesUploadBegin #12448
 proto.MethodMachineFilesUploadChunk #12448
 proto.MethodMachineFilesUploadEnd #12448
 proto.MethodMachineFilesWrite #12448
-proto.MethodMachineStorage #12392 #12473 #12478
 proto.MethodMachineStorageCleanup #12392 #12473 #12478
-proto.MethodMachineStorageHotspots #12392 #12473 #12478

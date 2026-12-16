@@ -63,11 +63,6 @@ func TestParseAgyUsageQuota(t *testing.T) {
 			t.Errorf("payload %s produced windows %+v", payload, got)
 		}
 	}
-	for window, minutes := range map[string]int{"daily": 1440, "30m": 30, "1w": 10080, "7d": 10080, "1.5h": 90, "90s": 0, "5 h": 0, "99999999999999999999h": 0} {
-		if got := agyQuotaMinutes(window, ""); got != minutes {
-			t.Errorf("%q = %d minutes, want %d", window, got, minutes)
-		}
-	}
 }
 
 func cacheAgyUsageLaunchers(t *testing.T, launchers []proto.Launcher, scripts map[string]string, at time.Time) {

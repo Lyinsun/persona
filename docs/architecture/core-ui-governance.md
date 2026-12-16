@@ -82,7 +82,7 @@ for older sidebar, Overview and manifest defaults can only decrease.
    TypeScript syntax trees and native tokens describe local structure. Reviewers follow indirect dispatch
    and runtime conditions that static analysis cannot prove.
 
-The catalog has one top-level key, `slots`. Each record in this nonempty array must specify the client,
+The catalog requires a nonempty `slots` array. Each record must specify the client,
 surface, adapter and binding. This example registers a watchOS supplier.
 
 ```json
@@ -107,6 +107,24 @@ for the conversation header, including its named arrays, callers and renderers. 
 [Web registry test](../../web/src/lib/ui-placements-registry.test.ts) compares declared host paths and
 entry IDs directly with their bindings. Never ship governance metadata in the Web bundle or change the
 [wire schema](../../schema/wire/ui-placements.schema.json) to carry it.
+
+### Moving a registered host
+
+Move the production file and all its slot references together. For the example above, update the binding
+to the new path and add a temporary `migrations` array alongside `slots`. This is one entry in that array.
+
+```json
+{"from": "apple/PersonaWatch/Example.swift", "to": "apple/PersonaWatch/Shell/Example.swift"}
+```
+
+Each path can occur in only one pair. The checker reads the original host from the parent and the new
+file from the merge. It compares all roles, symbols and bindings under the same client, surface and
+adapter. Keep the platform, ownership, actions, supported scopes, defaults and protections unchanged.
+A copy, an existing destination or a missing source fails. A guard tied to a specific source path
+must learn the new location before the host moves.
+
+Remove the record in a later change. An inherited record grants no exemption. Keep product changes
+separate from the move so reviewers can verify the same controls remain reachable.
 
 ## Maintaining a change
 

@@ -76,6 +76,9 @@ export struct ConversationLayoutSettings {
   }
 
   private choices(row: UIPlacementRow): UIPlacementChoice[] {
+    if (row.id === 'core/navigation.conversation-row-direction-badge') {
+      return row.canRestore ? ['pinned', 'hidden', 'restore'] : ['pinned', 'hidden'];
+    }
     if (row.menuOnly) return row.canRestore ? ['more', 'hidden', 'restore'] : ['more', 'hidden'];
     return row.canRestore ? ['pinned', 'more', 'hidden', 'restore'] : ['pinned', 'more', 'hidden'];
   }
@@ -416,6 +419,8 @@ export struct ConversationLayoutSettings {
       Column({ space: Tokens.inset }) {
         this.areaHeading('conversation_layout_sidebar')
         SidebarLayoutSettings({ model: this.model, active: this.active, collapsible: true })
+        this.sectionHeading(secondarySectionLabel('sidebarConversations'))
+        this.placementRows('sidebarConversations')
         this.areaHeading('conversation_layout_chat')
         this.detail(this.formFactor === 'compact' ? 'conversation_layout_scope_compact' : 'conversation_layout_scope_regular')
         if (this.noticeKey(this.model.publicPlacementEditorStatus)) this.detail(this.noticeKey(this.model.publicPlacementEditorStatus))

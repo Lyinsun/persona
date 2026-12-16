@@ -249,3 +249,62 @@ func TestZeroDefects(t *testing.T) {
 	var zeroProf spaceprofile.Profile
 	wantDefect(t, "zero Profile", func() { zeroProf.Accept(nil) })
 }
+
+type workdirScan struct {
+	owner   spaceprofile.Slug
+	verdict spaceprofile.WorkdirVerdict
+}
+
+func (s *workdirScan) VisitWorkdir(owner spaceprofile.Slug, v spaceprofile.WorkdirVerdict) {
+	s.owner, s.verdict = owner, v
+}
+
+func TestJudgeAgentWorkdirForCaller(t *testing.T) {
+	caller := mustSlug(t, "example-space")
+	layout := spaceprofile.NewHostLayout(opt.None[spaceprofile.DirPath](), []spaceprofile.StateDirName{mustStateDir(t, ".persona"), mustStateDir(t, ".legacy-state")}, nil)
+	for _, state := range []string{".persona", ".legacy-state"} {
+		for path, want := range map[string]spaceprofile.WorkdirVerdict{
+			"tracks/example-space":          spaceprofile.WorkdirVerdictRejectSpaceRoot(),
+			"tracks/example-space/notes":    spaceprofile.WorkdirVerdictRejectOutsideSpaceWorkdir(),
+			"tracks/example-space/work/new": spaceprofile.WorkdirVerdictAllow(),
+			"tracks/other-space/work":       spaceprofile.WorkdirVerdictRejectCrossSpace(),
+			"assistant":                     spaceprofile.WorkdirVerdictRejectAssistant(),
+			"repository":                    spaceprofile.WorkdirVerdictAllow(),
+		} {
+			var got workdirScan
+			spaceprofile.JudgeAgentWorkdirForCaller(mustPath(t, "/home/me/"+state+"/"+path), caller, layout).Accept(&got)
+			owner, v := got.owner, got.verdict
+			if v != want || owner.IsSame(caller) != (path == "tracks/example-space" || path == "tracks/example-space/notes" || path == "tracks/example-space/work/new") {
+				t.Errorf("%s: owner %v verdict %v", path, owner, v)
+			}
+		}
+	}
+}
+
+func TestWorkdirRequiresMatchingSpace(t *testing.T) {
+	caller := mustSlug(t, "space-a")
+	layout := spaceprofile.NewHostLayout(opt.None[spaceprofile.DirPath](), []spaceprofile.StateDirName{mustStateDir(t, ".persona"), mustStateDir(t, ".legacy-state")}, []spaceprofile.Profile{
+		spaceprofile.NewProfile(caller, mustRel(t, "tracks/space-a"), spaceprofile.WorkdirRootDefault()),
+	})
+	for _, state := range []string{".persona", ".legacy-state"} {
+		for _, tc := range []struct {
+			caller      spaceprofile.Slug
+			slug, child string
+			want        spaceprofile.WorkdirVerdict
+		}{
+			{spaceprofile.SlugMain(), "space-a", "work", spaceprofile.WorkdirVerdictRejectCrossSpace()},
+			{caller, "space-ab", "work", spaceprofile.WorkdirVerdictRejectCrossSpace()},
+			{caller, "space-a", "work/new", spaceprofile.WorkdirVerdictAllow()},
+			{caller, "space-a", "work/.claude/new", spaceprofile.WorkdirVerdictRejectOutsideSpaceWorkdir()},
+			{caller, "space-a", "work/.space", spaceprofile.WorkdirVerdictRejectOutsideSpaceWorkdir()},
+			{caller, "space-a", "work/CLAUDE.md", spaceprofile.WorkdirVerdictRejectOutsideSpaceWorkdir()},
+		} {
+			path := "/home/me/" + state + "/tracks/" + tc.slug + "/" + tc.child
+			var got workdirScan
+			spaceprofile.JudgeAgentWorkdirForCaller(mustPath(t, path), tc.caller, layout).Accept(&got)
+			if got.verdict != tc.want || !got.owner.IsSame(mustSlug(t, tc.slug)) {
+				t.Errorf("%s: got %+v, want owner %s and %v", path, got, tc.slug, tc.want)
+			}
+		}
+	}
+}

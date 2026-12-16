@@ -60,7 +60,7 @@ func (h logicalHistoryHost) CachedFeed(conversation string, ids []proto.FeedID) 
 	return items
 }
 
-func (h logicalHistoryHost) Canonical(machine string) string { return h.s.canonicalMachine(machine) }
+func (h logicalHistoryHost) Canonical(machine string) string { return h.s.canonical(machine) }
 
 func (h logicalHistoryHost) ConversationAvailable(ctx context.Context, machine string, id string) error {
 	return h.s.conversationAvailable(ctx, machine, id)

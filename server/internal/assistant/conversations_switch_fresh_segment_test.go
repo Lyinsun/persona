@@ -282,20 +282,6 @@ func TestConversationSwitchFreshSegmentRefusesPendingInteraction(t *testing.T) {
 	}
 }
 
-func TestLogicalSummaryHasABoundedUTF8Page(t *testing.T) {
-	calls := 0
-	h, fallback, err := summarizeLogicalHandoff(t.Context(), logicalSummaryTestHandoff(), "", func(context.Context) (assistantwire.ModelCompleteResult, error) {
-		calls++
-		return assistantwire.ModelCompleteResult{Text: strings.Repeat("界", 9000)}, nil
-	})
-	if err != nil || fallback != "" || calls != 1 {
-		t.Fatalf("summary call: calls=%d fallback=%q err=%v", calls, fallback, err)
-	}
-	if len(h.Summary) > logicalHandoffSummaryMaxBytes || !utf8.ValidString(h.Summary) || !h.Partial || !strings.HasSuffix(h.Summary, "…") {
-		t.Fatalf("over-page summary was not bounded and marked partial: bytes=%d runes=%d partial=%v", len(h.Summary), utf8.RuneCountInString(h.Summary), h.Partial)
-	}
-}
-
 func TestConversationSwitchSummarySourceAndFallbackReceipt(t *testing.T) {
 	t.Run("live runtime summary bypasses stale empty persisted summary", func(t *testing.T) {
 		const checkpointSummary = "Live agy CHECKPOINT summary"

@@ -493,6 +493,7 @@ data class SessionCapabilities(
     @SerialName("queue_edit") val queueEdit: Boolean? = null,
     /** Queued messages can be sent immediately through `POST …/queue/send-now`; null from an older node. */
     @SerialName("queue_send_now") val queueSendNow: Boolean? = null,
+    @SerialName("stop_cause") val stopCause: String? = null,
 )
 
 /**

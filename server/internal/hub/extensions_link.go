@@ -295,6 +295,9 @@ func (h *Hub) features() []string {
 	if h.defaultManagerNames(assistantwire.CapabilityEntityLinks) {
 		out = append(out, assistantwire.CapabilityEntityLinks)
 	}
+	if h.defaultManagerNames(assistantwire.CapabilityConversationOrganize) {
+		out = append(out, assistantwire.CapabilityConversationOrganize)
+	}
 	out = append(out, h.directionSessionsFeatures()...)
 	out = append(out, h.quietExternalMessagesFeatures()...)
 	if h.defaultManagerNames(assistantwire.CapabilityTaskInput) {

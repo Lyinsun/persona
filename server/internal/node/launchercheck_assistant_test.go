@@ -36,7 +36,7 @@ func checkNode(t *testing.T, result string) (*Node, string) {
 	t.Setenv("RESULT_LINE", result)
 	home := os.Getenv("HOME")
 	n := &Node{home: home, dir: filepath.Join(home, ".persona"), state: newState(), logger: log.New(io.Discard, "", 0)}
-	n.larkCfg = proto.AssistantLark{MCPServers: []proto.AssistantMCPServer{{ID: "ext", Command: "sh"}}}
+	n.setPolicy(proto.AssistantLark{MCPServers: []proto.AssistantMCPServer{{ID: "ext", Command: "sh"}}}, n.policy.Snapshot().FetchedAt())
 	return n, home
 }
 

@@ -24,13 +24,14 @@ export function assistantSourceSymbol(key: string): Resource {
 export struct AssistantChatTitle {
   @Require @Param title: string;
   @Param source: string = '';
-  @Param isDirection: boolean = false;
+  @Require @Param isDirection: boolean;
+  @Require @Param showDirectionBadges: boolean;
   @Param gap: number = 4;
   @Param identity: string = '';
   @Local private env: NativeEnvironment = nativeEnvironment;
   build() {
     Flex({direction:FlexDirection.Row,alignItems:ItemAlign.Center,alignContent:FlexAlign.Center,space:{main:LengthMetrics.vp(this.gap)}}) {
-      if (this.isDirection) SymbolGlyph($r('sys.symbol.compass'))
+      if (this.showDirectionBadges && this.isDirection) SymbolGlyph($r('sys.symbol.compass'))
         .fontSize(Tokens.interfaceFontVp(13,nativeEnvironment.fontScale)).fontColor([Colors.link])
         .flexShrink(0).accessibilityLevel('no').id(this.identity+'.direction')
       Text() {

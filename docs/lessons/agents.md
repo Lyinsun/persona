@@ -1,5 +1,11 @@
 # Lessons: Claude Code, Codex, and herdr
 
+## Check approval again at the proxy (#33387)
+
+A confirmation can outlive a connection, and reading a request body can outlive a policy update.
+Capture the generation before asking. At consumption, check it against the live store together with the route, account and confirmed body.
+Exercise both a changed target and an invalidation followed by identical rules. An ordinary refresh of unchanged rules keeps the generation.
+
 ## Keep follow-ups behind a pending decision (#32511)
 
 The manager may already show a card when the node still sees a running turn. A local approval can also arrive
@@ -1976,6 +1982,10 @@ from attributable foreground progress. Log growth, transport activity, and a ste
 unconfirmed result needs reconciliation before replay. Classifying it as a transient error would send an automatic
 Continue through Assistant recovery (#25841).
 
+In compact replies, agy inserts one newline on each side of `<truncated N bytes>` (#33494). Counting them adds
+two bytes and prevents the five-second foreground check from matching the stream. Remove only that pair before
+comparing the retained text and UTF-8 byte count. The reply can have its own newlines at either cut.
+
 ## Active Antigravity turns can exhaust the transcript cache (#21350)
 
 An async prefix check is not a cache lease. If eviction wins while the check waits, return the validated snapshot to its
@@ -2770,6 +2780,24 @@ take the ACP read that returns both. Detect an older agy by its refusal (`unexpe
 remember it, or every round on an old agy runs two processes. A fake agy used in tests must handle the new
 subcommand before its ACP argument parsing: a fake that looks up `--log-file` blindly writes to `argv[0]` when
 the flag is absent.
+
+## A quota read on an account's data directory pays for every conversation in it (#33342)
+
+agy starts its whole backend for `agy usage --json`, and that backend goes through every conversation of the
+directory it starts on, although the quota needs none of them: at 1,800 conversations (agy 1.5.31) a read took about
+1.0 s user and 0.9 s system CPU, against 0.4 s and 0.1 s on a directory holding only the sign-in. Read on a usage-only
+`~/.gemini` (`--gemini_dir`, agy's top-level flag) whose `config` and sign-in files are links. Three facts shape it:
+
+- agy 1.5.31 does not read `ANTIGRAVITY_CLI_CONFIG_DIR` (the name is not in its binary): its data directory is
+  `$HOME/.gemini/antigravity-cli` or the flag's. Setting the variable to redirect a read does nothing; check with
+  `strings` before relying on any agy environment variable.
+- When agy renews an access token, it writes a new file over a linked token instead of writing through the link. The
+  refresh token stays the same, so the source keeps working, but the renewal is lost and a credential file is left
+  beside the links. Read on the source when the token ends soon, place the links again right after each read, and keep
+  the folder secret whole.
+- A wrapper chooses its account's HOME itself. A `--gemini_dir` built from the node's own HOME would read the wrong
+  account, so learn the HOME from the wrapper's agy process (its ACP probe) and give up when that process names a
+  directory by flag or variable.
 
 ## A session started outside Persona has its launcher only in its process (#22976)
 

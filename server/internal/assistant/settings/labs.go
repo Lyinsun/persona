@@ -48,10 +48,16 @@ func (c LabCatalog[P, C]) UI(field func(*P) *assistantwire.UILabs) []Lab[P, C] {
 	for _, lab := range uiLabFields {
 		entries = append(entries, labEntry(c, "labs."+lab.id,
 			func(v *P) *assistantwire.LabChoice { return lab.field(field(v)) },
-			func(choice assistantwire.LabChoice) bool { return choice == assistantwire.LabOn },
-			false, "true, false or null", nil))
+			lab.effective, lab.effective(assistantwire.LabUnset), "true, false or null", nil))
 	}
 	return entries
+}
+
+func (lab *uiLabField) effective(choice assistantwire.LabChoice) bool {
+	if lab == mainContextMenu {
+		return ResolveMenu(choice).Effective()
+	}
+	return choice == assistantwire.LabOn
 }
 
 // Density builds the visual answers density entry, including its unset restore value.

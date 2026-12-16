@@ -81,6 +81,8 @@ type Store interface {
 	SuggestedOwnerUtterances(ctx context.Context, since time.Time, limit int) ([]db.OwnerUtteranceRow, error)
 	PruneTaskWords(ctx context.Context) error
 	GetTodo(ctx context.Context, id string) (*db.TodoRow, error)
+	// ReadTodoState reads whether a task has an owner ask open (wake.go waitsOnOwner, #33400).
+	ReadTodoState(ctx context.Context, id string) (db.TodoStateRow, error)
 	AcquireManagerBackgroundLease(ctx context.Context, name, holder string, ttl time.Duration) (*db.ManagerBackgroundLease, error)
 	RenewManagerBackgroundLease(ctx context.Context, l *db.ManagerBackgroundLease, ttl time.Duration) error
 	ReleaseManagerBackgroundLease(ctx context.Context, l *db.ManagerBackgroundLease) error

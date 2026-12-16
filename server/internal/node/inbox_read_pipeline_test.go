@@ -130,7 +130,7 @@ f.register(h)'`, want: ""},
 			n := codexTestNode(t)
 			fh := withFakeHub(t, n)
 			gate := inboxReadPipelineTestGate()
-			n.larkCfg, n.larkCfgAt = proto.AssistantLark{Gates: []proto.CommandGate{gate}}, time.Now().Add(time.Hour)
+			n.setPolicy(proto.AssistantLark{Gates: []proto.CommandGate{gate}}, time.Now().Add(time.Hour))
 			cwd := t.TempDir()
 			n.procs[testThread] = &assistantProc{id: testThread, agent: "claude", origin: tc.origin, cwd: cwd, exited: make(chan struct{})}
 			mode := tc.mode

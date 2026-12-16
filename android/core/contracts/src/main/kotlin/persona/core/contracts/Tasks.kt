@@ -1,5 +1,6 @@
 package persona.core.contracts
 
+import persona.core.contracts.generated.PendingCard
 import persona.core.contracts.generated.TodoCardLink
 import java.time.Instant
 import java.time.LocalDate
@@ -446,6 +447,8 @@ data class TodoAsk(
     val chosen: String? = null,
     @SerialName("resume_terminal") val resumeTerminal: persona.core.contracts.generated.TodoDecisionTerminal? = null,
     @SerialName("terminal_option") val terminalOption: String? = null,
+    /** The hub-declared secondary actions (#24104, schema/wire/card-actions); the menu reads ask_in_direction's target. */
+    val card: PendingCard? = null,
 )
 
 /** Fresh observed facts for one PR of a task (#7935); older hubs omit them. */

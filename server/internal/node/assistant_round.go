@@ -269,7 +269,7 @@ func (p *assistantProc) settledLocked() bool {
 	return !p.workingLocked() && p.quiet() >= assistantSettle
 }
 
-// printed notes that p printed a line now (readAssistant).
+// printed restarts p's quiet interval when it prints a line or the node sends a turn.
 func (p *assistantProc) printed() {
 	p.lastOut.Store(int64(time.Since(p.born)))
 }
@@ -280,10 +280,9 @@ func (p *assistantProc) lineRead() {
 	p.reading.Add(-1)
 }
 
-// quiet is how long ago p printed its last line (printed) and the reader was done with it (lineRead), or was born
-// when it printed none; none while the reader is on a line, as a line behind it (a turn's init) is not read yet. Both
-// are offsets from born on the monotonic clock: a step of the wall clock (an NTP correction, a suspended machine's
-// clock catching up) neither takes a process for settled while it prints nor keeps one unsettled.
+// quiet is the time since the latest send or output (including time spent reading the line), or since birth if neither
+// has happened. It is zero while the reader is on a line, as a line behind it (a turn's init) is not read yet. The
+// offset from born uses the monotonic clock so a wall-clock change cannot make a process look settled or unsettled.
 func (p *assistantProc) quiet() time.Duration {
 	if p.reading.Load() > 0 {
 		return 0

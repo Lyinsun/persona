@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -31,6 +32,8 @@ func TestClassifyReadFailure(t *testing.T) {
 		{"another manager's machine", fmt.Errorf("history call: %w", &classifiedRefusal{code: "another_managers_machine"}), ReadFailurePermanent, "another_managers_machine"},
 		{"rpc private segment", &rpc.Error{Code: "private_segment", Message: "private"}, ReadFailurePermanent, "private_segment"},
 		{"rpc retired", &rpc.Error{Code: "retired", Message: "retired"}, ReadFailurePermanent, "retired"},
+		{"no such machine sentinel", fmt.Errorf("%w %q", assistantwire.ErrNoDevice, "n37-049-029"), ReadFailurePermanent, assistantwire.CodeNoDevice},
+		{"rpc no device", &rpc.Error{Code: assistantwire.CodeNoDevice, Message: "no such machine"}, ReadFailurePermanent, assistantwire.CodeNoDevice},
 		{"missing transcript", &rpc.Error{Code: "not_found", Message: "missing"}, ReadFailureMissing, "missing"},
 		{"offline node", errors.New("computer offline"), ReadFailureTransient, ""},
 		{"timeout", context.DeadlineExceeded, ReadFailureTransient, ""},

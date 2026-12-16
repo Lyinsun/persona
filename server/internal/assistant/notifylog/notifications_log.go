@@ -35,9 +35,8 @@ const (
 	MaxTitleRunes         = 160
 	MaxBodyRunes          = 600
 	runNotificationPrefix = "run:"
-	// runNotificationDedupAfter spans runWatchTimeout (30m) plus doneDelay/jitter so notifications
-	// emitted late in a long routine turn still correlate to their ScheduleRun.
-	runNotificationDedupAfter = schedule.RunWatchTimeout + 5*time.Minute
+	// runNotificationJitter allows for doneDelay/jitter after the watch or its settlement.
+	runNotificationJitter = 5 * time.Minute
 	// pendingDeliveryFailureMaxAge bounds how long an early push.delivery_failed event waits in memory for its
 	// corresponding Record call before being swept.
 	pendingDeliveryFailureMaxAge = 10 * time.Minute
@@ -217,6 +216,10 @@ func RunMatchesSession(run schedule.ScheduleRun, machine, session string) bool {
 	return machine == "" || run.MachineID == "" || run.MachineID == machine
 }
 
+func runNotificationDedupAfter(run schedule.ScheduleRun) time.Duration {
+	return max(schedule.RunWatchTimeout, min(run.WatchExtendedUntil.Sub(run.At), schedule.RoundTTL)) + runNotificationJitter
+}
+
 // RunForSession returns the latest executed ScheduleRun in (machine, session) that
 // owns a turn starting at turnStart (when known) and finishing or notifying at at.
 func (c *Component) RunForSession(ctx context.Context, machine, session string, turnStart, at time.Time) (schedule.ScheduleRun, bool) {
@@ -247,7 +250,7 @@ func (c *Component) RunForSession(ctx context.Context, machine, session string, 
 		matched := false
 		if !turnStart.IsZero() && turnStart.Sub(run.At) <= reportSlack {
 			matched = true
-		} else if delta := at.Sub(run.At); delta >= -reportLead && delta <= runNotificationDedupAfter {
+		} else if delta := at.Sub(run.At); delta >= -reportLead && delta <= runNotificationDedupAfter(run) {
 			matched = true
 		}
 		if !matched {
@@ -631,7 +634,7 @@ func notificationCoversRun(items []assistantwire.NotificationRecord, run schedul
 			continue
 		}
 		delta := it.At.Sub(run.At)
-		if delta < -reportLead || delta > runNotificationDedupAfter {
+		if delta < -reportLead || delta > runNotificationDedupAfter(run) {
 			continue
 		}
 		if !nextRunAt.IsZero() && !it.At.Before(nextRunAt) {

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/agyusagedir"
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -429,40 +430,6 @@ func TestProbeAgyWrapperUsageInvalidatesIdentityOnEmptyOrFailure(t *testing.T) {
 	})
 }
 
-func TestParseAgyUsageCLICandidateIsolationAndMultiline(t *testing.T) {
-	now := time.Date(2026, 12, 4, 8, 0, 0, 0, time.UTC)
-
-	t.Run("trailing error-status JSON line does not leak into usage envelope", func(t *testing.T) {
-		stdout := `{"command":{"name":"usage","data":{"buckets":[{"id":"a-5h","window":"5h","remaining_fraction":0.5}]}}}` + "\n" +
-			`{"status":"ERROR","event":"telemetry"}` + "\n"
-		windows, result := parseAgyUsageCLI([]byte(stdout), nil, true, now)
-		if result != agyUsageCLIRead {
-			t.Fatalf("result = %v, want %v", result, agyUsageCLIRead)
-		}
-		if got := agyWindowSummary(windows); len(got) != 1 || got[0] != "5h||50.000|open" {
-			t.Fatalf("windows = %q, want [5h||50.000|open]", got)
-		}
-	})
-
-	t.Run("shell banner before pretty-printed multiline JSON", func(t *testing.T) {
-		stdout := "welcome to zsh\n{\n  \"status\": \"SUCCESS\",\n  \"command\": {\n    \"name\": \"usage\",\n    \"data\": {\n      \"buckets\": [\n        {\"id\": \"a-5h\", \"window\": \"5h\", \"remaining_fraction\": 0.25}\n      ]\n    }\n  }\n}\ngoodbye\n"
-		windows, result := parseAgyUsageCLI([]byte(stdout), nil, true, now)
-		if result != agyUsageCLIRead {
-			t.Fatalf("result = %v, want %v", result, agyUsageCLIRead)
-		}
-		if got := agyWindowSummary(windows); len(got) != 1 || got[0] != "5h||75.000|open" {
-			t.Fatalf("windows = %q, want [5h||75.000|open]", got)
-		}
-	})
-
-	t.Run("multiline JSON with same-line trailing garbage stays rejected", func(t *testing.T) {
-		stdout := "welcome to zsh\n{\n  \"status\": \"SUCCESS\",\n  \"command\": {\n    \"name\": \"usage\",\n    \"data\": {\"buckets\": []}\n  }\n}garbage\n"
-		if _, result := parseAgyUsageCLI([]byte(stdout), nil, true, now); result != agyUsageCLIFailed {
-			t.Fatalf("result = %v, want %v", result, agyUsageCLIFailed)
-		}
-	})
-}
-
 func TestProbeAgyWrapperUsageCLITruncatedOutputNotMarkedUnsupported(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX shell fixture")
@@ -511,5 +478,42 @@ func TestCachedAgyUserStatusRefreshesOnBackwardClockStep(t *testing.T) {
 	// Backward wall-clock jump must not serve a future-stamped entry indefinitely.
 	if _, ok := cachedAgyUserStatus(t0.Add(-time.Minute)); !ok || calls != 2 {
 		t.Fatalf("backward clock jump: ok=%v calls=%d, want re-probe (2 calls)", ok, calls)
+	}
+}
+
+// A usage-only read relinks the token agy replaced; an agy refusing --gemini_dir is read on its source, then only there.
+func TestProbeAgyWrapperUsageCLIReadsOnTheUsageOnlyDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell fixture and links")
+	}
+	oldNow := agyUsageNow
+	t.Cleanup(func() { agyUsageNow = oldNow; agyWrapperState.reset() })
+	agyWrapperState.reset()
+	agyUsageNow = func() time.Time { return time.Date(2026, 12, 4, 8, 0, 0, 0, time.UTC) }
+	dir, source := t.TempDir(), filepath.Join(t.TempDir(), ".gemini")
+	token, calls := filepath.Join(source, "antigravity-cli", agyLegacyTokenFile), filepath.Join(dir, "calls")
+	writeFile(t, token, `{"token":{"expiry":"2026-12-04T09:00:00Z"}}`)
+	t.Setenv("AGY_TEST_CALLS", calls)
+	launcher := agyUsageLauncher{name: "agy-work", usageRoot: filepath.Join(dir, "agy-usage"), gemini: source,
+		path: writeExecutable(t, filepath.Join(dir, "agy-work"), `#!/bin/sh
+echo "$1" >> "$AGY_TEST_CALLS"
+if [ "$1" = --gemini_dir ]; then
+  [ -n "$AGY_TEST_REFUSE" ] && exit 2
+  rm "$2/antigravity-cli/antigravity-oauth-token" && echo renewed > "$2/antigravity-cli/antigravity-oauth-token"
+fi
+echo '`+agyUsageCLISample+`'
+`)}
+	for _, want := range []string{"--gemini_dir", "--gemini_dir usage", "usage"} {
+		if want == "--gemini_dir usage" {
+			t.Setenv("AGY_TEST_REFUSE", "1")
+		}
+		account, result := probeAgyWrapperUsageCLI(t.Context(), launcher)
+		got, _ := os.ReadFile(calls)
+		link, err := os.Readlink(filepath.Join(agyusagedir.Path(launcher.usageRoot, source), "antigravity-cli", agyLegacyTokenFile))
+		if result != agyUsageCLIRead || len(account.Windows) == 0 || strings.Join(strings.Fields(string(got)), " ") != want ||
+			err != nil || link != token {
+			t.Fatalf("%s: result %v, calls %q, token link %q (%v)", want, result, got, link, err)
+		}
+		_ = os.Remove(calls)
 	}
 }

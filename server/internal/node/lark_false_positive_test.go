@@ -438,7 +438,7 @@ func TestLarkRelativeBodyFileAfterCd(t *testing.T) {
 			p, c, _ := newFakeCodex(t, n, cwd)
 			p.id, c.threadID = testThread, testThread
 			n.procs[testThread] = p
-			n.larkCfg, n.larkCfgAt = olCfg(), time.Now().Add(time.Hour)
+			n.setPolicy(olCfg(), time.Now().Add(time.Hour))
 			n.noteModes(testThread, "default", "")
 			fh.answer = func(proto.Interaction) proto.Resolution { no := false; return proto.Resolution{Allow: &no} }
 			decision, _, err := n.larkCheck(context.Background(), testThread, cwd, tc.command, proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)})
@@ -472,7 +472,7 @@ func TestLarkRelativeBodyFileAfterCd(t *testing.T) {
 			p, c, _ := newFakeCodex(t, n, cwd)
 			p.id, c.threadID = testThread, testThread
 			n.procs[testThread] = p
-			n.larkCfg, n.larkCfgAt = proxiedCfg, time.Now().Add(time.Hour)
+			n.setPolicy(proxiedCfg, time.Now().Add(time.Hour))
 			n.noteModes(testThread, "default", "")
 			fh.answer = func(proto.Interaction) proto.Resolution { no := false; return proto.Resolution{Allow: &no} }
 			decision, _, err := n.larkCheck(context.Background(), testThread, cwd, tc.command, proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)})

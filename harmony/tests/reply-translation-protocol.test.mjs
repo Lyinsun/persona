@@ -631,7 +631,8 @@ test('#21829 neutral queued tones, source hygiene, Surpass-iOS Read Aloud transl
   assert.match(footer, /chat\.translate\.read\./);
   assert.match(conv, /onReadTranslation:.*this\.readAloudTranslation/);
   assert.match(conv, /ttsLocaleForTarget/);
-  assert.match(conv, /chat_undelivered_queued_default/);
+  assert.match(conv, /formatHeldStatusLine/);
+  assert.match(readEts('core/HeldMessagePresentation.ts'), /chat_undelivered_queued_default/);
   assert.match(footer, /!\s*\/?\^?\[a-z0-9_\]\+\$\/\.test\(trimmed\)/);
   assert.match(footer, /entry\.error && !entry\.visible/);
 

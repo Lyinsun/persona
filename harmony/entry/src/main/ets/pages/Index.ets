@@ -1,5 +1,5 @@
 import { compactWorkspaceMenu, WorkspacePlacementTabs } from '../components/WorkspacePlacementTabs';
-import { compactWorkspacePlacementID, secondaryPlacementLayout } from '../core/SecondaryPlacements';
+import { compactWorkspacePlacementID, secondaryPlacementLayout, showDirectionBadges } from '../core/SecondaryPlacements';
 import { PhoneBackgroundActivity } from '../components/PhoneBackgroundActivity';
 import type { ShareHandoffEnvelope } from '../core/ShareExtensionFlow';
 import { smoothstepLinearColors } from '../components/EdgeFade';
@@ -712,7 +712,7 @@ struct Index {
     }
   } }
   @Builder allChatsSheet() { SystemThemeScope() {
-    PhoneAllChats({model:this.model,history:this.sidebarTaskHistory,
+    PhoneAllChats({ model: this.model, history: this.sidebarTaskHistory, showDirectionBadges: this.showDirectionBadges,
       keyboardCommand: this.chatSearchShown && !this.startSearchInAgents ? this.listKeyboardCommand : '',
       keyboardSeq: this.chatSearchShown && !this.startSearchInAgents ? this.listKeyboardSeq : 0,
       onClose:() => this.chatSearchShown = false,
@@ -2050,9 +2050,7 @@ struct Index {
   }
   @Builder autoChatsSheetContent() {
     LookSheetScope({ model: this.model, look: this.look, env: this.environment }) {
-      AutoConversationsSheet({
-        model: this.model,
-        history: this.sidebarTaskHistory,
+      AutoConversationsSheet({ model: this.model, history: this.sidebarTaskHistory, showDirectionBadges: this.showDirectionBadges,
         onOpen: (row: ResourceRow) => {
           this.autoChatsSheetShown = false;
           this.openPickedChat(row);
@@ -4469,6 +4467,9 @@ struct Index {
   private chatMenuOptions(revision: number): MenuOptions {
     return { onDisappear: () => this.closeChatActions(revision) };
   }
+  @Computed get showDirectionBadges(): boolean {
+    return showDirectionBadges(this.model.publicPlacementRead, this.placementFormFactor(), this.model.conversationPinsOrthogonal());
+  }
   @Computed get chatHeaderLayout(): ConversationHeaderLayout {
     return conversationHeaderLayout(this.detailModel.publicPlacementRead, this.placementFormFactor());
   }
@@ -4678,7 +4679,7 @@ struct Index {
   }
   @Builder sidebarChatTile(binding: BoundRow<ResourceRow>, drawer: boolean, showState: boolean) {
     if (drawer && !this.wide()) this.drawerNarrowTile(binding, showState)
-    else SidebarConversationLabel({ model: this.model, row: binding.value, compact: Tokens.isCompactWidth(this.foldLayout.masterWidth), showDetail: drawer })
+    else SidebarConversationLabel({ model: this.model, row: binding.value, showDirectionBadges: this.showDirectionBadges, compact: Tokens.isCompactWidth(this.foldLayout.masterWidth), showDetail: drawer })
   }
   @Builder groupEditorSheet() { SystemThemeScope() {
     if (this.conversationGroupActions.editor) ConversationGroupEditorSheet({ actions: this.conversationGroupActions,
@@ -4706,7 +4707,7 @@ struct Index {
     Row({space:12}) {
       AssistantChatTitle({title:sidebarConversationTitle(binding.value,tr),source:assistantChatSource(binding.value,this.sidebarTaskHistory.known(this.model.scope())),
         isDirection:isDirectionLeader(Wire.parse(this.model.sidebarConfig), binding.value.session || binding.value.id),
-        gap:12,identity:'drawer.mark.'+binding.value.id}).layoutWeight(1)
+        showDirectionBadges: this.showDirectionBadges, gap:12,identity:'drawer.mark.'+binding.value.id}).layoutWeight(1)
       if (showState || assistantChatState(binding.value) === 'unread' ||
         (assistantChatState(binding.value) === 'needs_you' && Wire.number(binding.value.data(), 'pending_interactions') <= 0)) {
         AssistantChatStateMark({state:assistantChatState(binding.value),identity:'drawer.mark.'+binding.value.id})

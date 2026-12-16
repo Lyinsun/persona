@@ -248,8 +248,8 @@ func TestAssistantLarkEnvLarkCLI(t *testing.T) {
 	t.Setenv("PERSONA_SKILLS_DIR", t.TempDir())
 	bin := filepath.Join(t.TempDir(), "lark-cli")
 	_ = os.WriteFile(bin, []byte("#!/bin/sh\n"), 0o755)
-	n := &Node{dir: t.TempDir(), larkCfgAt: time.Now(), logger: log.New(io.Discard, "", 0),
-		larkCfg: proto.AssistantLark{CLI: &proto.LarkCLI{Bin: bin}}}
+	n := &Node{dir: t.TempDir(), logger: log.New(io.Discard, "", 0)}
+	n.setPolicy(proto.AssistantLark{CLI: &proto.LarkCLI{Bin: bin}}, time.Now())
 	cwd := t.TempDir()
 	vars, _ := n.assistantLarkEnv(cwd, "")
 	env := strings.Join(vars, "\n")
@@ -290,8 +290,8 @@ func TestAssistantEnvNamesTheLarkCLIProfile(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, profile := range []string{"work", ""} {
-		n := &Node{dir: t.TempDir(), larkCfgAt: time.Now(), logger: log.New(io.Discard, "", 0),
-			larkCfg: proto.AssistantLark{CLI: &proto.LarkCLI{Bin: bin, Profile: profile}}}
+		n := &Node{dir: t.TempDir(), logger: log.New(io.Discard, "", 0)}
+		n.setPolicy(proto.AssistantLark{CLI: &proto.LarkCLI{Bin: bin, Profile: profile}}, time.Now())
 		env, release := n.assistantLarkEnv(t.TempDir(), "")
 		release()
 		n.gates().close()

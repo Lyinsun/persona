@@ -504,7 +504,7 @@ func TestAgyIdleAutoCompactGuardsAndConfiguration(t *testing.T) {
 			return r, nil
 		}},
 		{"node active ask", func() (proto.Session, func()) {
-			_, leave := n.activeAsks.enter(proto.Interaction{SessionID: managedID, Kind: proto.IxQuestion})
+			_, leave := n.activeAsks.Enter(t.Context(), proto.Interaction{SessionID: managedID, Kind: proto.IxQuestion})
 			return readyRow(managedID), func() { leave() }
 		}},
 		{"hub pending interaction via node.configure", func() (proto.Session, func()) {

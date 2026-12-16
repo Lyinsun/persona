@@ -59,7 +59,8 @@ class CodeownersTests(unittest.TestCase):
 
     def test_samples(self):
         patterns = [(l.split()[0], len(l.split()) > 1) for l in co.block().splitlines() if l and not l.startswith("#")]
-        for f in ("server/internal/hub/hub.go", "android/core/hub/src/main/kotlin/persona/core/hub/Hub.kt",
+        for f in ("server/internal/hub/hub.go", "server/internal/hooks/authorize.go", "server/internal/execpolicy/store.go",
+                  "server/internal/nodecmd/localrpc/route.go", "android/core/hub/src/main/kotlin/persona/core/hub/Hub.kt",
                   "apple/Packages/PersonaWire/Package.swift", "web/src/core/module-host.ts"):
             self.assertTrue(owned(f, patterns), f)
         for f in ("web/src/views/chat/ChatView.tsx", "android/feature/agents/src/main/kotlin/A.kt", "apple/Persona/Views/Chat/ChatView.swift",

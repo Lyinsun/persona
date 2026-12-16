@@ -23,6 +23,7 @@ import type { NativePlacementActions, UIPlacementFormFactor } from '../core/UIPl
 import { SavedPromptShortcuts } from './SavedPromptShortcuts';
 import { answerableHere, messageSentTime, pendingDesktopProposal, waitsOnClaudeDesktop } from '../core/ConversationMetadata';
 import { awaitingApprovalStepIds } from '../core/ApprovalWait';
+import { formatHeldStatusLine } from '../core/HeldMessagePresentation';
 import type { DesktopSessionProposal } from '../core/ConversationMetadata';
 import { deviceLookQuoteInk, DeviceLookColorSet } from '../core/DeviceLook';
 import { ConversationMarkdownCache, parseMarkdown, markdownInlineText, structuredBubble } from '../core/Markdown';
@@ -5068,9 +5069,7 @@ export struct Conversation {
           if (message.held!.queued && message.held!.state !== 'failed') {
             SymbolGlyph($r('sys.symbol.clock')).fontSize('13vp').fontColor([Colors.secondary]).accessibilityLevel('no')
           }
-          Text(message.held!.line || tr(message.held!.state === 'failed'
-            ? 'agent_delivery_failed'
-            : (message.held!.queued ? 'chat_undelivered_queued_default' : 'agent_delivery_waiting')).replace('{computer}', () => message.held!.computer))
+          Text(formatHeldStatusLine(message.held!, tr))
             .fontSize(Tokens.typeSize('secondary', this.environment.isCompactSlab))
             .minFontScale(Tokens.typeMinScale('secondary')).maxFontScale(Tokens.typeMaxScale('secondary'))
             .fontColor(message.held!.state === 'failed' ? Colors.danger : (message.held!.queued ? Colors.secondary : Colors.working))

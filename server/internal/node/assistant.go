@@ -21,6 +21,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantskills"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/compat"
+	"github.com/nwverse/persona/server/internal/execpolicy"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/node/codexspare"
@@ -252,9 +253,8 @@ type assistantProc struct {
 	// awaitRoundTurn); a Stop meanwhile ends the process at once and lets that message go in once it exited
 	// (assistantInterrupt), and awaitStopped says so to the wait.
 	awaited, awaitStopped bool
-	// lastOut: when it last printed a line, as nanoseconds since born on the monotonic clock (readAssistant, printed):
-	// it has settled once it printed nothing for assistantSettle, not working (assistant_round.go quiet). reading: the
-	// line reader is on a line now, so the lines behind it are not read yet (readAssistant).
+	// lastOut: the last output or turn send, as nanoseconds since born on the monotonic clock (printed, quiet).
+	// reading: the line reader is on a line now, so the lines behind it are not read yet (readAssistant).
 	lastOut atomic.Int64
 	reading atomic.Int32
 	// initSeen: it printed its system/init. Claude Code prints one as each turn starts (measured on 2.1.322): the first
@@ -341,7 +341,7 @@ func (n *Node) detachReaped(p *assistantProc, id, key string, ownsRecovery func(
 			owner.keeper.mu.Unlock()
 		}
 		delete(owner.procs, id)
-		owner.writeLaunchKept = keptWriteLaunchPolicy(owner.writeLaunchKept, p) // a crash keeps it too (launchWritePolicy)
+		keepLaunch(&owner.policy, p) // a crash keeps it too (launchWritePolicy)
 		if ownsRecovery == nil || ownsRecovery() {
 			recovery = owner.recoveries[id]
 		}
@@ -1525,7 +1525,7 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 	writePolicyStale := false
 	if p != nil && (p.agent == "claude" || p.agent == "codex") {
 		launchPolicy, policyKnown, policyCurrent := n.assistantWriteLaunchPolicyCurrent(ctx, execution)
-		if !policyKnown && launchPolicy.IsZero() || !policyCurrent && sandboxKeptWhileUnverified(p.writeLaunchPolicy, launchPolicy) {
+		if !policyKnown && launchPolicy.IsZero() || !policyCurrent && execpolicy.KeepSandbox(p.writeLaunchPolicy, launchPolicy) {
 			// No policy to go by (none fetched, or invalidated), or one that cannot be verified and would drop its OS
 			// sandbox: the process keeps the boundary it was started with, never restarted without it (a replacement
 			// started for another reason gets it through launchWritePolicy).
@@ -2029,6 +2029,7 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 		p.mu.Lock()
 		wasBusy := p.busy
 		p.busy = true
+		p.printed() // Claude's idle record and transcript can still describe the previous turn.
 		p.turnInterrupted = false
 		p.turnError = ""
 		p.turnErrorKind = ""

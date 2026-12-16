@@ -768,9 +768,7 @@ func TestCodexStartAndTurns(t *testing.T) {
 func TestCodexApprovals(t *testing.T) {
 	n := codexTestNode(t)
 	fh := withFakeHub(t, n)
-	n.mu.Lock()
-	n.larkCfg, n.larkCfgAt = olCfg(), time.Now().Add(time.Hour) // a plugin's gated command as the hub hands it over
-	n.mu.Unlock()
+	n.setPolicy(olCfg(), time.Now().Add(time.Hour)) // a plugin's gated command as the hub hands it over
 	cwd := t.TempDir()
 	p, c, f := newFakeCodex(t, n, cwd)
 	p.id = testThread

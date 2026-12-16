@@ -49,7 +49,7 @@ Query keys not listed for a row are dropped (not passed on, not acted on). Fragm
 | A computer subview | `/machines/<id>/<subview>` | `path` for files, `range` for monitoring, `mode=reclaim` for storage | web only | in place | web only |
 | Settings | `/settings` | `tab`, the tab's item key, `manager` | the matching page | in place | native |
 | An extension's page | `/extension/<extension>/<ui>` | `state` | native | in place | native |
-| A task report (card Markdown attachment) | `/report/<todo>/<report>` | `manager` | web card link | in place | native |
+| A task report (card Markdown attachment) | `/report/<todo>/<report>` | `manager` | web card link | in place | web only (native destination tracked in #33238) |
 
 On the web, a bare computer address opens Work. Existing links with a monitoring range
 (`1h`, `6h` or `24h`) open Monitoring. The supported subviews are `work`, `monitoring`, `files`,

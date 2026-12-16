@@ -611,7 +611,7 @@ type contextAnswer struct {
 	requestedRecoveryID string
 	RecoveryID          string          `json:"recovery_id,omitempty"`
 	Recovery            string          `json:"recovery,omitempty"`
-	CompactInstructions string          `json:"compact_instructions,omitempty"`
+	CompactInstructions *string         `json:"compact_instructions,omitempty"` // nil = omitted by an older/recovery hub
 	Text                string          `json:"text"`
 	Revision            int64           `json:"revision,omitempty"` // the hub's order of its snapshots (assistantwire.ContextResult)
 	ViewErrors          string          `json:"view_errors"`
@@ -658,12 +658,12 @@ func (n *Node) assistantContextForCwd(id, cwd, query string) contextAnswer {
 		n.logger.Printf("assistant context: %v", err)
 		return contextAnswer{requested: true, requestedRecoveryID: st.RecoveryPending}
 	}
-	if res.CompactInstructions != "" {
+	if res.CompactInstructions != nil {
 		n.state.update(id, func(v *sessionState) bool {
-			if v.CompactInstructions == res.CompactInstructions {
+			if v.CompactInstructions == *res.CompactInstructions {
 				return false
 			}
-			v.CompactInstructions = res.CompactInstructions
+			v.CompactInstructions = *res.CompactInstructions
 			return true
 		})
 	}

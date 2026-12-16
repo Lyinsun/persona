@@ -20,16 +20,16 @@ import (
 	"github.com/nwverse/persona/server/internal/manager"
 	"github.com/nwverse/persona/server/internal/managerconf"
 	"github.com/nwverse/persona/server/internal/memguard"
-	"github.com/nwverse/persona/server/internal/node"
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/procs"
 	"github.com/nwverse/persona/server/internal/tunnel"
 	"github.com/nwverse/persona/server/internal/update"
 	"github.com/nwverse/persona/server/internal/upgrade"
+	usagemeterlocal "github.com/nwverse/persona/server/internal/usagemeter/local"
 )
 
 func init() {
-	extmgr.ProvideLocalUsage(node.PrepareLocalUsage)
+	extmgr.ProvideLocalUsage(usagemeterlocal.PrepareLocalUsage)
 }
 
 // Assistant is `assistant [drop-shared-tables … | north-star … | search-reindex | owner-utterances backfill|triage …]`: the

@@ -68,7 +68,7 @@ type segmentTurnState struct {
 }
 
 func (n *Node) segmentHasInteraction(id string) bool {
-	return n.hasPendingInteraction(id) || n.activeAsks.active(id)
+	return n.hasPendingInteraction(id) || n.activeAsks.Active(id)
 }
 
 func segmentStatusAtRest(status string) bool {

@@ -1,0 +1,935 @@
+// Package sessioncache keeps the hub's bounded, in-memory hot tail of Agent-session items. A read of a session
+// whose latest tail was pushed or read is answered from this cache without asking the session's computer again,
+// and while that computer is offline or asleep the cached tail is served marked stale and read-only. Assistant
+// conversations are not stored here: their durable history is the assistant manager's (internal/assistant/
+// durablehistory), backed by Postgres.
+//
+// Entries are fenced by (machine_id, session_id, history, rev, clear_floor_seq). Any rewrite, clear, delete or
+// rewind invalidates the entry at once, and a different rev never matches a fresh read. Deliveries with strict
+// reads, user-input indexes, clear-boundary reads, fold ranges or missing history bypass the cache.
+//
+//persona:layer library
+package sessioncache
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/url"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/transcript"
+)
+
+const (
+	// MaxSessions bounds how many conversations keep a hot tail.
+	MaxSessions = 256
+	// MaxItemsPerSession bounds one conversation's cached tail.
+	MaxItemsPerSession = 2000
+	// MaxBytesPerSession bounds one conversation's cached tail.
+	MaxBytesPerSession = 4 << 20
+	// MaxBytes bounds the whole cache.
+	MaxBytes = 32 << 20
+
+	maxAfterItems    = 500
+	maxTurns         = 10
+	maxTurnsItems    = 2000
+	defaultPageLimit = 80
+	maxPageLimit     = 500
+)
+
+// Key identifies one conversation.
+type Key struct {
+	machineID string
+	sessionID string
+}
+
+// NewKey builds a cache key for one conversation.
+func NewKey(machineID, sessionID string) Key { return Key{machineID: machineID, sessionID: sessionID} }
+
+// Session is what the hub's session list says of the requested conversation at the time of the read.
+type Session struct {
+	listed    bool
+	assistant bool // Assistant conversations (Assistant && PaneID == "") belong to durable history.
+	deleted   bool
+	rev       int64
+}
+
+// NewSession describes the session list's row for a read or a push.
+func NewSession(listed, assistant, deleted bool, rev int64) Session {
+	return Session{listed: listed, assistant: assistant, deleted: deleted, rev: rev}
+}
+
+// Span is the transcript position a node reports with a page or push.
+type Span struct {
+	history       string
+	fromSeq       *int
+	toSeq         *int
+	clearFloorSeq *int
+}
+
+// NewSpan builds a transcript position span.
+func NewSpan(history string, fromSeq, toSeq, clearFloorSeq *int) Span {
+	return Span{history: history, fromSeq: fromSeq, toSeq: toSeq, clearFloorSeq: clearFloorSeq}
+}
+
+// Page is a session.items response or the answer served from the cache. Its JSON fields match the hub's items
+// response, so an older client that does not know stale ignores it.
+type Page struct {
+	items          []proto.Item
+	tailBranches   []proto.BranchSummary
+	hasMore        bool
+	moreAfter      bool
+	more           bool
+	strictRead     bool
+	partial        bool
+	fallback       bool
+	stale          bool
+	committedToSeq *int
+	span           Span
+}
+
+// Items is the page's items.
+func (p Page) Items() []proto.Item { return p.items }
+
+// SetItems replaces the page's items.
+func (p *Page) SetItems(items []proto.Item) { p.items = items }
+
+// HasMore reports whether older items exist before the page.
+func (p Page) HasMore() bool { return p.hasMore }
+
+// MoreAfter reports whether after_seq has more items beyond this page.
+func (p Page) MoreAfter() bool { return p.moreAfter }
+
+// More reports whether a fold's lines continue after this page.
+func (p Page) More() bool { return p.more }
+
+// StrictRead reports whether the node acknowledged a strict source read.
+func (p Page) StrictRead() bool { return p.strictRead }
+
+// Partial reports missing coverage or an uncertain end.
+func (p Page) Partial() bool { return p.partial }
+
+// Fallback reports a degraded answer that may lag behind live items.
+func (p Page) Fallback() bool { return p.fallback }
+
+// Stale reports cached read-only history served while the computer was offline or asleep.
+func (p Page) Stale() bool { return p.stale }
+
+// History is the transcript generation token.
+func (p Page) History() string { return p.span.history }
+
+// FromSeq is the continuation cursor before this page, when present.
+func (p Page) FromSeq() *int { return p.span.fromSeq }
+
+// ToSeq is the last transcript line this page covers, when present.
+func (p Page) ToSeq() *int { return p.span.toSeq }
+
+// ClearFloorSeq is the exclusive lower bound after a clear, when present.
+func (p Page) ClearFloorSeq() *int { return p.span.clearFloorSeq }
+
+// UnmarshalJSON reads the hub/node items wire shape.
+func (p *Page) UnmarshalJSON(raw []byte) error {
+	var w struct {
+		Items          []proto.Item          `json:"items"`
+		TailBranches   []proto.BranchSummary `json:"tail_branches,omitempty"`
+		HasMore        bool                  `json:"has_more"`
+		MoreAfter      bool                  `json:"more_after,omitempty"`
+		More           bool                  `json:"more,omitempty"`
+		StrictRead     bool                  `json:"strict_read,omitempty"`
+		Partial        bool                  `json:"partial,omitempty"`
+		Fallback       bool                  `json:"fallback,omitempty"`
+		Stale          bool                  `json:"stale,omitempty"`
+		CommittedToSeq *int                  `json:"committed_to_seq,omitempty"`
+		History        string                `json:"history,omitempty"`
+		FromSeq        *int                  `json:"from_seq,omitempty"`
+		ToSeq          *int                  `json:"to_seq,omitempty"`
+		ClearFloorSeq  *int                  `json:"clear_floor_seq,omitempty"`
+	}
+	if err := json.Unmarshal(raw, &w); err != nil {
+		return err
+	}
+	*p = Page{
+		items: w.Items, tailBranches: w.TailBranches, hasMore: w.HasMore, moreAfter: w.MoreAfter,
+		more: w.More, strictRead: w.StrictRead, partial: w.Partial, fallback: w.Fallback, stale: w.Stale,
+		committedToSeq: w.CommittedToSeq,
+		span:           Span{history: w.History, fromSeq: w.FromSeq, toSeq: w.ToSeq, clearFloorSeq: w.ClearFloorSeq},
+	}
+	return nil
+}
+
+// MarshalJSON writes the hub/node items wire shape, including the additive stale marker.
+func (p Page) MarshalJSON() ([]byte, error) {
+	return json.Marshal(struct {
+		Items          []proto.Item          `json:"items"`
+		TailBranches   []proto.BranchSummary `json:"tail_branches,omitempty"`
+		HasMore        bool                  `json:"has_more"`
+		MoreAfter      bool                  `json:"more_after,omitempty"`
+		More           bool                  `json:"more,omitempty"`
+		StrictRead     bool                  `json:"strict_read,omitempty"`
+		Partial        bool                  `json:"partial,omitempty"`
+		Fallback       bool                  `json:"fallback,omitempty"`
+		Stale          bool                  `json:"stale,omitempty"`
+		CommittedToSeq *int                  `json:"committed_to_seq,omitempty"`
+		History        string                `json:"history,omitempty"`
+		FromSeq        *int                  `json:"from_seq,omitempty"`
+		ToSeq          *int                  `json:"to_seq,omitempty"`
+		ClearFloorSeq  *int                  `json:"clear_floor_seq,omitempty"`
+	}{
+		Items: p.items, TailBranches: p.tailBranches, HasMore: p.hasMore, MoreAfter: p.moreAfter,
+		More: p.more, StrictRead: p.strictRead, Partial: p.partial, Fallback: p.fallback, Stale: p.stale,
+		CommittedToSeq: p.committedToSeq, History: p.span.history, FromSeq: p.span.fromSeq, ToSeq: p.span.toSeq,
+		ClearFloorSeq: p.span.clearFloorSeq,
+	})
+}
+
+// Query is the cache-relevant part of a session.items HTTP query.
+type Query struct {
+	strict             bool
+	userInputs         bool
+	includeBeforeClear bool
+	foldRange          bool
+	after              bool
+	afterSeq           int
+	beforeSeq          int
+	turns              int
+	limit              int
+	foldWork           bool
+	lazyImages         bool
+}
+
+// QueryFrom parses the cache-relevant session.items query parameters.
+func QueryFrom(q url.Values) Query {
+	return Query{
+		strict:             q.Get("strict") == "1",
+		userInputs:         q.Get("user_inputs") == "1",
+		includeBeforeClear: q.Get("include_before_clear") == "1",
+		foldRange:          q.Has("through_seq") && atoi(q.Get("through_seq")) > 0,
+		after:              q.Has("after_seq"),
+		afterSeq:           atoi(q.Get("after_seq")),
+		beforeSeq:          atoi(q.Get("before_seq")),
+		turns:              atoi(q.Get("turns")),
+		limit:              atoi(q.Get("limit")),
+		foldWork:           q.Get("fold_work") == "1",
+		lazyImages:         q.Get("lazy_images") == "1",
+	}
+}
+
+func (q Query) cacheable() bool {
+	return !q.strict && !q.userInputs && !q.includeBeforeClear && !q.foldRange
+}
+
+// atoi matches the hub's query parsing: leading decimal digits, zero when there are none.
+func atoi(s string) int {
+	n := 0
+	for _, c := range s {
+		if c < '0' || c > '9' {
+			return 0
+		}
+		n = n*10 + int(c-'0')
+	}
+	return n
+}
+
+type clearFloor struct {
+	value int
+	set   bool
+}
+
+func clearOf(p *int) clearFloor {
+	if p == nil {
+		return clearFloor{}
+	}
+	return clearFloor{value: *p, set: true}
+}
+
+func (c clearFloor) same(o clearFloor) bool { return c == o }
+
+func (c clearFloor) ptr() *int {
+	if !c.set {
+		return nil
+	}
+	v := c.value
+	return &v
+}
+
+type entry struct {
+	key         Key
+	history     string
+	rev         int64
+	clear       clearFloor
+	items       []proto.Item
+	coveredFrom int
+	coveredTo   int
+	older       bool // there is transcript content before the cached window
+	atEnd       bool // coveredTo is the transcript's current end
+	folded      bool // items came from a fold_work response and cannot be served unfolded
+	bytes       int
+	lastUsed    time.Time
+}
+
+// Cache is the hub's hot-tail session message cache. Its zero value is ready to use.
+type Cache struct {
+	mu      sync.Mutex
+	entries map[Key]*entry
+	total   int
+	clock   int64
+}
+
+// Invalidate forgets one conversation immediately.
+func (c *Cache) Invalidate(machineID, sessionID string) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.deleteLocked(Key{machineID: machineID, sessionID: sessionID})
+}
+
+// InvalidateMachine forgets every conversation of one computer.
+func (c *Cache) InvalidateMachine(machineID string) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for k := range c.entries {
+		if k.machineID == machineID {
+			c.deleteLocked(k)
+		}
+	}
+}
+
+// Clear forgets every conversation.
+func (c *Cache) Clear() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.entries = nil
+	c.total = 0
+}
+
+// Len is how many conversations are cached.
+func (c *Cache) Len() int {
+	if c == nil {
+		return 0
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.entries)
+}
+
+func (c *Cache) deleteLocked(k Key) {
+	if e, ok := c.entries[k]; ok {
+		c.total -= e.bytes
+		delete(c.entries, k)
+	}
+}
+
+func (c *Cache) stampLocked() time.Time {
+	c.clock++
+	return time.Unix(0, c.clock)
+}
+
+func itemBytes(it proto.Item) int {
+	n := 256 + len(it.ID) + len(it.Text) + len(it.ToolInput) + len(it.ToolUseID) + len(it.ToolName)
+	if it.Image != nil {
+		n += 256 + len(it.Image.Data) + len(it.Image.Mime)
+	}
+	if it.Fold != nil {
+		n += 256 + len(it.Fold.LatestThinking.Text)
+		if it.Fold.LatestThinking != nil {
+			n += len(it.Fold.LatestThinking.Text)
+		}
+	}
+	if it.Task != nil {
+		n += 128 + len(it.Task.Detail) + len(it.Task.Title)
+	}
+	return n
+}
+
+func sumItems(items []proto.Item) int {
+	n := 0
+	for _, it := range items {
+		n += itemBytes(it)
+	}
+	return n
+}
+
+func cloneItems(items []proto.Item) []proto.Item {
+	if items == nil {
+		return nil
+	}
+	return slices.Clone(items)
+}
+
+func cloneInt(p *int) *int {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
+}
+
+func intOf(p *int) int {
+	if p == nil {
+		return 0
+	}
+	return *p
+}
+
+func maxSeq(items []proto.Item) int {
+	n := 0
+	for _, it := range items {
+		if it.Seq > n {
+			n = it.Seq
+		}
+	}
+	return n
+}
+
+func sortItems(items []proto.Item) {
+	slices.SortStableFunc(items, func(a, b proto.Item) int { return a.Seq - b.Seq })
+}
+
+// mergeItems combines existing and incoming items, keeping one item per ID. Existing entries in the replaced
+// range are overwritten by incoming ones; items outside the range (other than the same ID) stay.
+func mergeItems(existing, incoming []proto.Item, replaceThrough int) []proto.Item {
+	out := make([]proto.Item, 0, len(existing)+len(incoming))
+	index := make(map[string]int, len(existing)+len(incoming))
+	for _, it := range existing {
+		if it.ID != "" {
+			index[it.ID] = len(out)
+		}
+		out = append(out, it)
+	}
+	for _, it := range incoming {
+		if i, ok := index[it.ID]; ok && it.ID != "" {
+			if it.Seq > replaceThrough && out[i].Seq <= replaceThrough {
+				// An item beyond the replaced range is kept when the incoming copy is older.
+				continue
+			}
+			out[i] = it
+			continue
+		}
+		if it.ID != "" {
+			index[it.ID] = len(out)
+		}
+		out = append(out, it)
+	}
+	sortItems(out)
+	return out
+}
+
+// trimLocked enforces the per-conversation item and byte bounds, dropping whole oldest lines and moving the
+// coverage floor with them so after_seq reads never claim a gap.
+func trimLocked(e *entry) {
+	e.bytes = sumItems(e.items) + 256
+	for len(e.items) > 0 && (len(e.items) > MaxItemsPerSession || e.bytes > MaxBytesPerSession) {
+		dropSeq := e.items[0].Seq
+		i := 0
+		for i < len(e.items) && e.items[i].Seq == dropSeq {
+			e.bytes -= itemBytes(e.items[i])
+			i++
+		}
+		e.items = slices.Delete(e.items, 0, i)
+		if dropSeq > e.coveredFrom {
+			e.coveredFrom = dropSeq
+		}
+		e.older = true
+	}
+}
+
+// insertLocked puts e into the cache, evicting least recently used conversations to stay within bounds.
+func (c *Cache) insertLocked(e *entry) {
+	if c.entries == nil {
+		c.entries = map[Key]*entry{}
+	}
+	trimLocked(e)
+	if e.bytes > MaxBytes {
+		return
+	}
+	if old, ok := c.entries[e.key]; ok {
+		c.total -= old.bytes
+	}
+	e.lastUsed = c.stampLocked()
+	c.entries[e.key] = e
+	c.total += e.bytes
+	for len(c.entries) > MaxSessions || c.total > MaxBytes {
+		var oldest Key
+		var at time.Time
+		found := false
+		for k, v := range c.entries {
+			if k == e.key && len(c.entries) == 1 {
+				break
+			}
+			if !found || v.lastUsed.Before(at) {
+				oldest, at, found = k, v.lastUsed, true
+			}
+		}
+		if !found {
+			break
+		}
+		c.deleteLocked(oldest)
+	}
+}
+
+func (c *Cache) touchLocked(e *entry) {
+	e.lastUsed = c.stampLocked()
+}
+
+// Lookup returns the fresh cached page for q, if the entry matches the session's current rev and fence.
+func (c *Cache) Lookup(key Key, session Session, q Query) (Page, bool) {
+	if c == nil || session.assistant || session.deleted || !q.cacheable() {
+		return Page{}, false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e := c.entries[key]
+	if e == nil || e.history == "" || e.rev != session.rev {
+		return Page{}, false
+	}
+	p, ok := serveLocked(e, q)
+	if !ok {
+		return Page{}, false
+	}
+	c.touchLocked(e)
+	return p, true
+}
+
+// Stale serves the cached tail when the computer is offline or asleep. The answer is marked stale, fallback and
+// partial; it is never served for strict or user-input reads and never ignores a fence change already observed.
+func (c *Cache) Stale(key Key, session Session, q Query) (Page, bool) {
+	if c == nil || session.assistant || session.deleted || !q.cacheable() {
+		return Page{}, false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e := c.entries[key]
+	if e == nil || e.history == "" {
+		return Page{}, false
+	}
+	p, ok := serveStaleLocked(e, q)
+	if !ok {
+		return Page{}, false
+	}
+	p.stale, p.fallback, p.partial = true, true, true
+	return p, true
+}
+
+// NodeUnavailable reports whether an error from the node call may be answered with stale cached history rather
+// than a refusal: offline, asleep, dropped or timed out connections. A definite protocol refusal is not.
+func NodeUnavailable(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return false
+	}
+	var re *rpc.Error
+	if errors.As(err, &re) {
+		switch re.Code {
+		case "conversation_deleted", "not_found", "bad_request", "invalid_params", "unsupported", "node_outdated",
+			"forbidden", "bad_password", "history_changed", "conflict", "clear_unsupported", "not_loaded":
+			return false
+		}
+	}
+	return true
+}
+
+// Store writes a node's session.items answer through to the cache.
+func (c *Cache) Store(key Key, session Session, q Query, p Page) {
+	if c == nil || session.assistant || session.deleted || !q.cacheable() || p.strictRead || p.partial || p.fallback || p.stale || p.span.history == "" {
+		return
+	}
+	items := cloneItems(p.items)
+	if p.span.toSeq == nil && len(items) == 0 {
+		return
+	}
+	to := intOf(p.span.toSeq)
+	if p.span.toSeq == nil {
+		to = maxSeq(items)
+	}
+	clear := clearOf(p.span.clearFloorSeq)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if q.after {
+		c.storeAfterLocked(key, session, q, p, items, to, clear)
+		return
+	}
+	if q.beforeSeq > 0 {
+		return
+	}
+	c.storeLatestLocked(key, session, q, p, items, to, clear)
+}
+
+func (c *Cache) storeLatestLocked(key Key, session Session, q Query, p Page, items []proto.Item, to int, clear clearFloor) {
+	from := 0
+	older := p.hasMore
+	if p.hasMore {
+		if len(items) == 0 {
+			return
+		}
+		from = items[0].Seq - 1
+		if from < 0 {
+			from = 0
+		}
+	}
+	next := &entry{
+		key: key, history: p.span.history, rev: session.rev, clear: clear,
+		items: items, coveredFrom: from, coveredTo: to, older: older || from > 0, atEnd: true,
+		folded: q.foldWork,
+	}
+	if e := c.entries[key]; e != nil {
+		if e.history != next.history || e.rev != next.rev || !e.clear.same(next.clear) {
+			c.deleteLocked(key)
+		} else if e.folded != next.folded {
+			// Folded and unfolded items cannot be mixed; keep whichever answer is newer.
+			if e.coveredTo > next.coveredTo {
+				return
+			}
+			c.deleteLocked(key)
+		} else if e.coveredTo > next.coveredTo {
+			// A push advanced the cache while this read was in flight: keep the newer tail and refresh
+			// the items this page covers.
+			if p.hasMore && next.coveredFrom > e.coveredTo {
+				return
+			}
+			e.items = mergeItems(e.items, items, next.coveredTo)
+			if p.hasMore && next.coveredFrom < e.coveredFrom {
+				e.coveredFrom = next.coveredFrom
+			}
+			e.older = e.older || older
+			sortItems(e.items)
+			trimLocked(e)
+			c.replaceLocked(e)
+			return
+		} else if e.coveredTo >= next.coveredFrom {
+			// Overlapping coverage: keep the older cached items the new page did not carry and extend.
+			if e.coveredFrom < next.coveredFrom {
+				olderItems := make([]proto.Item, 0)
+				for _, it := range e.items {
+					if it.Seq <= next.coveredFrom {
+						olderItems = append(olderItems, it)
+					}
+				}
+				next.items = mergeItems(olderItems, items, next.coveredTo)
+				next.coveredFrom = e.coveredFrom
+				next.older = e.older
+			}
+		}
+	}
+	c.insertLocked(next)
+}
+
+func (c *Cache) storeAfterLocked(key Key, session Session, q Query, p Page, items []proto.Item, to int, clear clearFloor) {
+	from := q.afterSeq
+	atEnd := !p.moreAfter
+	older := from > 0
+	if e := c.entries[key]; e != nil {
+		if e.history != p.span.history || e.rev != session.rev || !e.clear.same(clear) {
+			c.deleteLocked(key)
+		} else if from >= e.coveredFrom && from <= e.coveredTo {
+			merged := mergeItems(e.items, items, intOf(p.span.toSeq))
+			e.items = merged
+			if to > e.coveredTo {
+				e.coveredTo = to
+			}
+			if atEnd && to >= e.coveredTo {
+				e.atEnd = true
+			}
+			if from < e.coveredFrom {
+				e.coveredFrom = from
+			}
+			e.older = e.coveredFrom > 0 && (e.older || older)
+			sortItems(e.items)
+			trimLocked(e)
+			c.replaceLocked(e)
+			return
+		} else if from > e.coveredTo {
+			c.deleteLocked(key)
+		} else if to < e.coveredFrom {
+			return
+		} else {
+			// The read starts before the cached window and reaches into it: absorb the newer tail.
+			if e.folded {
+				return
+			}
+			merged := mergeItems(e.items, items, e.coveredTo)
+			e.items = merged
+			e.coveredFrom = from
+			e.older = older
+			if to > e.coveredTo {
+				e.coveredTo = to
+			}
+			if atEnd && to >= e.coveredTo {
+				e.atEnd = true
+			}
+			sortItems(e.items)
+			trimLocked(e)
+			c.replaceLocked(e)
+			return
+		}
+	}
+	c.insertLocked(&entry{
+		key: key, history: p.span.history, rev: session.rev, clear: clear,
+		items: items, coveredFrom: from, coveredTo: to, older: older, atEnd: atEnd,
+	})
+}
+
+func (c *Cache) replaceLocked(e *entry) {
+	old, ok := c.entries[e.key]
+	if ok {
+		c.total -= old.bytes
+		e.bytes = sumItems(e.items) + 256
+		c.total += e.bytes
+		c.entries[e.key] = e
+		return
+	}
+	c.insertLocked(e)
+}
+
+// ApplyPush writes a live session.items push frame through to the cache. A changed history or clear floor, a
+// from_seq=0 replay, or a non-contiguous gap invalidates the old tail immediately.
+func (c *Cache) ApplyPush(key Key, session Session, span Span, items []proto.Item) {
+	if c == nil || session.assistant || session.deleted || span.history == "" {
+		return
+	}
+	raw := sliceItems(items)
+	to := intOf(span.toSeq)
+	if span.toSeq == nil {
+		if len(raw) == 0 {
+			return
+		}
+		to = maxSeq(raw)
+	}
+	clear := clearOf(span.clearFloorSeq)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e := c.entries[key]
+	from := intOf(span.fromSeq)
+	if span.fromSeq == nil && e != nil && e.history == span.history && e.clear.same(clear) {
+		from = e.coveredTo
+	} else if span.fromSeq == nil {
+		from = 0
+	}
+	if e != nil {
+		if e.history != span.history || !e.clear.same(clear) || from == 0 {
+			c.deleteLocked(key)
+			return
+		}
+		if from > e.coveredTo {
+			c.deleteLocked(key)
+			e = nil
+		} else if to < e.coveredFrom {
+			return
+		}
+	}
+	if e == nil {
+		kept := make([]proto.Item, 0, len(raw))
+		for _, it := range raw {
+			if it.Seq > from && it.Seq <= to {
+				kept = append(kept, it)
+			}
+		}
+		sortItems(kept)
+		c.insertLocked(&entry{
+			key: key, history: span.history, rev: session.rev, clear: clear,
+			items: kept, coveredFrom: from, coveredTo: to, older: from > 0, atEnd: true,
+		})
+		return
+	}
+	newer := intOf(span.toSeq)
+	if span.toSeq == nil {
+		newer = to
+	}
+	e.items = mergeItems(e.items, raw, e.coveredTo)
+	if newer > e.coveredTo {
+		e.coveredTo = newer
+	}
+	if from < e.coveredFrom {
+		e.coveredFrom = from
+	}
+	e.older = e.older || e.coveredFrom > 0
+	e.atEnd = true
+	sortItems(e.items)
+	trimLocked(e)
+	c.replaceLocked(e)
+}
+
+func sliceItems(items []proto.Item) []proto.Item {
+	if items == nil {
+		return nil
+	}
+	return slices.Clone(items)
+}
+
+// foldPage mirrors the node's FoldPage for Claude-shaped transcripts: folds each run of work between assistant
+// text items with transcript.FoldWork, keeping the public paragraphs and prompts visible.
+func foldPage(items []proto.Item) []proto.Item {
+	var out []proto.Item
+	start := 0
+	for i, it := range items {
+		if it.Kind == proto.KindText && it.Role == "assistant" {
+			if i > start {
+				out = append(out, transcript.FoldWork(items[start:i])...)
+			}
+			out = append(out, it)
+			start = i + 1
+		}
+	}
+	if start < len(items) {
+		out = append(out, transcript.FoldWork(items[start:])...)
+	}
+	if out == nil {
+		return items
+	}
+	return out
+}
+
+func serveLocked(e *entry, q Query) (Page, bool) {
+	if q.after {
+		return serveAfterLocked(e, q)
+	}
+	return servePageLocked(e, q)
+}
+
+func serveStaleLocked(e *entry, q Query) (Page, bool) {
+	if p, ok := serveLocked(e, q); ok {
+		return p, true
+	}
+	if q.after || e.folded && !q.foldWork {
+		return Page{}, false
+	}
+	items := cloneItems(e.items)
+	if q.foldWork {
+		items = foldPage(items)
+	}
+	if q.beforeSeq > 0 {
+		items = filterBefore(items, q.beforeSeq)
+	}
+	to := e.coveredTo
+	if q.beforeSeq > 0 {
+		to = q.beforeSeq - 1
+	}
+	return Page{
+		items: items, hasMore: e.older || e.coveredFrom > 0,
+		span: Span{history: e.history, toSeq: &to, clearFloorSeq: e.clear.ptr()},
+	}, true
+}
+
+func filterBefore(items []proto.Item, before int) []proto.Item {
+	out := make([]proto.Item, 0, len(items))
+	for _, it := range items {
+		if it.Seq < before {
+			out = append(out, it)
+		}
+	}
+	return out
+}
+
+func serveAfterLocked(e *entry, q Query) (Page, bool) {
+	if !e.atEnd {
+		return Page{}, false
+	}
+	n := q.afterSeq
+	if n < e.coveredFrom || n > e.coveredTo {
+		return Page{}, false
+	}
+	all := make([]proto.Item, 0, len(e.items))
+	for _, it := range e.items {
+		if it.Seq > n {
+			all = append(all, it)
+		}
+	}
+	if e.folded {
+		for _, it := range all {
+			if it.Kind == proto.KindFold && it.Fold != nil && it.Fold.ThroughSeq > n {
+				return Page{}, false
+			}
+		}
+	}
+	moreAfter := false
+	if len(all) > maxAfterItems {
+		end := maxAfterItems
+		for end < len(all) && all[end].Seq == all[end-1].Seq {
+			end++
+		}
+		moreAfter = end < len(all)
+		all = all[:end]
+	}
+	to := max(e.coveredTo, n)
+	if moreAfter && len(all) > 0 {
+		to = all[len(all)-1].Seq
+	}
+	from := n
+	return Page{
+		items: all, hasMore: false, moreAfter: moreAfter,
+		span: Span{history: e.history, fromSeq: &from, toSeq: &to, clearFloorSeq: e.clear.ptr()},
+	}, true
+}
+
+func servePageLocked(e *entry, q Query) (Page, bool) {
+	if !e.atEnd {
+		return Page{}, false
+	}
+	if e.folded && (!q.foldWork || q.turns <= 0) {
+		return Page{}, false
+	}
+	all := e.items
+	if q.beforeSeq > 0 {
+		if q.beforeSeq > e.coveredTo+1 {
+			return Page{}, false
+		}
+		all = filterBefore(all, q.beforeSeq)
+	}
+	to := e.coveredTo
+	if q.beforeSeq > 0 {
+		to = q.beforeSeq - 1
+	}
+	sp := Span{history: e.history, toSeq: &to, clearFloorSeq: e.clear.ptr()}
+	if q.turns > 0 {
+		turns := min(q.turns, maxTurns)
+		end := len(all)
+		start, seen := end, 0
+		for start > 0 && seen < turns && end-start < maxTurnsItems {
+			start--
+			if transcript.IsPagePrompt(all[start]) {
+				seen++
+			}
+		}
+		for start > 0 && start < len(all) && all[start].Seq == all[start-1].Seq {
+			start--
+		}
+		if seen < turns && start == 0 && (e.older || e.coveredFrom > 0) {
+			return Page{}, false
+		}
+		pageItems := cloneItems(all[start:end])
+		if q.foldWork {
+			pageItems = foldPage(pageItems)
+		}
+		hasMore := start > 0 || e.older || e.coveredFrom > 0
+		return Page{items: pageItems, hasMore: hasMore, span: sp}, true
+	}
+	limit := q.limit
+	if limit <= 0 || limit > maxPageLimit {
+		limit = defaultPageLimit
+	}
+	end := len(all)
+	start := max(end-limit, 0)
+	for start > 0 && all[start].Seq == all[start-1].Seq {
+		start--
+	}
+	if end-start < limit && (e.older || e.coveredFrom > 0) {
+		return Page{}, false
+	}
+	pageItems := cloneItems(all[start:end])
+	if q.foldWork {
+		pageItems = foldPage(pageItems)
+	}
+	hasMore := start > 0 || e.older || e.coveredFrom > 0
+	return Page{items: pageItems, hasMore: hasMore, span: sp}, true
+}

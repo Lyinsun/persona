@@ -95,6 +95,12 @@ separate questions.
   `--settings ~/.persona/claude-settings.json`). Global settings are not changed, and claude sessions the user opens themselves are not affected. A plugin is used because `--plugin-dir` stacks,
   while `--settings` only honors the last one and would override the launcher's own (gateway, key, model; `docs/integrations/claude-integration.md` ("Hooks")).
   herdr claude sessions not started by Persona can still be viewed in the app (the transcript is found by the session id herdr reports), sent messages and answered with keys.
+- **Hook delivery and approval**. For people answering Agent requests, a delayed event can restore activity on the screen without reopening an approval.
+  `server/internal/nodecmd/localrpc` reads the local socket and identifies its caller. The socket and plugin share the live `hooks.Authorizer`.
+  The `hooks.Observer` queues typed events. Offline replay can update turn and question state and report events by spool ID. It has no grant store or authorization callback.
+- **Execution policy**. The node fetches the manager's configuration and publishes it to `execpolicy.PolicyStore`. A check takes the rules, verification state and
+  generation together. The proxy consumes a one-use grant only for that generation and the actual request. Reconnecting keeps launch protection.
+  Recovery records carry no writable directories. A protected conversation with an unknown policy can still read while writes stay blocked.
 - **node over SSH stdio**: reuses existing aliases such as `ssh <machine>` from `~/.ssh/config`; no new ports, no new auth surface; the hub reconnects automatically when the connection drops.
   Computers SSH cannot reach (behind NAT, on another LAN) fall back to tailcat hole punching (`docs/server/server.md` ("tailcat hole punching")): SSH first, tailcat if that fails.
 - **An Agent without a terminal is a runtime, not a host**: the host is "where the terminal is open" (herdr / Herdr App / Orca, one engine per machine, `docs/integrations/engines.md`), and the node recognizes sessions from panes and
@@ -1354,28 +1360,26 @@ flags and methods are documented in its domain's protocol doc: `docs/protocol/pr
 
 ### The node's method table
 
-The node has a table of the same shape, its own because the node may not import the manager's packages
-(`server/internal/node/node_methods.go`).
+For maintainers adding a node RPC, choose the binding by the method's authority. Each connection builds one
+`node.Methods` table before serving. Both the standalone and resident commands supply the local probe bindings
+in `server/internal/nodecmd/machine_probe.go`. The probe methods share one provider and its cache for that connection.
 
-- **Registering**: a method that is not bound to a session registers from an `init()` in its domain's own file,
-  `func init() { nodeRPC(proto.MethodMachinePorts, (*Node).machinePorts) }`. `nodeRPC` decodes each call's params into
-  the handler's own type once: fields the type does not have are ignored, empty params leave it zero, and params that
-  do not decode are answered `bad <method> params`. A handler that takes `json.RawMessage` is handed the params
-  themselves, because `secret.run` and `model.run` clear them after reading.
-- **Where it is consulted**: in `Node.handleMethod`, after the delivery aliases and before the shared parameter
-  struct, where `sessions.history` was first handed to its domain's handler (`server/internal/node/sessions_history.go`).
-- **Validated on entry**: each `nodeRPC` call is checked where it is made, and an invalid one panics when the node
-  starts, at the `init()` that made it. The table refuses an empty name, a nil handler, a name registered twice, a
-  name under a prefix `handleMethod` hands to a dispatcher of its own (`assistant.segment.`, `git.backend.`,
-  `node.update.`, `task.workspace.`, `plugin.node.`), a delivery alias (`session.source_send`,
-  `session.owner_interrupt`, `codex.owner_answer`) and a session-bound name. No flag closes the table after start-up:
-  nothing registers later, and a call only reads it.
-- **What stays in the switch**: methods bound to a session (`session.*`, `terminal.*`, `assistant.send`,
-  `assistant.answer_again`, `assistant.permissions.reset`, `codex.answer`). The shared decode, alias resolution, the
-  Codex thread mapping and the identity-conflict refusal run before them, and a table entry would skip all of them.
-- **No new label**: `handleMethod` takes no new label for a method the table may hold (the `node_handle_method` row
-  under "Frozen central lists"). The labels it has stay, and move into the table only while no open PR edits their
-  lines.
+- Use `node.Bind(methods, proto.MethodMachinePorts, local.Ports)` for an ordinary method. The handler takes a
+  context and its own request type and returns its own reply and an error. Existing domains on `Node` use the
+  `nodeRPC` adapter to bind a receiver to the same table. An empty request leaves the parameter at its zero value.
+  Extra fields are ignored and invalid input returns `bad <method> params`. Methods with their own wire rules can
+  take `json.RawMessage`. They receive the original buffer so `secret.run` and `model.run` can clear it in place.
+- Use `BindSession` for a protected operation such as `session.side_promote`. Only the session path in
+  `Node.handleMethod` supplies its `Admission`, after route epoch fencing, alias and thread resolution, identity
+  checks and route selection. Use `Admission.SessionID()` for the resolved target. Ordinary dispatch cannot call
+  this handler. Session methods with specialized handling remain in the switch until migrated.
+- The name lists in `server/internal/node/node_methods.go` also drive the registration guard and switch freeze.
+  `session.*`, `terminal.*`, `assistant.send`, `assistant.answer_again`, `assistant.permissions.reset` and
+  `codex.answer` are protected. Neither table accepts a delivery alias or a dedicated dispatcher's namespace.
+  Missing handlers, empty names, duplicate names and wrong binding kinds fail at assembly.
+- A2A sends carry their original parameters into the send path. A wake builds an automatic resume from the
+  allowed fields only. Both continue after the same route fence. The outer reload slot stays occupied until
+  `rpc.AfterReply` runs after the write, or until the handler returns for a direct call.
 
 ### Prompts
 
@@ -2044,16 +2048,17 @@ packages of their own (#22545); meanwhile the root package only shrinks.
   for, kept all together or not at all. `entity_links.go` moved with the codemod
   (`server/scripts/assistant_extract/entitylinks.map` has the replay command and the hand edits). It holds no state, so
   the `Service` gains no field: the root makes it at each use through `s.entityLinks()` (`entitylinks_wire.go`, with
-  its `Host` over `platform.Base` and `platform.Routes`). The graph is read and written under the models'
-  configuration lock, as before, so the `Host` hands over the models component; the rest are narrow questions in its
-  own words (the reading extension's request, whether a request may write, and whether a session is hidden from the
-  reader), so no root type is in its signatures. Whether a session is hidden is the session lists' own rule, which
-  stays in the root behind the `Host`'s `HidesSession`: an assistant conversation by its categories, another session
-  by its space. `New` binds the component's routes itself (`s.entityLinks().Routes()`), and `bus.go` compiles unchanged
-  through one-line forwarders in the wire file. The root's integration tests (the extension trust's rule through a whole
-  `Service`, and the bus's `entities.session_links`) stay in the root and read the graph through its routes, so the
-  component has no test hooks; the tests that need only the store and the sessions are the component's, on a
-  `platformtest.FakeBase`.
+  its `Host` over `platform.Base` and `platform.Routes`). One query reads `entities.graph`, `entities.graph.state`
+  and both row revisions. Resource visibility uses the links from that same snapshot. Every edit checks both row
+  revisions in `CompareSettingsRevisions` and advances the public graph revision once in the same transaction.
+  On conflict the component reloads the graph and rechecks the edit, including missing resources and parent cycles.
+  The database coordinates writers across component instances. The `Host` supplies the reading extension's request,
+  whether a request may write, and whether a session is hidden from the reader.
+  The session lists' visibility rule stays in the root behind `HidesSession`. It checks an assistant conversation's
+  categories and any other session's space. `New` binds the component's routes through `s.entityLinks().Routes()`.
+  The bus uses the wire adapter. The root's integration tests drive the real `Service` and `entities.session_links`.
+  The `entitylinks/entitylinkstest` test kit checks the same visible resources, links and revision through the
+  service and the component's routes on a `platformtest.FakeBase`. It needs no production test hook.
 - **The Task Workspace board's projection** is `assistant/task/workspace` (#7891; step 2 of the move plan on #19908):
   the To-dos board's status groups with goal folding, its direction groups, sidebar tree and counts, its project groups,
   a to-do's effective direction, and the projected-view predicates they share. `todo_board_projection.go` moved with the

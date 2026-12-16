@@ -3,15 +3,17 @@ package prompts
 // RoleStagePrompt is what a multi-role pipeline's stage sends to the agent already working the task: the stage, its
 // role and the contract its receipt must satisfy (assistantwire.RolePipelineStageContract).
 type RoleStagePrompt struct {
-	Language         string
-	Index, Total     int
-	Role, Kind       string
-	Prompt           string
-	Rework           bool
-	Round            int
-	Findings, Head   string
-	Commit, Artifact bool
-	Verdict          bool
+	Language                                string
+	Index, Total                            int
+	Role, Kind                              string
+	Turn, Title, Notes, Previous, Reference string
+	ReadOnly                                bool
+	Prompt                                  string
+	Rework                                  bool
+	Round                                   int
+	Findings, Head                          string
+	Commit, Artifact                        bool
+	Verdict                                 bool
 }
 
 func RenderRoleStage(p RoleStagePrompt) string { return render("assistant/role_stage", p) }

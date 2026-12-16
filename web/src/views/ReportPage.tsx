@@ -5,7 +5,7 @@ import { useCallback, useEffect, useState } from "react";
 import { t } from "../i18n";
 import { apiBlob, errorText, isAbort } from "../lib/api";
 import { navigate, type Route } from "../lib/router";
-import { MANAGER_HEADER, defaultManager } from "../lib/manager-choice";
+import { MANAGER_HEADER } from "../lib/manager-choice";
 import { Markdown } from "../ui/Markdown";
 import { Button, Loading } from "../ui/atoms";
 import { Icon } from "../ui/icons";
@@ -17,7 +17,11 @@ type Phase = { kind: "loading" } | { kind: "ready"; text: string; mime: string }
 export function ReportPage({ route }: { route: ReportRoute }) {
   const [phase, setPhase] = useState<Phase>({ kind: "loading" });
   const [attempt, setAttempt] = useState(0);
-  const manager = route.manager ?? defaultManager();
+  // Only an explicit `manager` in the minted URL names the owner. Without it, send no manager
+  // scope (and skip the browser's implicit pick) so the hub's byTodo infers the owning manager
+  // from the task; forcing the roster default could route another manager's report to the wrong
+  // assistant and 404 on multi-manager hubs (#33237).
+  const manager = route.manager?.trim() || undefined;
 
   const goBack = useCallback(() => {
     navigate({ name: "todos", id: route.todoId }, true);
@@ -25,29 +29,31 @@ export function ReportPage({ route }: { route: ReportRoute }) {
 
   const retry = useCallback(() => setAttempt((n) => n + 1), []);
 
-  const load = useCallback(async () => {
+  useEffect(() => {
     const ac = new AbortController();
     setPhase({ kind: "loading" });
-    try {
-      const path = `/todos/${encodeURIComponent(route.todoId)}/reports/${encodeURIComponent(route.reportId)}`;
-      const blob = await apiBlob(path, {
-        signal: ac.signal,
-        headers: { [MANAGER_HEADER]: manager },
-      });
-      const text = await blob.text();
-      if (ac.signal.aborted) return;
-      setPhase({ kind: "ready", text, mime: blob.type });
-    } catch (err) {
-      if (ac.signal.aborted || isAbort(err)) return;
-      const status = (err as { status?: number })?.status;
-      setPhase({ kind: "error", message: errorText(err), notFound: status === 404 });
-    }
+    const path = `/todos/${encodeURIComponent(route.todoId)}/reports/${encodeURIComponent(route.reportId)}`;
+    void (async () => {
+      try {
+        const blob = await apiBlob(path, {
+          signal: ac.signal,
+          ...(manager
+            ? { headers: { [MANAGER_HEADER]: manager } }
+            : { skipManagerSelection: true }),
+        });
+        const text = await blob.text();
+        if (ac.signal.aborted) return;
+        setPhase({ kind: "ready", text, mime: blob.type });
+      } catch (err) {
+        if (ac.signal.aborted || isAbort(err)) return;
+        const status = (err as { status?: number })?.status;
+        setPhase({ kind: "error", message: errorText(err), notFound: status === 404 });
+      }
+    })();
+    // The effect owns the controller and aborts the previous request on report/manager change
+    // or unmount, so a slow stale response cannot overwrite the current report (#33237).
     return () => ac.abort();
   }, [route.todoId, route.reportId, manager, attempt]);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
 
   return (
     <main className="mx-auto flex min-h-dvh w-full max-w-3xl flex-col bg-bg px-4 py-6 sm:px-8">

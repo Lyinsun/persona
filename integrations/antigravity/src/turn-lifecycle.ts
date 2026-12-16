@@ -80,12 +80,12 @@ export function lastRelevantStep(steps: readonly TurnStep[], after = -Infinity):
 
 function truncatedReply(step: TurnStep, content: string, displayOnly = false) {
   if (!step.truncated_fields?.includes("content")) return;
-  const [before = "", omitted, after, extra] = content.split(/<truncated (\d+) bytes>/);
-  if (after === undefined || extra !== undefined) return;
-  const head = before.trimEnd(), tail = after.trimStart();
+  // agy wraps the marker in one newline on each side. Any further newlines belong to the reply.
+  const [head = "", , omitted, tail, extra] = content.split(/(\n?)<truncated (\d+) bytes>\1/);
+  if (tail === undefined || extra !== undefined) return;
   if (displayOnly) return { head, tail };
-  if (head.length < 8 || tail.length < 8) return;
-  return { bytes: Buffer.byteLength(before) + Number(omitted) + Buffer.byteLength(after), head: head.slice(0, 8), tail: tail.slice(-8) };
+  if (head.trim().length < 8 || tail.trim().length < 8) return;
+  return { bytes: Buffer.byteLength(head) + Number(omitted) + Buffer.byteLength(tail), head, tail };
 }
 
 export function replyMatchesStep(step: TurnStep, reply: string, displayOnly = false): boolean {
@@ -252,7 +252,7 @@ function replyHash(history: string, index: number | undefined, reply: string): s
 }
 
 function edgeHash(history: string, index: number | undefined, bytes: number, prefix: string, suffix: string): string {
-  return textHash([history, index, "edges", bytes, prefix, suffix].join("|"));
+  return textHash([history, index, "edges", bytes, prefix.slice(0, 8), suffix.slice(-8)].join("|"));
 }
 
 function idleHash(history: string, step: TurnStep): string {
@@ -303,7 +303,7 @@ export function createTurnCompletions(markers: MarkerAccess) {
 
   function writeSettledMarker(rawId: string, history: string, index: number, reply: string) {
     const full = replyHash(history, index, reply);
-    const edges = edgeHash(history, index, Buffer.byteLength(reply), reply.slice(0, 8), reply.slice(-8));
+    const edges = edgeHash(history, index, Buffer.byteLength(reply), reply, reply);
     markers.write(rawId, `${full}:${edges}`);
   }
 

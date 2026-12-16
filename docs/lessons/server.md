@@ -1,5 +1,12 @@
 # Lessons: hub / node and networking
 
+## An empty first handshake still decides source delivery (2026-12-16, #33387)
+
+Waiting for a non-empty feature list lets the manager announce session list patches after a probe. Applying that
+rule to source delivery also let a later query enable the reserved send alias on a connection that had never
+negotiated it at handshake. Keep that decision on the first query. Test both features on the same connection in
+`TestSourcePermissionDeliveryRequiresInitialManagerNegotiation`.
+
 ## A git command that reports a failure may already have done its work (2026-12-15, #32447)
 
 The node's turn checkpoint published its snapshot pack, ran `git update-ref` under the capture's 2-second deadline and
@@ -46,7 +53,7 @@ credentials with it.
   other side reports about itself, check it against every rule that keys on what the owner decided.
 - A pending entry is a computer of its own until confirmed. The manager holds the whole rule (`waits`): it does not
   group the entry on its uid, and it leaves the uid off the entry's card, because the hub lists one card a uid
-  (`dedupeMachinesByUID`). Fixing the grouping alone still hid the card. The rule stays where the grouping is decided,
+  (`machinecards.DedupeByUID`). Fixing the grouping alone still hid the card. The rule stays where the grouping is decided,
   so an older hub shows the card too and the hub's root package does not grow.
 - Assert such a state after the uids are known. Right after a first connection the entries are separate anyway, so a
   test that only waits for "two machines" passes without the fix; start merged, mark one pending, and wait for the

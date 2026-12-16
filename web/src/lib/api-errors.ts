@@ -45,6 +45,16 @@ export const MEDIA_BUDGET_CODE = "media_budget_exceeded";
 // Only the runtime knows that multiple attempts failed without a reply.
 export const CONTEXT_STALLED_CODE = "context_stalled";
 
+export const RUNTIME_STEP_DESYNC_CODE = "runtime_step_desync";
+
+const RUNTIME_STEP_DESYNC_RE =
+  /^agent executor error: expected (?:pending )?tool step at index \d+, got (?:status cortex_step_status_[a-z_]+|cortex_step_type_[a-z_]+)(?:\s+\(not run: [\w.:-]{1,80}(?:,\s*[\w.:-]{1,80}){0,7}\))?$/i;
+
+/** Whether the failed turn's text describes an agent runtime step desync (e.g. cancelled tool batch). */
+export function runtimeStepDesyncError(text?: string | null): boolean {
+  return RUNTIME_STEP_DESYNC_RE.test((text ?? "").trim());
+}
+
 const INLINE_MEDIA_BUDGET_RE =
   /mediaresolve[^.\n]{0,120}(?:inline media budget exceeded|media exceeds limit)|request inline media budget exceeded|inline media budget exceeded/i;
 
@@ -198,6 +208,7 @@ function fixCode(s: string): string | undefined {
   if (inlineMediaBudgetError(s)) return MEDIA_BUDGET_CODE;
   if (imageLimitError(s)) return IMAGE_LIMIT_CODE;
   if (contextTooLongError(s)) return CONTEXT_TOO_LONG_CODE;
+  if (runtimeStepDesyncError(s)) return RUNTIME_STEP_DESYNC_CODE;
   if (s.trimStart().startsWith("not logged in")) return "not_logged_in";
   if (s.includes("issue with the selected model")) return "model_route";
   if (s.includes("invalid api key") || s.includes("failed to authenticate") || s.includes("oauth token has expired")) return "auth_failed";
@@ -267,6 +278,7 @@ function explain(s: string, status?: number): [string, boolean | undefined] {
   if (inlineMediaBudgetError(s)) return [t("lib-api-errors.media_budget_exceeded"), false];
   if (imageLimitError(s)) return [t("lib-api-errors.images_too_large"), false];
   if (contextTooLongError(s)) return [t("lib-api-errors.context_too_long"), false];
+  if (runtimeStepDesyncError(s)) return [t("lib-api-errors.runtime_step_desync"), true];
   if (s.trimStart().startsWith("not logged in")) return [t("lib-api-errors.not_logged_in"), false];
   if (s.includes("invalid api key")) return [t("lib-api-errors.bad_key"), false];
   if (s.includes("issue with the selected model")) return [t("lib-api-errors.bad_model"), false];

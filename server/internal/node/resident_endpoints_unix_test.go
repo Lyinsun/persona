@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/hooks"
 	"github.com/nwverse/persona/server/internal/nodeclient"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -166,7 +167,7 @@ func TestResidentEndpointsSurviveManagerChanges(t *testing.T) {
 		}
 		checkEndpoints()
 	}
-	if len(openSpool(SpoolPath()).load()) != 0 || effects.Load() != 1 {
+	if len(hooks.OpenSpool(hooks.SpoolPath()).Load()) != 0 || effects.Load() != 1 {
 		t.Fatalf("replay left spool entries or repeated a side effect (calls: %d)", effects.Load())
 	}
 	select {

@@ -75,7 +75,7 @@ func newInboxReadOnlyFixture(t *testing.T, enabled bool, mode string) inboxReadO
 	fh := withFakeHub(t, n)
 	n.home = home
 	n.dir = personaDir
-	n.larkCfg, n.larkCfgAt = cfg, time.Now().Add(time.Hour)
+	n.setPolicy(cfg, time.Now().Add(time.Hour))
 	n.larkRisks = map[string]string{
 		"\x00im +messages-send":               "write",
 		"\x00im +chat-messages-list":          "read",
@@ -566,7 +566,7 @@ func TestInboxLocalReadOnlyBashRuntimesAndNoAlwaysBash(t *testing.T) {
 
 		cfg := olCfg()
 		cfg.Policy = proto.CommandGatePolicy{AllowInboxLocalReadOnlyBash: true}
-		n.larkCfg, n.larkCfgAt = cfg, time.Now().Add(time.Hour)
+		n.setPolicy(cfg, time.Now().Add(time.Hour))
 
 		hello := dshHello()
 		hello["runtime"] = agyRuntimeID

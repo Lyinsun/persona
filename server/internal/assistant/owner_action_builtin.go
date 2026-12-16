@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistant/settings"
 )
 
 type ownerBuiltinPreparation struct {
@@ -89,8 +90,8 @@ func (s *Service) prepareOwnerBuiltin(ctx context.Context, machine, session, too
 		proposal := change.card(s.lang(ctx))
 		digest := change.effectiveDigest(a.Key, a.Action, proposal)
 		display := proposal
-		if isSensitiveSettingKey(a.Key) || (change.preview != nil && change.preview.redacted) {
-			display = redactSensitiveSummary(settingCardTitle(setting, s.lang(ctx)), a.Action)
+		if settings.SensitiveKey(a.Key) || (change.preview != nil && change.preview.redacted) {
+			display = settings.RedactSensitiveSummary(settingCardTitle(setting, s.lang(ctx)), a.Action)
 		}
 		return ownerBuiltinPreparation{display: display, digest: digest, revision: change.revision,
 			modelProfileWrite: change.modelProfileWrite, profileAfter: change.profileAfter}, nil

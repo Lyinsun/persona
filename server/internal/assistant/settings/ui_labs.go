@@ -14,7 +14,10 @@ type uiLabField struct {
 	field func(*assistantwire.UILabs) *assistantwire.LabChoice
 }
 
-var uiLabFields = []uiLabField{
+var mainContextMenu = &uiLabField{"main_context_menu", func(v *assistantwire.UILabs) *assistantwire.LabChoice { return &v.MainContextMenu }}
+
+var uiLabFields = []*uiLabField{
+	{"health_main_chat", func(v *assistantwire.UILabs) *assistantwire.LabChoice { return &v.HealthMainChat }},
 	{"todo_detail_layout", func(v *assistantwire.UILabs) *assistantwire.LabChoice { return &v.TodoDetailLayout }},
 	{"verify_drawer", func(v *assistantwire.UILabs) *assistantwire.LabChoice { return &v.VerifyDrawer }},
 	{"review_report", func(v *assistantwire.UILabs) *assistantwire.LabChoice { return &v.ReviewReport }},
@@ -23,7 +26,8 @@ var uiLabFields = []uiLabField{
 	{"focused_directions", func(v *assistantwire.UILabs) *assistantwire.LabChoice { return &v.FocusedDirections }},
 	{"task_detail_tabs", func(v *assistantwire.UILabs) *assistantwire.LabChoice { return &v.TaskDetailTabs }},
 	{"rpg_role_icons", func(v *assistantwire.UILabs) *assistantwire.LabChoice { return &v.RPGRoleIcons }},
-	{"main_context_menu", func(v *assistantwire.UILabs) *assistantwire.LabChoice { return &v.MainContextMenu }},
+	mainContextMenu,
+	{"hide_leader_view_bar", func(v *assistantwire.UILabs) *assistantwire.LabChoice { return &v.HideLeaderViewBar }},
 }
 
 // UILabIDs returns the shared UI preferences advertised by the assistant profile.
@@ -54,6 +58,18 @@ func PatchUILabs(current *assistantwire.UILabs, patch assistantwire.UILabs, expe
 	updated := *current
 	for _, lab := range uiLabFields {
 		next := *lab.field(&patch)
+		if lab == mainContextMenu {
+			var want *assistantwire.LabChoice
+			if v, ok := expected[lab.id]; ok {
+				want = new(assistantwire.LabChoiceOf(v))
+			}
+			plan, err := PlanMenu(updated.MainContextMenu, menuPatchIntent(next, resets[lab.id], want))
+			if err != nil {
+				return err
+			}
+			plan.Apply(&updated)
+			continue
+		}
 		if next == assistantwire.LabUnset && !resets[lab.id] {
 			continue
 		}

@@ -130,12 +130,18 @@ jobs:
           from pathlib import Path
           root = Path(sys.argv[1])
           check = runpy.run_path(str(root / "scripts/hooks/core-change-check.py"))
-          core = check["core_paths"].core_files(check["read_files"](root / "paths"))
-          pr = json.loads(Path(sys.argv[2]).read_text())["pull_request"]
-          if core and (check["LABEL"] not in {item["name"] for item in pr["labels"]} or not check["reason"](pr["body"])):
-              print(f"::error::{len(core)} Core files changed. Add the core-change label and explain why a module "
-                    "cannot handle this change under '## Why this must change the core' in the PR body.")
+          files = check["read_files"](root / "paths")
+          pr = json.loads(Path(sys.argv[2]).read_text(encoding="utf-8"))["pull_request"]
+          labels = [item["name"] for item in pr.get("labels") or []]
+          ok, message = check["evaluate"](files, labels, pr.get("body") or "")
+          first_line = message.splitlines()[0] if message else ""
+          if not ok:
+              print(f"::error::{first_line}")
+              print(message, file=sys.stderr)
               sys.exit(1)
+          if check["core_paths"].core_files(files):
+              print(f"::notice::{first_line}")
+          print(message)
           PY
       - name: Check guide links and length
         if: steps.paths.outputs.guides == 'true'

@@ -354,3 +354,179 @@ func TestReadOnlyStreamFiltersFindTreeDuDf(t *testing.T) {
 		}
 	}
 }
+
+func TestReadOnlyPsDockerPipedStagesAndDuDfFalsePositives(t *testing.T) {
+	base := t.TempDir()
+	root := filepath.Join(base, "work")
+	secretDir := filepath.Join(base, "secret")
+	for _, d := range []string{root, secretDir} {
+		if err := os.MkdirAll(d, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(root, "source.go"), []byte("package main\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(secretDir, ".env"), []byte("KEY=1\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	allowed := []string{
+		"ps -eo pid,comm --no-headers",
+		"ps -axo pid,command",
+		"ps auxww",
+		"ps --pid=1234 --format=pid,comm",
+		"docker ps -aq",
+		"docker logs -t -n 50 app",
+		"docker compose ps -aq",
+		"git log --oneline | tac",
+		"cat source.go | fold -s -w 80",
+		"cat source.go | fmt -w 80",
+		"du -sb .",
+		"du -sg .",
+		"df -hl",
+		"df -g",
+	}
+	for _, line := range allowed {
+		raw, _ := json.Marshal(map[string]string{"command": line})
+		if v := EvaluateForDispatch(raw, root, nil); !v.Allowed {
+			t.Errorf("dispatch %q = %+v, want allowed", line, v)
+		}
+		if !Safe(raw, root) {
+			t.Errorf("card %q = false, want true", line)
+		}
+	}
+
+	refused := []string{
+		"ps auxe",
+		"ps -E",
+		"ps -eE",
+		"docker logs -f app",
+		"docker logs -ft app",
+		"git log --oneline | tac source.go",
+		"cat source.go | fold -w 80 source.go",
+		"cat source.go | fmt -w 80 ../secret/.env",
+		"du -sb ../secret",
+		"df -hl ../secret/.env",
+	}
+	for _, line := range refused {
+		raw, _ := json.Marshal(map[string]string{"command": line})
+		if v := EvaluateForDispatch(raw, root, nil); v.Allowed {
+			t.Errorf("dispatch %q = allowed, want denied", line)
+		}
+	}
+	for _, line := range []string{"du -sb ..", "df -hl .."} {
+		raw, _ := json.Marshal(map[string]string{"command": line})
+		if Safe(raw, root) {
+			t.Errorf("card %q = true, want false", line)
+		}
+	}
+}
+
+func TestReadOnlyRipgrepPasteStdinDuExplicitAndMultiFileFilterFalsePositives(t *testing.T) {
+	base := t.TempDir()
+	root := filepath.Join(base, "work")
+	sub := filepath.Join(root, "sub")
+	if err := os.MkdirAll(sub, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{
+		filepath.Join(root, "a.go"),
+		filepath.Join(root, "b.go"),
+		filepath.Join(root, "a.json"),
+		filepath.Join(root, "b.json"),
+		filepath.Join(root, "a.yaml"),
+		filepath.Join(root, "b.yaml"),
+		filepath.Join(sub, "item.txt"),
+	} {
+		if err := os.WriteFile(p, []byte("ok\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	allowed := []string{
+		"git log --oneline | rg -S fix",
+		"git log --oneline | rg --smart-case --no-line-number fix",
+		"git log --oneline | rg --color never fix",
+		"git diff | grep -a -P 'func'",
+		"cat a.yaml | yq '.a'",
+		"git log --oneline | paste -sd, -",
+		"git log --oneline | paste -s -d ',' -",
+		"git log --oneline | paste -s",
+		"git log --oneline | paste -d ',' - -",
+		"git log --oneline | sort -u -",
+		"git log --oneline | cut -d ' ' -f 1 -",
+		"cat a.go | nl -ba -",
+		"cat a.go | uniq -c -",
+		"sed -n '1,20p' a.go b.go",
+		"sed -n '1,20p' -- a.go",
+		"sed -e '1p' -e '2p' a.go b.go",
+		"jq -r '.name' a.json b.json",
+		"jq -r '.name' -- a.json b.json",
+		"awk -F: '{print $1}' a.go b.go",
+		"awk -F: '{print $1}' -- a.go",
+		"yq '.a' a.yaml b.yaml",
+		"yq '.a' -- a.yaml",
+		"du -sh sub",
+	}
+	for _, line := range allowed {
+		raw, _ := json.Marshal(map[string]string{"command": line})
+		if v := EvaluateForDispatch(raw, root, nil); !v.Allowed {
+			t.Errorf("dispatch %q = %+v, want allowed", line, v)
+		}
+		if !Safe(raw, root) {
+			t.Errorf("card %q = false, want true", line)
+		}
+	}
+
+	// When cwd is an ancestor of a runtime state directory, explicit `du -sh sub` must not
+	// be blocked by an unnecessary recursive check of `.`, while `du -sh .`, `du -sh`, and
+	// `du -sh state` remain denied.
+	stateDir := filepath.Join(root, "runtime-state")
+	if err := os.MkdirAll(stateDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		cmd  string
+		want bool
+	}{
+		{"du -sh sub", true},
+		{"du -sh .", false},
+		{"du -sh", false},
+		{"du -sh runtime-state", false},
+	} {
+		raw, _ := json.Marshal(map[string]string{"command": tc.cmd})
+		if v := EvaluateForDispatch(raw, root, nil, stateDir); v.Allowed != tc.want {
+			t.Errorf("dispatch with nested stateDir %q = %+v, want %t", tc.cmd, v, tc.want)
+		}
+	}
+
+	refused := []string{
+		"cat a.yaml | yq '.a' b.yaml",
+		"cat a.go | paste -sd, - .env",
+		"cat a.go | paste -sd, - b.go",
+		"cat a.go | paste -- -",
+		"cat a.go | sort -- -",
+		"cat a.go | uniq -c - -",
+		"sed -n '1,20p' a.go .env",
+		"sed -n '1,20p' -- .env",
+		"sed -n '1,20p' a.go -i",
+		"sed -e '1p' -f script.sed a.go",
+		"jq -r '.name' a.json .env",
+		"jq -r '.name' --rawfile k .env",
+		"awk -F: '{print $1}' a.go OFS=x",
+		"awk -F: '{print $1}' -- OFS=x",
+		"awk -F: '{print $1}' a.go .env",
+		"yq '.a' a.yaml .env",
+		"yq '.a' -i a.yaml",
+	}
+	for _, line := range refused {
+		raw, _ := json.Marshal(map[string]string{"command": line})
+		if v := EvaluateForDispatch(raw, root, nil); v.Allowed {
+			t.Errorf("dispatch %q = allowed, want denied", line)
+		}
+		if Safe(raw, root) {
+			t.Errorf("card %q = true, want false", line)
+		}
+	}
+}

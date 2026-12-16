@@ -180,7 +180,7 @@ describe("backgroundFoldCategory", () => {
       source: { kind: "followup", ...(title === undefined ? {} : { title }) },
     });
     expect(backgroundFoldCategory({ items: [input, answer(2)], source: input.source }, { leaderFocused: true })).toBeUndefined();
-    expect(kinds(chatLines([input, answer(2)], { background: true, leader: true }))).toEqual(["segment"]);
+    expect(kinds(chatLines([input, answer(2)], { background: true, leaderTimelineMode: "focused" }))).toEqual(["segment"]);
   });
 
   it.each(["limit_continue", "limit_fallback", "wake"])("keeps an own-work %s follow-up visible in leader Focused view", (state) => {
@@ -190,7 +190,7 @@ describe("backgroundFoldCategory", () => {
       source: { kind: "followup", title: "Existing request" },
     });
     expect(backgroundFoldCategory({ items: [input, answer(2)], source: input.source }, { leaderFocused: true })).toBeUndefined();
-    expect(kinds(chatLines([input, answer(2)], { background: true, leader: true }))).toEqual(["segment"]);
+    expect(kinds(chatLines([input, answer(2)], { background: true, leaderTimelineMode: "focused" }))).toEqual(["segment"]);
   });
 
   it("still folds a titled scheduled follow-up that does not continue own work", () => {

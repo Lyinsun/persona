@@ -816,9 +816,11 @@ agents.control       POST /api/v1/agents/sessions/{id}/read
 -                    POST /api/v1/assistant/autonomy/audit/{id}/rollback
 -                    POST /api/v1/assistant/calls/{id}/state
 -                    POST /api/v1/assistant/captures
+-                    POST /api/v1/assistant/conversation-groups/apply
 -                    POST /api/v1/assistant/conversation-groups/rename
 -                    POST /api/v1/assistant/conversation-switches
 assistant.ask        POST /api/v1/assistant/conversations
+-                    POST /api/v1/assistant/conversations/organize
 -                    POST /api/v1/assistant/conversations/{id}/archive
 -                    POST /api/v1/assistant/conversations/{id}/aside
 -                    POST /api/v1/assistant/conversations/{id}/aside/promote
@@ -1262,6 +1264,7 @@ todos.write          POST /api/v1/todos/{id}/decisions
 -                    POST /api/v1/todos/{id}/merge
 -                    POST /api/v1/todos/{id}/pipeline
 -                    POST /api/v1/todos/{id}/pipeline/cancel
+-                    POST /api/v1/todos/{id}/pipeline/dispatch
 -                    POST /api/v1/todos/{id}/pipeline/hot-swap
 -                    POST /api/v1/todos/{id}/pipeline/receipt
 tasks.plan           POST /api/v1/todos/{id}/plans

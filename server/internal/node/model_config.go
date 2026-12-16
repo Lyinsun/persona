@@ -21,6 +21,7 @@ import (
 
 // modelExecution is non-secret per-turn execution metadata supplied by the hub.
 type modelExecution struct {
+	startEcho     *echoRecord
 	ModelAliases  *proto.ModelAliases `json:"-"`
 	ExplicitModel string              `json:"-"`
 	Source        modelhttp.Source    `json:"ModelSource,omitzero"`

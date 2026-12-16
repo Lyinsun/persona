@@ -338,7 +338,7 @@ func (s *Service) realProgressAt(agents []proto.Session) time.Time {
 	defer b.mu.Unlock()
 	for _, c := range agents {
 		if w := b.m[[2]string{c.MachineID, c.SessionID}]; w != nil {
-			at = stuckLater(at, w.progressAt)
+			at = w.Latest(at, false)
 		}
 	}
 	return at

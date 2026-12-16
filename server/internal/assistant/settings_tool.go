@@ -121,13 +121,6 @@ func (c *ownChange) effectiveDigest(key, action, cardText string) string {
 }
 
 func isSensitiveSettingKey(key string) bool { return settings.SensitiveKey(key) }
-func changedExcerpt(before, after string) (string, string) {
-	return settings.ChangedExcerpt(before, after)
-}
-func redactJSONForPreview(raw json.RawMessage) string { return settings.RedactJSONForPreview(raw) }
-func redactSensitiveSummary(title, action string) string {
-	return settings.RedactSensitiveSummary(title, action)
-}
 
 func (c *ownChange) approvalPreview(l i18n.Lang, title, footer string, sensitive bool) *settings.Preview {
 	if sensitive {
@@ -307,6 +300,9 @@ func (s *Service) allOwnSettings() []ownSetting {
 				return settings.NormalizeExtensionInstructionsMode(s.settings(ctx).ExtensionInstructionsMode), nil
 			},
 			set: s.setExtensionInstructionsMode},
+		s.compactSetting(settings.CompactInstructionsModeKey, func(c prompts.CompactInstructionsConfig) string { return c.Mode }),
+		s.compactSetting(settings.CompactInstructionsCustomKey, func(c prompts.CompactInstructionsConfig) string { return c.Custom }),
+		s.compactSetting(settings.CompactSummaryMaxBytesKey, func(c prompts.CompactInstructionsConfig) string { return fmt.Sprint(c.MaxBytes) }),
 		s.offByDefaultBoolSetting("assistant.conversation_topics_context", "assistant-settings_tool.change_conversation_topics_context", getSet,
 			func(v *Settings) **bool { return &v.ConversationTopicsContext }),
 		s.offByDefaultBoolSetting("assistant.conversation_topics_auto", "assistant-settings_tool.change_conversation_topics_auto", getSet,
@@ -912,11 +908,11 @@ func (s *Service) prepareManagedSettingForBatch(ctx context.Context, action, key
 	}
 	proposal := ch.card(l)
 	digest := ch.effectiveDigest(o.Key, action, proposal)
-	sensitive := isSensitiveSettingKey(o.Key) || (ch.preview != nil && ch.preview.redacted)
+	sensitive := settings.SensitiveKey(o.Key) || (ch.preview != nil && ch.preview.redacted)
 	title := settingCardTitle(o, l)
 	cardSummary := proposal
 	if sensitive {
-		cardSummary = redactSensitiveSummary(title, action)
+		cardSummary = settings.RedactSensitiveSummary(title, action)
 	}
 	prev := ch.approvalPreview(l, title, "", sensitive)
 	class := ch.decisionClass
@@ -1021,11 +1017,11 @@ func (s *Service) ownSettingActionExact(ctx context.Context, call ToolCall, o ow
 	l := s.lang(ctx)
 	proposal := change.card(l)
 	expectedDigest := change.effectiveDigest(o.Key, action, proposal)
-	sensitive := isSensitiveSettingKey(o.Key) || (change.preview != nil && change.preview.redacted)
+	sensitive := settings.SensitiveKey(o.Key) || (change.preview != nil && change.preview.redacted)
 	title := settingCardTitle(o, l)
 	cardSummary := proposal
 	if sensitive {
-		cardSummary = redactSensitiveSummary(title, action)
+		cardSummary = settings.RedactSensitiveSummary(title, action)
 	}
 	if execution != nil {
 		if change.apply == nil || !ownerChangeMatches(change, cardSummary, expectedDigest, execution.Item) {
@@ -1391,7 +1387,7 @@ func (s *Service) setNotes(ctx context.Context, v json.RawMessage) (*ownChange, 
 	if s.store() == nil {
 		return nil, errors.New("no database on this hub")
 	}
-	shownBefore, shownAfter := changedExcerpt(before, text)
+	shownBefore, shownAfter := settings.ChangedExcerpt(before, text)
 	applyFn := func(ctx context.Context) (string, error) {
 		if _, err := s.updateSettingsChecked(ctx, func(v *Settings) error {
 			v.Notes = &text
@@ -2718,4 +2714,14 @@ func (s *Service) setModelTiers(ctx context.Context, raw json.RawMessage) (*ownC
 		}
 	}
 	return ch, nil
+}
+
+// compactSetting binds one independent-key compact setting; validation/card/apply live in settings (#32648).
+func (s *Service) compactSetting(key string, get func(prompts.CompactInstructionsConfig) string) ownSetting {
+	return ownSetting{Setting: settings.ManagerEntry(key, []string{"get", "set"}),
+		get: func(ctx context.Context) (string, error) { return get(settings.ReadCompact(ctx, s.store())), nil },
+		set: func(ctx context.Context, raw json.RawMessage) (*ownChange, error) {
+			sum, card, apply, err := settings.CompactWrite(ctx, s.store(), key, raw, s.lang(ctx), s.settingsChanged)
+			return &ownChange{summary: sum, cardText: card, apply: apply}, err
+		}}
 }

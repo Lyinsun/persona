@@ -170,6 +170,7 @@ type transientTestHost struct {
 	sendOnceIDs []string
 	onSend      func(attempt int, params map[string]any) error
 	items       []proto.Item
+	readTurn    func(context.Context) bool
 	pushes      []assistantwire.Notification
 	sendUnknown func(error) bool
 }
@@ -263,8 +264,10 @@ func (h *transientTestHost) ScheduleFailureTarget(context.Context, Task) (string
 }
 func (h *transientTestHost) GateRun(context.Context, Task) error                         { return nil }
 func (h *transientTestHost) RetargetFormerMainTask(context.Context, *Task, *ScheduleRun) {}
-func (h *transientTestHost) PrepareWorkoutRun(_ context.Context, t Task) (Task, string)  { return t, "" }
-func (h *transientTestHost) SettingsMachineID(context.Context) string                    { return "mac" }
+func (h *transientTestHost) PrepareWorkoutRun(_ context.Context, t Task) (Task, WorkoutRouting) {
+	return t, WorkoutRouting{}
+}
+func (h *transientTestHost) SettingsMachineID(context.Context) string { return "mac" }
 func (h *transientTestHost) WorkEntry([2]string) (db.SessionWork, bool) {
 	return db.SessionWork{}, false
 }
@@ -287,7 +290,10 @@ func (h *transientTestHost) SendUnknown(err error) bool {
 	}
 	return err != nil && !errors.Is(err, rpc.ErrNotSent)
 }
-func (h *transientTestHost) LastTurnItems(context.Context, string, string) ([]proto.Item, bool) {
+func (h *transientTestHost) LastTurnItems(ctx context.Context, _, _ string) ([]proto.Item, bool) {
+	if h.readTurn != nil && !h.readTurn(ctx) {
+		return nil, false
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if len(h.items) == 0 {
@@ -1017,6 +1023,88 @@ func TestWatchScheduledRunNonRetryableAndAlreadyNotifiedNeverRetry(t *testing.T)
 			})
 		})
 	}
+}
+
+func TestWatchScheduledRunDoesNotReplayLateNotifiedFailure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const (
+			poll        = 100 * time.Millisecond
+			watchWindow = 500 * time.Millisecond
+			errText     = "API Error: 503 Service Unavailable"
+		)
+		runCtx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		now := time.Now().UTC()
+		sess := proto.Session{
+			MachineID: "mac", SessionID: "chat-1", Assistant: true,
+			Status: proto.StatusWorking, State: proto.StateWorking, UpdatedAt: now,
+		}
+		c, h, base := newTransientHarness(t, "job", runCtx, sess)
+		c.SetTurnPoll(poll)
+		c.SetTransientRetryPolicy(3, 3, 5*time.Second, 30*time.Second, 10*time.Second, 30*time.Second)
+		task := Task{
+			ID: "job", Title: "Routine", Prompt: "Check status", Repeat: RepeatInterval,
+			EveryMinutes: 60, Enabled: true, MachineID: "mac", SessionID: "chat-1", LastRun: now,
+		}
+		run := ScheduleRun{
+			ID: "run_0", Kind: "routine", RefID: task.ID, Title: task.Title,
+			Due: now, At: now, Of: now, Status: RunOK, Phase: assistantwire.ScheduleRunning,
+			MachineID: "mac", SessionID: "chat-1",
+		}
+		c.sched.Tasks, c.sched.Runs = []Task{task}, []ScheduleRun{run}
+
+		deadline := now.Add(watchWindow)
+		var readSpannedDeadline bool
+		h.readTurn = func(ctx context.Context) bool {
+			started := time.Now()
+			select {
+			case <-ctx.Done():
+				return false
+			case <-time.After(watchWindow):
+				readSpannedDeadline = readSpannedDeadline || started.Before(deadline) && time.Now().After(deadline)
+				return true
+			}
+		}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			c.WatchScheduledRun(run, task, assistantwire.Device{ID: "mac", Name: "mac", Online: true},
+				ScheduledRunWatch{Timeout: watchWindow})
+		}()
+		synctest.Wait()
+		<-time.After(poll)
+		synctest.Wait()
+
+		h.setItems(
+			proto.Item{ID: "u1", Role: "user", Kind: proto.KindText, Text: task.Prompt,
+				Source: &proto.MessageSource{Kind: proto.SourcePatrol, ScheduleRunID: run.ID}},
+			proto.Item{ID: "tu1", Role: "assistant", Kind: proto.KindToolUse, ToolName: "notify_user", ToolUseID: "c1"},
+			proto.Item{ID: "tr1", Role: "user", Kind: proto.KindToolResult, ToolUseID: "c1", Text: "sent"},
+			proto.Item{ID: "e1", Role: "assistant", Kind: proto.KindText, Text: errText},
+		)
+		sess.Status, sess.State = proto.StatusDone, proto.StateIdle
+		sess.TurnError, sess.TurnErrorKind, sess.TurnErrorCode = errText, proto.TurnErrorTransient, proto.TurnErrorUpstreamUnavailable
+		sess.UpdatedAt = time.Now().UTC()
+		base.SetSessions("mac", sess)
+		<-time.After(RunRetryDelay + time.Second)
+		synctest.Wait()
+
+		if sends, _ := h.sendRecords(); len(sends) != 0 {
+			t.Fatalf("failed turn was replayed %d times", len(sends))
+		}
+		select {
+		case <-done:
+		default:
+			t.Fatal("watcher did not finish")
+		}
+		if !readSpannedDeadline {
+			t.Fatal("no transcript read completed across the watch deadline")
+		}
+		_, runs := scheduleState(c)
+		if len(runs) != 1 || runs[0].Phase != assistantwire.ScheduleFailed || runs[0].Error != errText {
+			t.Fatalf("runs = %+v, want one failed run with the 503 error", runs)
+		}
+	})
 }
 
 func TestWatchScheduledRunTransientRetryContextCancelExitsImmediately(t *testing.T) {

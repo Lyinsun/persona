@@ -53,8 +53,8 @@ func runtimeCLIRig(t *testing.T, mode string, space, remote bool) (*Node, *fakeH
 	// Use an absolute interpreter so replacing PATH in the explicit bypass control works too.
 	code := "#!" + python + "\nimport json,sys\nif '--help' in sys.argv:\n print('Risk: write')\nelse:\n with open(" + fmt.Sprintf("%q", calls) + ",'a') as f: f.write(json.dumps(sys.argv[1:])+'\\n')\n print('{}')\n"
 	writeExecutable(t, real, code)
-	n.larkCfg = proto.AssistantLark{CLI: &proto.LarkCLI{Bin: real, Profile: "work"}}
-	n.larkCfgAt = time.Now().Add(time.Hour)
+	n.setPolicy(proto.AssistantLark{CLI: &proto.LarkCLI{Bin: real, Profile: "work"}}, n.policy.Snapshot().FetchedAt())
+	n.setPolicy(n.policyConfig(), time.Now().Add(time.Hour))
 	n.larkRisks = map[string]string{"work\x00docs +update": "write", "work\x00docs list": "read", "work\x00docs get": "read", "work\x00docs search": "read", "work\x00im +messages-send": "write", "work\x00drive files delete": "high-risk-write", "work\x00docs dangerous": "high-risk-write", "work\x00custom unknown": ""}
 	n.procs[testThread] = &assistantProc{id: testThread, agent: "claude", cwd: cwd, exited: make(chan struct{})}
 	n.noteModes(testThread, mode, "")
@@ -70,7 +70,7 @@ func runtimeCLIRig(t *testing.T, mode string, space, remote bool) (*Node, *fakeH
 	}
 	t.Cleanup(func() { gp.releaseSession(testThread) })
 	t.Cleanup(gp.close)
-	n.writeLarkCLIWrapper(cwd, n.larkCfg.CLI)
+	n.writeLarkCLIWrapper(cwd, n.policyConfig().CLI)
 	return n, hub, cwd, base, calls
 }
 
@@ -125,9 +125,11 @@ func TestLarkCLIReadonlySocket(t *testing.T) {
 	n, hub, _, _, calls := runtimeCLIRig(t, proto.ModeBypass, false, false)
 	t.Setenv("PERSONA_HOME", shortTempDir(t))
 	t.Setenv("PERSONA_LARK_CLI_GATE", "")
-	n.larkCfg.Rules = []proto.LarkRule{{Method: "CLI", Path: "/docs/get", Action: "deny"}, {Method: "CLI", Path: "/docs/list", Action: "confirm"}}
+	n.editPolicy(func(c *proto.AssistantLark) {
+		c.Rules = []proto.LarkRule{{Method: "CLI", Path: "/docs/get", Action: "deny"}, {Method: "CLI", Path: "/docs/list", Action: "confirm"}}
+	})
 	// Even an upstream read rating must not authorize downloads or exports.
-	writeExecutable(t, n.larkCfg.CLI.Bin, "#!/bin/sh\ncase \"$*\" in\n*' --help') echo 'Risk: read';;\n*) echo \"$*\" >> "+shellQuote(calls)+";;\nesac\n")
+	writeExecutable(t, n.policyConfig().CLI.Bin, "#!/bin/sh\ncase \"$*\" in\n*' --help') echo 'Risk: read';;\n*) echo \"$*\" >> "+shellQuote(calls)+";;\nesac\n")
 	n.runtimes = newRuntimeRegistry()
 	if _, err := n.listenOnce(t.Context()); err != nil {
 		t.Fatal(err)
@@ -180,19 +182,17 @@ func TestLarkCLIReadonlySocket(t *testing.T) {
 func TestLarkCLIReadonlyStaleProof(t *testing.T) {
 	n, _, _, _, _ := runtimeCLIRig(t, proto.ModeDefault, false, false)
 	n.observeAssistantLarkTransport()
-	cfg, gen := n.larkCfg, n.larkCfgGen
+	cfg, gen := n.policyConfig(), n.policy.Snapshot().Generation()
 	allowed := func() bool { return n.larkCLIReadonlyReply(t.Context(), cfg, gen, cfg.CLI.Bin).Allow }
 	if !allowed() {
 		t.Fatal("current proof rejected")
 	}
-	n.mu.Lock()
-	n.invalidateAssistantLarkLocked()
-	n.larkCfgInvalid, n.larkCfgAt = false, time.Now()
-	n.mu.Unlock()
+	n.policy.Invalidate()
+	n.setPolicy(n.policyConfig(), time.Now())
 	if allowed() {
 		t.Fatal("old generation accepted after refresh")
 	}
-	gen = n.larkCfgGen
+	gen = n.policy.Snapshot().Generation()
 	n.observeAssistantLarkTransportState(n.larkCfgTransport+1, false)
 	if allowed() {
 		t.Fatal("transport change accepted")
@@ -236,10 +236,14 @@ func TestLarkCLIRuntimePolicies(t *testing.T) {
 			// rules go in under it too, or go test -race reports this write against that read.
 			n.mu.Lock()
 			if tc.deny {
-				n.larkCfg.Rules = []proto.LarkRule{{Method: "*", Path: "**", Action: "deny"}, {Method: "*", Path: "**", Action: "allow"}}
+				n.editPolicy(func(c *proto.AssistantLark) {
+					c.Rules = []proto.LarkRule{{Method: "*", Path: "**", Action: "deny"}, {Method: "*", Path: "**", Action: "allow"}}
+				})
 			}
 			if tc.allow {
-				n.larkCfg.Rules = []proto.LarkRule{{Method: "CLI", Path: "/im/+messages-send", Action: "allow"}}
+				n.editPolicy(func(c *proto.AssistantLark) {
+					c.Rules = []proto.LarkRule{{Method: "CLI", Path: "/im/+messages-send", Action: "allow"}}
+				})
 			}
 			n.mu.Unlock()
 			argv, _ := json.Marshal(append([]string{"lark-cli"}, tc.args...))
@@ -256,7 +260,7 @@ func TestLarkCLIRuntimeShimBypasses(t *testing.T) {
 	for _, kind := range []string{"absolute", "PATH"} {
 		t.Run(kind, func(t *testing.T) {
 			n, hub, cwd, base, calls := runtimeCLIRig(t, proto.ModeBypass, false, false)
-			bin := n.larkCfg.CLI.Bin
+			bin := n.policyConfig().CLI.Bin
 			argv, _ := json.Marshal([]string{bin, "im", "+messages-send"})
 			script := "import subprocess\nsubprocess.run(" + string(argv) + ",check=True)\n"
 			if kind == "PATH" {
@@ -325,7 +329,9 @@ func TestLarkCLIRuntimeCodexBypassWithoutCommandCallback(t *testing.T) {
 
 func TestLarkCLIRuntimeKeepsIdentifiedStaticDeny(t *testing.T) {
 	n, hub, cwd, _, _ := runtimeCLIRig(t, proto.ModeBypass, false, false)
-	n.larkCfg.Rules = []proto.LarkRule{{Method: "GET", Path: "/documents/**", Action: "deny"}}
+	n.editPolicy(func(c *proto.AssistantLark) {
+		c.Rules = []proto.LarkRule{{Method: "GET", Path: "/documents/**", Action: "deny"}}
+	})
 	decision, _, err := n.larkCheck(context.Background(), testThread, cwd, "lark-cli api GET /documents/example", proto.Interaction{SessionID: testThread, Cwd: cwd})
 	if err != nil || decision != "deny" || len(hub.interactions()) != 0 {
 		t.Fatalf("identified deny lost before deferral: %q %v", decision, err)

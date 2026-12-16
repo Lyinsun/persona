@@ -296,6 +296,7 @@ type MachineFact struct {
 	runtimes            RuntimeNameList
 	channels            ChannelNameList
 	notLoggedInChannels ChannelNameList
+	signedInStandIn     opt.Option[ChannelName]
 	pools               PoolNameList
 	pairOffers          MachinePairOfferList
 	unhealthyPairs      UnhealthyPairList
@@ -352,6 +353,12 @@ func (b MachineFactBuilder) WithPairOffers(offers MachinePairOfferList) MachineF
 	m := b.machineFactBuilder
 	m.pairOffers = offers
 	return MachineFactBuilder{machineFactBuilder: m}
+}
+
+// WithSignedInStandIn supplies the New Agent pick for a signed-out default.
+func (b MachineFactBuilder) WithSignedInStandIn(ch ChannelName) MachineFactBuilder {
+	b.machineFactBuilder.signedInStandIn = opt.Some(ch)
+	return b
 }
 
 // WithUnhealthyPairs sets actively failing (runtime, channel) pairs on this computer so default candidate selection skips them.

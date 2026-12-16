@@ -73,6 +73,27 @@ receipt does not create another sentence; refusals and uncertain delivery remain
 Strength Training Starts automation, the option to say it in Health instead, and system-controlled confirmation.
 See [App Intents](../apple/intents.md) for the action and receipt behavior.
 
+## Ongoing Health conversation
+
+In Web Settings › Labs, **Ongoing Health conversation** is off until you turn it on. It is
+for people who want Tell Health and automatic workout reports in one place over time.
+The setting applies to the default assistant, so Tell Health and workout reports from any
+device go to the same Health conversation. Web also opens that conversation when you enter
+Health. A conversation link, the history picker, and **New Chat** still open the chat or
+draft you chose.
+
+The first automatic message or first message in a new Health chat selects the ongoing
+conversation. You can open other Health chats without changing where automatic reports go.
+When the selected conversation is deleted, archived, or no longer available, the next
+automatic message or new Health chat can select its replacement. The hub stores a logical
+session reference in `health.main_chat`, so changing the active segment preserves the
+conversation and its history.
+
+Turning the setting off restores daily Tell Health and strength chats and a separate chat
+for other automatic workout reports. Conversations and drafts stay in history. Turning it
+back on resumes the saved ongoing conversation if it is still available. Native clients
+benefit from the hub's automatic routing and keep their existing Health navigation.
+
 ## Why split it out
 
 Health information is more private than work information, and longer-lived: allergies, medications, checkup results need to stay useful once recorded, but they should not show up in the context of work chats,

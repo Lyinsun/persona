@@ -54,10 +54,12 @@ func TestCustomCwdRuntimeAssistantCommandGateAndBypass(t *testing.T) {
 			assistantHub(hub)
 			_ = prepareRuntimeAssistantEnvironment(t, n, false)
 			n.mu.Lock()
-			n.larkCfg.Gates[0].Rules = []proto.LarkRule{
-				{Method: "GET", Path: "/**", Action: "allow"},
-				{Method: "DELETE", Path: "/forbidden", Action: "deny"},
-			}
+			n.editPolicy(func(c *proto.AssistantLark) {
+				c.Gates[0].Rules = []proto.LarkRule{
+					{Method: "GET", Path: "/**", Action: "allow"},
+					{Method: "DELETE", Path: "/forbidden", Action: "deny"},
+				}
+			})
 			n.mu.Unlock()
 
 			customCwd := filepath.Join(t.TempDir(), "custom-workdir")
@@ -326,10 +328,12 @@ func TestRuntimeAssistantIdentitySecurityBoundaries(t *testing.T) {
 	assistantHub(hub)
 	_ = prepareRuntimeAssistantEnvironment(t, n, false)
 	n.mu.Lock()
-	n.larkCfg.Gates[0].Rules = []proto.LarkRule{
-		{Method: "GET", Path: "/**", Action: "allow"},
-		{Method: "DELETE", Path: "/forbidden", Action: "deny"},
-	}
+	n.editPolicy(func(c *proto.AssistantLark) {
+		c.Gates[0].Rules = []proto.LarkRule{
+			{Method: "GET", Path: "/**", Action: "allow"},
+			{Method: "DELETE", Path: "/forbidden", Action: "deny"},
+		}
+	})
 	n.mu.Unlock()
 
 	customCwd := filepath.Join(t.TempDir(), "custom-workdir")

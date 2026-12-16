@@ -13,6 +13,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/execpolicy"
+	"github.com/nwverse/persona/server/internal/hooks"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/writeboundary"
@@ -37,16 +39,6 @@ func (n *Node) writeBoundaryRoots(cfg proto.AssistantWriteBoundary, cwd string) 
 	return roots
 }
 
-// mainWriteBoundaryKnown is the main conversation's boundary for a policy read together with whether it is current
-// (assistantLarkKnown): one that is not (invalidated, or kept from an earlier connection) enforces with no writable
-// roots, decided from that same read rather than a later look at the invalidation flag.
-func (n *Node) mainWriteBoundaryKnown(cfg proto.AssistantLark, cwd string, known bool) writeboundary.Boundary {
-	if !known {
-		return writeboundary.New(string(proto.AssistantWriteEnforce), n.home, nil)
-	}
-	return writeboundary.New(string(cfg.WriteBoundary.Mode), n.home, n.writeBoundaryRoots(cfg.WriteBoundary, cwd))
-}
-
 // protectedHook: the hook handled on ctx says its conversation was started with the main conversation's write boundary
 // (nodeclient.Request.WriteBoundary, from PERSONA_MAIN_WRITE_BOUNDARY), or ctx carries a Codex process's word for it
 // (withWriteBoundaryVouched). It only ever makes a check stricter.
@@ -54,8 +46,7 @@ func protectedHook(ctx context.Context) bool {
 	if vouched, _ := ctx.Value(writeBoundaryVouchedKey{}).(bool); vouched {
 		return true
 	}
-	hc := hookCallOf(ctx)
-	return hc != nil && hc.sent.WriteBoundary
+	return hooks.Protected(ctx)
 }
 
 type writeBoundaryVouchedKey struct{}
@@ -90,50 +81,17 @@ func (n *Node) writeBoundaryTarget(ctx context.Context, session string) (cwd str
 	return "", false, false
 }
 
-// tighten is d for a conversation only its hook vouches for: an explicit allow becomes no decision (the usual
-// permissions), so the hook's word can only make a check stricter.
-func tighten(d writeboundary.Decision, vouched bool) writeboundary.Decision {
-	if vouched && d.Action() == writeboundary.Allow {
-		return writeboundary.Decision{}
-	}
-	return d
-}
-
-// unknownPolicyBoundary is the boundary a protected conversation gets while the node has no policy to go by
-// (assistantLarkKnown false and none kept): enforce with no writable roots, as for an invalidated policy, so a
-// read-only command still passes. check runs it; a refusal says the operation cannot be verified now.
-func (n *Node) unknownPolicyBoundary(ctx context.Context, check func(writeboundary.Boundary) writeboundary.Decision) writeboundary.Decision {
-	d := check(writeboundary.New(string(proto.AssistantWriteEnforce), n.home, nil))
-	if d.Action() == writeboundary.Confirm || d.Action() == writeboundary.Deny {
-		return d.AsDenied().WithReason(unknownPolicyReason(ctx))
-	}
-	return d
-}
-
 func (n *Node) fileBoundaryDecision(ctx context.Context, session, cwd, tool string, raw json.RawMessage, explicitPaths []string) writeboundary.Decision {
 	convCwd, vouched, ok := n.writeBoundaryTarget(ctx, session)
 	if !ok {
 		return writeboundary.Decision{}
 	}
-	cfg, known := n.assistantLarkKnown(ctx)
-	// No current policy, and one held (invalidated, kept, or taken from the record) or a hook that says the
-	// conversation was started with the boundary: its writes are refused as unverifiable.
-	if !known && (!cfg.WriteBoundary.IsZero() || protectedHook(ctx)) {
-		return tighten(n.unknownPolicyBoundary(ctx, func(b writeboundary.Boundary) writeboundary.Decision {
-			if explicitPaths != nil {
-				return b.CheckPaths(cwd, explicitPaths)
-			}
-			return b.CheckTool(tool, cwd, raw)
-		}), vouched)
-	}
-	if cfg.WriteBoundary.IsZero() {
-		return writeboundary.Decision{}
-	}
-	boundary := n.mainWriteBoundaryKnown(cfg, convCwd, known)
-	if explicitPaths != nil {
-		return tighten(boundary.CheckPaths(cwd, explicitPaths), vouched)
-	}
-	return tighten(boundary.CheckTool(tool, cwd, raw), vouched)
+	return n.checkWrite(ctx, n.policySnapshot(ctx), convCwd, vouched, func(b writeboundary.Boundary) writeboundary.Decision {
+		if explicitPaths != nil {
+			return b.CheckPaths(cwd, explicitPaths)
+		}
+		return b.CheckTool(tool, cwd, raw)
+	})
 }
 
 // resolveWriteBoundary returns false for a decision that should flow through
@@ -161,20 +119,18 @@ func (n *Node) resolveWriteBoundary(ctx context.Context, ix proto.Interaction, d
 	return proto.Resolution{Allow: proto.Bool(true)}, true, nil
 }
 
-// writeBoundaryBash is the boundary's decision on a shell command; known says cfg is a fetched, current policy
-// (assistantLarkKnown).
-func (n *Node) writeBoundaryBash(ctx context.Context, cfg proto.AssistantLark, known bool, session, cwd, command string) writeboundary.Decision {
+func (n *Node) checkWrite(ctx context.Context, policy execpolicy.Snapshot, cwd string, vouched bool, check func(writeboundary.Boundary) writeboundary.Decision) writeboundary.Decision {
+	return policy.Check(protectedHook(ctx), vouched, n.home, func(b proto.AssistantWriteBoundary) []string {
+		return n.writeBoundaryRoots(b, cwd)
+	}, unknownPolicyReason(ctx), check)
+}
+
+func (n *Node) writeBoundaryBash(ctx context.Context, policy execpolicy.Snapshot, session, cwd, command string) writeboundary.Decision {
 	convCwd, vouched, ok := n.writeBoundaryTarget(ctx, session)
 	if !ok {
 		return writeboundary.Decision{}
 	}
-	if !known && (!cfg.WriteBoundary.IsZero() || protectedHook(ctx)) { // as fileBoundaryDecision
-		return tighten(n.unknownPolicyBoundary(ctx, func(b writeboundary.Boundary) writeboundary.Decision { return b.CheckCommand(cwd, command) }), vouched)
-	}
-	if cfg.WriteBoundary.IsZero() {
-		return writeboundary.Decision{}
-	}
-	return tighten(n.mainWriteBoundaryKnown(cfg, convCwd, known).CheckCommand(cwd, command), vouched)
+	return n.checkWrite(ctx, policy, convCwd, vouched, func(b writeboundary.Boundary) writeboundary.Decision { return b.CheckCommand(cwd, command) })
 }
 
 type runtimeMainConversationKey struct{}
@@ -205,10 +161,7 @@ func (n *Node) runtimeWriteBoundary(ctx context.Context, h *runtimeConn, cwd str
 	if !main {
 		return runtimeWriteProfile{}, nil
 	}
-	n.assistantLark(ctx)
-	n.mu.Lock()
-	cfg, generation := n.larkCfg.WriteBoundary, n.larkWriteGeneration
-	n.mu.Unlock()
+	cfg, generation, _ := n.policySnapshot(ctx).Boundary()
 	profile := runtimeWriteProfile{active: !cfg.IsZero(), generation: generation}
 	if !profile.active {
 		return profile, nil
@@ -340,115 +293,32 @@ func (n *Node) assistantWriteLaunchPolicyCurrent(ctx context.Context, execution 
 	if !execution.IsMain || execution.Origin == originInbox {
 		return proto.AssistantWriteBoundary{}, true, true
 	}
-	lark, current := n.assistantLarkKnown(ctx)
-	cfg := lark.WriteBoundary
-	if cfg.IsZero() {
-		return proto.AssistantWriteBoundary{}, current, current
-	}
-	// Confirm, enforce and the L1 allowlist are all read by the hook on use.
-	// Restart only for changes to the registered hooks or the OS profile.
-	cfg.Mode = proto.AssistantWriteEnforce
-	if !cfg.OSSandbox {
-		cfg.WritableRoots = nil
-	}
-	return cfg, true, current
+	return n.policySnapshot(ctx).LaunchPolicy()
 }
 
-// sandboxKeptWhileUnverified says own, the boundary a process was started with, goes first over held, a policy the
-// node holds but cannot verify: held would drop the OS sandbox own has.
-func sandboxKeptWhileUnverified(own, held proto.AssistantWriteBoundary) bool {
-	return own.OSSandbox && !held.OSSandbox
+func keepLaunch(store interface {
+	Keep(string, proto.AssistantWriteBoundary)
+}, p *assistantProc) {
+	if p != nil && (p.agent == "claude" || p.agent == "codex") {
+		store.Keep(p.id, p.writeLaunchPolicy)
+	}
 }
 
-// keptWriteLaunchPolicy records in kept, and returns, the boundary p was started with when p is a conversation's Claude
-// or Codex process that is taken out or has exited, however it ends (takeAssistantLocked, detachReaped, and the resident keeper
-// between two connections): a replacement started while the node has no policy to go by starts with it
-// (launchWritePolicy), so no restart drops the boundary. Another agent's process, a spare or a process started without
-// the boundary leaves kept as it is.
-func keptWriteLaunchPolicy(kept map[string]proto.AssistantWriteBoundary, p *assistantProc) map[string]proto.AssistantWriteBoundary {
-	if p == nil || p.id == "" || (p.agent != "claude" && p.agent != "codex") || p.writeLaunchPolicy.IsZero() {
-		return kept
-	}
-	if kept == nil {
-		kept = map[string]proto.AssistantWriteBoundary{}
-	}
-	kept[p.id] = p.writeLaunchPolicy
-	return kept
-}
-
-// mergeWriteLaunchKept adds what from keeps that into does not have yet, and returns into.
-func mergeWriteLaunchKept(into, from map[string]proto.AssistantWriteBoundary) map[string]proto.AssistantWriteBoundary {
-	for id, policy := range from {
-		if _, ok := into[id]; ok {
-			continue
-		}
-		if into == nil {
-			into = map[string]proto.AssistantWriteBoundary{}
-		}
-		into[id] = policy
-	}
-	return into
-}
-
-// launchWritePolicy is the write boundary a new process of conversation id starts with: the policy's when the node has
-// one to go by (and what was kept for id is then forgotten once that policy is current), else the one its previous
-// Claude or Codex process was started with, kept until a main start with a current policy; empty when neither says so.
-// A policy that cannot be verified does not take away the OS sandbox the previous process had. A start that is not the
-// main conversation's own takes no boundary and leaves what is kept for the conversation's next main start.
 func (n *Node) launchWritePolicy(ctx context.Context, id string, execution modelExecution) proto.AssistantWriteBoundary {
 	if !execution.IsMain || execution.Origin == originInbox {
 		return proto.AssistantWriteBoundary{}
 	}
-	policy, known, current := n.assistantWriteLaunchPolicyCurrent(ctx, execution)
-	launch := func() proto.AssistantWriteBoundary {
-		n.mu.Lock()
-		defer n.mu.Unlock()
-		if kept, ok := n.writeLaunchKept[id]; ok && !current && sandboxKeptWhileUnverified(kept, policy) {
-			return kept // a policy that cannot be verified does not drop the OS sandbox the predecessor had
-		}
-		if known {
-			if _, ok := n.writeLaunchKept[id]; ok && current {
-				if policy.IsZero() {
-					delete(n.writeLaunchKept, id) // the boundary is off
-				} else {
-					n.writeLaunchKept[id] = policy // still the protected main one, kept should this start fail
-				}
-			}
-			return policy
-		}
-		return n.writeLaunchKept[id]
-	}()
-	return launch
+	n.policySnapshot(ctx)
+	return n.policy.Launch(id)
 }
 
-// hasWriteLaunchKept reports whether a write boundary is kept for a replacement of conversation id's Claude or Codex process.
-func (n *Node) hasWriteLaunchKept(id string) bool {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	_, ok := n.writeLaunchKept[id]
-	return ok
-}
-
-// currentWritePolicy is the node's boundary policy, its generation (larkWriteGeneration, which every change of it
-// moves on), and whether it was fetched and is current (assistantLarkKnown): what a hook decided under a policy is
-// relied on later only while that policy, at that generation, is still current.
+func (n *Node) hasWriteLaunchKept(id string) bool { return n.policy.HasLaunch(id) }
 func (n *Node) currentWritePolicy(ctx context.Context) (proto.AssistantWriteBoundary, int64, bool) {
-	cfg, known := n.assistantLarkKnown(ctx)
-	return cfg.WriteBoundary, n.writePolicyGeneration(), known
+	return n.policySnapshot(ctx).Boundary()
 }
 
-func (n *Node) writePolicyGeneration() int64 {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	return n.larkWriteGeneration
-}
-
-// forgetWriteLaunchKept drops what is kept for a replacement of conversation id's Claude or Codex process, in memory
-// and in the record of protected starts.
 func (n *Node) forgetWriteLaunchKept(id string) {
-	n.mu.Lock()
-	delete(n.writeLaunchKept, id)
-	n.mu.Unlock()
+	n.policy.Forget(id)
 	n.noteWriteBoundaryStart(id, proto.AssistantWriteBoundary{})
 }
 
@@ -534,8 +404,8 @@ func (n *Node) codexBoundaryRoots(ctx context.Context, isMain bool, cwd string, 
 	if !isMain {
 		return nil, nil
 	}
-	lark, known := n.assistantLarkKnown(ctx)
-	cfg := lark.WriteBoundary
+	snapshot := n.policySnapshot(ctx)
+	cfg, _, known := snapshot.Boundary()
 	fromLaunch := false
 	if !known && launched.OSSandbox && !cfg.OSSandbox {
 		// Started confined, with no policy to go by or one that cannot be verified and lacks the OS sandbox: the
@@ -546,7 +416,7 @@ func (n *Node) codexBoundaryRoots(ctx context.Context, isMain bool, cwd string, 
 	if cfg.IsZero() || !cfg.OSSandbox {
 		return nil, nil
 	}
-	if !fromLaunch && n.assistantLarkInvalid() {
+	if !fromLaunch && snapshot.Invalid() {
 		return nil, errors.New("main conversation write policy is unavailable")
 	}
 	roots := writeboundary.CanonicalRoots(n.home, n.writeBoundaryRoots(cfg, cwd))
@@ -572,8 +442,7 @@ func (n *Node) writeBoundaryBashOnly(ctx context.Context, in hookInput, ix proto
 	if json.Unmarshal(in.ToolInput, &a) != nil || a.Command == "" {
 		return nil, nil
 	}
-	cfg, known := n.assistantLarkKnown(ctx)
-	decision := n.writeBoundaryBash(ctx, cfg, known, in.SessionID, in.Cwd, a.Command)
+	decision := n.writeBoundaryBash(ctx, n.policySnapshot(ctx), string(in.SessionID), in.Cwd, a.Command)
 	res, handled, err := n.resolveWriteBoundary(ctx, ix, decision)
 	if !handled {
 		return nil, err

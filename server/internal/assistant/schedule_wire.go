@@ -147,10 +147,6 @@ func (h scheduleHost) KeepNoticeLater(to string, src string, title string, text 
 	return h.s.keepNoticeLater(to, src, title, text)
 }
 
-func (h scheduleHost) KeepTrainingChat(ctx context.Context, day string, ref SessionRef, replace bool) {
-	h.s.healthTell().KeepTrainingChat(ctx, day, ref, replace)
-}
-
 func (h scheduleHost) KeepWorkoutReceipt(ctx context.Context, t schedule.Task) error {
 	return h.s.workouts().KeepReceipt(ctx, t)
 }
@@ -214,14 +210,9 @@ func (h scheduleHost) PrepareSpace(ctx context.Context, machine string, space st
 	return h.s.prepareSpace(ctx, machine, space)
 }
 
-func (h scheduleHost) PrepareWorkoutRun(ctx context.Context, t schedule.Task) (schedule.Task, string) {
+func (h scheduleHost) PrepareWorkoutRun(ctx context.Context, t schedule.Task) (schedule.Task, schedule.WorkoutRouting) {
 	t, day := h.s.workouts().PromptNow(ctx, t)
-	if day != "" {
-		if ref, ok := h.s.healthTell().TrainingChat(ctx, day); ok {
-			t.MachineID, t.SessionID = ref.MachineID, ref.SessionID
-		}
-	}
-	return t, day
+	return h.s.healthTell().RouteWorkout(ctx, t, day)
 }
 
 func (h scheduleHost) PublishSessions(machine string) { h.s.publishSessions(machine) }

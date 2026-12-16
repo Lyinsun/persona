@@ -436,6 +436,22 @@ fun ChatDestination(
                             else GroupKeys.key(key, hubNamespace)
                         if (onTerminal != null) onTerminal(scoped)
                         else navigator.navigate(TerminalRoute(scoped.machineId, scoped.sessionId))
+                    },
+                    // Ask in the owning direction chat (#33365): carry the decision quote into the leader
+                    // conversation's composer without sending, then open it; the card stays pending.
+                    onAskDecisionInChat = if (historyReadOnly) null else { targetSid, quote ->
+                        val targetMachine = assistantSnapshot.conversations.firstOrNull { it.sessionId == targetSid }?.machineId
+                            ?.takeIf { it.isNotBlank() }
+                            ?: metadata.firstOrNull { it.sessionId == targetSid }?.machineId?.takeIf { it.isNotBlank() }
+                            ?: assistantSnapshot.mainSession?.machineId?.takeIf { it.isNotBlank() }
+                            ?: session.machineId
+                        val target = SessionKey(targetMachine, targetSid)
+                        AssistDraftBus.publish(
+                            id = "ask-direction:$targetSid:${java.util.UUID.randomUUID()}",
+                            text = quote,
+                        )
+                        AssistDraftBus.claim(AssistDraftTarget.Session(target))
+                        navigator.navigate(conversationRoute(target, assistant = true))
                     }),
                 renderStyle = style,
                 embedded = embedded, showTopBar = showTopBar,

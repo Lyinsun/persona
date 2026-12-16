@@ -287,7 +287,9 @@ func TestLarkDownloadPolicyMatrix(t *testing.T) {
 		cmd := dl + " --output " + tmpTarget
 
 		nDeny, fhDeny, _, workDeny := newDownloadPolicyTestNode(t, proto.CommandGatePolicy{AllowLocalDownloadPaths: true}, proto.ModeBypass)
-		nDeny.larkCfg.Rules = []proto.LarkRule{{Method: "CLI", Path: "/im/+messages-resources-download", Action: "deny"}}
+		nDeny.editPolicy(func(c *proto.AssistantLark) {
+			c.Rules = []proto.LarkRule{{Method: "CLI", Path: "/im/+messages-resources-download", Action: "deny"}}
+		})
 		res, err := nDeny.larkCheckOutcome(context.Background(), testThread, workDeny, cmd,
 			proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)})
 		if err != nil || res.decision != "deny" || len(fhDeny.interactions()) != 0 {
@@ -295,7 +297,9 @@ func TestLarkDownloadPolicyMatrix(t *testing.T) {
 		}
 
 		nConfirm, fhConfirm, _, workConfirm := newDownloadPolicyTestNode(t, proto.CommandGatePolicy{AllowLocalDownloadPaths: true}, proto.ModeDefault)
-		nConfirm.larkCfg.Rules = []proto.LarkRule{{Method: "CLI", Path: "/im/+messages-resources-download", Action: "confirm"}}
+		nConfirm.editPolicy(func(c *proto.AssistantLark) {
+			c.Rules = []proto.LarkRule{{Method: "CLI", Path: "/im/+messages-resources-download", Action: "confirm"}}
+		})
 		res, err = nConfirm.larkCheckOutcome(context.Background(), testThread, workConfirm, cmd,
 			proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)})
 		if err != nil || res.decision == "allow" || len(fhConfirm.interactions()) != 1 {
@@ -313,8 +317,8 @@ func TestLarkDownloadPolicyMatrix(t *testing.T) {
 		if _, err := n.invalidateAssistantLark(context.Background(), buswire.None{}); err != nil {
 			t.Fatal(err)
 		}
-		if !n.larkCfg.Policy.IsZero() {
-			t.Fatalf("invalidated cache did not zero Policy: %+v", n.larkCfg.Policy)
+		if !n.policyConfig().Policy.IsZero() {
+			t.Fatalf("invalidated cache did not zero Policy: %+v", n.policyConfig().Policy)
 		}
 		res, err := n.larkCheckOutcome(context.Background(), testThread, work, cmd,
 			proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)})

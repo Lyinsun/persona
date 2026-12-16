@@ -95,7 +95,7 @@ func TestLabsToolCatalogAndReversibleRestore(t *testing.T) {
 		switch id {
 		case "visual_answers_density":
 			value, before, effective = `"compact"`, `""`, `"auto"`
-		case "visual_answers_lane2b", "workspace_checkpoint_rewind":
+		case "visual_answers_lane2b", "workspace_checkpoint_rewind", "health_main_chat":
 			tier, reversible = 2, false
 		}
 		want := fmt.Sprintf("Current: %s. Default: %s. Tier: %d. Reversible: %t.", effective, effective, tier, reversible)

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/hooks/hookwire"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
@@ -71,7 +72,7 @@ func TestAssistantViewStopRepairsOnlyOnceAndBeforeReportingCompletion(t *testing
 			}
 			go hub.Serve(ctx, n2hR)
 			go n.peer.Serve(ctx, h2nR)
-			input, _ := json.Marshal(hookInput{HookEventName: "Stop", SessionID: sid, AgentID: tc.agent, StopHookActive: tc.active, LastAssistantMessage: "```persona-view\ninvalid\n```"})
+			input, _ := json.Marshal(hookInput{HookEventName: "Stop", SessionID: sid, AgentID: hookwire.AgentID(tc.agent), StopHookActive: tc.active, LastAssistantMessage: "```persona-view\ninvalid\n```"})
 			callCtx, done := context.WithTimeout(ctx, 2*time.Second)
 			defer done()
 			out, err := n.handleHook(callCtx, sockRequest{Kind: "hook", Input: input, ReportOnly: tc.report})

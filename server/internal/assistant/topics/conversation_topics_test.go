@@ -12,11 +12,60 @@ import (
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/ai"
+	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
+
+type topicAliasHost struct{ *tp1Host }
+
+func (topicAliasHost) PhysicalAliases(machine string) []string      { return []string{machine, "old"} }
+func (topicAliasHost) IsGuest(context.Context, string, string) bool { return false }
+
+type topicAliasStore struct {
+	platform.Store
+	conversationTopicStore
+	rows map[[2]string]*db.LogicalConversation
+}
+
+func (s topicAliasStore) LogicalConversation(_ context.Context, machine, session string) (*db.LogicalConversation, error) {
+	return s.rows[[2]string{machine, session}], nil
+}
+
+// A live match on the first machine must not hide a deletion or a different root on a later alias.
+func TestConversationTopicsRejectUnsafeAliases(t *testing.T) {
+	for _, tc := range []struct {
+		name                string
+		old                 db.LogicalConversation
+		lookupErr, routeErr error
+	}{
+		{"deleted", db.LogicalConversation{MachineID: "old", SessionID: "chat", Deleted: true}, db.ErrConversationDeleted, errConversationTopicsNotFound},
+		{"different machine", db.LogicalConversation{MachineID: "old", SessionID: "chat"}, db.ErrConversationEpoch, ErrUnavailable},
+		{"different session", db.LogicalConversation{MachineID: "current", SessionID: "other"}, db.ErrConversationEpoch, ErrUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := topicAliasHost{newTP1Host(t)}
+			st := topicAliasStore{rows: map[[2]string]*db.LogicalConversation{
+				{"current", "chat"}: {MachineID: "current", SessionID: "chat"},
+				{"old", "chat"}:     &tc.old,
+			}}
+			h.SetStore(st)
+			c := New(h)
+			ctx := t.Context()
+			if row, err := c.ReadPhysicalLogicalConversation(ctx, st, "current", "chat"); row != nil || !errors.Is(err, tc.lookupErr) {
+				t.Fatalf("alias lookup = %+v, %v", row, err)
+			}
+			if _, err := c.resolveConversationTopicsEnsuringLogical(ctx, "current", "chat"); !errors.Is(err, tc.routeErr) {
+				t.Fatalf("board resolution = %v, want %v", err, tc.routeErr)
+			}
+			if snap, id := c.conversationTopicsForContext(ctx, "current", "chat", ""); snap != nil || id != "" {
+				t.Fatalf("unsafe context returned %+v for %q", snap, id)
+			}
+		})
+	}
+}
 
 func TestConversationTopicsOversizeGoalCommitsFailure(t *testing.T) {
 	s, f, d, runtime, model := conversationTopicIntegrationFixtureTP1(t)
@@ -230,8 +279,95 @@ func TestConversationTopicsErrorBackoffAndImmediateWake(t *testing.T) {
 	if err != nil || snap.Board.Freshness != "fresh" || snap.Board.LastError != "" || len(snap.Topics) != 1 {
 		t.Fatalf("recovered board = %+v, %v", snap, err)
 	}
+}
+
+func TestConversationTopicsErrorBackoffSchedule(t *testing.T) {
+	var c Component
+	c.conversationTopicWorkers.Now = func() time.Time { return conversationTopicTestAt }
+	key := db.AssistantConversationTopicKey{MachineID: "server", LogicalConversationID: "conversation-a"}
+	for i, want := range []time.Duration{conversationTopicErrorBackoffBase, 2 * conversationTopicErrorBackoffBase} {
+		_, delay := c.conversationTopicsRecordError(key, "sig", 0, false, conversationTopicWatermark{})
+		if delay != want {
+			t.Fatalf("failure %d delay = %s, want %s", i+1, delay, want)
+		}
+	}
+	c.conversationTopicsClearBackoff(key)
+	_, delay := c.conversationTopicsRecordError(key, "sig", 0, false, conversationTopicWatermark{})
+	if delay != conversationTopicErrorBackoffBase {
+		t.Fatalf("delay after clearing backoff = %s, want %s", delay, conversationTopicErrorBackoffBase)
+	}
 	if delay := conversationTopicBackoffDelay(10); delay != conversationTopicErrorBackoffMax {
 		t.Fatalf("backoff cap = %s, want %s", delay, conversationTopicErrorBackoffMax)
+	}
+}
+
+func TestConversationTopicsDeterministicLimitBackoff(t *testing.T) {
+	var c Component
+	now := conversationTopicTestAt
+	c.conversationTopicWorkers.Now = func() time.Time { return now }
+	key := db.AssistantConversationTopicKey{MachineID: "server", LogicalConversationID: "conversation-a"}
+
+	// Only live owner overrides count toward the limit.
+	snapshot := &db.AssistantConversationTopicSnapshot{
+		Board: db.AssistantConversationTopicBoardRow{Freshness: "error", LastError: string(assistantwire.ConversationTopicReconcileFailed)},
+	}
+	for i := range db.AssistantConversationTopicsMost {
+		row := conversationTopicRow(fmt.Sprintf("owner-%02d", i), "Owner pinned", "resolved")
+		row.Resolution = "Owner decision."
+		row.UserOverride = true
+		snapshot.Topics = append(snapshot.Topics, row)
+	}
+	deletedAt := now
+	tombstone := conversationTopicRow("owner-deleted", "Deleted", "needs_action")
+	tombstone.DeletedAt = &deletedAt
+	tombstone.UserOverride = true
+	snapshot.Topics = append(snapshot.Topics, tombstone)
+	if !conversationTopicsAllUserOverridesAtLimit(snapshot.Topics) {
+		t.Fatal("live owner overrides should pin the board at the limit")
+	}
+
+	// A new turn cannot free a slot on a board full of owner overrides.
+	_, delay := c.conversationTopicsRecordError(key, "sig-1", conversationTopicErrorBackoffMax, true, conversationTopicWatermark{})
+	if delay != conversationTopicErrorBackoffMax {
+		t.Fatalf("pinned limit delay = %s, want %s", delay, conversationTopicErrorBackoffMax)
+	}
+	now = now.Add(5 * time.Minute)
+	signatures := []string{"sig-1", "sig-2-new-turn"}
+	for _, signature := range signatures {
+		if !c.conversationTopicsBackoffActive(key, signature, snapshot, false, nil) {
+			t.Fatalf("pinned limit backoff did not hold at 5m for %q", signature)
+		}
+	}
+	if c.conversationTopicsBackoffActive(key, "sig-1", snapshot, true, nil) {
+		t.Fatal("force refresh did not bypass pinned limit backoff")
+	}
+	if c.conversationTopicsBackoffActive(key, "sig-1", snapshot, false, nil) {
+		t.Fatal("force refresh did not clear stored backoff")
+	}
+
+	// Deleting an owner topic frees a slot even with both tombstones still present.
+	c.conversationTopicsRecordError(key, "sig-1", conversationTopicErrorBackoffMax, true, conversationTopicWatermark{})
+	snapshot.Topics[0].DeletedAt = &now
+	if conversationTopicsAllUserOverridesAtLimit(snapshot.Topics) {
+		t.Fatal("deleted owner overrides still counted toward the limit")
+	}
+	for _, signature := range signatures {
+		if c.conversationTopicsBackoffActive(key, signature, snapshot, false, nil) {
+			t.Fatalf("backoff still active for %q after deleting an owner topic", signature)
+		}
+	}
+
+	// Without a pinned board, a new history signature can resolve the limit error.
+	c.conversationTopicsClearBackoff(key)
+	_, delay = c.conversationTopicsRecordError(key, "sig-1", conversationTopicErrorBackoffMax, false, conversationTopicWatermark{})
+	if delay != conversationTopicErrorBackoffMax {
+		t.Fatalf("non-pinned limit delay = %s, want %s", delay, conversationTopicErrorBackoffMax)
+	}
+	if !c.conversationTopicsBackoffActive(key, "sig-1", snapshot, false, nil) {
+		t.Fatal("non-pinned limit backoff did not hold for identical signature")
+	}
+	if c.conversationTopicsBackoffActive(key, "sig-2-new-turn", snapshot, false, nil) {
+		t.Fatal("non-pinned limit backoff should release on a new signature")
 	}
 }
 

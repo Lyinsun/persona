@@ -185,11 +185,14 @@ func TestSourcePermissionDeliveryRequiresInitialManagerNegotiation(t *testing.T)
 		}
 	}
 	reject()
-	for _, p := range []map[string]any{{}, {"manager_features": []string{nodeproto.SourcePermissions}}} {
+	for _, p := range []map[string]any{{}, {"manager_features": []string{nodeproto.SourcePermissions, nodeproto.SessionListPatch}}} {
 		if _, err := request(t, n, "node.info", p); err != nil {
 			t.Fatal(err)
 		}
 		reject()
+	}
+	if !n.managerListPatch.Load() {
+		t.Fatal("empty query consumed the first list patch announcement")
 	}
 }
 

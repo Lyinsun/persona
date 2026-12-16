@@ -32,7 +32,7 @@ func Linked(step, parent, nextParent string, after []string) bool {
 
 // Accept is called for a real child of an open task. The live child link
 // takes precedence over a stale single-step projection after a rolling upgrade.
-func Accept(ctx context.Context, h Host, root string, carried, leader bool) error {
+func Accept(ctx context.Context, h Host, root string, carried, leader bool, closing string) error {
 	state := contract.InvariantStateOk()
 	if h != nil {
 		raw, single, err := h.MatterContract(ctx, root)
@@ -54,6 +54,15 @@ func Accept(ctx context.Context, h Host, root string, carried, leader bool) erro
 			return errors.New("the matter changed during review; reload its tasks")
 		default:
 			return errors.New("unknown matter state; reload its tasks")
+		}
+	}
+	if jobs, ok := h.(interface {
+		MatterJobContinues(context.Context, string, string) (bool, error)
+	}); ok && !carried && closing != "" {
+		var err error
+		carried, err = jobs.MatterJobContinues(ctx, root, closing)
+		if err != nil {
+			return err
 		}
 	}
 	c := contract.ContinuationAbsent()

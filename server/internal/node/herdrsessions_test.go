@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/herdr"
+	"github.com/nwverse/persona/server/internal/hooks/hookwire"
 	"github.com/nwverse/persona/server/internal/host"
 )
 
@@ -20,7 +21,7 @@ func testHerdrNode(dir string) *Node {
 		logger: log.New(io.Discard, "", 0),
 		agents: map[string]host.Agent{},
 		panes:  map[string]string{},
-		hooks:  &hookTurns{},
+		hooks:  newHookTurns(),
 		cdirs:  newClaudeDirs(),
 		state:  newState(),
 	}
@@ -162,7 +163,7 @@ func TestBlockedHerdrSessionSkipsHooksAndOutsideClaudes(t *testing.T) {
 	sid := "0e000000-0000-4000-8000-0000000000dd"
 	in, _ := json.Marshal(hookInput{
 		HookEventName: "PermissionRequest",
-		SessionID:     sid,
+		SessionID:     hookwire.SessionID(sid),
 		Cwd:           "/work/repo",
 		ToolName:      "Bash",
 	})

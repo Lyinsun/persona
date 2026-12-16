@@ -4,12 +4,14 @@ import (
 	"fmt"
 	"sync"
 	"testing"
+
+	"github.com/nwverse/persona/server/internal/assistant/memorycontrols"
 )
 
 func setTurnFatigueEnv(t *testing.T, memoryLab, fatigue string) {
 	t.Helper()
-	t.Setenv(envMemoryLab, memoryLab)
-	t.Setenv(envTurnFatigue, fatigue)
+	t.Setenv(EnvMemoryLab, memoryLab)
+	t.Setenv(memorycontrols.EnvRepeatMemoryCooldown, fatigue)
 }
 
 func injectFatigueEntry(led *TurnRecallLedger, session, query, cwd, id, text string) bool {
@@ -44,10 +46,10 @@ func TestTurnFatigueEnabledRequiresBothGates(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			getenv := func(key string) string {
-				if key == envMemoryLab {
+				if key == EnvMemoryLab {
 					return tc.memoryLab
 				}
-				if key == envTurnFatigue {
+				if key == memorycontrols.EnvRepeatMemoryCooldown {
 					return tc.fatigue
 				}
 				return "unexpected"

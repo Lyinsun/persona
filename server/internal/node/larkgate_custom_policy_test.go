@@ -408,7 +408,13 @@ func TestCustomRulesPriorityAndSecurityRedlines(t *testing.T) {
 		if res.decision != "allow" || len(fh.interactions()) != 1 {
 			t.Fatalf("proxied confirm: decision=%q cards=%d, want allow after 1 card", res.decision, len(fh.interactions()))
 		}
-		if _, ok := n.gates().take(gateKey{command: "ol", session: testThread}, "POST", "/conversations/c1/messages", "", "", []byte(`{"text":"hi"}`), true); !ok {
+		var prefix string
+		for _, gate := range n.policyConfig().Gates {
+			if gate.Command == "ol" {
+				prefix = gate.PathPrefix
+			}
+		}
+		if _, _, _, ok := n.gates().take(&n.policy, n.policy.Snapshot(), gateKey{command: "ol", session: testThread}, larkCall{Method: "POST", Path: prefix + "/conversations/c1/messages"}, []byte(`{"text":"hi"}`), true); !ok {
 			t.Fatal("expected one-use proxy grant to be minted after custom confirm approval")
 		}
 	})
@@ -669,9 +675,9 @@ func TestCustomRulesThreeEngines(t *testing.T) {
 
 		setPolicy := func(p proto.CommandGatePolicy) {
 			n.mu.Lock()
-			n.larkCfg = proto.AssistantLark{Policy: p}
-			n.larkCfgAt = time.Now().Add(time.Hour)
-			n.larkCfgInvalid = false
+			n.setPolicy(proto.AssistantLark{Policy: p}, n.policy.Snapshot().FetchedAt())
+			n.setPolicy(n.policyConfig(), time.Now().Add(time.Hour))
+
 			n.mu.Unlock()
 		}
 		setPolicy(rulesPolicy)
@@ -755,7 +761,7 @@ func TestCustomRulesThreeEngines(t *testing.T) {
 		n.procs[testThread] = p
 		cfg := olCfg()
 		cfg.Policy = rulesPolicy
-		n.larkCfg, n.larkCfgAt = cfg, time.Now().Add(time.Hour)
+		n.setPolicy(cfg, time.Now().Add(time.Hour))
 		n.noteModes(testThread, proto.ModeBypass, "")
 		fh.answer = func(proto.Interaction) proto.Resolution {
 			yes := true
@@ -804,9 +810,7 @@ func TestCustomRulesThreeEngines(t *testing.T) {
 		// 5. P0 regression: dynamic command attack MUST fail closed and open a card in default mode.
 		cfgAllow := olCfg()
 		cfgAllow.Policy = allowOnlyPolicy
-		n.mu.Lock()
-		n.larkCfg = cfgAllow
-		n.mu.Unlock()
+		n.setPolicy(cfgAllow, n.policy.Snapshot().FetchedAt())
 		fh.answer = func(proto.Interaction) proto.Resolution {
 			no := false
 			return proto.Resolution{Allow: &no}

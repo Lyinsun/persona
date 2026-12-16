@@ -9,6 +9,7 @@ state needsYou = 0
 state link = "connecting"
 state hubName = ""
 state conversations = ["main": nil, "directions": [], "pinned": [], "recent": []]
+state directionMarkVisible = false
 state openWork = []
 state sidebarOmitted = []
 state sidebarVisible = false
@@ -17,6 +18,8 @@ state reduceMotion = false from motion.reduced()
 func showsEntry(route) = route == "settings" || (indexOf(sidebarOmitted, route) < 0 &&
     (route != "agent-list" || indexOf(sidebarOmitted, "agents") < 0))
 func named(title, fallback) = title == "" ? l10n(fallback) : title
+func displaySymbol(row, fallback) = row.isDirection == true && (row.external == true || directionMarkVisible)
+    ? "arrow.triangle.turn.up.right.diamond" : fallback
 func hasWork(row) = count(row.tasks) > 0 || count(row.agents) > 0
 func isOpen(id) = indexOf(openWork, id) >= 0
 func toggleWork(id) {
@@ -163,7 +166,7 @@ VStack(spacing: 2, alignment: .leading) {
                 SectionTitle(text: l10n("Sidebar.Pinned"))
                 for row in conversations.pinned key row.id {
                     ConversationRow(row: row, title: named(row.title, "Sidebar.UntitledChat"),
-                                    symbol: row.isDirection == true ? "arrow.triangle.turn.up.right.diamond" : "pin",
+                                    symbol: displaySymbol(row, "pin"),
                                     active: currentChat == row.id, shortcut: row.isDirection != true, reserveSlot: reserve)
                 }
             }
@@ -172,7 +175,7 @@ VStack(spacing: 2, alignment: .leading) {
                 SectionTitle(text: l10n("Sidebar.Recent"))
                 for row in conversations.recent key row.id {
                     ConversationRow(row: row, title: named(row.title, "Sidebar.UntitledChat"),
-                                    symbol: row.isDirection == true ? "arrow.triangle.turn.up.right.diamond" : "bubble.left",
+                                    symbol: displaySymbol(row, "bubble.left"),
                                     active: currentChat == row.id, shortcut: row.isDirection != true, reserveSlot: reserve)
                 }
             }

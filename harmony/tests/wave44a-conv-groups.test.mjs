@@ -16,7 +16,7 @@ registerSidebarGroupHost();
 const { ConversationGroupActions, ChatActionTarget, GroupEditorTarget } = await import('../entry/src/main/ets/models/AllChatActions.ets');
 const { ResourceRow, Wire } = await import('../entry/src/main/ets/models/Wire.ets');
 const { DirectionTreeModel } = await import('../entry/src/main/ets/models/DirectionTreeModel.ets');
-const { SidebarDirectionEntry } = await import('../entry/src/main/ets/components/SidebarDirectionEntry.ets');
+const { SidebarConversationLabel, SidebarDirectionEntry } = await import('../entry/src/main/ets/components/SidebarDirectionEntry.ets');
 const { SidebarGroupList, SidebarConversationGroups, ConversationGroupHeadingMenu, ConversationGroupRowMenu, NewConversationGroupItem } =
   await import('../entry/src/main/ets/components/SidebarConversationGroups.ets');
 const { PhoneRecentChatMenu, stepRecentConversation } = await import('../entry/src/main/ets/components/PhoneRecentChatMenu.ets');
@@ -535,6 +535,16 @@ test('grouped headers alone own activation, menus and visibility; branch tasks a
   assert.match(pageSource, /content: \(\) => \{ this\.wideSidebarMainLabel\(\); \}/, 'startup requires a receiver-bound builder');
   assert.doesNotMatch(pageSource, /content: this\.wideSidebarMainLabel\b/);
   assert.match(pageSource, /home: 'main', selected: this\.isMainChatSelected\(\)[\s\S]*?onHeaderVisibility:[^\n]*this\.mainRowVisible = visible \? ratio : 0/);
+});
+
+test('wide sidebar uses the ordinary conversation icon until direction icons are enabled', () => {
+  const model = { sidebarConfig: JSON.stringify({ leaders: ['lead'] }) };
+  const label = Object.assign(new SidebarConversationLabel(), { model, row: chat('lead'), showDirectionBadges: false });
+  assert.equal(label.showsDirectionBadge, false);
+  label.showDirectionBadges = true;
+  assert.equal(label.showsDirectionBadge, true);
+  label.row = chat('ordinary');
+  assert.equal(label.showsDirectionBadge, false);
 });
 
 test('search filters directions, group and Recent rows without truncating the global order menu for Recent row five', async () => {

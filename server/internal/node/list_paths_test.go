@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/compat"
+	"github.com/nwverse/persona/server/internal/localpath"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -42,11 +43,11 @@ func TestListHomeAliasRefreshesAfterExpiry(t *testing.T) {
 		calls++
 		return realHome(path)
 	}
-	first, err := evalPathLinks(before)
+	first, err := localpath.EvalPathLinks(before)
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := evalPathLinks(after)
+	second, err := localpath.EvalPathLinks(after)
 	if err != nil {
 		t.Fatal(err)
 	}

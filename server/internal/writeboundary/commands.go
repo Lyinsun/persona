@@ -437,9 +437,9 @@ func gitSubcommandReadOnly(sub string, args []string) bool {
 	case "notes":
 		return gitNotesReadOnly(args)
 	case "branch":
-		return refList(args, "arvl", []string{"--all", "--remotes", "--verbose", "--show-current"}, false)
+		return refList(args, "l", "arvi", []string{"--all", "--remotes", "--verbose", "--show-current"}, false)
 	case "tag":
-		return refList(args, "l", nil, true)
+		return refList(args, "l", "i", nil, true)
 	case "worktree":
 		return len(args) > 0 && args[0] == "list"
 	case "stash":
@@ -696,7 +696,7 @@ func tagListNFlag(arg string) bool {
 	return true
 }
 
-func refList(args []string, shortListChars string, extras []string, allowTagAnnotation bool) bool {
+func refList(args []string, shortListChars, shortBoolChars string, extras []string, allowTagAnnotation bool) bool {
 	list := false
 	hasPositional := false
 	for i := 0; i < len(args); i++ {
@@ -709,21 +709,32 @@ func refList(args []string, shortListChars string, extras []string, allowTagAnno
 				hasPositional = true
 			}
 			return !hasPositional || list
-		case "--color", "--no-color":
+		case "--color", "--no-color", "--ignore-case", "--no-abbrev", "--no-column", "--omit-empty":
 		case "--format", "--sort":
 			if i+1 >= len(args) {
 				return false
 			}
 			i++
 		default:
-			if allShortFlagsIn(arg, shortListChars) || slices.Contains(extras, arg) || (allowTagAnnotation && tagListNFlag(arg)) {
+			if allowTagAnnotation && tagListNFlag(arg) {
 				list = true
+				continue
+			}
+			if allShortFlagsIn(arg, shortListChars+shortBoolChars) {
+				if strings.ContainsAny(arg[1:], shortListChars) {
+					list = true
+				}
+				continue
+			}
+			if slices.Contains(extras, arg) {
 				continue
 			}
 			flag, _, inline := strings.Cut(arg, "=")
 			switch flag {
 			case "--merged", "--no-merged", "--contains", "--no-contains", "--points-at":
 				list = true
+				continue
+			case "--abbrev", "--column":
 				continue
 			case "--format", "--sort", "--color":
 				if inline {
@@ -745,7 +756,19 @@ func readOnlyGH(words []shellWord) bool {
 	}
 	args := wordValues(words)
 	if args[0] == "api" {
+		if len(args) == 2 && (args[1] == "--help" || args[1] == "-h") {
+			return true
+		}
 		return shellread.GitHubQuery(args)
+	}
+	if len(args) == 1 && (args[0] == "--version" || args[0] == "--help" || args[0] == "-h") {
+		return true
+	}
+	if len(args) == 2 && (args[1] == "--help" || args[1] == "-h") {
+		switch args[0] {
+		case "pr", "issue", "repo", "run", "workflow", "release", "search", "auth", "label", "gist", "status":
+			return true
+		}
 	}
 	isRunList := len(args) >= 2 && args[0] == "run" && args[1] == "list"
 	for _, arg := range args[1:] {
@@ -792,11 +815,11 @@ func readOnlyUtility(command string, args []shellWord) bool {
 	case "rg":
 		return readOnlyGrepArgs(values)
 	case "sort":
-		_, ok := fileOperandsWithArgs(args, "bcdfghiMmnRrsuVz", "kt", []string{
+		_, ok := fileOperandsWithArgs(args, "bCcdfghiMmnRrsuVz", "ktS", []string{
 			"--reverse", "--unique", "--numeric-sort", "--version-sort", "--human-numeric-sort",
 			"--general-numeric-sort", "--ignore-case", "--ignore-leading-blanks", "--dictionary-order",
-			"--month-sort", "--stable", "--zero-terminated", "--check",
-		}, []string{"--key", "--field-separator"})
+			"--month-sort", "--stable", "--zero-terminated", "--check", "--merge",
+		}, []string{"--key", "--field-separator", "--parallel", "--buffer-size", "--batch-size", "--sort"})
 		return ok
 	case "uniq":
 		paths, ok := uniqReadOnlyOperands(args)
@@ -848,6 +871,10 @@ func uniqReadOnlyOperands(args []shellWord) ([]shellWord, bool) {
 					if inline && val != "none" && val != "prepend" && val != "separate" {
 						return nil, false
 					}
+				case "--group":
+					if inline && val != "separate" && val != "prepend" && val != "append" && val != "both" {
+						return nil, false
+					}
 				case "--skip-fields", "--skip-chars", "--check-chars":
 					if inline {
 						if val == "" {
@@ -888,14 +915,57 @@ func uniqReadOnlyOperands(args []shellWord) ([]shellWord, bool) {
 	return paths, true
 }
 
+var rgLongBool = map[string]bool{
+	"--line-number": true, "--no-line-number": true, "--with-filename": true, "--no-filename": true,
+	"--ignore-case": true, "--case-sensitive": true, "--smart-case": true, "--fixed-strings": true,
+	"--invert-match": true, "--word-regexp": true, "--line-regexp": true, "--count": true,
+	"--count-matches": true, "--files-with-matches": true, "--files-without-match": true,
+	"--only-matching": true, "--quiet": true, "--no-messages": true, "--hidden": true,
+	"--no-ignore": true, "--no-ignore-vcs": true, "--no-ignore-dot": true, "--no-ignore-global": true,
+	"--no-ignore-parent": true, "--no-require-git": true, "--multiline": true, "--multiline-dotall": true,
+	"--pcre2": true, "--heading": true, "--no-heading": true, "--column": true, "--vimgrep": true,
+	"--json": true, "--stats": true, "--null": true, "--null-data": true, "--trim": true,
+	"--text": true, "--binary": true, "--no-config": true, "--one-file-system": true,
+	"--passthrough": true, "--glob-case-insensitive": true, "--include-zero": true,
+	"--byte-offset": true, "--pretty": true, "--max-columns-preview": true,
+	"--no-context-separator": true, "--line-buffered": true, "--block-buffered": true,
+	"--files": true, "--follow": true, "--search-zip": true, "--unrestricted": true,
+	"--no-unicode": true, "--crlf": true, "--mmap": true, "--no-mmap": true,
+}
+
+// rgArgUnconsumed reports whether args[i] cannot have been consumed as the value of args[i-1].
+func rgArgUnconsumed(args []string, i int, shortBool string) bool {
+	if i == 0 {
+		return true
+	}
+	prev := args[i-1]
+	if !strings.HasPrefix(prev, "-") || prev == "-" {
+		return true
+	}
+	if strings.HasPrefix(prev, "--") {
+		return strings.Contains(prev, "=") || rgLongBool[prev]
+	}
+	return len(prev) > 1 && allShortFlagsIn(prev, shortBool)
+}
+
 func readOnlyGrepArgs(args []string) bool {
+	const rgShortBool = "nNHIisSFvwxcloqUPua0bp.Lhz"
+	prevConsumed := false
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
-		if arg == "--" {
+		canParse := prevConsumed || rgArgUnconsumed(args, i, rgShortBool)
+		prevConsumed = false
+		if arg == "--" && canParse {
 			return true
 		}
-		if arg == "-e" || arg == "--regexp" {
+		if (arg == "-e" || arg == "--regexp") && canParse {
 			i++
+			prevConsumed = true
+			continue
+		}
+		if len(arg) > 2 && arg[0] == '-' && arg[1] != '-' && arg[len(arg)-1] == 'e' && canParse && allShortFlagsIn(arg[:len(arg)-1], rgShortBool) {
+			i++
+			prevConsumed = true
 			continue
 		}
 		flag, _, inline := strings.Cut(arg, "=")

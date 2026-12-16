@@ -1,3 +1,4 @@
+import PersonaModuleAPI
 import SwiftUI
 
 /// Pure selection and submission rules for the unified 3-state Direction membership sheet (#32533).
@@ -55,6 +56,12 @@ nonisolated enum DirectionMembershipLogic {
 
 /// Restrained direction badge rendered inline on direction rows in orthogonal mode (`Pinned`, `Recent`, and `All Chats`).
 struct DirectionRowIndicator: View {
+    static func isVisible(in model: AppModel, isDirection: Bool) -> Bool {
+        guard isDirection, model.conversationPinsOrthogonal else { return false }
+        return SidebarConversationPlacement.directionBadge.shows(
+            in: model.hub?.uiPlacementProjection(in: SidebarConversationPlacement.region.id))
+    }
+
     var tinted: Bool = false
 
     var body: some View {

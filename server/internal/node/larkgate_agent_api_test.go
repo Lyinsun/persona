@@ -70,7 +70,7 @@ func (a *standardAgentAPI) snapshot() (writes, reads int, accounts, headers []st
 func TestAgentAPIStandardUpstreamNeedsOnlyThePersonaGrant(t *testing.T) {
 	api := newStandardAgentAPI(t)
 	n, _, _ := ledgerNode(t, api.URL)
-	n.larkCfg.Gates[0].PathPrefix = "/agent/v1"
+	n.editPolicy(func(c *proto.AssistantLark) { c.Gates[0].PathPrefix = "/agent/v1" })
 	p := n.gates()
 	base, release, err := p.open("ex", "session-1")
 	if err != nil {
@@ -180,7 +180,7 @@ func TestAgentAPIWriteGETClassificationMatchesAgentAPI(t *testing.T) {
 func TestGateProxyAgentAPIWriteGETUsesOneGrantAndWritesTheLedger(t *testing.T) {
 	api := newStandardAgentAPI(t)
 	n, h, _ := ledgerNode(t, api.URL)
-	n.larkCfg.Gates[0].PathPrefix = "/agent/v1"
+	n.editPolicy(func(c *proto.AssistantLark) { c.Gates[0].PathPrefix = "/agent/v1" })
 	p := n.gates()
 	base, release, err := p.open("ex", "session-1")
 	if err != nil {
@@ -213,8 +213,8 @@ func TestGateProxyAgentAPIWriteGETUsesOneGrantAndWritesTheLedger(t *testing.T) {
 func TestGateProxyUsesTheConfiguredAgentAccountBaseline(t *testing.T) {
 	api := newFakeAPI(t)
 	n, _, _ := ledgerNode(t, api.URL)
-	n.larkCfg.Gates[0].PathPrefix = "/agent/v1"
-	n.larkCfg.Gates[0].Env["EXAMPLE_ACCOUNT"] = "2"
+	n.editPolicy(func(c *proto.AssistantLark) { c.Gates[0].PathPrefix = "/agent/v1" })
+	n.editPolicy(func(c *proto.AssistantLark) { c.Gates[0].Env["EXAMPLE_ACCOUNT"] = "2" })
 	p := n.gates()
 	base, release, err := p.open("ex", "session-1")
 	if err != nil {
@@ -222,7 +222,7 @@ func TestGateProxyUsesTheConfiguredAgentAccountBaseline(t *testing.T) {
 	}
 	defer release()
 
-	call, deny, ok := parseGateCall(n.larkCfg.Gates[0],
+	call, deny, ok := parseGateCall(n.policyConfig().Gates[0],
 		[]string{http.MethodPost, "/conversations/F1/messages", `{}`}, nil, nil, t.TempDir(), nil)
 	if !ok || deny != "" {
 		t.Fatalf("the configured-account call was not parsed: ok=%v deny=%q", ok, deny)
@@ -241,7 +241,7 @@ func TestGateProxyUsesTheConfiguredAgentAccountBaseline(t *testing.T) {
 func TestGateProxyBindsItsGrantToTheAgentAccount(t *testing.T) {
 	api := newFakeAPI(t)
 	n, _, _ := ledgerNode(t, api.URL)
-	n.larkCfg.Gates[0].PathPrefix = "/agent/v1"
+	n.editPolicy(func(c *proto.AssistantLark) { c.Gates[0].PathPrefix = "/agent/v1" })
 	p := n.gates()
 	base, release, err := p.open("ex", "session-1")
 	if err != nil {

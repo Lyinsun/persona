@@ -27,6 +27,7 @@ import persona.core.contracts.generated.UIPlacementVisibility.Pinned
 class SecondaryPlacementTest {
     // Android-specific defaults in the Hub's Phase 6-0 recommendation.
     private val defaults = listOf(
+        "navigation.sidebar-conversations" to "|| conversation-row-direction-badge",
         "inbox.list-toolbar" to "filters search source-scopes selection-actions || collaboration-groups",
         "inbox.detail-toolbar" to "hand-off detail-status reply-quote",
         "messages.workspace-toolbar" to "|| new-collaboration collaboration-mentions",
@@ -81,6 +82,23 @@ class SecondaryPlacementTest {
         SecondaryAction.FileBrowserShare, SecondaryAction.FilePreviewShare,
         SecondaryAction.LinkOpenApp, SecondaryAction.LinkShare,
     )
+
+    @Test fun directionBadgeRequiresAnAcceptedPinInTheCurrentWindow() {
+        val badge = SecondaryAction.ConversationDirectionMark
+        val region = badge.surface.region
+        val compact = UIPlacementFormFactor.Compact
+        val pin = UIPlacementBucket(compact.clientScope, region.id, entries = listOf(UIPlacementEntry(badge.id, visibility = Pinned)))
+        val enabled = snapshot(overrides = listOf(pin))
+        val oldHub = enabled.copy(recommendation = UIPlacementRecommendation("old", emptyList()))
+        val webOnly = UIPlacementEntry(badge.id, UIPlacementBinding(hosts = listOf("web")), Pinned)
+        val upgrade = snapshot(baseline = listOf(UIPlacementBucket(UIPlacementScope("global"), region.id, entries = listOf(webOnly))))
+
+        for (input in listOf(null, oldHub, upgrade, snapshot())) {
+            assertEquals(Hidden, SecondaryPlacement(input, compact, badge.surface).choice(badge))
+        }
+        assertTrue(SecondaryPlacement(enabled, compact, badge.surface).pinned(badge))
+        assertFalse(SecondaryPlacement(enabled, UIPlacementFormFactor.Regular, badge.surface).pinned(badge))
+    }
 
     @Test fun existingMenusKeepNativeOrderUntilTheUserChoosesTheirNewBindings() {
         for (action in existingMenuActions) for (form in UIPlacementFormFactor.entries) {

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/hooks/hookwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -30,8 +31,8 @@ func TestPermissionHookAlwaysKeys(t *testing.T) {
 	n.mu.Unlock()
 	hook := func(session string) any {
 		t.Helper()
-		raw, _ := json.Marshal(hookInput{HookEventName: "PermissionRequest", SessionID: session, ToolName: "mcp__computer__click",
-			ToolUseID: "toolu_" + session[:4], ToolInput: json.RawMessage(`{"x":1}`)})
+		raw, _ := json.Marshal(hookInput{HookEventName: "PermissionRequest", SessionID: hookwire.SessionID(session), ToolName: "mcp__computer__click",
+			ToolUseID: hookwire.ToolUseID("toolu_" + session[:4]), ToolInput: hookwire.Payload(`{"x":1}`)})
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		out, err := n.handleHook(ctx, sockRequest{Input: raw, Attempt: "a1"})
@@ -61,9 +62,7 @@ func TestPermissionHookAlwaysKeys(t *testing.T) {
 func TestLarkGateAlwaysKeys(t *testing.T) {
 	n := codexTestNode(t)
 	fh := withFakeHub(t, n)
-	n.mu.Lock()
-	n.larkCfg, n.larkCfgAt = olCfg(), time.Now().Add(time.Hour)
-	n.mu.Unlock()
+	n.setPolicy(olCfg(), time.Now().Add(time.Hour))
 	fh.mu.Lock()
 	fh.answer = func(proto.Interaction) proto.Resolution {
 		yes := true
@@ -90,9 +89,7 @@ func TestLarkGateAlwaysKeys(t *testing.T) {
 func TestLarkGateOwnerSendNeverAlwaysKeys(t *testing.T) {
 	n := codexTestNode(t)
 	fh := withFakeHub(t, n)
-	n.mu.Lock()
-	n.larkCfg, n.larkCfgAt = olCfg(), time.Now().Add(time.Hour)
-	n.mu.Unlock()
+	n.setPolicy(olCfg(), time.Now().Add(time.Hour))
 	fh.mu.Lock()
 	fh.answer = func(proto.Interaction) proto.Resolution {
 		yes := true
@@ -119,9 +116,7 @@ func TestLarkGateOwnerSendNeverAlwaysKeys(t *testing.T) {
 func TestLarkGateHealthAsksEachTime(t *testing.T) {
 	n := codexTestNode(t)
 	fh := withFakeHub(t, n)
-	n.mu.Lock()
-	n.larkCfg, n.larkCfgAt = olCfg(proto.LarkRule{Method: "POST", Path: "/conversations/*/messages", Action: "allow"}), time.Now().Add(time.Hour)
-	n.mu.Unlock()
+	n.setPolicy(olCfg(proto.LarkRule{Method: "POST", Path: "/conversations/*/messages", Action: "allow"}), time.Now().Add(time.Hour))
 	fh.mu.Lock()
 	fh.answer = func(proto.Interaction) proto.Resolution {
 		yes := true
@@ -169,8 +164,8 @@ func TestPermissionHookAlwaysFileScope(t *testing.T) {
 	n.mu.Unlock()
 	call := func(session, tool string) string {
 		t.Helper()
-		raw, _ := json.Marshal(hookInput{HookEventName: "PermissionRequest", SessionID: session, ToolName: tool,
-			ToolUseID: "toolu_" + session[:4] + tool, ToolInput: json.RawMessage(`{"file_path":"/home/me/work/report.md"}`)})
+		raw, _ := json.Marshal(hookInput{HookEventName: "PermissionRequest", SessionID: hookwire.SessionID(session), ToolName: tool,
+			ToolUseID: hookwire.ToolUseID("toolu_" + session[:4] + tool), ToolInput: hookwire.Payload(`{"file_path":"/home/me/work/report.md"}`)})
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		out, err := n.handleHook(ctx, sockRequest{Input: raw, Attempt: "a1"})

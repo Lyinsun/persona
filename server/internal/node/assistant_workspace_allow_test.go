@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/hooks/hookwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -83,7 +84,7 @@ func TestAssistantWorkspaceWritesWithoutCard(t *testing.T) {
 		seq++
 		input, _ := json.Marshal(map[string]any{"file_path": path, "content": "x"})
 		raw, _ := json.Marshal(hookInput{HookEventName: "PermissionRequest", SessionID: session, Cwd: real, PermissionMode: mode,
-			ToolName: tool, ToolUseID: "toolu_ws" + strconv.Itoa(seq), ToolInput: input})
+			ToolName: tool, ToolUseID: hookwire.ToolUseID("toolu_ws" + strconv.Itoa(seq)), ToolInput: input})
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		out, err := n.handleHook(ctx, sockRequest{Input: raw, Attempt: "a1"})

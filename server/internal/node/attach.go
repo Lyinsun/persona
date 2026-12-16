@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/hooks"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/link"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -139,7 +140,7 @@ func AttachWithTransport(ctx context.Context, newNode func() (*Node, error), ext
 	config := transport.config
 	logger := log.New(os.Stderr, "node: ", log.LstdFlags|log.Lmsgprefix)
 	logf := logger.Printf
-	sp := openSpool(filepath.Join(config.DataDir, spoolFile))
+	sp := hooks.OpenSpool(filepath.Join(config.DataDir, hooks.SpoolFile))
 	sb := newStandby(sp, logf)
 	sb.reload = transport.reload
 	services, stopLocal := transport.sockets.startLocal(ctx, config, runtimes, sb, logf)

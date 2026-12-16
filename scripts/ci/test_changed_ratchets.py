@@ -1312,7 +1312,7 @@ class CoreUIGovernanceTests(CommandCase):
     def test_content_and_experiment_changes_need_no_slot_registration(self):
         for path, old, new in (
             ("web/src/lib/labs-catalog.ts", "ASSISTANT_LABS = [", 'ASSISTANT_LABS = ["new_trial", '),
-            ("web/src/views/settings/Labs.tsx", "card(TERMINAL_LABS_ID,", 'card("new_trial",'),
+            ("web/src/views/settings/Labs.tsx", "badge(TERMINAL_LABS_ID,", 'badge("new_trial",'),
             ("server/internal/assistantwire/ui_labs.go", "return LabUnset", "return LabOn"),
             ("web/src/lib/labs-review-report.ts", "default: false", "default: true"),
         ):

@@ -757,15 +757,19 @@ func larkLoopFilter(call *syntax.CallExpr, piped bool) bool {
 	case dynamic:
 		return false
 	case name == "sed":
-		// `sed [-n|-E|-r…] SCRIPT` or `… -e SCRIPT` and nothing more: another word and sed reads (or, -i, edits) a file.
-		rest := words[1:]
-		for len(rest) > 0 && (rest[0] == "-n" || rest[0] == "-E" || rest[0] == "-r") {
-			rest = rest[1:]
+		if !piped {
+			return false
 		}
-		if len(rest) == 2 && rest[0] == "-e" {
-			rest = rest[1:]
+		scripts, hasFiles, ok := larkgateport.SedScripts(words[1:])
+		if !ok || hasFiles {
+			return false
 		}
-		return piped && len(rest) == 1 && !strings.HasPrefix(rest[0], "-") && sedScriptReadsOnly(rest[0])
+		for _, code := range scripts {
+			if !larkgateport.SedScriptReadsOnly(code) {
+				return false
+			}
+		}
+		return true
 	default:
 		return isLarkFilter(words) && name != "cd"
 	}

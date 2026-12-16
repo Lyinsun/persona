@@ -187,13 +187,13 @@ func readTaskReviewArgs(ctx context.Context, args json.RawMessage, modelLed bool
 		return taskReviewCall{}, fmt.Errorf("arguments: %v", err)
 	}
 	if len(a.Links) > 0 {
-		strictLinks, linkErr := cardreport.Strict(a.Links)
+		// Keep a distinct legacy link via normalizedCardLinks' dedup policy (#33237).
+		strictLinks, linkErr := cardreport.StrictWithLegacy(a.Link, a.Links)
 		if linkErr != nil {
 			return taskReviewCall{}, linkErr
 		}
 		a.Links = strictLinks
-	}
-	if linkErr := cardreport.ValidateLegacy(a.Link); linkErr != nil {
+	} else if linkErr := cardreport.ValidateLegacy(a.Link); linkErr != nil {
 		return taskReviewCall{}, linkErr
 	}
 	if a.Link == "" && len(a.Links) > 0 {
@@ -1622,7 +1622,7 @@ func (s *Service) acceptMatterStep(ctx context.Context, cur Todo, disposition ac
 		carried = carried || slices.ContainsFunc(s.realPartOfChildren(Todo{ID: id}), active)
 	}
 	host, _ := s.store().(gate.Host)
-	return gate.Accept(ctx, host, root.ID, carried, leader)
+	return gate.Accept(ctx, host, root.ID, carried, leader, cur.ID)
 }
 
 // validateFollowUpDisposition checks follow-up linkage and explicit follow_up_mode readiness inside the write lock.

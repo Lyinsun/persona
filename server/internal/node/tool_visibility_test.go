@@ -847,9 +847,7 @@ func installVisibilityGate(t *testing.T, n *Node, description, scriptBody string
 	prepareAssistantForTest(t, n, ".persona/assistant", nil, nil)
 	gate := exampleGate("")
 	gate.Tool = &proto.GateTool{Name: "example_api", Description: description}
-	n.mu.Lock()
-	n.larkCfg, n.larkCfgAt = proto.AssistantLark{Gates: []proto.CommandGate{gate}}, time.Now().Add(time.Hour)
-	n.mu.Unlock()
+	n.setPolicy(proto.AssistantLark{Gates: []proto.CommandGate{gate}}, time.Now().Add(time.Hour))
 }
 
 func resumeVisibilityTransport(t *testing.T, ctx context.Context, r *residentAttach, change func()) {

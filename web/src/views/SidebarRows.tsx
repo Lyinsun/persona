@@ -7,6 +7,7 @@ import { awaitsReply, justFinished, sessionSource, sourceName } from "../lib/age
 import { arrangeSessions, isDefaultView, refreshAgentSessions, removeSection, togglePin, totalUnread, updateAgentPrefs, useAgentList, useAgentPrefs, type AgentSession } from "../lib/agents";
 import { stateCount, stateName } from "../lib/state-labels";
 import { useAgentRowStyle } from "../lib/agents-display";
+import { useAgentNaming } from "../lib/agent-naming";
 import { activityOf, backgroundWaiting, baseName, externalLink, sessionDisplayTab, sessionTitle, sessionTitleDetail, stateOf, tabLabel } from "../lib/format";
 import { useHerdrTabName } from "../lib/agents-display";
 import { useSidebarRowDisplay } from "../lib/sidebar-display";
@@ -75,6 +76,7 @@ import { spaceLabel } from "../lib/space-name";
 import { directionHint, type LeaderCounts } from "../lib/direction-names";
 import {
   DEFAULT_SIDEBAR_CONVERSATIONS,
+  NAV_CONVERSATION_ROW_DIRECTION_BADGE,
   NAV_CONVERSATION_ROW_MACHINE,
   NAV_CONVERSATION_ROW_ORIGIN,
   NAV_CONVERSATION_ROW_SECONDARY_HINTS,
@@ -603,7 +605,9 @@ export const SessionRow = memo(function SessionRow({ s: row, spawned, k, reg, ho
   const s = !base.view && heldOnly && stateOf(base) === "needs_you" ? { ...base, state: "working" as const, pending_interactions: 0 } : base;
   const preferTab = useHerdrTabName();
   const title = sessionTitle(s, preferTab);
-  const displayTitle = label ?? title;
+  // Auto Rename asked (#32843): the row says so until the server's new name arrives
+  const naming = useAgentNaming(row.machine_id, row.session_id);
+  const displayTitle = naming ? t("chat-chatview.auto_renaming") : label ?? title;
   const st = activityOf(s);
   // The mark draws the activity, which tells Unread, Just finished and Awaiting reply apart within `done`; an `error`
   // phase (a refused start, a usage limit, an interrupted session) has no activity of its own, so it draws the phase.
@@ -993,14 +997,15 @@ export const SessionRow = memo(function SessionRow({ s: row, spawned, k, reg, ho
           <Icon name="todo" size={10} stroke={2} />
         </span>
       )}
-      {isDirection && (
+      {rowDisplay.directionBadge && isDirection && (
         <span
           data-direction-indicator=""
+          data-ui-placement={NAV_CONVERSATION_ROW_DIRECTION_BADGE}
           title={t("sidebar.direction_badge")}
           aria-label={t("sidebar.direction_badge")}
-          className="inline-flex shrink-0 items-center text-ink-3"
+          className={cx("inline-flex shrink-0 items-center text-ink-3", aside, asideItemsGiveWay)}
         >
-          <Icon name="target" size={12} stroke={1.9} />
+          <Icon name="target" size={11} stroke={1.9} />
         </span>
       )}
       {(!isConvRow || rowDisplay.secondaryHints) && pinned && <Icon name="pin" size={10} stroke={2} className={cx("shrink-0 text-ink-3", aside, asideItemsGiveWay)} />}

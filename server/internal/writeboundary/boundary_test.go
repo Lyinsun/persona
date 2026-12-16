@@ -1014,3 +1014,77 @@ func TestShellReadOnlyGHApiRunListLsofFdTree(t *testing.T) {
 		})
 	}
 }
+
+func TestShellReadOnlySedRgSortUniqGitRefGHFalsePositives(t *testing.T) {
+	f := setup(t)
+	b := f.boundary(ModeEnforce)
+
+	allowed := []string{
+		"sed 'N;s/\\n/ /' README.md",
+		"sed -n '1,10p;10Q' README.md",
+		"sed -n 'h;g;p' README.md",
+		"sed -n '/foo/{H;x;P;D;}' README.md",
+		"sed -n 'n;z;p' README.md",
+		"rg -ne --pre notes.txt",
+		"rg --line-number -ne --pre notes.txt",
+		"rg -ne foo -e --pre notes.txt",
+		"rg -ie --pre-glob notes.txt",
+		"rg -Sne --engine=pcre2 notes.txt",
+		"sort -C file.txt",
+		"sort -S 50% file.txt",
+		"sort --merge a.txt b.txt",
+		"sort --parallel=4 --buffer-size=1G --batch-size=16 --sort=version file.txt",
+		"uniq --group file.txt",
+		"uniq --group=separate file.txt",
+		"git branch -i --list 'feat/*'",
+		"git branch --ignore-case --list 'feat/*'",
+		"git branch -v --abbrev=7 --no-column",
+		"git branch --list --no-abbrev --column --omit-empty",
+		"git tag -i -l 'v*'",
+		"git tag --ignore-case -l 'v*'",
+		"gh --version",
+		"gh --help",
+		"gh pr --help",
+		"gh api --help",
+	}
+	for _, cmd := range allowed {
+		t.Run("allow/"+cmd, func(t *testing.T) {
+			if got := b.CheckCommand(f.repo, cmd); got.Action() != Pass {
+				t.Errorf("%q should pass, got %+v", cmd, got)
+			}
+		})
+	}
+
+	refused := []string{
+		"sed -n '1,10p;10w " + f.repo + "/out.txt' README.md",
+		"sed -n '1e id' README.md",
+		"rg -ge --pre notes.txt",
+		"rg -g -ne --pre=cat pattern notes.txt",
+		"rg -g -e --pre=cat pattern notes.txt",
+		"rg -g -- --pre=cat pattern notes.txt",
+		"rg --glob -ne --pre=cat pattern notes.txt",
+		"rg -ne --pre --pre notes.txt",
+		"sort -C -o " + f.repo + "/out.txt file.txt",
+		"sort -T " + f.repo + " file.txt",
+		"sort --compress-program=gzip file.txt",
+		"uniq --group=invalid file.txt",
+		"uniq --group file.txt " + f.repo + "/out.txt",
+		"git branch -i new-branch",
+		"git branch --ignore-case new-branch",
+		"git branch --abbrev=7 new-branch",
+		"git branch -v new-branch",
+		"git branch -v --abbrev=7 new-branch",
+		"git branch --verbose --ignore-case new-branch",
+		"git tag -i v1.0",
+		"git tag --ignore-case v1.0",
+		"gh pr create --title x",
+		"gh pr --web",
+	}
+	for _, cmd := range refused {
+		t.Run("refuse/"+cmd, func(t *testing.T) {
+			if got := b.CheckCommand(f.repo, cmd); got.Action() != Deny {
+				t.Errorf("%q should be denied, got %+v", cmd, got)
+			}
+		})
+	}
+}
