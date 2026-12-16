@@ -944,6 +944,10 @@ func TestAutoSupervisionOutcomesToOffWithdrawsEverything(t *testing.T) {
 // The delivery boundaries under outcomes: a routine-only supervision message is neither queued nor sent, an outcome or
 // a legacy text message is, and an ordinary relay is never touched.
 func TestAutoSupervisionOutcomesRelayBoundaries(t *testing.T) {
+	audit := relayMsg{Tool: "compact_audit"}
+	if supervisionRelayAllowed(supervisionModeOff, audit) || !supervisionRelayAllowed(supervisionModeOutcomes, audit) {
+		t.Fatal("compaction wake ignored supervision mode")
+	}
 	ctx := context.Background()
 	s, f, todo := newSupervisedService(t)
 	setSupervisionModeQuietly(t, s, supervisionModeOutcomes)

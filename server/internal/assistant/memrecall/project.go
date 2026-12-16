@@ -102,8 +102,8 @@ func normalizeBareName(raw string) string {
 //   - When hasProjectScope is false: matchesProject is true iff a bare subject equals
 //     projectSlug or projectName exactly; entries with no project scope remain global
 //     (hasProjectScope == false) so decisions_query preserves them without exclusion.
-//   - Optional projectAliases are exact alternatives only when PERSONA_MEMORYLAB and
-//     PERSONA_MEMORYLAB_PROJECT_ALIAS are both "1"; otherwise they are ignored.
+//   - Optional projectAliases are exact alternatives only when the unique
+//     project alias control is enabled.
 func EntryProjectMatch(subjects []string, projectSlug, projectName string, projectAliases ...string) (hasProjectScope, matchesProject bool) {
 	normSlug := NormalizeProject(projectSlug)
 	normName := normalizeBareName(projectName)

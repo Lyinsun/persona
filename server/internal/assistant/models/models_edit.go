@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/dispatchcap"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -127,9 +128,9 @@ func inboxLauncherCompatible(l proto.Launcher, agent string) bool {
 		return false
 	}
 	if RuntimeSource(l.Source) {
-		return agent == "agy" && l.BuiltinCompanion && l.Assistant && l.InboxPolicy
+		return dispatchcap.CompanionAgent(agent) && l.BuiltinCompanion && l.Assistant && l.InboxPolicy
 	}
-	return agent == "" || agent == "claude" || agent == "codex" || agent == "traex"
+	return dispatchcap.NativeInbox(agent)
 }
 
 // inboxProviderCompatible reports whether launcher-kind provider v is compatible with inbox.agent (origin:inbox).
@@ -150,11 +151,11 @@ func inboxProviderCompatible(p ModelPurpose, v ModelProvider) bool {
 	if RuntimeSource(v.Source) {
 		return false
 	}
-	return v.Agent == "" || v.Agent == "claude" || v.Agent == "codex" || v.Agent == "traex"
+	return dispatchcap.NativeInbox(v.Agent)
 }
 
 func traexChatPurpose(id string) bool {
-	return id == "assistant" || id == PurposeMain || id == PurposeSupervise || id == "schedule" || strings.HasPrefix(id, "task.") || id == assistantwire.PurposeOwnerWordsProgress
+	return dispatchcap.TraexChatPurpose(id)
 }
 
 // reviewCodeProviderCompatible reports whether launcher-kind provider v supports enforced read-only code reviews:
@@ -168,29 +169,25 @@ func reviewCodeProviderCompatible(p ModelPurpose, v ModelProvider) bool {
 	if src == proto.SourceClaudeDesktop || src == proto.SourceCodexApp {
 		return false
 	}
-	if proto.IsNoModeAgentType(v.Agent) {
-		return false
-	}
 	if v.PermissionModes != 0 && !PermissionModeSupported(v.Agent, v.PermissionModes, proto.ModePlan) {
 		return false
 	}
-	switch v.Agent {
-	case "", "claude", "codex":
+	if dispatchcap.NativeReview(v.Agent) {
 		return !RuntimeSource(v.Source)
-	case "agy":
-		if v.builtinCompanion || src == proto.HostAgy {
-			return true
-		}
-		if src == "persona" {
-			if p.MachineID != "" {
-				return slices.Contains(v.companionMachines, p.MachineID)
-			}
-			return len(v.companionMachines) > 0
-		}
-		return false
-	default:
+	}
+	if !dispatchcap.CompanionAgent(v.Agent) {
 		return false
 	}
+	if v.builtinCompanion || src == proto.HostAgy {
+		return true
+	}
+	if src != "persona" {
+		return false
+	}
+	if p.MachineID != "" {
+		return slices.Contains(v.companionMachines, p.MachineID)
+	}
+	return len(v.companionMachines) > 0
 }
 
 // reviewPlanProviderCompatible reports whether provider v can serve review.plan over direct HTTP API:
@@ -268,12 +265,12 @@ func (c *Component) ModelProviderCompatible(p ModelPurpose, v ModelProvider, sto
 		default:
 			// assistant, assistant.main, schedule, task.*, assistant.supervise, lark.agent.
 			// Older nodes can run TRAE for Inbox only. Require an advertised assistant backend on the target.
-			if v.Agent == "traex" {
+			if dispatchcap.UsesChatModes(v.Agent) {
 				compatible = !RuntimeSource(v.Source) && traexChatPurpose(p.ID) && (slices.Contains(v.assistantMachines, p.MachineID) || p.MachineID == "" && len(v.assistantMachines) > 0)
 				break
 			}
-			compatible = slices.Contains([]string{"", "claude", "codex", "agy", "omp"}, v.Agent)
-			if compatible && (v.Agent == "agy" || v.Agent == "omp" || RuntimeSource(v.Source)) {
+			compatible = dispatchcap.HeadlessAgent(v.Agent)
+			if compatible && (dispatchcap.NeedsAssistantBackend(v.Agent) || RuntimeSource(v.Source)) {
 				if v.assistantCheckedMachines != nil {
 					if p.MachineID != "" && slices.Contains(v.assistantCheckedMachines, p.MachineID) {
 						compatible = slices.Contains(v.assistantMachines, p.MachineID)
@@ -327,12 +324,12 @@ func (c *Component) ModelLauncherCompatible(p ModelPurpose, l assistantwire.Conf
 	if v.Kind == "launcher" {
 		v.Agent = viewAgent(LauncherView{Name: l.Name, Agent: v.Agent})
 	}
-	if v.Agent == "traex" && l.Agent == "traex" && l.Assistant && !RuntimeSource(l.Source) {
+	if dispatchcap.UsesChatModes(v.Agent) && dispatchcap.UsesChatModes(l.Agent) && l.Assistant && !RuntimeSource(l.Source) {
 		v.assistantMachines = []string{cmp.Or(p.MachineID, "_")}
 	}
 	runtime := RuntimeSource(l.Source)
 	if p.ID == kb.PurposeMeetingRoom {
-		if runtime || v.Agent == "agy" {
+		if runtime || dispatchcap.CompanionAgent(v.Agent) {
 			if !guestIsolatedLauncher(l.Launcher) {
 				return false
 			}
@@ -341,15 +338,15 @@ func (c *Component) ModelLauncherCompatible(p ModelPurpose, l assistantwire.Conf
 		}
 	}
 	if p.ID == PurposeAgent && v.Kind == "launcher" {
-		if runtime || v.Agent == "agy" {
-			if !(v.Agent == "agy" && l.BuiltinCompanion && l.Assistant && l.InboxPolicy) {
+		if runtime || dispatchcap.CompanionAgent(v.Agent) {
+			if !(dispatchcap.CompanionAgent(v.Agent) && l.BuiltinCompanion && l.Assistant && l.InboxPolicy) {
 				return false
 			}
 			v.inboxMachines = []string{cmp.Or(p.MachineID, "_")}
 		} else if !inboxLauncherCompatible(l.Launcher, v.Agent) {
 			return false
 		}
-	} else if headlessPurpose(p) && p.ID != kb.PurposeMeetingRoom && (runtime || v.Kind == "launcher" && (v.Agent == "agy" || v.Agent == "omp")) {
+	} else if headlessPurpose(p) && p.ID != kb.PurposeMeetingRoom && (runtime || v.Kind == "launcher" && dispatchcap.NeedsAssistantBackend(v.Agent)) {
 		if !l.Assistant {
 			return false
 		}
@@ -360,84 +357,26 @@ func (c *Component) ModelLauncherCompatible(p ModelPurpose, l assistantwire.Conf
 }
 
 func effortLevelsForKind(kind string) []string {
-	if kind == "api" {
-		return append(slices.Clone(proto.EffortLevels), "off", "none")
-	}
-	return proto.EffortLevels
+	return dispatchcap.EffortLevels(kind, "", false, false)
 }
 
-// effortLevelsForPurpose returns the effort levels valid for a purpose of kind running on provider with resolved agent.
-// An API-kind purpose backed by a Codex launcher running via model.run (a shell/PATH launcher or a non-Messages
-// managed launcher) accepts Codex's reasoning effort levels (including minimal and ultra) alongside the API off/none
-// sentinel, without enabling minimal or ultra for Messages-backed HTTP launchers, Claude, Antigravity, or direct HTTP
-// API providers.
 func effortLevelsForPurpose(kind string, provider *ModelProvider, agent string) []string {
-	if agent == "" && provider != nil {
-		agent = provider.Agent
+	if provider == nil {
+		return dispatchcap.EffortLevels(kind, agent, kind == "launcher", false)
 	}
-	if kind == "launcher" && (provider == nil || provider.Kind == "launcher") && (agent == "codex" || agent == "traex") {
-		return proto.CodexEffortLevels
-	}
-	if kind == "api" && provider != nil && provider.Kind == "launcher" && agent == "codex" && (provider.Source != "persona" || !MessagesAPI(provider.API)) {
-		return append(slices.Clone(proto.CodexEffortLevels), "off", "none")
-	}
-	return effortLevelsForKind(kind)
+	return dispatchcap.EffortLevels(kind, cmp.Or(agent, provider.Agent), provider.Kind == "launcher", provider.Source == "persona" && MessagesAPI(provider.API))
 }
 
-// permissionModesForAgent returns the permission modes supported by an agent launcher.
-// Claude Code always has Persona's five modes; proto.Launcher.PermissionModes describes other agents.
-// For them an explicitly declared list governs. Otherwise Codex and Antigravity (agy) support all standard
-// modes, Cursor ACP supports default / acceptEdits / plan / bypassPermissions, while no-mode/legacy work
-// agents (omp, traex, pi) take no permission mode.
 func permissionModesForAgent(agent string, listed proto.PermissionModeSet) []string {
-	if agent == "" || agent == "claude" {
-		return proto.PermissionModes
-	}
-	if listed != 0 {
-		return listed.List()
-	}
-	switch agent {
-	case "codex", "agy":
-		return proto.PermissionModes
-	case "cursor":
-		return []string{proto.ModeDefault, "acceptEdits", proto.ModePlan, proto.ModeBypass}
-	case "omp", "traex", "pi":
-		return nil
-	default:
-		return proto.PermissionModes
-	}
+	return dispatchcap.PermissionModes(agent, listed)
 }
 
 func PermissionModeSupported(agent string, listed proto.PermissionModeSet, mode string) bool {
-	if mode == "" {
-		return true
-	}
-	return slices.Contains(permissionModesForAgent(agent, listed), mode)
+	return dispatchcap.PermissionModeSupported(agent, listed, mode)
 }
 
-// Inbox TRAE uses the app-server's permission modes. Its terminal launcher has no mode setting.
-// Inbox Antigravity (agy) forbids plan (rejects Persona MCP calls) and auto (cannot guarantee command gating and must
-// never degrade to bypassPermissions).
 func PermissionModeSupportedForPurpose(purpose, agent string, listed proto.PermissionModeSet, mode string) bool {
-	if agent == "traex" && traexChatPurpose(purpose) {
-		return mode == "" || slices.Contains(proto.PermissionModes, mode)
-	}
-	if purpose == PurposeAgent && mode != "" {
-		if mode == proto.ModePlan {
-			return false // Plan rejects the Persona MCP calls needed for Inbox investigation and suggestions.
-		}
-		if agent == "agy" {
-			if mode == "auto" {
-				return false
-			}
-			return slices.Contains([]string{proto.ModeDefault, "acceptEdits", proto.ModeBypass}, mode) &&
-				PermissionModeSupported(agent, listed, mode)
-		}
-		if agent == "traex" {
-			return slices.Contains(proto.PermissionModes, mode)
-		}
-	}
-	return PermissionModeSupported(agent, listed, mode)
+	return dispatchcap.PermissionModeSupportedForPurpose(purpose, agent, listed, mode)
 }
 
 func (s *Component) TargetMachineLauncher(ctx context.Context, machine, name string) (assistantwire.ConfiguredLauncher, bool) {
@@ -553,7 +492,7 @@ func (c *Component) launcherPermissionModeDetails(ctx context.Context, machine, 
 				}
 			}
 		}
-		if agent == "" && listed == 0 && slices.Contains([]string{"claude", "codex", "traex", "agy", "omp", "pi", "cursor"}, name) {
+		if agent == "" && listed == 0 && dispatchcap.KnownAgent(name) {
 			agent = name
 		}
 	}
@@ -599,7 +538,7 @@ func (c *Component) purposeProviderTypeCompatible(p ModelPurpose, v ModelProvide
 	case kb.PurposeMeetingRoom:
 		return claudeCodeProvider(v, stored) || roomGuestProviderCompatible(p, v)
 	case PurposeAgent:
-		if v.Agent == "agy" || RuntimeSource(v.Source) {
+		if dispatchcap.CompanionAgent(v.Agent) || RuntimeSource(v.Source) {
 			if len(v.inboxMachines) == 0 {
 				return false
 			}
@@ -608,16 +547,16 @@ func (c *Component) purposeProviderTypeCompatible(p ModelPurpose, v ModelProvide
 			}
 			return true
 		}
-		return v.Agent == "" || v.Agent == "claude" || v.Agent == "codex" || v.Agent == "traex"
+		return dispatchcap.NativeInbox(v.Agent)
 	default:
-		if v.Agent == "traex" {
+		if dispatchcap.UsesChatModes(v.Agent) {
 			return traexChatPurpose(p.ID) && !RuntimeSource(v.Source) && len(v.assistantMachines) > 0 &&
 				(p.MachineID == "" || !slices.Contains(v.Machines, p.MachineID) || slices.Contains(v.assistantMachines, p.MachineID))
 		}
-		if !slices.Contains([]string{"", "claude", "codex", "agy", "omp"}, v.Agent) {
+		if !dispatchcap.HeadlessAgent(v.Agent) {
 			return false
 		}
-		if v.Agent == "agy" || v.Agent == "omp" || RuntimeSource(v.Source) {
+		if dispatchcap.NeedsAssistantBackend(v.Agent) || RuntimeSource(v.Source) {
 			if len(v.assistantMachines) == 0 {
 				return false
 			}
@@ -637,17 +576,13 @@ func (c *Component) InboxModelCheckAgentAllowed(ctx context.Context, machine, na
 			return false
 		}
 		if RuntimeSource(l.Source) {
-			return agent == "agy" && l.BuiltinCompanion && l.Assistant && l.InboxPolicy
+			return dispatchcap.CompanionAgent(agent) && l.BuiltinCompanion && l.Assistant && l.InboxPolicy
 		}
 	}
-	switch agent {
-	case "claude", "codex", "traex":
-		return true
-	case "agy":
+	if dispatchcap.CompanionAgent(agent) {
 		return ok && l.BuiltinCompanion && l.Assistant && l.InboxPolicy
-	default:
-		return false
 	}
+	return agent != "" && dispatchcap.NativeInbox(agent)
 }
 
 func (c *Component) LarkAgentModelCheckAgentAllowed(ctx context.Context, machine, name, agent string) bool {
@@ -660,18 +595,8 @@ func larkAgentLauncherAllowed(l assistantwire.ConfiguredLauncher, ok bool, agent
 		if src := compat.Source(l.Source); src == proto.SourceClaudeDesktop || src == proto.SourceCodexApp {
 			return false
 		}
-		if RuntimeSource(l.Source) {
-			return l.Assistant && agent != "traex"
-		}
 	}
-	switch agent {
-	case "claude", "codex":
-		return true
-	case "", "traex", "pi", "cursor":
-		return false
-	default:
-		return ok && l.Assistant
-	}
+	return dispatchcap.LarkAgentAllowed(agent, ok && RuntimeSource(l.Source), ok && l.Assistant)
 }
 
 func (c *Component) machineHasAgyCompanion(ctx context.Context, machine string) bool {
@@ -701,24 +626,14 @@ func (c *Component) ReviewCodeModelCheckAgentAllowed(ctx context.Context, machin
 			return false
 		}
 	}
-	if proto.IsNoModeAgentType(agent) {
-		return false
-	}
-	switch agent {
-	case "", "claude", "codex":
+	if dispatchcap.NativeReview(agent) {
 		return !ok || !RuntimeSource(l.Source)
-	case "agy":
-		if !ok {
-			return false
-		}
-		src := compat.Source(l.Source)
-		if l.BuiltinCompanion || src == proto.HostAgy {
-			return true
-		}
-		return src == "persona" && c.machineHasAgyCompanion(ctx, machine)
-	default:
+	}
+	if !dispatchcap.CompanionAgent(agent) || !ok {
 		return false
 	}
+	src := compat.Source(l.Source)
+	return l.BuiltinCompanion || src == proto.HostAgy || src == "persona" && c.machineHasAgyCompanion(ctx, machine)
 }
 
 func (s *Component) ValidateModel(ctx context.Context, p ModelPurpose, b assistantwire.ModelBinding, providers []ModelProvider) error {
@@ -854,7 +769,7 @@ func (s *Component) ValidateModel(ctx context.Context, p ModelPurpose, b assista
 		if p.ID == PurposeReviewCode {
 			return i18n.Err("assistant-models.err_permission_mode_review_code")
 		}
-		if !slices.Contains(proto.PermissionModes, b.PermissionMode) {
+		if !PermissionModeSupported("", 0, b.PermissionMode) {
 			return i18n.Err("assistant-models.err_permission_mode_unsupported")
 		}
 		name := strings.TrimPrefix(b.Provider, "launcher.")

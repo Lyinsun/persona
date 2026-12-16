@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="settings_layout_conversation_list">对话列表</string>
+    <string name="settings_layout_direction_badge">方向图标</string>
     <string name="settings_layout_page_inbox">收件箱</string>
     <string name="settings_layout_area_inbox_list">收件箱列表</string>
     <string name="settings_layout_area_inbox_detail">收件箱详情</string>

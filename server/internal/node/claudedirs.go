@@ -16,6 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/node/claudediscovery"
 	"github.com/nwverse/persona/server/internal/nodeclient"
 	"github.com/nwverse/persona/server/internal/proto"
+	usagemeterlocal "github.com/nwverse/persona/server/internal/usagemeter/local"
 )
 
 // Claude Code keeps everything (projects/<cwd>/<session>.jsonl, sessions/<pid>.json, settings.json) under its config
@@ -99,10 +100,7 @@ func claudeDirOf(home string) string { return nodeclient.ClaudeDir(home) }
 func claudeDirHasParent(dir string) bool { return claudediscovery.DirHasParent(dir) }
 
 func (n *Node) expandClaudeDir(dir string) string {
-	if n.home != "" && len(dir) > 1 && dir[0] == '~' && os.IsPathSeparator(dir[1]) && claudeDirHasParent(dir) {
-		return strings.TrimSuffix(n.home, string(filepath.Separator)) + dir[1:]
-	}
-	return proto.ExpandHome(dir, n.home)
+	return usagemeterlocal.ExpandClaudeDir(n.home, dir)
 }
 
 // claudeConfigDirs also supplies the configured default when a caller needs a path before any directory exists.
@@ -131,7 +129,7 @@ func (n *Node) existingClaudeDirsIn(pass *codexListPass) []string {
 // claudeDirResolver spends the list budget only while a probe is awaited: discovery scans the running claudes between
 // probes, and a slow scan must not leave a healthy directory reported unavailable (#32296).
 func (n *Node) claudeDirResolver() func(string) (string, error) {
-	remaining := n.dirProbes.listBudget()
+	remaining := n.dirProbes.ListBudget()
 	return func(dir string) (string, error) {
 		started := time.Now()
 		real, err := n.resolveReadableDir(dir, started.Add(remaining))
@@ -181,13 +179,7 @@ func (n *Node) claudeDirCandidates() claudeDirsSnapshot {
 		}
 		spellings[dir] = at
 	}
-	def := n.defaultClaudeDir()
-	add(def, "default")
-	profiles, _ := filepath.Glob(filepath.Join(n.dir, "profiles", "*"))
-	for _, profile := range profiles {
-		add(profile, "profile")
-	}
-	add(filepath.Join(n.home, ".claude"), "home")
+	usagemeterlocal.ClaudeDirs(n.home, n.dir, n.defaultClaudeDir(), add)
 	if dir := n.claudeStartDir.Load(); dir != nil && *dir != "" {
 		add(*dir, "start")
 	}
@@ -444,20 +436,7 @@ func (n *Node) healthProjectDirs() []string {
 }
 
 func (n *Node) projectDirsFor(roots []string) []string {
-	deadline := time.Now().Add(n.dirProbes.listBudget())
-	var out, seen []string
-	for _, d := range roots {
-		p := filepath.Join(d, "projects")
-		real, err := n.resolveReadableDir(p, deadline)
-		if err != nil {
-			continue
-		}
-		if !slices.Contains(seen, real) {
-			seen = append(seen, real)
-			out = append(out, p)
-		}
-	}
-	return out
+	return usagemeterlocal.ProjectDirs(roots, n.dirProbes.ListBudget(), n.dirReadable)
 }
 
 // globProjects globs pattern (relative to a projects directory) in every projects directory.
@@ -700,7 +679,7 @@ func (n *Node) claudeSessionSearchDirsUncached() []string {
 		return []string{n.sessionScope.claude}
 	}
 	snapshot := n.claudeDirCandidates()
-	deadline := time.Now().Add(n.dirProbes.listBudget())
+	deadline := time.Now().Add(n.dirProbes.ListBudget())
 	own := n.lazyOwnPersona()
 	dirs := make([]string, 0, len(snapshot.candidates))
 	seen := make(map[string]bool, len(snapshot.candidates))

@@ -18,6 +18,9 @@ import { resetRoster } from "../../lib/managers";
 import { MODEL_ROLES_FEATURE } from "../../lib/model-profiles";
 import { COLLABORATION_ROLES_SETTINGS_ANCHOR } from "../../lib/settings-href";
 import { getState, reset as resetStore } from "../../lib/store";
+import * as placementsClient from "../../lib/ui-placements-client";
+import { uIPlacementID, uIPlacementManagerID, uIPlacementRegionID, uIPlacementRevision, uIPlacementScope } from "../../lib/ui-placements-wire";
+import { CONVERSATION_CHROME_REGION, CONVERSATION_LEADER_TIMELINE, CONVERSATION_NAV_RAIL } from "../chat/conversation-chrome-placements";
 import { SEARCH_INDEX } from "./search";
 import { LabsDialog, LabsSettings, type LabsModule } from "./Labs";
 
@@ -73,7 +76,7 @@ const detailsButton = (row: Element) =>
   row.querySelector<HTMLButtonElement>("[data-configuration-details] button")!;
 
 describe("Settings › Labs", () => {
-  it("places all 26 experiments in the seven Settings categories with their original search targets", async () => {
+  it("places all experiments in the seven Settings categories with their original search targets", async () => {
     setRosterDefault("assistant");
     vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({ manager: "assistant" }));
     await render();
@@ -83,14 +86,14 @@ describe("Settings › Labs", () => {
       [...category.querySelectorAll<HTMLElement>("[data-configuration]")].map((form) => form.dataset.configuration));
     expect(cards).toEqual([
       ["rpg_role_icons", "assistant-visual-answers", "assistant-readable-work-rows", "graph-narrow"],
-      ["focused_directions", "sidebar-keep-place", "code-projects", "sidebar-derived-nav", "side-workspace", "todo-detail-layout", "task_detail_tabs", "verify-drawer"],
+      ["focused_directions", "leader-timeline", "hide-leader-view-bar", "sidebar-keep-place", "code-projects", "sidebar-derived-nav", "side-workspace", "todo-detail-layout", "task_detail_tabs", "verify-drawer"],
       ["assistant-timeline-highlights", "assistant-main-context-menu", "session-insights", "selection-menu"],
       ["kb-topic-tree"],
       ["assistant-collaboration-workspace", "assistant-covered-by-task", "review-report"],
       ["assistant-agents-highlights", "terminal", "terminal-local-output"],
-      ["health-workspace", "health-dashboard", "assistant-health-strength-atlas"],
+      ["health-main-chat", "health-workspace", "health-dashboard", "assistant-health-strength-atlas"],
     ]);
-    expect(host.querySelectorAll("[data-configuration]")).toHaveLength(26);
+    expect(host.querySelectorAll("[data-configuration]")).toHaveLength(29);
     expect(host.querySelectorAll("[data-configuration] h2")).toHaveLength(0);
     expect([...host.querySelectorAll("[data-configuration] h3")].map((heading) => heading.textContent)).toEqual([
       t("settings-labs.visual_answers_group"),
@@ -102,7 +105,7 @@ describe("Settings › Labs", () => {
     }
 
     const disclosures = [...host.querySelectorAll<HTMLElement>("[data-configuration-details]")];
-    expect(disclosures).toHaveLength(30);
+    expect(disclosures).toHaveLength(33);
     expect(disclosures.every((item) => item.querySelector('button[aria-expanded="false"]'))).toBe(true);
     expect(host.querySelector("details, [data-configuration] dl")).toBeNull();
     act(() => disclosures.forEach((item) => item.querySelector("button")!.click()));
@@ -131,6 +134,45 @@ describe("Settings › Labs", () => {
     await click(toggle);
     expect(task_detail_tabs).toBe(false);
     expect(preview()).toBe("off");
+  });
+
+  it("switches the default assistant's ongoing Health conversation on and off", async () => {
+    registerModule({ id: "health", title: () => "Health", description: () => "Health", load: async () => ({}) });
+    setRosterDefault("assistant");
+    let health_main_chat: boolean | null = null;
+    const writes: unknown[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => {
+      if (init?.method === "PUT") {
+        const patch = JSON.parse(String(init.body));
+        writes.push(patch);
+        health_main_chat = patch.health_main_chat;
+      }
+      return Response.json({ manager: "assistant", health_main_chat });
+    });
+    await render();
+    const lab = host.querySelector('[data-settings-group="health-main-chat-lab"]')!;
+    const toggle = () => lab.querySelector<HTMLButtonElement>('[role="switch"]')!;
+    expect(toggle().getAttribute("aria-checked")).toBe("false");
+    await click(detailsButton(lab));
+    expect(lab.textContent).toContain(t("settings-labs.health_main_chat_rollback"));
+    await click(toggle());
+    expect(toggle().getAttribute("aria-checked")).toBe("true");
+    await click(toggle());
+    expect(toggle().getAttribute("aria-checked")).toBe("false");
+    expect(writes).toEqual([
+      { health_main_chat: true, expected_ui_labs: { health_main_chat: null } },
+      { health_main_chat: false, expected_ui_labs: { health_main_chat: true } },
+    ]);
+  });
+
+  it("shows the ongoing Health switch as unavailable on an older assistant", async () => {
+    registerModule({ id: "health", title: () => "Health", description: () => "Health", load: async () => ({}) });
+    setRosterDefault("assistant");
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({ manager: "assistant" }));
+    await render();
+    const lab = host.querySelector('[data-settings-group="health-main-chat-lab"]')!;
+    expect(lab.textContent).toContain(t("settings-labs.health_main_chat_unsupported"));
+    expect(lab.querySelector<HTMLButtonElement>('[role="switch"]')!.disabled).toBe(true);
   });
 
   it("previews and saves the Health layout as a browser-only opt-in", async () => {
@@ -883,6 +925,156 @@ describe("Settings › Labs", () => {
       act(() => chooseManager(null));
       localStorage.removeItem("persona.labs.sidebar_derived_nav");
     }
+  });
+
+  it.each(["revision_conflict", "recommendation_conflict", "anchor_unavailable", "conflict", "outcome_unknown"] as const)(
+    "requires Reload after a timeline placement %s and failed refresh",
+    async (reason) => {
+      const owner = { kind: "hub_public" as const, hub_scope: "test-hub", manager_id: uIPlacementManagerID("assistant") };
+      const region_id = uIPlacementRegionID(CONVERSATION_CHROME_REGION);
+      const id = uIPlacementID(CONVERSATION_LEADER_TIMELINE);
+      const baseline = [{
+        scope: uIPlacementScope("global"), region_id,
+        entries: [{ id, visibility: "hidden" as const, binding: { hosts: ["web"] } }],
+      }];
+      const snapshot: placementsClient.PublicPlacements = {
+        layout: { owner, revision: uIPlacementRevision("rev-1"), overrides: [], baseline },
+        recommendation: { digest: "digest-leader", baseline },
+      };
+      const current = vi.spyOn(placementsClient, "publicPlacementsSnapshot").mockReturnValue(snapshot);
+      vi.spyOn(placementsClient, "publicPlacementsReadOnly").mockReturnValue(undefined);
+      const patch = vi.spyOn(placementsClient, "patchPublicUIPlacements").mockResolvedValueOnce({
+        status: "conflict", reason, refreshError: new Error("Offline"),
+      });
+      setRosterDefault("assistant");
+      vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({ manager: "assistant" }));
+      await render();
+
+      const lab = host.querySelector<HTMLElement>('[data-settings-group="leader-timeline-lab"]')!;
+      const toggle = () => lab.querySelector<HTMLButtonElement>('[role="switch"]')!;
+      expect(toggle().disabled).toBe(false);
+      await click(toggle());
+      expect(toggle().getAttribute("aria-checked")).toBe("false");
+      expect(toggle().disabled).toBe(true);
+      const error = reason === "outcome_unknown" ? "error_configuration_unavailable" : "error_configuration_conflict";
+      expect(lab.querySelector('[role="alert"]')?.textContent).toBe(t(`settings-configuration.${error}`));
+
+      current.mockReturnValue({
+        ...snapshot,
+        layout: {
+          ...snapshot.layout, revision: uIPlacementRevision("rev-2"),
+          overrides: [{ scope: uIPlacementScope("web:regular"), region_id, entries: [{ id, visibility: "pinned" }] }],
+        },
+      });
+      await click([...lab.querySelectorAll("button")].find((b) => b.textContent === t("settings-configuration.reload"))!);
+      expect(lab.querySelector('[role="alert"]')).toBeNull();
+      expect(toggle().disabled).toBe(false);
+      expect(toggle().getAttribute("aria-checked")).toBe("true");
+      expect(patch).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("reads and patches core/conversation.leader-timeline directly in Labs without a second switch (#33369)", async () => {
+    const owner = { kind: "hub_public" as const, hub_scope: "test-hub", manager_id: uIPlacementManagerID("assistant") };
+    const region_id = uIPlacementRegionID(CONVERSATION_CHROME_REGION);
+    const leaderId = uIPlacementID(CONVERSATION_LEADER_TIMELINE);
+    const navRailId = uIPlacementID(CONVERSATION_NAV_RAIL);
+
+    // 1. Pre-upgrade accepted layout: leader-timeline is adoptable via recommendation, default OFF.
+    let snapshot: placementsClient.PublicPlacements | undefined = {
+      layout: {
+        owner,
+        revision: uIPlacementRevision("rev-1"),
+        baseline: [{ scope: uIPlacementScope("global"), region_id, entries: [{ id: navRailId, visibility: "pinned", binding: { hosts: ["web"] } }] }],
+        overrides: [],
+      },
+      recommendation: {
+        digest: "digest-leader",
+        baseline: [{
+          scope: uIPlacementScope("global"),
+          region_id,
+          entries: [
+            { id: navRailId, visibility: "pinned", binding: { hosts: ["web"] } },
+            { id: leaderId, visibility: "hidden", binding: { hosts: ["web"] } },
+          ],
+        }],
+      },
+    };
+    const listeners = new Set<() => void>();
+    const notify = () => listeners.forEach((fn) => fn());
+    vi.spyOn(placementsClient, "publicPlacementsSnapshot").mockImplementation(() => snapshot);
+    vi.spyOn(placementsClient, "publicPlacementsReadOnly").mockReturnValue(undefined);
+    vi.spyOn(placementsClient, "subscribePublicUIPlacements").mockImplementation((fn) => {
+      listeners.add(fn);
+      return () => { listeners.delete(fn); };
+    });
+    const patchSpy = vi.spyOn(placementsClient, "patchPublicUIPlacements").mockImplementation(async ({ operations }) => {
+      const visOp = operations.find((op) => op.op === "set_visibility");
+      const nextVis = visOp && visOp.op === "set_visibility" ? visOp.visibility : "hidden";
+      const nextRev = uIPlacementRevision(nextVis === "pinned" ? "rev-2" : "rev-3");
+      snapshot = {
+        ...snapshot!,
+        layout: {
+          ...snapshot!.layout,
+          revision: nextRev,
+          baseline: [{
+            scope: uIPlacementScope("global"),
+            region_id,
+            entries: [
+              { id: navRailId, visibility: "pinned", binding: { hosts: ["web"] } },
+              { id: leaderId, visibility: "hidden", binding: { hosts: ["web"] } },
+            ],
+          }],
+          overrides: [{ scope: uIPlacementScope("web:regular"), region_id, entries: [{ id: leaderId, visibility: nextVis }] }],
+        },
+      };
+      notify();
+      return { status: "saved", revision: nextRev };
+    });
+
+    setRosterDefault("assistant");
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({ manager: "assistant" }));
+    await render();
+
+    const lab = host.querySelector<HTMLElement>('[data-settings-group="leader-timeline-lab"]')!;
+    expect(lab).not.toBeNull();
+    const toggle = () => lab.querySelector<HTMLButtonElement>('[role="switch"]')!;
+    expect(toggle().disabled).toBe(false);
+    expect(toggle().getAttribute("aria-checked")).toBe("false");
+
+    // 2. Enabling in Labs sends atomic [adopt_recommendation, set_visibility: pinned] to the shared placement.
+    await click(toggle());
+    expect(patchSpy).toHaveBeenCalledTimes(1);
+    expect(patchSpy.mock.calls[0][0].operations).toEqual([
+      {
+        op: "adopt_recommendation",
+        revision: uIPlacementRevision("rev-1"),
+        recommendation_digest: "digest-leader",
+        confirmed: [{ target: { region_id, id: leaderId }, leaf: "binding" }],
+      },
+      { op: "set_visibility", target: { region_id, id: leaderId }, visibility: "pinned" },
+    ]);
+    expect(toggle().getAttribute("aria-checked")).toBe("true");
+    // No separate localStorage lab switch is written.
+    expect(localStorage.length).toBe(0);
+
+    // 3. Disabling in Labs sends [set_visibility: hidden] directly (entry is already live).
+    await click(toggle());
+    expect(patchSpy).toHaveBeenCalledTimes(2);
+    expect(patchSpy.mock.calls[1][0].operations).toEqual([
+      { op: "set_visibility", target: { region_id, id: leaderId }, visibility: "hidden" },
+    ]);
+    expect(toggle().getAttribute("aria-checked")).toBe("false");
+
+    // 4. Older Hub without leader-timeline in recommendation disables the Labs switch cleanly.
+    snapshot = {
+      layout: { owner, revision: uIPlacementRevision("rev-old"), baseline: [], overrides: [] },
+      recommendation: { digest: "digest-old", baseline: [] },
+    };
+    await act(async () => { notify(); });
+    await settle();
+    expect(toggle().disabled).toBe(true);
+    expect(lab.textContent).toContain(t("settings-labs.leader_timeline_unsupported"));
   });
 });
 

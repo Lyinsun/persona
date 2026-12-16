@@ -23,9 +23,11 @@ func StreamFilter(w []string) bool {
 	case "head":
 		return stdinHeadTail(a, false)
 	case "tail":
-		return stdinHeadTail(a, true)
-	case "grep", "egrep", "fgrep", "rg":
-		return stdinGrep(a)
+		return StdinHeadTailArgs(a)
+	case "grep", "egrep", "fgrep":
+		return stdinGrep(a, false)
+	case "rg":
+		return stdinGrep(a, true)
 	case "jq":
 		return stdinJq(a)
 	case "sed":
@@ -77,36 +79,41 @@ func stdinWC(args []string) bool {
 	return true
 }
 
-func validHeadTailCount(v string, isTail bool) bool {
-	if isTail && strings.HasPrefix(v, "+") {
+func validHeadTailCount(v string, allowPlus bool) bool {
+	if allowPlus && strings.HasPrefix(v, "+") {
 		return digits(v[1:])
 	}
 	return digits(v)
 }
 
-func stdinHeadTail(args []string, isTail bool) bool {
+// StdinHeadTailArgs permits only counts (including +N) and quiet flags,
+// with no file operands or follow mode. StreamFilter restricts head to
+// unsigned counts, while gate projections accept +N for both commands.
+func StdinHeadTailArgs(args []string) bool { return stdinHeadTail(args, true) }
+
+func stdinHeadTail(args []string, allowPlus bool) bool {
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		switch a {
 		case "-q", "--quiet", "--silent":
 			continue
 		case "-n", "-c", "--lines", "--bytes":
-			if i+1 >= len(args) || !validHeadTailCount(args[i+1], isTail) {
+			if i+1 >= len(args) || !validHeadTailCount(args[i+1], allowPlus) {
 				return false
 			}
 			i++
 			continue
 		}
-		if v, ok := strings.CutPrefix(a, "-n"); ok && validHeadTailCount(v, isTail) {
+		if v, ok := strings.CutPrefix(a, "-n"); ok && validHeadTailCount(v, allowPlus) {
 			continue
 		}
-		if v, ok := strings.CutPrefix(a, "-c"); ok && validHeadTailCount(v, isTail) {
+		if v, ok := strings.CutPrefix(a, "-c"); ok && validHeadTailCount(v, allowPlus) {
 			continue
 		}
-		if v, ok := strings.CutPrefix(a, "--lines="); ok && validHeadTailCount(v, isTail) {
+		if v, ok := strings.CutPrefix(a, "--lines="); ok && validHeadTailCount(v, allowPlus) {
 			continue
 		}
-		if v, ok := strings.CutPrefix(a, "--bytes="); ok && validHeadTailCount(v, isTail) {
+		if v, ok := strings.CutPrefix(a, "--bytes="); ok && validHeadTailCount(v, allowPlus) {
 			continue
 		}
 		if strings.HasPrefix(a, "-") && len(a) > 1 && digits(a[1:]) {
@@ -117,8 +124,11 @@ func stdinHeadTail(args []string, isTail bool) bool {
 	return true
 }
 
-func stdinGrep(args []string) bool {
-	const shortBool = "iqvncFEwohxsLl"
+func stdinGrep(args []string, isRG bool) bool {
+	shortBool := "iqvncFEwohxsLlHaP"
+	if isRG {
+		shortBool = "iqvncFwHoxsSNIPaUlb"
+	}
 	readVal := func(i int, val string, inline bool) (int, string, bool) {
 		if inline {
 			return i, val, val != ""
@@ -139,15 +149,35 @@ func stdinGrep(args []string) bool {
 			flag, val, inline := strings.Cut(a, "=")
 			switch flag {
 			case "--ignore-case", "--invert-match", "--line-number", "--count",
-				"--files-with-matches", "--quiet", "--silent", "--extended-regexp",
-				"--fixed-strings", "--word-regexp", "--line-regexp", "--only-matching",
-				"--no-filename", "--with-filename":
+				"--files-with-matches", "--quiet", "--fixed-strings", "--word-regexp",
+				"--line-regexp", "--only-matching", "--no-filename", "--with-filename",
+				"--text":
 				if inline {
 					return false
 				}
-			case "--color":
-				if !inline || (val != "never" && val != "auto") {
+			case "--silent", "--extended-regexp", "--perl-regexp":
+				if isRG || inline {
 					return false
+				}
+			case "--case-sensitive", "--smart-case", "--no-line-number", "--count-matches",
+				"--no-heading", "--trim", "--column", "--json", "--pcre2", "--multiline",
+				"--byte-offset":
+				if !isRG || inline {
+					return false
+				}
+			case "--color":
+				if isRG {
+					var ok bool
+					if i, val, ok = readVal(i, val, inline); !ok {
+						return false
+					}
+					if val != "never" && val != "auto" && val != "always" && val != "ansi" {
+						return false
+					}
+				} else {
+					if !inline || (val != "never" && val != "auto" && val != "always") {
+						return false
+					}
 				}
 			case "--regexp":
 				var ok bool

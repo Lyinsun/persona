@@ -75,6 +75,9 @@ export interface OutboxEntry {
 /** How long a sent message waits for the transcript before its bubble goes (the transcript may word it differently). */
 export const SENT_GRACE_MS = 60_000;
 
+/** How long an abandoned failed message keeps its words, Retry and Delete locally before retention drops it. */
+export const FAILED_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+
 export function outboxKey(mid: string, sid: string) {
   return conversationKey(mid, sid);
 }
@@ -99,17 +102,21 @@ export function arrived(e: Described, users: Seen[]): boolean {
   return users.some((u) => isEcho(outboxSent(e), u));
 }
 
-/** What stays once the transcript moved: arrived ones go (one copy each), and sent ones past the grace; sending and
- *  failed stay, but a failed one the hub tied a copy to went in after all (delivered unknown, #1121): the copy is it.
- *  One whose send ended in doubt is found by its words too: the hub's tie can come late or not at all (a node slow to
- *  answer wrote the message after the hub stopped waiting), and a failed bubble over a message that went in had the
- *  owner send it again. A refusal (nothing went in) is never settled by words alone.
+/** What stays once the transcript moved: arrived ones go (one copy each), sent ones past the grace and abandoned failed
+ *  ones past the retention; sending stays, but a failed one the hub tied a copy to went in after all (delivered
+ *  unknown, #1121): the copy is it. One whose send ended in doubt is found by its words too: the hub's tie can come
+ *  late or not at all (a node slow to answer wrote the message after the hub stopped waiting), and a failed bubble
+ *  over a message that went in had the owner send it again. A refusal (nothing went in) is never settled by words
+ *  alone.
  *  `users`: the latest user messages and the items the hub tied to a message (taggedSeen). `claimed`: the ones that
- *  already answered one, kept across calls. A definite new-id failure never settles by words alone: its Retry must stay. */
+ *  already answered one, kept across calls. A definite new-id failure never settles by words alone: its Retry must
+ *  stay until the bounded retention expires it. */
 export function settle(list: OutboxEntry[], users: Seen[], now: number, claimed = new Set<string>()): OutboxEntry[] {
   const shown = echoed(list.filter((e) => e.state !== "failed" || (!e.newId && (e.restored || e.inDoubt))), users, outboxSent, claimed);
   const tied = new Set(users.flatMap((u) => u.client_msg_id ?? []));
-  return list.filter((e) => !shown.has(e) && !(e.state === "failed" && !e.wordsOnly && tied.has(e.id)) && (e.state !== "sent" || now - (e.acceptedAt ?? e.at) < SENT_GRACE_MS));
+  return list.filter((e) => !shown.has(e) && !(e.state === "failed" && !e.wordsOnly && tied.has(e.id)) &&
+    (e.state !== "failed" || now - e.at < FAILED_RETENTION_MS) &&
+    (e.state !== "sent" || now - (e.acceptedAt ?? e.at) < SENT_GRACE_MS));
 }
 
 // When this page wrote the messages it sent, by client_msg_id: a failed message goes before the first one written
@@ -122,6 +129,9 @@ export function noteWritten(id: string, at: number) {
   written.set(id, at);
 }
 
+/** Two minutes' slack for the computer's clock when comparing its times with this page's. */
+const CLOCK_SLACK_MS = 120_000;
+
 /** When a line was written, for placeFailed: an exchange's message (this page's time for one sent from here; else the
  *  computer's, two minutes' slack for its clock, so a near tie leaves the failed message below); none for other lines. */
 function lineWritten(line: ChatLine): number | undefined {
@@ -130,15 +140,21 @@ function lineWritten(line: ChatLine): number | undefined {
   const mine = line.seg.user.client_msg_id ? written.get(line.seg.user.client_msg_id) : undefined;
   if (mine !== undefined) return mine;
   const ts = Date.parse(line.seg.user.ts ?? "");
-  return Number.isNaN(ts) ? undefined : ts - 120_000;
+  return Number.isNaN(ts) ? undefined : ts - CLOCK_SLACK_MS;
 }
 
 /** Where failed messages go (#1122, ChatLines.placeFailed in the apps): one written before a message sent after it goes
  *  right before the first such message's exchange, so the chat reads in the order things were written. One with nothing
  *  after it, and every message still on its way, stay at the end (`rest`), in the order they were written. `before`: by
- *  the id of the line each goes before. */
-export function placeFailed(lines: ChatLine[], list: OutboxEntry[]): { before: Map<string, OutboxEntry[]>; rest: OutboxEntry[] } {
-  const ordered = [...list].sort((a, b) => a.at - b.at);
+ *  the id of the line each goes before.
+ *  `historyFrom`: when older history is still to load, the time of the oldest loaded item. Failed messages older than
+ *  that window (with the same two minutes' clock slack) are omitted so they never jump ahead of the newest page; they
+ *  return in place once the pages covering their time load (or `historyFrom` is undefined because no older history
+ *  remains). Sends on their way are always placed. */
+export function placeFailed(lines: ChatLine[], list: OutboxEntry[], historyFrom?: number): { before: Map<string, OutboxEntry[]>; rest: OutboxEntry[] } {
+  const cutoff = historyFrom !== undefined && Number.isFinite(historyFrom) ? historyFrom - CLOCK_SLACK_MS : undefined;
+  const scoped = cutoff === undefined ? list : list.filter((e) => e.state !== "failed" || e.at >= cutoff);
+  const ordered = [...scoped].sort((a, b) => a.at - b.at);
   const before = new Map<string, OutboxEntry[]>();
   if (!ordered.some((e) => e.state === "failed")) return { before, rest: ordered };
   const after = lines.flatMap((line) => {
@@ -152,6 +168,13 @@ export function placeFailed(lines: ChatLine[], list: OutboxEntry[]): { before: M
     else rest.push(e);
   }
   return { before, rest };
+}
+
+/** While the transcript has not anchored its first page (`loadingChat` / `holdUnanchoredFeed`), restored failed
+ *  messages belong to history, not to what the page is showing: hold them until the window is anchored. Sends on their
+ *  way and failures from this page stay, so sending and a fresh refusal still show at once. */
+export function outboxWhileLoading(list: OutboxEntry[]): OutboxEntry[] {
+  return list.filter((e) => e.state !== "failed" || !e.restored);
 }
 
 /** An uncertain send whose computer said where it is (a Claude session outside Persona's terminals, through its peer
@@ -421,17 +444,41 @@ function keptEntries(key: string): (Outgoing & { lostImages: boolean })[] {
   return out;
 }
 
+/** Failed entries written before a clear floor timestamp (type predicate helper). */
+const failedBefore = (e: { state?: OutboxEntry["state"]; at: number }, floor: number): boolean =>
+  e.state === "failed" && typeof e.at === "number" && Number.isFinite(e.at) && e.at < floor;
+
+/** Drops abandoned failed messages before a conversation clear floor (`clear_floor_at`, milliseconds or ISO): they
+ *  belong to the history the clear removed. Sends on their way and failures at or after the boundary stay. Prunes
+ *  both the store and stored copies not restored yet; returns how many entries were pruned. */
+export function pruneOutboxBefore(mid: string, sid: string, clearFloorAt: number | string): number {
+  const floor = typeof clearFloorAt === "string" ? Date.parse(clearFloorAt) : clearFloorAt;
+  if (!Number.isFinite(floor)) return 0;
+  const key = outboxKey(mid, sid);
+  const before = list(key);
+  const after = before.filter((e) => !failedBefore(e, floor));
+  let pruned = before.length - after.length;
+  if (pruned) write(key, after);
+  for (const entry of keptEntries(key)) {
+    if (!failedBefore(entry, floor)) continue;
+    forgetOutgoing(key, entry.id);
+    pruned++;
+  }
+  return pruned;
+}
+
 const restored = new Set<string>();
 
 /** After a reload: accepted messages return as sent, without resending; unconfirmed ones as failed with Retry (or Check
  *  when their outcome was uncertain) and Delete, once the transcript is in, so a message that did reach the hub is
- *  settled (settle) before it shows.
+ *  settled (settle) before it shows. Abandoned failed and unsent entries past FAILED_RETENTION_MS are forgotten.
  *  `inFlight`: ids this page is sending right now, which already have their bubble. */
 export function restoreOutbox(mid: string, sid: string, inFlight: string[] = []) {
   if (conversationDeleted(mid, sid)) return;
   const key = outboxKey(mid, sid);
   const first = !restored.has(key);
   restored.add(key);
+  const now = Date.now();
   const back = keptEntries(key).filter((k) => {
     // Only the first visit recovers unconfirmed/failed sends. A later transcript update must not turn another tab's
     // live POST into a failed bubble with Retry. Accepted messages can return whenever this conversation is revisited.
@@ -439,7 +486,12 @@ export function restoreOutbox(mid: string, sid: string, inFlight: string[] = [])
     if (inFlight.includes(k.id) || list(key).some((e) => e.id === k.id)) return false;
     // Preserve the original grace across reloads: a transcript may never echo a command verbatim, and retaining it
     // indefinitely would leave a stale pending bubble and stored text forever. Unconfirmed sends still need Retry.
-    if (k.state === "sent" && Date.now() - (k.acceptedAt ?? k.at) >= SENT_GRACE_MS) {
+    if (k.state === "sent" && now - (k.acceptedAt ?? k.at) >= SENT_GRACE_MS) {
+      forgetOutgoing(key, k.id);
+      return false;
+    }
+    // Abandoned failures and unsent messages have a bounded local life; fresh refusals keep Retry and Delete.
+    if (k.state !== "sent" && now - k.at >= FAILED_RETENTION_MS) {
       forgetOutgoing(key, k.id);
       return false;
     }

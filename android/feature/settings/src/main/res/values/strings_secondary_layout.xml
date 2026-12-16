@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="settings_layout_conversation_list">Conversation list</string>
+    <string name="settings_layout_direction_badge">Direction icon</string>
     <string name="settings_layout_page_inbox">Inbox</string>
     <string name="settings_layout_area_inbox_list">Inbox list</string>
     <string name="settings_layout_area_inbox_detail">Inbox item</string>

@@ -435,7 +435,7 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 			quotaPreviews[i] = pick.QuotaNote
 		}
 		preview.Launcher = cmp.Or(resolved.LegacyLauncher, resolved.Runtime)
-		if s.previewHealthPlacement(ctx, &preview) {
+		if preview.Machine != t.Machine || s.previewHealthPlacement(ctx, &preview) {
 			t.Placement = preview.Placement
 		}
 		t.Machine, t.Cwd, t.Why, t.Reroute = preview.Machine, preview.Cwd, preview.Why, preview.Reroute

@@ -11,6 +11,7 @@ const (
 	RouteTodoRolePipelineStart       = "POST /api/v1/todos/{id}/pipeline"
 	RouteTodoRolePipelineReceipt     = "POST /api/v1/todos/{id}/pipeline/receipt"
 	RouteTodoRolePipelineHotSwap     = "POST /api/v1/todos/{id}/pipeline/hot-swap"
+	RouteTodoRolePipelineDispatch    = "POST /api/v1/todos/{id}/pipeline/dispatch"
 	RouteTodoRolePipelineCancel      = "POST /api/v1/todos/{id}/pipeline/cancel"
 	RouteTodoRolePipelineRoleCatalog = "GET /api/v1/assistant/collaboration-roles"
 	RouteTodoRolePipelineRoleConfig  = "PUT /api/v1/assistant/collaboration-roles"
@@ -25,6 +26,7 @@ var todoRolePipelineRoutes = []string{
 	RouteTodoRolePipelineStart,
 	RouteTodoRolePipelineReceipt,
 	RouteTodoRolePipelineHotSwap,
+	RouteTodoRolePipelineDispatch,
 	RouteTodoRolePipelineCancel,
 	RouteTodoRolePipelineRoleCatalog,
 	RouteTodoRolePipelineRoleConfig,
@@ -97,6 +99,26 @@ type RolePipelineStageContract struct {
 	Summary bool `json:"summary,omitempty"`
 }
 
+// A personal Agent is an executor of a role, not a new model role. An empty
+// session key asks the account for a fresh conversation.
+type PersonalAccountID string
+type PersonalSessionKey string
+type RolePersonalAgent struct {
+	AccountID  PersonalAccountID  `json:"account_id"`
+	SessionKey PersonalSessionKey `json:"session_key,omitempty"`
+	Name       string             `json:"name"`
+	Background bool               `json:"background,omitempty"`
+}
+
+// The active turn belongs to one dispatch, including across a manager restart.
+type RoleTurnID string
+type RolePersonalTurn struct {
+	ID         RoleTurnID         `json:"id"`
+	SessionKey PersonalSessionKey `json:"session_key,omitempty"`
+	StartedAt  time.Time          `json:"started_at"`
+	Waiting    bool               `json:"waiting,omitempty"`
+}
+
 // RolePipelineVerifySeat is one read-only seat of a parallel verification stage. The stage locks the exact upstream
 // commit in Head; State is the closed set generated from schema/wire/task-core.schema.json.
 type RolePipelineVerifySeat struct {
@@ -113,12 +135,13 @@ type RolePipelineVerifySeat struct {
 
 // RolePipelineStage is one ordered stage of a to-do's pipeline.
 type RolePipelineStage struct {
-	ID       RolePipelineStageID   `json:"id"`
-	Kind     RolePipelineStageKind `json:"kind"`
-	Role     CollaborationRoleSlug `json:"role"` // @codeinsight, @dev, @fast, @review …
-	Runtime  string                `json:"runtime,omitempty"`
-	Model    string                `json:"model,omitempty"`
-	Launcher string                `json:"launcher,omitempty"`
+	PersonalAgent *RolePersonalAgent    `json:"personal_agent,omitempty"`
+	ID            RolePipelineStageID   `json:"id"`
+	Kind          RolePipelineStageKind `json:"kind"`
+	Role          CollaborationRoleSlug `json:"role"` // @codeinsight, @dev, @fast, @review …
+	Runtime       string                `json:"runtime,omitempty"`
+	Model         string                `json:"model,omitempty"`
+	Launcher      string                `json:"launcher,omitempty"`
 	// Worktree: the stage runs in an isolated worktree (implement's default).
 	Worktree bool `json:"worktree,omitempty"`
 	// ReadOnly: the stage may only read (investigate's default).
@@ -152,18 +175,19 @@ type RolePipelineReceipt struct {
 
 // RolePipelineAttempt is one receipt and what the manager decided about it.
 type RolePipelineAttempt struct {
-	StageIndex  int                   `json:"stage_index"`
-	Role        CollaborationRoleSlug `json:"role"`
-	Kind        RoleReceiptKind       `json:"kind"`
-	Round       int                   `json:"round"`
-	Head        string                `json:"head,omitempty"`
-	ArtifactRef string                `json:"artifact_ref,omitempty"`
-	Verdict     string                `json:"verdict,omitempty"`
-	Summary     string                `json:"summary,omitempty"`
-	Findings    []string              `json:"findings,omitempty"`
-	Accepted    bool                  `json:"accepted"`
-	Reason      string                `json:"reason,omitempty"`
-	At          time.Time             `json:"at"`
+	PersonalSession PersonalSessionKey    `json:"personal_session,omitempty"`
+	StageIndex      int                   `json:"stage_index"`
+	Role            CollaborationRoleSlug `json:"role"`
+	Kind            RoleReceiptKind       `json:"kind"`
+	Round           int                   `json:"round"`
+	Head            string                `json:"head,omitempty"`
+	ArtifactRef     string                `json:"artifact_ref,omitempty"`
+	Verdict         string                `json:"verdict,omitempty"`
+	Summary         string                `json:"summary,omitempty"`
+	Findings        []string              `json:"findings,omitempty"`
+	Accepted        bool                  `json:"accepted"`
+	Reason          string                `json:"reason,omitempty"`
+	At              time.Time             `json:"at"`
 }
 
 // RolePipelineRework is one bounded round back to a prior stage, carrying the review's findings and the evidence
@@ -197,6 +221,7 @@ type RolePipelineHotSwap struct {
 type RolePipelineTodoID string
 
 type RolePipeline struct {
+	PersonalTurn    *RolePersonalTurn     `json:"personal_turn,omitempty"`
 	TodoID          RolePipelineTodoID    `json:"todo_id"`
 	Title           string                `json:"title,omitempty"`
 	Stages          []RolePipelineStage   `json:"stages"`
@@ -341,5 +366,6 @@ type CollaborationRolesConfigRequest struct {
 
 // CollaborationRolesResponse is GET /api/v1/assistant/collaboration-roles.
 type CollaborationRolesResponse struct {
-	Roles []CollaborationRole `json:"roles"`
+	PersonalAgents []RolePersonalAgent `json:"personal_agents,omitempty"`
+	Roles          []CollaborationRole `json:"roles"`
 }

@@ -9,6 +9,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/textfmt"
 )
 
 // Clone copies a pipeline document through its JSON form, so concurrent readers and writers never share slices.
@@ -70,7 +71,11 @@ func SummaryOf(p *assistantwire.RolePipeline) *assistantwire.RolePipelineSummary
 			}
 			seats = append(seats, assistantwire.RolePipelineSummarySeat{Role: seat.Role, State: state})
 		}
-		stages[i] = assistantwire.RolePipelineSummaryStage{ID: st.ID, Kind: st.Kind, Role: st.Role, Runtime: st.Runtime,
+		runtime := st.Runtime
+		if st.PersonalAgent != nil {
+			runtime = "personal_agent"
+		}
+		stages[i] = assistantwire.RolePipelineSummaryStage{ID: st.ID, Kind: st.Kind, Role: st.Role, Runtime: runtime,
 			Done: done, Current: live && i == p.Current, SentBack: sentBack[i], VerifySeats: seats}
 	}
 	lastHead := ""
@@ -142,6 +147,11 @@ func StageBoundToAgent(p *assistantwire.RolePipeline, machine assistantwire.Role
 		return false
 	}
 	for _, ss := range p.StageSessions {
+		// A personal reviewer leaves the producer's session linked. Its original
+		// start cannot count as delivering a later round's findings.
+		if n := len(p.Reworks); n > 0 && p.State == assistantwire.RolePipelineStateRework && p.Stages[p.Reworks[n-1].FromStage].PersonalAgent != nil && ss.At.Before(p.Reworks[n-1].At) {
+			continue
+		}
 		if ss.StageIndex == p.Current && ss.MachineID == machine && ss.SessionID == session {
 			return true
 		}
@@ -323,8 +333,10 @@ func SyncTaskReview(p *assistantwire.RolePipeline, verdict, note string, now tim
 		if p.State == assistantwire.RolePipelineCompleted {
 			return false, false
 		}
+		p.PersonalTurn = nil
 		p.State = assistantwire.RolePipelineCompleted
 	case "cancelled":
+		p.PersonalTurn = nil
 		p.State = assistantwire.RolePipelineCancelled
 	case "rework":
 		if p.State != assistantwire.RolePipelinePendingReview && p.State != assistantwire.RolePipelineNeedsUser && p.State != assistantwire.RolePipelineCompleted {
@@ -362,7 +374,7 @@ func cmpOr(a, b string) string {
 }
 
 // StageMessage renders the compact handoff an advancing stage receives on an existing or newly started Agent.
-func StageMessage(p *assistantwire.RolePipeline, stageIndex int, language string) string {
+func StageMessage(p *assistantwire.RolePipeline, stageIndex int, language, title, notes string) string {
 	stage := p.Stages[stageIndex]
 	var rework *assistantwire.RolePipelineRework
 	if len(p.Reworks) > 0 && p.Reworks[len(p.Reworks)-1].Round == p.ReworkRounds && p.ReworkRounds > 0 {
@@ -374,6 +386,20 @@ func StageMessage(p *assistantwire.RolePipeline, stageIndex int, language string
 	}
 	if rework != nil {
 		prompt.Rework, prompt.Round, prompt.Findings, prompt.Head = true, rework.Round, strings.Join(rework.Findings, "; "), rework.Head
+	}
+	if stage.PersonalAgent != nil && p.PersonalTurn != nil {
+		prompt.Turn = string(p.PersonalTurn.ID)
+		prompt.Title = title
+		prompt.Notes = textfmt.ClipRunes(notes, 4000)
+		prompt.Head = LastProducedHead(p)
+		prompt.ReadOnly = stage.ReadOnly
+	}
+	if n := len(p.Attempts); n > 0 {
+		last := p.Attempts[n-1]
+		if last.Accepted && (stage.PersonalAgent != nil || last.PersonalSession != "") {
+			prompt.Previous = textfmt.ClipRunes(last.Summary, 2000)
+			prompt.Reference = textfmt.ClipRunes(last.ArtifactRef, 500)
+		}
 	}
 	return prompts.RenderRoleStage(prompt)
 }

@@ -1569,8 +1569,11 @@ export interface AssistantInfo extends TodoReadMetadata {
   todo_detail_layout?: UILabChoice;
   verify_drawer?: UILabChoice;
   review_report?: UILabChoice;
+  health_main_chat?: UILabChoice;
   sidebar_keep_place?: UILabChoice;
   code_projects?: UILabChoice;
+  /** Hide the pinned Focused/Full log switch bar in direction conversations (#33228); null until a choice is saved. */
+  hide_leader_view_bar?: UILabChoice;
   /** The manager that answered, including the default whose request carried no manager header. */
   manager?: string;
   dictation_transcription_mode?: "auto" | "hub" | "device";
@@ -1581,6 +1584,8 @@ export interface AssistantInfo extends TodoReadMetadata {
   launcher?: string;
   cwd?: string;
   main?: string;
+  /** Ongoing Health chat, only in a Health-space list when available. */
+  main_session_id?: string;
   /** The previous main chat, when automatically archived by this manager. */
   main_rotated_from?: { machine_id: string; session_id: string };
   /** Previous main chats replaced via New main chat or Clear context, newest first. */

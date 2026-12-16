@@ -128,6 +128,7 @@ export const WEB_UI_PLACEMENT_REGISTRY = {
       "core/conversation.goal-bar",
       "core/conversation.running-status-bar",
       "core/conversation.queue-strip",
+      "core/conversation.leader-timeline",
     ),
     items(
       "core/conversation.task-tray",
@@ -471,12 +472,15 @@ export const WEB_UI_PLACEMENT_REGISTRY = {
         "core/navigation.conversation-row-origin",
         "core/navigation.conversation-row-timestamp",
         "core/navigation.conversation-row-secondary-hints",
+        "core/navigation.conversation-row-direction-badge",
       ],
       migratedHosts: [
         "web/src/views/Sidebar.tsx",
         "web/src/views/SidebarDerived.tsx",
         "web/src/views/SidebarDisplayControls.tsx",
         "web/src/views/SidebarRail.tsx",
+        "web/src/views/SidebarRows.tsx",
+        "web/src/views/assistant/AllChatsPopover.tsx",
       ],
     },
     items(

@@ -66,7 +66,6 @@
   "launcher_desktop_default_model": "{launcher} opens only the New Agent starts you make, so this runs on {to} with the model you chose, {model}",
   "orca_chat_option_dropped": "This opens as {to}, which doesn't offer {option}, so it uses Orca's own setting",
   "launcher_swapped_model": "{launcher} isn’t on {machine}, so this runs on {to} with the model you chose, {model}",
-  "launcher_signed_out_default": "{launcher} isn’t signed in on {machine}, so this runs on {to} with its default model",
   "speed_resume": "speed {speed} applies only to a new Agent start, not a resume; leave speed out to use the launcher's own setting",
   "retried_on_launcher": "started again with {to}: {from} couldn’t start on {machine}",
   "start_auto_retried": "started again automatically after a temporary failure ({count} time(s)): {reason}",

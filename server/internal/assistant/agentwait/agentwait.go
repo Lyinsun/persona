@@ -16,6 +16,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/textfmt"
+	"github.com/nwverse/persona/server/internal/transcript"
 )
 
 // MaxWait is the clamp for a requested wait_seconds; it stays below the transport's normal
@@ -197,36 +198,56 @@ func FindInput(items []proto.Item, inputID string) (proto.Item, bool) {
 	return input, input.ID != ""
 }
 
-// Observe finds this exact input, then a non-narration assistant text reply after it and an
-// idle/done session snapshot strictly newer than that reply. A cached idle snapshot alone is
-// not completion; a later independent input makes attribution ambiguous. Interrupted/offline
-// sessions yield the interrupted state so the caller can report the stopped state. The return
-// values are the state ("completed"/"interrupted"), the clipped reply text and a detail string.
+// Observe accepts only the final reply to this input. A system turn marker need
+// not advance the session's last activity beyond the reply itself.
 func Observe(items []proto.Item, inputID string, c proto.Session) (state, reply, detail string, ok bool) {
-	seen := false
-	var replyItem proto.Item
-	for _, it := range items {
-		if !seen {
-			if it.Role == "user" && it.ClientMsgID == inputID {
-				seen = true
-			}
-			continue
-		}
-		if it.Role == "user" && it.Kind == proto.KindText && it.ClientMsgID != inputID {
-			return "", "", "", false
-		}
-		if it.Role == "assistant" && it.Kind == proto.KindText && !it.Narration && strings.TrimSpace(it.Text) != "" {
-			replyItem = it
-		}
-	}
-	if !seen || replyItem.ID == "" || replyItem.TS.IsZero() || !c.UpdatedAt.After(replyItem.TS) {
+	if inputID == "" {
 		return "", "", "", false
 	}
+	seen, active, ended := false, false, false
+	var replyItem proto.Item
+	for _, it := range items {
+		switch {
+		case it.Role == "user" && it.ClientMsgID == inputID:
+			seen, replyItem, active, ended = true, proto.Item{}, false, false
+		case !seen:
+			continue
+		case it.Role == "user" && it.Kind == proto.KindText:
+			return "", "", "", false
+		case it.Role == "assistant" && it.Kind == proto.KindText && !it.Narration && strings.TrimSpace(it.Text) != "":
+			replyItem, active, ended = it, false, false
+		case it.Kind == proto.KindVisualization, it.Kind == proto.KindRecap, it.Role == "system" && it.Kind == "model_change":
+			continue
+		case it.Kind == "turn_duration":
+			ended = true
+		case it.Kind == proto.KindNotice && it.Text != transcript.InterruptedNotice && !it.Wake && it.Task == nil && it.Injected == nil:
+			continue
+		default:
+			active = true
+		}
+	}
+	if replyItem.ID == "" || replyItem.TS.IsZero() {
+		return "", "", "", false
+	}
+	fresh := !c.UpdatedAt.Before(replyItem.TS)
 	switch c.Status {
-	case proto.StatusIdle, proto.StatusDone:
-		return "completed", textfmt.Clip(replyItem.Text, 40000), "", true
+	case proto.StatusDone, proto.StatusIdle:
+		if active {
+			return "", "", "", false
+		}
+		// Only an actual end marker can supersede a stale snapshot. Some runtimes
+		// otherwise infer an end from the very reply we are trying to confirm.
+		if !fresh && ended {
+			key, end := transcript.LastTurnEndForSession(c, items)
+			fresh = key != "" && !end.Before(replyItem.TS)
+		}
+		if fresh {
+			return "completed", textfmt.Clip(replyItem.Text, 40000), "", true
+		}
 	case proto.StatusInterrupted, proto.StatusOffline:
-		return "interrupted", "", "The agent stopped; its latest text is not confirmed as a completed reply.", true
+		if fresh {
+			return "interrupted", "", "The agent stopped; its latest text is not confirmed as a completed reply.", true
+		}
 	}
 	return "", "", "", false
 }

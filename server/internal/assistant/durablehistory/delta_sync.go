@@ -1,0 +1,426 @@
+package durablehistory
+
+import (
+	"context"
+	"errors"
+	"strconv"
+	"time"
+
+	"github.com/nwverse/persona/server/internal/assistant/histguard"
+	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
+	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/proto"
+)
+
+const (
+	// historyDeltaLimit bounds one after_seq catch-up page. The source's forward page cap is 500 items; asking for
+	// no more keeps the delta small even when the newest page itself is a multi-turn, unfolded read.
+	historyDeltaLimit = 500
+	// historyDeltaMaxPages bounds one incremental catch-up. A conversation that grew beyond two forward pages is a
+	// bulk import, not an active-turn delta: the reader falls back to the ordinary source page read.
+	historyDeltaMaxPages = 2
+	// historyDeltaTimeout bounds one catch-up's source and store work, including a shared reference for readers that
+	// joined it.
+	historyDeltaTimeout = historyPersistTimeout
+	// historyDeltaCoalesce batches consecutive revision and item hints for the same active conversation before one
+	// incremental catch-up runs.
+	historyDeltaCoalesce = 100 * time.Millisecond
+)
+
+const (
+	deltaPersisted = iota
+	deltaFallback
+	deltaSourceError
+	deltaPersistError
+)
+
+type deltaResult struct {
+	kind     int
+	updated  *db.ConversationHistory
+	err      error
+	change   uint64
+	revision int64
+	end      int
+	page     Page
+}
+
+// newestHistoryRead says whether p asks for the newest page of a conversation (the folded transcript view), which
+// can be built from a small incremental delta. Older windows and strict exports keep their direct source reads.
+func newestHistoryRead(p Params) bool {
+	return p.Before == nil && p.After == nil && p.Through == nil && !p.Strict
+}
+
+func deltaFlightKey(ctx context.Context, machine, sid, history string, tail int) string {
+	return machine + "\x00" + sid + "\x00" + history + "\x00" + strconv.Itoa(tail) +
+		"\x00" + strconv.FormatBool(ctx.Value(histguard.LogicalSourceKey{}) != nil) +
+		"\x00" + strconv.FormatBool(ctx.Value(histguard.LogicalHistoryOnlyKey{}) != nil)
+}
+
+// catchUpHistoryDelta coalesces one incremental after_seq catch-up for the stored generation and tail of h. Concurrent
+// readers and the background wake for the same conversation share the source RPC, the store transaction, and the
+// updated record.
+func (c *Component) catchUpHistoryDelta(ctx context.Context, st PageStore, machine, sid string, h *db.ConversationHistory) deltaResult {
+	if h == nil || h.History == "" || h.TailSeq == nil || *h.TailSeq <= 0 {
+		return deltaResult{kind: deltaFallback}
+	}
+	key := deltaFlightKey(ctx, machine, sid, h.History, *h.TailSeq)
+	flight := c.history.deltaSync.DoChan(key, func() (any, error) {
+		opCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), historyDeltaTimeout)
+		defer cancel()
+		if run := c.host.RunCtx(); run != nil && run.Done() != nil {
+			stop := context.AfterFunc(run, cancel)
+			defer stop()
+		}
+		return c.runHistoryDelta(opCtx, st, machine, sid, h), nil
+	})
+	select {
+	case <-ctx.Done():
+		return deltaResult{kind: deltaSourceError, err: ctx.Err()}
+	case res := <-flight:
+		if res.Err != nil {
+			return deltaResult{kind: deltaSourceError, err: res.Err}
+		}
+		out, ok := res.Val.(deltaResult)
+		if !ok {
+			return deltaResult{kind: deltaFallback}
+		}
+		return out
+	}
+}
+
+func (c *Component) runHistoryDelta(ctx context.Context, st PageStore, machine, sid string, h *db.ConversationHistory) deltaResult {
+	k := searchKey{machine, sid}
+	c.history.mu.Lock()
+	change := c.history.changes[k]
+	c.history.mu.Unlock()
+	revision := int64(0)
+	if cur, known := c.host.ListedSession(ctx, machine, sid); known {
+		revision = cur.Rev
+	}
+	tail := *h.TailSeq
+	after := tail
+	through := tail
+	var items []proto.Item
+	finished := false
+	for pageIndex := 0; pageIndex < historyDeltaMaxPages; pageIndex++ {
+		page, err := c.SharedRead(ctx, machine, map[string]any{
+			"session_id": sid, "after_seq": after, "limit": historyDeltaLimit, "lazy_images": true,
+		})
+		if err != nil {
+			if ctx.Err() != nil {
+				err = ctx.Err()
+			}
+			return deltaResult{kind: deltaSourceError, err: err}
+		}
+		if page.History != h.History || page.ClearFloorSeq != nil {
+			return deltaResult{kind: deltaFallback}
+		}
+		if page.ToSeq != nil && *page.ToSeq < after {
+			return deltaResult{kind: deltaFallback} // the source end moved backwards: a rewind or truncation
+		}
+		if page.FromSeq != nil && (*page.FromSeq < 0 || *page.FromSeq != after) {
+			return deltaResult{kind: deltaFallback} // a gap, overlap or foreign numbering cannot be trusted for a delta
+		}
+		for _, it := range page.Items {
+			if it.ID == "" || it.Seq <= after || (page.ToSeq != nil && it.Seq > *page.ToSeq) {
+				return deltaResult{kind: deltaFallback}
+			}
+		}
+		end := page.endSeq()
+		if page.ToSeq == nil && len(page.Items) == 0 {
+			end = after
+		}
+		if end < after {
+			return deltaResult{kind: deltaFallback}
+		}
+		items = append(items, page.Items...)
+		through = end
+		if !page.MoreAfter {
+			finished = true
+			break
+		}
+		if end <= after {
+			return deltaResult{kind: deltaFallback} // a non-advancing cursor is overflow, not progress
+		}
+		after = end
+	}
+	if !finished {
+		return deltaResult{kind: deltaFallback} // more than bounded delta pages remain
+	}
+	fromSeq, toSeq := tail, through
+	merged := Page{Items: items, History: h.History, FromSeq: &fromSeq, ToSeq: &toSeq}
+	updated, kind, err := c.persistHistoryDelta(ctx, st, machine, sid, h, merged, revision)
+	if kind != deltaPersisted {
+		return deltaResult{kind: kind, err: err}
+	}
+	return deltaResult{kind: deltaPersisted, updated: updated, change: change, revision: revision, end: through, page: merged}
+}
+
+// persistHistoryDelta stores the small forward delta as it arrived, without the full-text item upgrades of a full
+// page store: a newest-page reader gets its folded page from Postgres promptly, and truncated items upgrade behind it.
+func (c *Component) persistHistoryDelta(ctx context.Context, st PageStore, machine, sid string, h *db.ConversationHistory, page Page, revision int64) (*db.ConversationHistory, int, error) {
+	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), historyPersistTimeout)
+	defer cancel()
+	if run := c.host.RunCtx(); run != nil && run.Done() != nil {
+		if err := run.Err(); err != nil {
+			return nil, deltaPersistError, err
+		}
+		stop := context.AfterFunc(run, cancel)
+		defer stop()
+	}
+	if err := c.host.ConversationAvailable(persistCtx, machine, sid); err != nil {
+		if errors.Is(err, db.ErrConversationDeleted) {
+			return nil, deltaFallback, err
+		}
+		return nil, deltaPersistError, err
+	}
+	items := append([]proto.Item(nil), page.Items...)
+	for i := range items {
+		if items[i].ID == "" {
+			return nil, deltaFallback, errors.New("source item has no stable identity")
+		}
+	}
+	from, through := *page.FromSeq, *page.ToSeq
+	err := st.PutConversationPage(persistCtx, db.ConversationPage{
+		MachineID: machine, SessionID: sid, History: h.History, ExpectedHistory: h.History,
+		Revision: revision, FromSeq: from, ThroughSeq: through, Tail: true, Items: items,
+	})
+	if err != nil {
+		if errors.Is(err, db.ErrConversationHistoryChanged) {
+			return nil, deltaFallback, err
+		}
+		c.host.Logf("assistant: persist history delta: %v", err)
+		return nil, deltaPersistError, err
+	}
+	updated, err := st.ConversationHistory(persistCtx, machine, sid)
+	if err != nil {
+		c.host.Logf("assistant: read durable history after delta: %v", err)
+		return nil, deltaFallback, err
+	}
+	if updated == nil || updated.History != h.History || updated.TailSeq == nil || updated.Revision != revision {
+		return nil, deltaFallback, nil
+	}
+	return updated, deltaPersisted, nil
+}
+
+// noteDeltaSynced clears the dirty changes observed by a successful delta without erasing changes that arrived while
+// the source RPC ran, and records the source contact as the conversation's latest probe.
+func (c *Component) noteDeltaSynced(k searchKey, change uint64, revision int64) {
+	now := c.historyNow()
+	c.history.mu.Lock()
+	if c.history.checked == nil {
+		c.history.checked = map[searchKey]uint64{}
+	}
+	if change > c.history.checked[k] {
+		c.history.checked[k] = change
+	}
+	if c.history.probed == nil {
+		c.history.probed = map[searchKey]time.Time{}
+	}
+	c.history.probed[k] = now
+	if r, ok := c.history.retry[k]; ok && r.revision <= revision && r.change <= change {
+		delete(c.history.retry, k)
+	}
+	c.history.mu.Unlock()
+}
+
+func deltaNeedsUpgrade(items []proto.Item) bool {
+	for _, it := range items {
+		if (it.FullSize > 0 && it.FullSize <= logwire.MaxItemBytes) || (it.FullSize == 0 && isIncompleteExternalToolRow(it)) {
+			return true
+		}
+	}
+	return false
+}
+
+// startDeltaUpgrade completes truncated delta items behind the answer, through the same single store per
+// conversation and pressure guard as any other background page store.
+func (c *Component) startDeltaUpgrade(ctx context.Context, st PageStore, machine, sid string, updated *db.ConversationHistory, res deltaResult) {
+	if updated == nil || !deltaNeedsUpgrade(res.page.Items) {
+		return
+	}
+	// The delta was already stored with the new tail. Mark this payload-only store as not proving the end, so a
+	// concurrent newer delta's tail can never be moved backwards by an older upgrade.
+	page := res.page
+	page.MoreAfter = true
+	_ = c.historyRememberLater(ctx, st, machine, sid, updated, Params{SessionID: sid, LazyImages: true}, page, res.revision)
+}
+
+// promptDeltaSync schedules one coalesced background delta pass for the conversations named by a node hint. The pass
+// runs on the host's run context, so a canceled service stops it.
+func (c *Component) promptDeltaSync(keys []searchKey) {
+	if len(keys) == 0 {
+		return
+	}
+	run := c.host.RunCtx()
+	if run != nil && run.Err() != nil {
+		return
+	}
+	c.history.mu.Lock()
+	if c.history.deltaPending == nil {
+		c.history.deltaPending = map[searchKey]struct{}{}
+	}
+	added := false
+	for _, k := range keys {
+		if k.machine == "" || k.session == "" {
+			continue
+		}
+		if _, ok := c.history.deltaPending[k]; !ok {
+			c.history.deltaPending[k] = struct{}{}
+			added = true
+		}
+	}
+	start := added && !c.history.deltaWorker
+	if start {
+		c.history.deltaWorker = true
+	}
+	c.history.mu.Unlock()
+	if start {
+		go c.deltaWorker()
+	}
+}
+
+func (c *Component) deltaWorker() {
+	var done <-chan struct{}
+	if run := c.host.RunCtx(); run != nil {
+		done = run.Done()
+	}
+	timer := time.NewTimer(historyDeltaCoalesce)
+	defer timer.Stop()
+	first := true
+	for {
+		if first {
+			first = false
+		} else {
+			timer.Reset(historyDeltaCoalesce)
+		}
+		select {
+		case <-done:
+			c.stopDeltaWorker()
+			return
+		case <-timer.C:
+		}
+		c.history.mu.Lock()
+		pending := c.history.deltaPending
+		c.history.deltaPending = nil
+		c.history.mu.Unlock()
+		for k := range pending {
+			if done != nil {
+				select {
+				case <-done:
+					c.stopDeltaWorker()
+					return
+				default:
+				}
+			}
+			c.syncActiveConversationDelta(k)
+		}
+		c.history.mu.Lock()
+		if len(c.history.deltaPending) == 0 {
+			c.history.deltaWorker = false
+			c.history.mu.Unlock()
+			return
+		}
+		c.history.mu.Unlock()
+	}
+}
+
+func (c *Component) stopDeltaWorker() {
+	c.history.mu.Lock()
+	c.history.deltaWorker = false
+	c.history.deltaPending = nil
+	c.history.mu.Unlock()
+}
+
+func (c *Component) syncActiveConversationDelta(k searchKey) {
+	run := c.host.RunCtx()
+	if run == nil {
+		run = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(run, historyDeltaTimeout)
+	defer cancel()
+	if ctx.Err() != nil || c.history.pressure.Holding(c.historyNow()) {
+		return
+	}
+	if c.MachineOffline(ctx, k.machine) {
+		return
+	}
+	listed, ok := c.host.ListedSession(ctx, k.machine, k.session)
+	if !ok || !listed.Assistant || listed.PaneID != "" || listed.IsDeleted() || listed.Rev <= 0 {
+		return
+	}
+	if c.host.Shadows(ctx)(k.machine, k.session) {
+		return
+	}
+	if err := c.host.ConversationAvailable(ctx, k.machine, k.session); err != nil {
+		return
+	}
+	st := c.DB(ctx)
+	if st == nil {
+		return
+	}
+	_, force, idle := c.historyState(k, listed, c.historyNow())
+	if idle || !force {
+		return
+	}
+	h, err := st.ConversationHistory(ctx, k.machine, k.session)
+	if err != nil {
+		c.noteDeltaFailure(k, listed, err)
+		return
+	}
+	if h == nil || h.History == "" || h.TailSeq == nil || *h.TailSeq <= 0 {
+		c.Wake()
+		return
+	}
+	if h.Revision == listed.Rev && !c.dirty(k) {
+		return
+	}
+	if c.history.pressure.Holding(c.historyNow()) {
+		return
+	}
+	release, ok := c.history.persisting.TryAcquire(k)
+	if !ok {
+		return
+	}
+	res := c.catchUpHistoryDelta(ctx, st, k.machine, k.session, h)
+	release(c.Wake)
+	switch res.kind {
+	case deltaPersisted:
+		if res.updated == nil {
+			c.Wake()
+			return
+		}
+		if err := c.host.ObserveLogical(ctx, k.machine, k.session, h.History, res.updated.History, res.end, res.revision); err != nil {
+			c.noteDeltaFailure(k, listed, err)
+			c.Wake()
+			return
+		}
+		c.noteDeltaSynced(k, res.change, res.revision)
+		c.startDeltaUpgrade(ctx, st, k.machine, k.session, res.updated, res)
+		if hook, ok := c.host.(interface {
+			AfterHistorySync(context.Context, PageStore, string, proto.Session)
+		}); ok {
+			hook.AfterHistorySync(ctx, st, k.machine, listed)
+		}
+	case deltaFallback:
+		c.Wake()
+	case deltaSourceError, deltaPersistError:
+		c.noteDeltaFailure(k, listed, res.err)
+	}
+}
+
+func (c *Component) noteDeltaFailure(k searchKey, listed proto.Session, err error) {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return
+	}
+	now := c.historyNow()
+	c.history.mu.Lock()
+	if c.history.retry == nil {
+		c.history.retry = map[searchKey]historyRetry{}
+	}
+	c.history.retry[k] = historyRetry{until: now.Add(time.Minute), revision: listed.Rev, change: c.history.changes[k]}
+	c.history.mu.Unlock()
+	if !errors.Is(err, ErrGenerationUnavailable) {
+		c.host.Logf("assistant: synchronize durable conversation: %v", err)
+	}
+}

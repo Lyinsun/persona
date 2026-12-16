@@ -10,7 +10,7 @@ import { noteSent } from "../../lib/outbox";
 import { navigate } from "../../lib/router";
 import { hubHas, onHubEvent, useStore } from "../../lib/store";
 import { HEALTH_TRACK, listTracks, loadTracks, useTrack, type Track } from "../../lib/tracks";
-import type { Session } from "../../lib/types";
+import type { AssistantInfo, Session } from "../../lib/types";
 import { Button, Dialog, IconButton, Loading, Menu, toast, useMenu } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { useEscapeClose, useModalFocus } from "../../ui/overlay";
@@ -36,6 +36,7 @@ const HEALTH_SPACE = "health";
  *  its machine is its own answer's, not the shown manager's. */
 function useHealthConversations() {
   const [list, setList] = useState<Session[] | null>(null);
+  const [mainSid, setMainSid] = useState<string>();
   const [mid, setMid] = useState<string | undefined>(undefined);
   const [created, setCreated] = useState<Session | null>(null);
   const [error, setError] = useState("");
@@ -44,11 +45,12 @@ function useHealthConversations() {
   const load = useCallback(async () => {
     const n = ++seq.current;
     try {
-      const a = await api<{ machine_id?: string; conversations?: Session[] }>(`/assistant?space=${HEALTH_SPACE}`);
+      const a = await api<Partial<Pick<AssistantInfo, "machine_id" | "conversations" | "main_session_id">>>(`/assistant?space=${HEALTH_SPACE}`);
       if (n !== seq.current) return;
       for (const c of a.conversations ?? []) noteConversation(c.session_id, undefined);
       setList(a.conversations ?? []);
       setMid(a.machine_id || undefined);
+      setMainSid(a.main_session_id);
       setError("");
     } catch (e) {
       if (n !== seq.current) return;
@@ -67,6 +69,7 @@ function useHealthConversations() {
         setCreated(null);
         setList(null);
         setMid(undefined);
+        setMainSid(undefined);
         setError("");
         void load();
       }),
@@ -100,7 +103,7 @@ function useHealthConversations() {
     }
     return newestFirst([...by.values()]);
   }, [list, live, manager, created]);
-  return { list: merged, mid: mid ?? created?.machine_id, error, reload: load, setCreated };
+  return { list: merged, mainSid, mid: mid ?? created?.machine_id, error, reload: load, setCreated };
 }
 
 export function HealthWorkspace({ sid, fresh, at, onToggleSidebar, starterDraftKey, onStarterDraftKey }: {
@@ -111,7 +114,7 @@ export function HealthWorkspace({ sid, fresh, at, onToggleSidebar, starterDraftK
   starterDraftKey?: string;
   onStarterDraftKey?: (key: string) => void;
 }) {
-  const { list, mid, error, reload, setCreated } = useHealthConversations();
+  const { list, mainSid, mid, error, reload, setCreated } = useHealthConversations();
   const items = useHealthItems();
   const intake = useHealthIntake();
   const cachedTrack = useTrack(HEALTH_TRACK);
@@ -142,10 +145,11 @@ export function HealthWorkspace({ sid, fresh, at, onToggleSidebar, starterDraftK
       setAutoReady(false);
     } else if (!entryResolved.current && valid) {
       entryResolved.current = true;
-      if (valid[0] && mid) navigate(healthRoute({ sid: valid[0].session_id }), true);
+      const target = valid.find((row) => row.session_id === mainSid) ?? valid[0];
+      if (target && mid) navigate(healthRoute({ sid: target.session_id }), true);
       else setAutoReady(true);
     }
-  }, [fresh, mid, sid, valid]);
+  }, [fresh, mainSid, mid, sid, valid]);
 
   const [dashboard, setDashboard] = useState<boolean | null>(() => {
     const saved = history.state?.healthDashboard;
@@ -300,7 +304,8 @@ export function HealthWorkspace({ sid, fresh, at, onToggleSidebar, starterDraftK
   const actions = <HealthChatActions key={scope} sid={sid} list={valid ?? []} phone={phone} open={dashboardOpen} toggle={() => setDashboardOpen(!dashboardOpen)} />;
   const ready = fresh || autoReady;
   const unavailable = Boolean(sid && list && !valid?.some((s) => s.session_id === sid));
-  const showChat = sid && mid && !unavailable;
+  const chatMid = valid?.find((row) => row.session_id === sid)?.machine_id || mid;
+  const showChat = sid && chatMid && !unavailable;
   const retry = () => {
     setRetrying(true);
     const atRetry = generation.current;
@@ -314,7 +319,7 @@ export function HealthWorkspace({ sid, fresh, at, onToggleSidebar, starterDraftK
           <HealthSummary intake={intake} items={items} strength={enhanced ? strengthSummary : null} open={dashboardOpen} onOpen={() => setDashboardOpen(true)} />
           <div className="health-chat-content">
             {showChat ? (
-              <ChatView key={JSON.stringify([mid, sid])} mid={mid} sid={sid} assistant placeholder={t("health.ask_placeholder")} onToggleSidebar={onToggleSidebar} headerActions={<ChatHeaderContribution source="module-actions">{actions}</ChatHeaderContribution>} landAt={at} />
+              <ChatView key={JSON.stringify([chatMid, sid])} mid={chatMid} sid={sid} assistant placeholder={t("health.ask_placeholder")} onToggleSidebar={onToggleSidebar} headerActions={<ChatHeaderContribution source="module-actions">{actions}</ChatHeaderContribution>} landAt={at} />
             ) : (
               <div className="flex h-full flex-col" key={scope}>
                 <header className="flex h-14 shrink-0 items-center gap-2 border-b border-line px-3 sm:px-4">

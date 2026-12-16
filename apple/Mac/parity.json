@@ -89,6 +89,10 @@
       "status": "web",
       "note": "Published pages: no Mac screen; listing, previewing and confirming drafts open on the web."
     },
+    "report": {
+      "status": "web",
+      "note": "A task's Markdown report opened from a decision or acceptance card; no Mac screen."
+    },
     "request": {
       "status": "web",
       "note": "Request detail."

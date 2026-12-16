@@ -335,6 +335,9 @@ func acceptAskEndedForPolicy(a *acceptAsk, t Todo, policy string) bool {
 	if a.OutsideID != "" || t.DoneAt != nil && acceptexpiry.Retired(policy, a.AskedAt, *t.DoneAt, time.Now()) {
 		return t.DoneAt != nil
 	}
+	if t.DoneAt != nil && len(a.Messages) == 0 && !decideAsk(a) && acceptexpiry.CardlessReview(a.NoCard, t.DoneBy == db.DoneByReview, a.MessageID, a.AskedAt, *t.DoneAt, time.Now()) {
+		return true
+	}
 	if a.BySupervisor && t.Supervision.state(t) != reviewAccepted {
 		return true
 	}

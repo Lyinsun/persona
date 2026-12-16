@@ -19,6 +19,7 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/tokenuse"
+	usagemeterlocal "github.com/nwverse/persona/server/internal/usagemeter/local"
 )
 
 // The backfill reads every transcript from since to before with the live meter's rules and sums the replies by the
@@ -192,7 +193,7 @@ func TestBackfillStartAndOverlap(t *testing.T) {
 			t.Fatal(err)
 		}
 		st, _ := os.Stat(p)
-		return backfillFile{usagePath: usagePath{p, st, claudeUsage{}}, first: firstTime([]byte(body))}
+		return backfillFile{usagePath: usagePath{p, st, usagemeterlocal.Claude{}}, first: firstTime([]byte(body))}
 	}
 	a := mk("a.jsonl", claudeReply(time.Date(2026, 10, 3, 9, 30, 0, 0, time.UTC), "a", "m", 0, 0, 1, 1), time.Date(2026, 10, 5, 0, 0, 0, 0, time.UTC))
 	b := mk("b.jsonl", claudeReply(time.Date(2026, 11, 1, 8, 0, 0, 0, time.UTC), "b", "m", 0, 0, 1, 1), time.Date(2026, 11, 16, 0, 0, 0, 0, time.UTC))
@@ -322,7 +323,7 @@ func TestUsageZstPlaintextEquivalence(t *testing.T) {
 	if !reflect.DeepEqual(plain, zst) {
 		t.Fatalf("plain vs zst mismatch:\nplain=%+v\nzst  =%+v", plain, zst)
 	}
-	if got := (codexUsage{}).session("/tmp/rollout-custom.jsonl.zst"); got != "rollout-custom" {
+	if got := (usagemeterlocal.Codex{}).Session("/tmp/rollout-custom.jsonl.zst"); got != "rollout-custom" {
 		t.Fatalf("session fallback = %q, want rollout-custom", got)
 	}
 }

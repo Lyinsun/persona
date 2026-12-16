@@ -123,7 +123,7 @@ class HttpModelInheritanceTest {
         assertFalse(ignoredQuery.hasInheritanceLayout)
         assertNull(ignoredQuery.layoutVersion)
         assertNull(ignoredQuery.counts)
-        assertEquals(15, ignoredQuery.purposes.size)
+        assertEquals(16, ignoredQuery.purposes.size)
 
         // Case 2: intermediary rejects `?view=inheritance` with 400/405/501 -> falls back to plain GET.
         for (status in listOf(400, 405, 501)) {
@@ -133,7 +133,7 @@ class HttpModelInheritanceTest {
                 else 200 to legacyJson
             }, seen).inheritanceCatalog()
             assertFalse("status=$status", fallback.hasInheritanceLayout)
-            assertEquals(15, fallback.purposes.size)
+            assertEquals(16, fallback.purposes.size)
             assertTrue(seen.any { it.path == "/api/v1/model-config" })
         }
 

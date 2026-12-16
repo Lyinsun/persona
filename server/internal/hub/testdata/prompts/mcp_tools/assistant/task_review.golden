@@ -1,6 +1,6 @@
 {
   "name": "task_review",
-  "description": "Review tasks. Use evidence.wake_on for replies. Rules: persona-work references/task-review.md. 方案/建议：开落地子待办或发卡问是否落地。",
+  "description": "Review tasks. Replies: evidence.wake_on. Rules: persona-work references/task-review.md. 方案/建议：开落地子待办或发卡问是否落地。",
   "input_schema": {
     "type": "object",
     "required": [
@@ -23,7 +23,7 @@
             },
             "url": {
               "type": "string",
-              "description": "http(s) URL or scratch/artifact .md/.txt path"
+              "description": "Public HTTP(S) or abs .md/.markdown/.txt (file://) in manager scratch/artifact root/owner .scratch"
             }
           }
         }
@@ -103,7 +103,7 @@
       },
       "quality_defect": {
         "type": "boolean",
-        "description": "unmet criterion/worker defect"
+        "description": "substantive_new: unmet goal/worker fault"
       },
       "checks": {
         "type": "array",
@@ -115,12 +115,11 @@
           "properties": {
             "criterion": {
               "type": "string",
-              "description": "prefix"
+              "description": "exact/unique prefix… or index(1+)"
             },
             "index": {
               "type": "integer",
-              "minimum": 1,
-              "description": "1-based"
+              "minimum": 1
             },
             "met": {
               "type": "boolean"
@@ -173,7 +172,7 @@
       },
       "note": {
         "type": "string",
-        "description": "rework msg (ZH); else note"
+        "description": "Rework in Chinese, else note"
       },
       "outcome": {
         "type": "string",
@@ -188,7 +187,7 @@
       },
       "reason": {
         "type": "string",
-        "description": "1 sentence"
+        "description": "one sentence"
       },
       "evidence_detail": {
         "type": "string",
@@ -227,11 +226,10 @@
           "external_event",
           "date"
         ],
-        "description": "parked; prefer wake_on"
+        "description": "parked req. someone_else prefers wake_on. 14d max unless date+evidence.target=RFC3339 owner decision ID"
       },
       "until": {
-        "type": "string",
-        "description": "\u003c=14d; \u003e14d: date+decision ID"
+        "type": "string"
       },
       "recheck_url_if_approval_required": {
         "type": "string",
@@ -245,11 +243,10 @@
       },
       "prior_decision": {
         "type": "string",
-        "description": "prior decision/date|none"
+        "description": "owner decision/date or none"
       },
       "new_context": {
-        "type": "string",
-        "description": "since prior"
+        "type": "string"
       },
       "why_owner": {
         "type": "string",
@@ -280,8 +277,7 @@
               "maxLength": 80
             },
             "grants_execute": {
-              "type": "boolean",
-              "description": "writes"
+              "type": "boolean"
             },
             "follow_up_message": {
               "type": "object",
@@ -314,7 +310,7 @@
             }
           }
         },
-        "description": "rec first"
+        "description": "best first. grants_execute=writes. can_wait=briefing"
       },
       "cost_of_waiting": {
         "type": "string",
@@ -324,12 +320,11 @@
         "type": "string"
       },
       "can_wait": {
-        "type": "boolean",
-        "description": "briefing"
+        "type": "boolean"
       },
       "deadline": {
         "type": "string",
-        "description": "w/ reversible"
+        "description": "needs reversible"
       },
       "also_done": {
         "type": "array",
@@ -344,16 +339,15 @@
       },
       "delivery_review_key": {
         "type": "string",
-        "description": "key"
+        "description": "changed delivery"
       },
       "user_check": {
-        "type": "boolean",
-        "description": "Pass"
+        "type": "boolean"
       },
       "deferred_scope": {
         "type": "string",
         "maxLength": 600,
-        "description": "accepted"
+        "description": "accepted only. user_check=owner Pass"
       },
       "follow_up_todo_id": {
         "type": "string"
@@ -402,8 +396,7 @@
               "external",
               "internal",
               "owner"
-            ],
-            "description": "owner: card/needs_user"
+            ]
           },
           "url": {
             "type": "string",
@@ -450,14 +443,12 @@
               "max_wait_s": {
                 "type": "integer",
                 "minimum": -1,
-                "maximum": 2592000,
-                "description": "0=4h,-1=off"
+                "maximum": 2592000
               },
               "stall_after_s": {
                 "type": "integer",
                 "minimum": -1,
-                "maximum": 2592000,
-                "description": "0=90m,-1=off"
+                "maximum": 2592000
               },
               "trigger": {
                 "type": "string",
@@ -478,8 +469,7 @@
               },
               "match": {
                 "type": "string",
-                "maxLength": 2048,
-                "description": "字面量子串"
+                "maxLength": 2048
               },
               "match_any": {
                 "type": "array",
@@ -488,11 +478,9 @@
                 }
               },
               "match_regex": {
-                "type": "string",
-                "description": "Go RE2"
+                "type": "string"
               }
-            },
-            "description": "read-only"
+            }
           },
           "deploy_contains": {
             "type": "object",
@@ -563,8 +551,7 @@
             "type": "boolean",
             "enum": [
               true
-            ],
-            "description": "ready"
+            ]
           },
           "wake_on": {
             "type": "object",
@@ -594,8 +581,7 @@
                   "type": "string"
                 }
               }
-            },
-            "description": "reply (from req in groups)"
+            }
           },
           "reply": {
             "type": "object",
@@ -641,11 +627,10 @@
               "request_message_id": {
                 "type": "string"
               }
-            },
-            "description": "lark ids"
+            }
           }
         },
-        "description": "watch/wake_on"
+        "description": "owner=card ID/needs_user. ready=PR. Group wake_on needs from. reply=lark-cli IDs. watch: read-only check, match_regex=Go RE2, match=字面量子串. max_wait_s/stall_after_s(same hash): 0=4h/90m,-1=off"
       }
     }
   }

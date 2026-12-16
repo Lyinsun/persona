@@ -7,7 +7,7 @@ import { errorText } from "../../lib/api";
 import { announceRolePipelineChange, ROLE_PIPELINE_CHANGED_EVENT } from "../../lib/role-pipeline";
 import { useStore } from "../../lib/store";
 import {
-  cancelRolePipeline, hotSwapRole, readCollaborationRoles, readRolePipeline, shortHead,
+  cancelRolePipeline, dispatchRoleAgent, hotSwapRole, readCollaborationRoles, readRolePipeline, shortHead,
   type CollaborationRole, type RolePipeline, type RolePipelineStage,
 } from "../../lib/role-pipeline";
 import { Button, Loading, Menu, useMenu, toast } from "../../ui/atoms";
@@ -39,6 +39,11 @@ const stateKey: Record<RolePipeline["state"], string> = {
 };
 
 function stateLabel(p: RolePipeline): string {
+  if (p.personal_turn) {
+    if (!p.personal_turn.id) return t("role-pipeline.awaiting_send");
+    if (p.personal_turn.waiting) return t("role-pipeline.awaiting_agent");
+    if (!p.personal_turn.session_key) return t("role-pipeline.sending");
+  }
   if (p.state === "rework") return t("role-pipeline.rework_count", { count: p.rework_rounds, max: p.max_rework_rounds });
   return t(stateKey[p.state]);
 }
@@ -167,11 +172,26 @@ export default function RolePipelineRail({ todoId, manager, title, mid, sid }: {
   const currentStage = pipeline.stages[pipeline.current];
   const parallelCurrent = (currentStage?.parallel_roles?.length ?? 0) > 1 || (currentStage?.verify_seats?.length ?? 0) > 1;
   const stop = stopped?.stop;
-  const statusTone = stopped ? (stopped.red ? "bg-red-tint text-red" : "bg-orange-tint/70 text-orange") : pipeline.state === "rework" || pipeline.state === "needs_user"
+  const statusTone = stopped ? (stopped.red ? "bg-red-tint text-red" : "bg-orange-tint/70 text-orange") : (pipeline.personal_turn && (!pipeline.personal_turn.id || pipeline.personal_turn.waiting)) || pipeline.state === "rework" || pipeline.state === "needs_user"
     ? "bg-orange-tint/70 text-orange"
     : pipeline.state === "pending_review" || pipeline.state === "completed" ? "bg-green-tint text-green"
       : pipeline.state === "cancelled" ? "bg-field text-ink-3" : "bg-field text-ink-2";
-  const currentAttempt = attempts.findLast((a) => a.stage_index === pipeline.current && a.accepted);
+  const currentAttempt = attempts.findLast((a) => a.stage_index === pipeline.current && (a.accepted || a.kind === "blocked"));
+  const assigned = pipeline.stages[pipeline.current]?.personal_agent;
+  const turn = pipeline.personal_turn;
+  const send = async () => {
+    if (!pipeline.revision || busy) return;
+    setBusy(true);
+    try {
+      setPipeline(await dispatchRoleAgent(taskId, taskManager, pipeline.revision));
+      announceRolePipelineChange(taskId);
+    } catch (e) {
+      toast(errorText(e), "error");
+      void refresh();
+    } finally {
+      setBusy(false);
+    }
+  };
   return (
     <section data-role-pipeline={pipeline.state} aria-label={title || t("role-pipeline.title")} className="shrink-0 border-b border-line bg-surface">
       <div className="flex min-h-12 min-w-0 items-center gap-1.5 px-3 py-1.5 sm:gap-2 sm:px-4">
@@ -201,11 +221,11 @@ export default function RolePipelineRail({ todoId, manager, title, mid, sid }: {
           data-role-pipeline-stopped={stop}
           className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-xs ${statusTone}`}>
           {!stop && (pipeline.state === "running" || pipeline.state === "pending_review" || pipeline.state === "completed") && <span aria-hidden className={`size-1.5 rounded-full ${pipeline.state === "running" ? "bg-accent-ink" : "bg-green"}`} />}
-          <span className="truncate">{stopped?.label ?? stateLabel(pipeline)}</span>
+          <span role="status" className="truncate">{stopped?.label ?? stateLabel(pipeline)}</span>
           {stateHead(pipeline) && <span className="hidden sm:inline"> · {stateHead(pipeline)}</span>}
         </span>
         {active && (
-          <button type="button" data-testid="role-pipeline-hotswap" disabled={busy || parallelCurrent || roles.length === 0 || Boolean(swap.anchor)}
+          <button type="button" data-testid="role-pipeline-hotswap" disabled={busy || parallelCurrent || Boolean(assigned && (!turn || (turn.id && !turn.session_key))) || roles.length === 0 || Boolean(swap.anchor)}
             onClick={swap.open} aria-label={t("role-pipeline.hot_swap")}
             className="touch-hit shrink-0 rounded-full bg-field px-1.5 py-0.5 text-xs text-ink-2 hover:bg-hover disabled:opacity-50">
             <Icon name="arrowLeftRight" size={11} />
@@ -214,6 +234,12 @@ export default function RolePipelineRail({ todoId, manager, title, mid, sid }: {
         <DisclosureButton kind="details" open={details} onToggle={() => setDetails((v) => !v)}
           data-role-pipeline-details-toggle className="shrink-0" />
       </div>
+      {active && assigned && turn && (
+        <div className="flex min-w-0 items-center gap-2 px-4 pb-1.5 text-xs text-ink-2" data-personal-stage>
+          <span className="min-w-0 truncate">{assigned.name}</span>
+          {!turn.id && <Button size="sm" tone="accent" busy={busy} onClick={send}>{t("role-pipeline.dispatch")}</Button>}
+        </div>
+      )}
       {pipeline.stages.map((stage, i) => (stage.verify_seats?.length ?? 0) > 1 ? (
         <div key={`seats-${stage.id}-${i}`} data-role-pipeline-seats={i}
           className="flex min-w-0 flex-wrap items-center gap-1 px-3 pb-1.5 text-xs sm:px-4">
@@ -242,7 +268,7 @@ export default function RolePipelineRail({ todoId, manager, title, mid, sid }: {
             {pipeline.stages.map((stage, i) => (
               <div key={stage.id} data-role-pipeline-detail-stage={i} className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
                 <span className="shrink-0 font-medium text-ink">{i + 1}. {stage.role}</span>
-                <span className="min-w-0 text-ink-3">{[t(`role-pipeline.kind_${stage.kind}`), stage.runtime, stage.model].filter(Boolean).join(" · ")}</span>
+                <span className="min-w-0 text-ink-3">{[t(`role-pipeline.kind_${stage.kind}`), stage.personal_agent?.name ?? stage.runtime, stage.model].filter(Boolean).join(" · ")}</span>
                 <span className="text-ink-3">{contractLabels(stage).join(" · ")}</span>
                 {stage.prompt && <span className="w-full min-w-0 text-ink-3 [overflow-wrap:anywhere]">{stage.prompt}</span>}
               </div>
@@ -251,6 +277,7 @@ export default function RolePipelineRail({ todoId, manager, title, mid, sid }: {
           {currentAttempt && (
             <div data-role-pipeline-receipt className="mt-2 min-w-0 text-ink-2">
               <span className="text-ink-3">{t("role-pipeline.receipt")}: </span>
+              {currentAttempt.summary && <span className="break-words">{currentAttempt.summary} </span>}
               {currentAttempt.head && <span className="font-mono break-all">{t("role-pipeline.receipt_commit", { head: currentAttempt.head })}</span>}
               {currentAttempt.artifact_ref && <span className="ml-2 break-all">{t("role-pipeline.receipt_artifact", { ref: currentAttempt.artifact_ref })}</span>}
               {currentAttempt.verdict && <span className={`ml-2 ${currentAttempt.verdict === "pass" ? "text-green" : "text-orange"}`}>

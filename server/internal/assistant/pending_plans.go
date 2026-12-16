@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -208,4 +209,23 @@ func (s *Service) planStartPresentation(ctx context.Context, p *TaskPlan) *assis
 		start.Remember = slices.DeleteFunc(start.Remember, func(i int) bool { return trustedTask(covered, p.Tasks[i]) })
 	}
 	return start
+}
+
+func (s *Service) retireOpenPlans(ctx context.Context, rotation string) {
+	st, ok := s.store().(interface {
+		RetireOpenPlans(context.Context, string, time.Time) ([]db.TaskPlanRow, error)
+	})
+	if !ok {
+		return
+	}
+	rows, err := st.RetireOpenPlans(ctx, rotation, time.Now().UTC())
+	if err != nil {
+		s.logf("idle plan retirement unavailable")
+		return
+	}
+	for _, row := range rows {
+		s.logf("event=%s reason=%s plan=%s", taskPlanWithdrawnEvent, db.PlanRetirementReason(rotation), row.ID)
+		s.planPushOver(row.ID)
+		s.publishTaskPlan(ctx, planFromRow(row))
+	}
 }

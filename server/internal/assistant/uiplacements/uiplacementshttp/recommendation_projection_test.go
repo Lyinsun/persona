@@ -315,3 +315,87 @@ func TestHarmonyMenuAdoptionDoesNotReorderExistingTools(t *testing.T) {
 		}
 	}
 }
+
+func TestLeaderTimelineIsDefaultHiddenAndOptInPerScope(t *testing.T) {
+	const (
+		chromeRegion   assistantwire.UIPlacementRegionID = "core/conversation.chrome"
+		leaderTimeline assistantwire.UIPlacementID       = "core/conversation.leader-timeline"
+	)
+	existingEntries := []assistantwire.UIPlacementEntry{
+		web("core/conversation.nav-rail", pinned),
+		web("core/conversation.relation-bar", pinned),
+		web("core/conversation.topics-bar", pinned),
+		web("core/conversation.pinned-anchor-bar", pinned),
+		web("core/conversation.goal-bar", pinned),
+		web("core/conversation.running-status-bar", pinned),
+		web("core/conversation.queue-strip", pinned),
+	}
+	existingNames := []string{
+		"core/conversation.nav-rail=pinned",
+		"core/conversation.relation-bar=pinned",
+		"core/conversation.topics-bar=pinned",
+		"core/conversation.pinned-anchor-bar=pinned",
+		"core/conversation.goal-bar=pinned",
+		"core/conversation.running-status-bar=pinned",
+		"core/conversation.queue-strip=pinned",
+	}
+
+	// 1. Fresh initialization exposes core/conversation.leader-timeline as hidden on web scopes and unhosted on native scopes.
+	fresh := composerFixture(t).get(t, presentationPath)
+	for _, scope := range publicScopes {
+		got := composerEntry(composerBucket(fresh.Effective, scope, chromeRegion), leaderTimeline)
+		want := web(leaderTimeline, hidden)
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("fresh %s: got %+v, want %+v", scope, got, want)
+		}
+		if host, _, device := strings.Cut(scope.String(), ":"); device && host != "web" {
+			if hosted := placementsOn(fresh.Effective, scope, chromeRegion, host); len(hosted) != 0 {
+				t.Errorf("fresh %s (%s): got hosted chrome entries %v, want none", scope, host, hosted)
+			}
+		}
+	}
+
+	// 2. Pre-upgrade accepted layout without leader-timeline does not auto-enable or insert it.
+	client := composerFixture(t, assistantwire.UIPlacementBucket{
+		Scope: "global", RegionID: chromeRegion, Entries: existingEntries,
+	})
+	before := client.get(t, presentationPath)
+	for _, scope := range []assistantwire.UIPlacementScope{"web:regular", "web:compact"} {
+		if got := placementsOn(before.Effective, scope, chromeRegion, "web"); !slices.Equal(got, existingNames) {
+			t.Fatalf("upgrade before adoption %s: got %v, want %v", scope, got, existingNames)
+		}
+	}
+
+	// 3. Explicit per-scope adoption + pin enables leader-timeline only on web:regular without touching web:compact or existing entries.
+	target := assistantwire.UIPlacementTarget{Scope: "web:regular", RegionID: chromeRegion, ID: leaderTimeline}
+	adopt := assistantwire.UIPlacementOp{
+		Op:                   "adopt_recommendation",
+		Revision:             before.Layout.Revision,
+		RecommendationDigest: before.Recommendation.Digest,
+		Confirmed:            []assistantwire.UIPlacementConfirmation{{Target: target, Leaf: "binding"}},
+	}
+	pin := assistantwire.UIPlacementOp{Op: "set_visibility", Target: &target, Visibility: pinned}
+	edited := client.patch(t, presentationPath, before.Layout.Revision, http.StatusOK, adopt, pin)
+
+	wantPinned := append(slices.Clone(existingNames), leaderTimeline.String()+"=pinned")
+	for _, path := range []string{presentationPath, legacyPath} {
+		after := client.get(t, path)
+		if got := placementsOn(after.Effective, "web:regular", chromeRegion, "web"); !slices.Equal(got, wantPinned) {
+			t.Errorf("%s web:regular after pin = %v, want %v", path, got, wantPinned)
+		}
+		if got := placementsOn(after.Effective, "web:compact", chromeRegion, "web"); !slices.Equal(got, existingNames) {
+			t.Errorf("%s web:compact after web:regular pin = %v, want %v", path, got, existingNames)
+		}
+	}
+
+	// 4. Setting visibility back to hidden cleanly hides leader-timeline again while preserving all existing entries.
+	hide := assistantwire.UIPlacementOp{Op: "set_visibility", Target: &target, Visibility: hidden}
+	client.patch(t, presentationPath, edited.Revision, http.StatusOK, hide)
+	wantHidden := append(slices.Clone(existingNames), leaderTimeline.String()+"=hidden")
+	for _, path := range []string{presentationPath, legacyPath} {
+		after := client.get(t, path)
+		if got := placementsOn(after.Effective, "web:regular", chromeRegion, "web"); !slices.Equal(got, wantHidden) {
+			t.Errorf("%s web:regular after hide = %v, want %v", path, got, wantHidden)
+		}
+	}
+}

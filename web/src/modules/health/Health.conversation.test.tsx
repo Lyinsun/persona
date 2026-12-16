@@ -162,6 +162,42 @@ describe("a health conversation", () => {
   });
 });
 
+describe("the ongoing Health conversation", () => {
+  const main = { ...conv("ongoing"), machine_id: "other-computer" };
+  const latest = conv("latest", "2026-11-11T08:00:00Z");
+  const ongoing = () => Promise.resolve({ machine_id: "mac", main_session_id: main.session_id, conversations: [latest, main] });
+
+  it.each([true, false])("opens the ongoing chat in either layout (workspace: %s)", async (workspace) => {
+    writeHealthWorkspaceLab(workspace);
+    hub.answers.push(ongoing, ongoing);
+    await renderPage();
+    expect(location.pathname).toBe("/health/ongoing");
+    await renderPage();
+    expect(host.querySelector("[data-chat]")?.textContent).toBe("other-computer/ongoing");
+    await click(byLabel("health.new_chat"));
+    expect(location.pathname).toBe("/health/new");
+    hub.answers.push(ongoing);
+    await renderPage();
+    expect(host.querySelector("textarea")).not.toBeNull();
+  });
+
+  it("honors a direct conversation link and falls back when the ongoing row is unavailable", async () => {
+    writeHealthWorkspaceLab(true);
+    history.replaceState(null, "", "/health/latest");
+    hub.answers.push(ongoing);
+    await renderPage();
+    expect(host.querySelector("[data-chat]")?.textContent).toBe("mac/latest");
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    history.replaceState(null, "", "/health");
+    hub.answers.push(() => Promise.resolve({
+      machine_id: "mac", main_session_id: main.session_id, conversations: [latest, { ...main, archived: true }],
+    }));
+    await renderPage();
+    expect(location.pathname).toBe("/health/latest");
+  });
+});
+
 describe("entering the Health workspace", () => {
   beforeEach(() => writeHealthWorkspaceLab(true));
 

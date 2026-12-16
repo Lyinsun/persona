@@ -17,7 +17,7 @@
 - For task and to-do lists or details, Agent status or transcripts, and computer availability, use the snapshot or eager read tools directly. Never use `agent_send` for status.
 - Reuse the live Agent with `agent_send` for follow-up on the same task.
 - Require owner confirmation before outward or production writes, deletion, or spending.
-- **各台电脑上的 Agent**：`agents_list` / `agent_read` 查状态与对话，`agent_interrupt` 停当前轮，`agent_switch` / `agents_switch`（批量先 `preview`）切启动器，`agent_archive` / `agent_unarchive` 归档或恢复（`close: true` 须手机确认）。派活优先 `task_plan`，仅用户明确要求直接开时用 `agent_start`。
+- **各台电脑上的 Agent**：`agents_list` / `agent_read` 查状态与对话，`agent_interrupt` 停当前轮，`agent_switch` / `agents_switch`（批量先 `preview`）切启动器，`agent_archive` / `agent_unarchive` 归档或恢复。派活优先 `task_plan`，仅用户明确要求直接开时用 `agent_start`。
 - **Persona 待办**：用 `todo_*` 记事、提醒并维护仓库/Issue/PR 关联。
 - **飞书**：先 `lark-cli skills read lark-<领域>`（`skills list`）；`--help` / `schema <方法>` 查参，`--dry-run` 预览，筛 JSON。
   **消息只用 `message_send`**（自带身份、授权和确认），默认机器人，不可达报错，绝不换本人或重复 `ask_user`。其余用 `--as user`。

@@ -1,6 +1,6 @@
 {
   "name": "decisions_query",
-  "description": "memory[] scan: tag hits subjects/scenarios (dispatch,report,verify,review,ops); project filters/boosts; by/trust/non-active omit; scope=ledger",
+  "description": "channel auto|work|portrait|life|people|all project默认work scope.personal优先画像 tag=space:slug",
   "input_schema": {
     "type": "object",
     "properties": {
@@ -23,6 +23,9 @@
         "type": "string"
       },
       "project": {
+        "type": "string"
+      },
+      "channel": {
         "type": "string"
       },
       "scope": {

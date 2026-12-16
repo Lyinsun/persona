@@ -81,6 +81,30 @@ it("does not re-fire onChange when the parent passes a fresh callback for the sa
   expect(calls.length).toBe(afterLoad);
 });
 
+it("assigns a specific personal conversation without replacing the role or its contract", async () => {
+  const agent = { account_id: "a", session_key: "chat", name: "Team · Review" };
+  api.mockResolvedValue({ roles: ROLES, personal_agents: [agent] });
+  let stages: RolePipelineStage[] = [];
+  await draw((s) => { stages = s; });
+  const picker = (index: number) => host.querySelector<HTMLSelectElement>(`[data-composer-stage="${index}"] select`)!;
+  expect(picker(1).textContent).not.toContain(agent.name);
+  expect(picker(2).value).toBe("@review");
+  const choose = (value: string) => act(() => {
+    const select = picker(2);
+    select.value = value;
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  const session = [...picker(2).options].find((o) => o.textContent?.includes(agent.name));
+  expect(session?.parentElement?.getAttribute("label")).toContain("Ensemble");
+  act(() => host.querySelector<HTMLButtonElement>('[data-composer-stage="2"] [data-composer-contract="summary"]')!.click());
+  choose(session!.value);
+  expect(stages[2]).toMatchObject({ personal_agent: agent, role: "@review", readonly: true, contract: { commit: true, verdict: true, summary: true } });
+  expect(stages[0].personal_agent).toBeUndefined();
+  choose("@review");
+  expect(stages[2].personal_agent).toBeUndefined();
+  expect(stages[2].contract.summary).toBe(true);
+});
+
 function pick(select: HTMLSelectElement, value: string) {
   const set = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!;
   act(() => {

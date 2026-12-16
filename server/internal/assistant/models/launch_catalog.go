@@ -636,6 +636,25 @@ func (c *Component) resolvedStartAgent(ctx context.Context, machine string, list
 	return StartAgent{Agent: r.Runtime, Snapshot: snap}
 }
 
+// FixedQuotaRefusal keeps the fixed task diagnostic after a failed quota probe.
+func (c *Component) FixedQuotaRefusal(ctx context.Context, machine string, fixed bool, err error) error {
+	if name := HealthBlockedLauncher(err); fixed && name != "" {
+		if r, bad := c.LauncherUnusable(ctx, machine, name); bad && r.Kind == ErrKindUsageLimit {
+			return i18n.Err("assistant-tasks.fixed_launcher_unhealthy", i18n.Args{"machine": machine, "launcher": name, "reason": r.Error})
+		}
+	}
+	return err
+}
+
+// HealthBlockedLauncher identifies a failed launcher eligible for placement recovery.
+// The original refusal remains authoritative until a fresh resolution succeeds.
+func HealthBlockedLauncher(err error) string {
+	if refusal, ok := errors.AsType[*assistantwire.LaunchRefusalError](err); ok && refusal.Code == assistantwire.LaunchFailChannelUnavailable {
+		return refusal.Launcher
+	}
+	return ""
+}
+
 // ResolveLaunch is the single unified server-side pipeline: draftFrom<entry> -> launch.Resolve -> ResolvedLaunchWire.
 func (c *Component) ResolveLaunch(ctx context.Context, req LaunchResolveReq) (assistantwire.ResolvedLaunchWire, *TierPick, error) {
 	noSelection := !hasLaunchSelection(req.Draft.Launcher, req.Draft.Runtime, req.Draft.Channel)
@@ -649,6 +668,17 @@ func (c *Component) ResolveLaunch(ctx context.Context, req LaunchResolveReq) (as
 	effortRejectedCount := 0
 	for {
 		wire, pick, err := c.resolveLaunch(ctx, req, allowTierEffortFallback, effortRejectedCount > 0, rejected)
+		// Only a confirmed recovery may replace a refusal. Rebuild facts once after the
+		// throttled probe so concurrent callers see the same health result.
+		if name := HealthBlockedLauncher(err); name != "" {
+			machine := req.Draft.Machine
+			if req.Target != nil && (machine == "" || strings.EqualFold(machine, req.Target.Name)) {
+				machine = req.Target.ID
+			}
+			if record, bad := c.LauncherUnusableNow(ctx, machine, name); !bad && record.State == HealthOK {
+				wire, pick, err = c.resolveLaunch(ctx, req, allowTierEffortFallback, effortRejectedCount > 0, rejected)
+			}
+		}
 		if err == nil && len(skippedReadonly) > 0 {
 			wire.Notices = append(wire.Notices, assistantwire.LaunchNoticeWire{
 				Kind: assistantwire.LaunchNoticePairSwitchedReadonly, Original: strings.Join(skippedReadonly, ", "),
@@ -821,20 +851,6 @@ func (c *Component) resolveLaunch(ctx context.Context, req LaunchResolveReq, all
 		}
 		swapNotes = append(swapNotes, assistantwire.LaunchSwapNoteInput{Kind: assistantwire.LaunchSwapNoteDesktop, Machine: targetName, From: defDesktop, Model: strings.TrimSpace(draftIn.Model), Lang: string(lang)})
 	}
-	if defL := cmp.Or(spaceDefs.Launcher, modelDefs.Launcher); selLauncher == "" && draftIn.Runtime == "" && draftIn.Channel == "" &&
-		defL != "" && hasTargetDev && !hostRuntime && len(swapNotes) == 0 {
-		// A start that names no launcher, whose default a sign-in check found signed out here, runs what New Agent's
-		// form showed instead (SignedInStandIn, #24277), and says so: a person's, a task's or the assistant's alike.
-		here := list
-		if r, ok := c.LauncherHealth(ctx, targetMachine, defL); ok && r.SignedOut(time.Now()) && here == nil {
-			here, _ = c.LaunchersHere(ctx, targetMachine) // not read for a plain claude default: only once it is signed out
-		}
-		if to := c.SignedInStandIn(ctx, targetMachine, defL, here); to != "" {
-			spaceDefs, modelDefs = assistantwire.LaunchDefaultsInput{}, assistantwire.LaunchDefaultsInput{Launcher: to}
-			swapNotes = append(swapNotes, assistantwire.LaunchSwapNoteInput{Kind: assistantwire.LaunchSwapNoteStandIn, From: defL, To: to,
-				Text: i18n.T(lang, "assistant-tasks.launcher_signed_out_default", i18n.Args{"launcher": defL, "machine": targetName, "to": to})})
-		}
-	}
 	if hostRuntime && liveKnown && strings.TrimSpace(draftIn.Channel) == "" {
 		if asked := cmp.Or(selLauncher, spaceDefs.Launcher, modelDefs.Launcher); asked == "" {
 			if i := slices.IndexFunc(list, func(l proto.Launcher) bool { return compat.Source(l.Source) == effHost }); i >= 0 {
@@ -973,8 +989,23 @@ func (c *Component) resolveLaunch(ctx context.Context, req LaunchResolveReq, all
 		presetInput = &assistantwire.LaunchPresetInput{Name: pick.Name, Description: pick.description}
 	}
 	requireCompatibleEffort := req.TaskDispatch || req.RequireCompatibleEffort
+	// Share the picker's ordered native sign-in replacement. The resolver still
+	// checks its readiness, capabilities and model before accepting the hint.
+	var standIn *assistantwire.LaunchMachineFlagInput
+	if def := cmp.Or(spaceDefs.Launcher, modelDefs.Launcher); def != "" && selLauncher == "" && draftIn.Channel == "" && len(d.channelNotLoggedIn[targetMachine]) > 0 {
+		here := list
+		if here == nil {
+			here, _ = c.LaunchersHere(ctx, targetMachine)
+		}
+		if to := c.SignedInStandIn(ctx, targetMachine, def, here); to != "" {
+			if alias, ok := d.Alias(to); ok {
+				standIn = &assistantwire.LaunchMachineFlagInput{Machine: targetMachine, Channel: alias.Spec.Channel}
+			}
+		}
+	}
 	resolve := func() (assistantwire.ResolvedLaunchWire, launch.Fail) {
 		snap := d.factsSnapshot(cmp.Or(strings.TrimSpace(draftIn.Launcher), presetLauncher, spaceDefs.Launcher, modelDefs.Launcher))
+		snap.SignedInStandIn = standIn
 		snap.EffectiveHost, snap.DeferNoModeExplicitEffort = cmp.Or(strings.TrimSpace(draftIn.Host), defaultHost), personStart(ctx)
 		snap.RequireCompatibleEffort = requireCompatibleEffort
 		snap.Preset, snap.SpaceDefaults, snap.ModelDefaults, snap.Caller = presetInput, spaceDefs, modelDefs, caller
@@ -1025,9 +1056,27 @@ func (c *Component) resolveLaunch(ctx context.Context, req LaunchResolveReq, all
 		}
 	}
 	if rf != nil {
-		return assistantwire.ResolvedLaunchWire{}, pick, formatLaunchFailure(rf, lang, selLauncher, draftIn.Model, &d, assistantwire.LaunchFailureContext{
+		err := formatLaunchFailure(rf, lang, selLauncher, draftIn.Model, &d, assistantwire.LaunchFailureContext{
 			CallerCeilingSource: caller.CeilingSource, EntryPoint: req.EntryPoint, CollaborationRoles: rolesEnabled,
 		})
+		// A pinned channel or preset never authorizes a different launch. A flexible
+		// task may still run the very same named launcher on another computer.
+		canProbe := req.EntryPoint == "task_plan" || req.EntryPoint == "agent_start"
+		if canProbe && hasTargetDev && req.Draft.Channel == "" && req.Draft.Runtime == "" && req.Draft.Preset == "" && presetInput == nil && !req.RequireLauncher {
+			detail := launchadapt.InspectFailure(rf)
+			// A named agent start can recheck a failure, but must respect the sign-in check interval.
+			allowPlacement := req.EntryPoint == "task_plan" || req.Draft.Launcher == ""
+			if refusal, ok := errors.AsType[*assistantwire.LaunchRefusalError](err); ok && detail.Code == assistantwire.LaunchFailChannelUnavailable && (detail.BlockReason == "unhealthy" || allowPlacement && detail.BlockReason == "not_logged_in") {
+				name := sel.launcher()
+				if name == "" {
+					name = d.launcherFor(cmp.Or(spaceDefs.Runtime, modelDefs.Runtime), detail.Channel)
+				}
+				if alias, found := d.Alias(name); found && alias.Spec.Channel == detail.Channel {
+					refusal.Launcher = name
+				}
+			}
+		}
+		return assistantwire.ResolvedLaunchWire{}, pick, err
 	}
 	if dispatchcap.IsPlanCapability(draftIn.Capability) && !dispatchcap.PlanRuntimeSupported(wire.Runtime) {
 		launchers := planCapableLauncherNames(list)

@@ -17,7 +17,7 @@ schedule              85   # embeds platform.Base, platform.Routes, platform.Ses
 models                59   # embeds platform.Base, platform.Routes, platform.SessionLookup, platform.Request
 views                 52   # embeds platform.Base, platform.Routes, platform.SessionLookup
 knowledge             30   # embeds platform.Base
-topics                28   # embeds platform.Base, platform.Routes
+topics                27   # embeds platform.Base, platform.Routes
 webpublishadapt       27   # embeds nothing
 memorydream           25   # embeds platform.Base, platform.Routes
 agentswitch           22   # embeds nothing
@@ -86,7 +86,7 @@ memoryread            5    # embeds nothing
 task/taskapp          5    # embeds platform.Base
 activityread          4    # embeds agentdays.Host
 commandgate           4    # embeds nothing
-entitylinks           4    # embeds platform.Base, platform.Routes
+entitylinks           3    # embeds platform.Base, platform.Routes
 inboxvisibility       4    # embeds platform.Base
 launcherlist          4    # embeds nothing
 ownerwords/source     4    # embeds platform.Base

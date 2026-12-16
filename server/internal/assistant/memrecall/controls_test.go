@@ -55,8 +55,8 @@ func TestUnifiedProjectAliasControlsResolution(t *testing.T) {
 		t.Fatalf("unified alias resolution=(%q, %q)", slug, name)
 	}
 
-	t.Setenv(envMemoryLab, "1")
-	t.Setenv(envMemoryLabProjectAlias, "1")
+	t.Setenv(EnvMemoryLab, "1")
+	t.Setenv(memorycontrols.EnvUniqueProjectAlias, "1")
 	useUnifiedRecallControls(t, assistantwire.MemoryQualitySettings{})
 	slug, name = ResolveProjectWithContext("", false, "", "", ctx)
 	if slug != "" || name != "" {
@@ -74,8 +74,8 @@ func TestUnifiedRepeatCooldownControlsTurnSelection(t *testing.T) {
 		t.Fatal("the unified cooldown did not suppress the repeated entry")
 	}
 
-	t.Setenv(envMemoryLab, "1")
-	t.Setenv(envTurnFatigue, "1")
+	t.Setenv(EnvMemoryLab, "1")
+	t.Setenv(memorycontrols.EnvRepeatMemoryCooldown, "1")
 	useUnifiedRecallControls(t, assistantwire.MemoryQualitySettings{})
 	ledger = NewTurnRecallLedger(4)
 	for turn := 1; turn <= 2; turn++ {

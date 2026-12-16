@@ -13,7 +13,7 @@ import (
 
 // BuildLaunchFacts translates a wire snapshot of hub execution facts into launch.LaunchFacts.
 func BuildLaunchFacts(snap assistantwire.LaunchFactsSnapshot) outcome.Of[launch.LaunchFacts, launch.Fail] {
-	var f Facts
+	f := Facts{signedInStandIn: snap.SignedInStandIn}
 	for _, rt := range snap.Runtimes {
 		f.addRuntimeFor(rt, snap)
 	}

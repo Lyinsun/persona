@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"fmt"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/rolepipeline"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -84,24 +85,6 @@ func testCollaborationRoles() []assistantwire.CollaborationRole {
 	}
 	return out
 }
-func testPipeline(maxRework int) *assistantwire.RolePipeline {
-	now := time.Now()
-	var p assistantwire.RolePipeline
-	req := assistantwire.RolePipelineStartRequest{
-		MaxReworkRounds: &maxRework,
-		Stages: []assistantwire.RolePipelineStage{
-			{Role: "@codeinsight", Kind: assistantwire.RoleStageInvestigate, Prompt: "find the failing path"},
-			{Role: "@dev", Kind: assistantwire.RoleStageImplement, Prompt: "fix it"},
-			{Role: "@review", Kind: assistantwire.RoleStageReview, Prompt: "check the commit"},
-		},
-	}
-	normalized, err := rolepipeline.Normalize("t1", "Fix the bug", req, maxRework, now, testCollaborationRoles())
-	if err != nil {
-		panic(err)
-	}
-	p = *normalized
-	return &p
-}
 
 // pipelineTestStore keeps the pipeline rows of this test across service restarts, as the database does.
 type pipelineTestStore struct {
@@ -153,9 +136,13 @@ func (s *pipelineTestStore) DeleteTodoRolePipeline(_ context.Context, id string)
 	delete(s.revs, id)
 	return nil
 }
-func pipelinePost(t *testing.T, s *Service, path, body string) *httptest.ResponseRecorder {
+func pipelinePost(t *testing.T, s *Service, path, body string, device ...string) *httptest.ResponseRecorder {
 	t.Helper()
 	r := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+	if len(device) != 0 {
+		r.Header.Set(assistantwire.RoleHeader, "full")
+		r.Header.Set(assistantwire.DeviceIDHeader, device[0])
+	}
 	w := httptest.NewRecorder()
 	s.ServeHTTP(w, r)
 	return w
@@ -246,7 +233,7 @@ func TestRolePipelineRestartAfterCancel(t *testing.T) {
 	_ = json.Unmarshal(again.Body.Bytes(), &out)
 	require(t, !(out.Pipeline == nil || out.Pipeline.State != assistantwire.RolePipelineRunning || out.Pipeline.Revision <= firstPipeline.Pipeline.Revision), "recreated pipeline = %+v", out.Pipeline)
 }
-func TestRolePipelineAnyStageTopologyAndReadonlyCeiling(t *testing.T) {
+func TestRolePipelineHotSwapRespectsReadonlyCeiling(t *testing.T) {
 	now := time.Now()
 	s := newServiceOn(t, newFakeHub().withMachine(), newPipelineTestStore())
 	enablePipeline(t, s, nil)
@@ -1450,4 +1437,121 @@ func TestRolePipelineOffStopsArmedSeatTimeout(t *testing.T) {
 	st.mu.Unlock()
 	require(t, !changed, "off timer expiry rewrote the persisted pipeline")
 	require(t, len(startsOf(f)) == 0, "off timer expiry started %v", startsOf(f))
+}
+
+const stageCatalog = `{"accounts":[
+   {"name":"Research","account_id":"a","status":"active","assistant_control":"confirm","can_start":true,
+    "sessions":[{"session_key":"old","title":"Earlier work","can_send":true},{"session_key":"readonly","can_send":false}]},
+   {"name":"Review","account_id":"b","status":"active","assistant_control":"follow","sessions":[
+    {"session_key":"check","can_send":true,"title":"Review","follow_lease":{"status":"active","remaining_turns":2,"allow_background":true}}]}
+   ]}`
+
+func waitPersonalTurn(t *testing.T, s *Service, id string) *assistantwire.RolePipeline {
+	t.Helper()
+	waitForCondition(t, 3*time.Second, "personal Agent turn bound", func() bool {
+		p := mustRolePipeline(t, s, id)
+		return p.PersonalTurn != nil && p.PersonalTurn.SessionKey != ""
+	})
+	return mustRolePipeline(t, s, id)
+}
+
+func TestPersonalStageHandoffUsesExactConversationAndTurn(t *testing.T) {
+	s := newServiceOn(t, newFakeHub().withMachine(), newPipelineTestStore())
+	enablePipeline(t, s, nil)
+	e := &clubExtension{catalog: stageCatalog}
+	s.SetExtensions(e)
+	todo := roleTestTodo(t, s, "Review redirects", "box", "s1", "claude", "/work")
+	ctx := t.Context()
+	path := "/api/v1/todos/" + todo.ID + "/pipeline"
+	body := `{"stages":[{"role":"@codeinsight","prompt":"find","personal_agent":{"account_id":"a"}},
+ {"role":"@summarizer","prompt":"summarize","personal_agent":{"account_id":"a","session_key":"old","background":true}}]}`
+	if w := pipelinePost(t, s, path, body, "dev_phone"); w.Code != 200 {
+		t.Fatal(w.Body.String())
+	}
+	p := waitPersonalTurn(t, s, todo.ID)
+	turn := p.PersonalTurn.ID
+	if e.device != "dev_phone" || p.PersonalTurn.SessionKey != clubTestKey || !strings.Contains(string(e.argsOf(clubAgentStartTool)[0]), string(turn)) {
+		t.Fatal("wrong dispatch identity")
+	}
+	if result := s.rolePipelineReport(ctx, todo, "box", "s1", upReportDone, "", "other.md", "", "wrong session", nil, nil, time.Now()); !result.Refused {
+		t.Fatal("a linked terminal advanced the personal stage")
+	}
+	if w := pipelinePost(t, s, path+"/receipt", `{"receipt":{"stage_index":0,"kind":"done","artifact_ref":"other.md"}}`, "dev_phone"); w.Code != http.StatusConflict {
+		t.Fatal("manual receipt bypassed the active conversation", w.Code)
+	}
+	s.dispatchRoleStage(ctx, todo, p)
+	e.setRead(clubRead("waiting"))
+	s.pollPersonalStages(ctx)
+	if !mustRolePipeline(t, s, todo.ID).PersonalTurn.Waiting {
+		t.Fatal("confirmation not reflected")
+	}
+	deliver := func(key, role, text string) {
+		e.setRead(map[string]any{"session_key": key, "state": "idle", "messages": []any{map[string]string{"role": role, "text": text}}})
+		s.pollPersonalStages(ctx)
+	}
+	receipt := fmt.Sprintf(`{"kind":"done","turn":"%s","artifact_ref":"result.md","summary":"redirect is missing"}`, turn)
+	deliver(clubTestKey, "assistant", strings.ReplaceAll(receipt, string(turn), "old"))
+	if p = mustRolePipeline(t, s, todo.ID); p.Current != 0 || len(e.argsOf(clubAgentStartTool)) != 1 {
+		t.Fatal("stale receipt or duplicate dispatch")
+	}
+	deliver(clubTestKey, "assistant", receipt)
+	p = mustRolePipeline(t, s, todo.ID)
+	if p.Current != 1 || p.PersonalTurn == nil || p.PersonalTurn.ID != "" || len(e.argsOf(clubAgentSendTool)) != 0 {
+		t.Fatalf("expected owner handoff: %+v", p)
+	}
+	b := fmt.Sprintf(`{"expected_revision":%d}`, p.Revision)
+	if w := pipelinePost(t, s, path+"/dispatch", b); w.Code != 403 {
+		t.Fatal("unpaired dispatch", w.Code)
+	}
+	if w := pipelinePost(t, s, path+"/dispatch", b, "dev_phone"); w.Code != 200 {
+		t.Fatal(w.Body.String())
+	}
+	if w := pipelinePost(t, s, path+"/dispatch", b, "dev_phone"); w.Code != 409 {
+		t.Fatal("stale dispatch", w.Code)
+	}
+	p = waitPersonalTurn(t, s, todo.ID)
+	sent := e.argsOf(clubAgentSendTool)
+	if len(sent) != 1 || !strings.Contains(string(sent[0]), "result.md") || !strings.Contains(string(sent[0]), "redirect is missing") {
+		t.Fatalf("bad handoff: %s", sent)
+	}
+	deliver("old", "assistant", fmt.Sprintf(`{"kind":"done","turn":"%s","summary":"done"}`, p.PersonalTurn.ID))
+	if p = mustRolePipeline(t, s, todo.ID); p.State != assistantwire.RolePipelinePendingReview || p.PersonalTurn != nil || len(p.Attempts) != 2 {
+		t.Fatalf("final: %+v", p)
+	}
+}
+
+func TestPersonalStagePlanDefersTerminalUntilHandoff(t *testing.T) {
+	st := &pipelinePlanStore{profileTaskStore: &profileTaskStore{memStore: &memStore{}, plans: map[string]db.TaskPlanRow{}}, rp: newPipelineTestStore()}
+	s, _ := restartHubWithStore(t, st)
+	enablePipeline(t, s, nil)
+	e := &clubExtension{catalog: stageCatalog}
+	s.SetExtensions(e)
+	ctx := t.Context()
+	spec := &assistantwire.RolePipelinePlanSpec{Enabled: true, Stages: []assistantwire.RolePipelineStage{
+		{Role: "@codeinsight", Prompt: "find", PersonalAgent: &assistantwire.RolePersonalAgent{AccountID: "b", SessionKey: "check"}},
+		{Role: "@summarizer", Prompt: "summarize"},
+	}}
+	plan := &TaskPlan{ID: "plan_personal", Conversation: "conv1", State: planOpen, Tasks: []PlanTask{{
+		Title: "Inspect redirects", Prompt: "Inspect redirects", Machine: "box", Cwd: "/Users/me/code/app", RolePipeline: spec,
+	}}}
+	if err := s.savePlan(ctx, plan); err != nil {
+		t.Fatal(err)
+	}
+	started, err := s.startPlan(ctx, plan.ID, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := started.Tasks[0].TodoID
+	p := waitPersonalTurn(t, s, id)
+	if len(p.StageSessions) != 0 || e.device != "" {
+		t.Fatal("unexpected terminal launch or originating device for background work")
+	}
+	e.setRead(map[string]any{"session_key": "check", "state": "idle", "messages": []any{map[string]string{
+		"role": "assistant", "text": fmt.Sprintf(`{"turn":"%s","kind":"done","artifact_ref":"findings.md","summary":"missing check"}`, p.PersonalTurn.ID),
+	}}})
+	s.pollPersonalStages(ctx)
+	waitForCondition(t, 5*time.Second, "first terminal stage", func() bool {
+		p := mustRolePipeline(t, s, id)
+		return p.Current == 1 && len(p.StageSessions) == 1 && p.StageSessions[0].StageIndex == 1
+	})
 }

@@ -143,7 +143,7 @@ func TestUntaggedFixesSideHandoverAndHealthTell(t *testing.T) {
 	t.Run("health_tell_failure_counts_as_in_person", func(t *testing.T) {
 		s, f, st := healthTellService(t)
 		_ = tellHealth(t, s, "failure-ledger", "private note")
-		st.rows[0].CreatedAt = time.Now().Add(-25 * time.Hour)
+		st.Rows[0].CreatedAt = time.Now().Add(-25 * time.Hour)
 		s.healthTell().TellRound(t.Context(), st)
 		if len(f.pushed()) != 1 {
 			t.Fatalf("expected 1 health failure push, got %d", len(f.pushed()))

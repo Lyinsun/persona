@@ -46,7 +46,7 @@ import { spawnedChild, workLineStyle } from "../../lib/work-groups";
 import { echoed, taggedSeen, type Sent } from "../../lib/echo";
 import { AGENT_MESSAGE_HOLD_FEATURE, assertDelivered, isKept, keptBubble, showKept, shownUndelivered, type KeptReply } from "../../lib/undelivered";
 import { lazyPage } from "../../lib/lazy-page";
-import { acceptOutgoing, discardOutbox, forgetOutgoing, inSendOrder, keepFailed, keepOutgoing, noteWritten, outboxKey, outboxSent, placeFailed, registerOutboxRecheck, relayNotice, restoreOutbox, retryCompactionWaiters, retryOutbox, SENT_GRACE_MS, settleOutbox, type DeliveryReply } from "../../lib/outbox";
+import { acceptOutgoing, discardOutbox, FAILED_RETENTION_MS, forgetOutgoing, inSendOrder, keepFailed, keepOutgoing, noteWritten, outboxKey, outboxSent, outboxWhileLoading, placeFailed, pruneOutboxBefore, registerOutboxRecheck, relayNotice, restoreOutbox, retryCompactionWaiters, retryOutbox, SENT_GRACE_MS, settleOutbox, type DeliveryReply } from "../../lib/outbox";
 import { effectiveRequestedModel } from "../../lib/model-change";
 import { apiOp } from "../../lib/ops";
 import { beginMessageSend, markMessageQueued, observeMessageItems, resumeMessageHandoff, settleMessageEcho, useMessageFeedback } from "../../lib/message-send";
@@ -244,7 +244,7 @@ import { FALLBACK_UNAVAILABLE, recoveryExhausted } from "../../lib/model-fallbac
 import { BASE } from "../../lib/base";
 import { usageLimitLabel } from "../../lib/usage-limit";
 import { displayLines, getFeedState, loadedFrom, loadBeforeClearFeed, loadFeed, loadToday, preloadRoutedAnswer, retainFeedConversation, routeTodoId, sendRouted, setFeedClearFloor, setRoute, startOfDay, useEarlierFeed, useFeed, type DisplayLine, type FeedItem } from "../../lib/feed";
-import { foldsLeaderChatBackground, foldsMainChatBackground } from "../../lib/main-chat-fold";
+import { foldsLeaderChatBackground, foldsMainChatBackground, resolveLeaderTimelineMode } from "../../lib/main-chat-fold";
 import { splitBackgroundActivity } from "../../lib/quiet-activity";
 import { CardConversation } from "../../ui/AssistantCard";
 import { CardReplyPlaces, cardReplyPlaces } from "../../lib/card-reply-place";
@@ -828,6 +828,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   const directionClear = useDirectionClear(mid, sid, directionClearEligible, live.history, (receipt) => {
     setFeedClearFloor(sid, receipt.clear_floor_at);
     applyConversationClear(mid, sid, receipt.history, receipt.clear_floor_seq);
+    pruneOutboxBefore(mid, sid, receipt.clear_floor_at);
     void loadFeed(sid);
   }, () => {
     live.reload();
@@ -1380,7 +1381,11 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   // Expire sends even when the transcript is quiet. QueuePanel reconciles authoritative rows in a layout
   // effect before this timer, so a queue projection can claim a send at the deadline.
   useEffect(() => {
-    const deadlines = [...expiringPending, ...outbox.filter((e) => e.state === "sent")].map((e) => (e.acceptedAt ?? e.at) + SENT_GRACE_MS);
+    const deadlines = [
+      ...expiringPending.map((e) => (e.acceptedAt ?? e.at) + SENT_GRACE_MS),
+      ...outbox.filter((e) => e.state === "sent").map((e) => (e.acceptedAt ?? e.at) + SENT_GRACE_MS),
+      ...outbox.filter((e) => e.state === "failed").map((e) => e.at + FAILED_RETENTION_MS),
+    ];
     if (!deadlines.length) return;
     const timer = setTimeout(() => {
       settleOutbox(mid, sid, []);
@@ -2823,14 +2828,21 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   // main chat folds every category lib/main-chat-fold.ts names. Off, only supervision and relayed rounds fold.
   const pushGrading = useStore((s) => s.pushGrading);
   const leaderModeKey = `persona.leaderTimelineMode:${sessionKey}`;
-  const [leaderFullLog, setLeaderFullLog] = useExpanded(`${sessionKey}:leader-view`, (() => {
+  const [leaderPreferredFullLog, setLeaderPreferredFullLog] = useExpanded(`${sessionKey}:leader-view`, (() => {
     try { return localStorage.getItem(leaderModeKey) === "full"; } catch { return false; }
   })());
   const setLeaderTimeline = useCallback((full: boolean) => {
-    setLeaderFullLog(full);
+    setLeaderPreferredFullLog(full);
     try { localStorage.setItem(leaderModeKey, full ? "full" : "focused"); } catch { /* ignore storage errors */ }
-  }, [leaderModeKey, setLeaderFullLog]);
-  const leaderFold = foldsLeaderChatBackground({ isLeader: isDirectionLeader, foldBackground, fullLog: leaderFullLog });
+  }, [leaderModeKey, setLeaderPreferredFullLog]);
+  // Hiding the switcher keeps an opted-in timeline focused without changing the saved view (#33228).
+  const hideLeaderViewBar = assistantInfo?.hide_leader_view_bar === true;
+  const leaderTimelineMode = resolveLeaderTimelineMode({
+    enabled: chromePlacements.showLeaderTimeline,
+    isDirectionLeader,
+    preferredFullLog: leaderPreferredFullLog && !hideLeaderViewBar,
+  });
+  const leaderFold = foldsLeaderChatBackground({ mode: leaderTimelineMode, foldBackground });
   const inlineBackgroundFold = foldsMainChatBackground({ isMain, foldBackground, pushGrading }) || leaderFold;
   const latestReplyNeedsAttention = Boolean(turnFailure || relayNeedsAttention(session));
   // A reload shows the cached page before the hub's newest page comes (a stalled hub held that read across several
@@ -2851,8 +2863,8 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   const replyModelAgent = liveModelState ? session?.agent : undefined;
   const activeModelFallback = liveModelState ? session?.model_fallback : undefined;
   const allLines = useMemo(
-    () => stabilizeLines(lastLines.current, chatLines(displayItems, { live: !viewingHistory && lastLive && !outgoing, background: foldBackground, main: isMain, leader: isDirectionLeader, leaderFullLog, collaborationRoles, foldRoutineRelayReplies, pushGrading, latestReplyNeedsAttention, stale, needsYou: waitingOnUser, statusUnknown: stateUnknown, confirmingEmpty: compactingTail, asked: askedModel, replyModelAgent, activeModelFallback })),
-    [displayItems, viewingHistory, lastLive, outgoing, foldBackground, isMain, isDirectionLeader, leaderFullLog, collaborationRoles, foldRoutineRelayReplies, pushGrading, latestReplyNeedsAttention, stale, waitingOnUser, stateUnknown, compactingTail, askedModel, replyModelAgent, activeModelFallback],
+    () => stabilizeLines(lastLines.current, chatLines(displayItems, { live: !viewingHistory && lastLive && !outgoing, background: foldBackground, main: isMain, leaderTimelineMode, collaborationRoles, foldRoutineRelayReplies, pushGrading, latestReplyNeedsAttention, stale, needsYou: waitingOnUser, statusUnknown: stateUnknown, confirmingEmpty: compactingTail, asked: askedModel, replyModelAgent, activeModelFallback })),
+    [displayItems, viewingHistory, lastLive, outgoing, foldBackground, isMain, leaderTimelineMode, collaborationRoles, foldRoutineRelayReplies, pushGrading, latestReplyNeedsAttention, stale, waitingOnUser, stateUnknown, compactingTail, askedModel, replyModelAgent, activeModelFallback],
   );
   lastLines.current = allLines;
   // The timeline split and the assistant display use the same history boundary: one feed walk per items change.
@@ -3199,12 +3211,6 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   const linesNow = useRef(lines);
   linesNow.current = lines;
   const limitOn = limitLine ? lines.reduce((id, line) => (line.kind === "apiError" ? line.id : id), "") : "";
-  // failed messages where they were sent: before the first message written after them (lib/outbox.ts placeFailed)
-  const placed = useMemo(() => placeFailed(lines, visibleOutbox), [lines, visibleOutbox]);
-  const failedBefore = (id: string) => {
-    const list = placed.before.get(id);
-    return list ? [<OutboxBubbles key={`failed:${id}`} mid={mid} sid={sid} entries={list} canRetry={!refusedNoRow} hasCurrentTerminal={hasCurrentTerminal} online={online} />] : [];
-  };
   const lastTasks = useRef<TaskIndex | undefined>(undefined);
   const tasks = useMemo(() => stableValue(lastTasks.current, buildTaskIndex(tr.items)), [tr.items]);
   lastTasks.current = tasks;
@@ -3980,6 +3986,19 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   };
   // Keep empty-transcript "Loading chat" and inline "Processing…" mutually exclusive so at most one loader shows.
   const loadingChat = tr.loading && !tr.items.length && !opening && !hasFeedback && !showItemsLoadError;
+  // While the first transcript page is not anchored, restored failed bubbles wait for the transcript; in-flight sends
+  // and failures from this page stay visible for immediate feedback.
+  const outboxInWindow = useMemo(
+    () => (loadingChat || holdUnanchoredFeed ? outboxWhileLoading(visibleOutbox) : visibleOutbox),
+    [loadingChat, holdUnanchoredFeed, visibleOutbox],
+  );
+  // failed messages where they were sent: before the first message written after them, scoped to the loaded history
+  // window (lib/outbox.ts placeFailed)
+  const placed = useMemo(() => placeFailed(lines, outboxInWindow, historyFrom), [lines, outboxInWindow, historyFrom]);
+  const failedBefore = (id: string) => {
+    const list = placed.before.get(id);
+    return list ? [<OutboxBubbles key={`failed:${id}`} mid={mid} sid={sid} entries={list} canRetry={!refusedNoRow} hasCurrentTerminal={hasCurrentTerminal} online={online} />] : [];
+  };
   const processing = !hasFeedback && !loadingChat && isAssistantMode && state === "working" && !backgroundOnly && !compactingOnly &&
     !liveSeg && (tr.loading || (opening && !tr.streaming) || outgoing > 0);
   const feedbackProcessing = sendFeedbackShown === "processing" || processing || ((sendFeedback === undefined || prePromoteHandoff) && acceptedPending);
@@ -4633,11 +4652,11 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
           onOpenTodo={openTask}
         />
       )}
-      {isDirectionLeader && foldBackground && !notFound && displayItems.some((it) => !it.withdrawn) && (
+      {leaderTimelineMode !== "legacy" && foldBackground && !hideLeaderViewBar && !notFound && displayItems.some((it) => !it.withdrawn) && (
         <Suspense fallback={null}>
           <LeaderTimelineBar
             lines={allLines}
-            expanded={leaderFullLog}
+            expanded={leaderTimelineMode === "full"}
             collapse={() => setLeaderTimeline(false)}
             expand={() => setLeaderTimeline(true)}
           />
@@ -5092,6 +5111,12 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
         {/* the goal it works toward, right over the composer as cindy's goal indicator (#5421) */}
         {chromePlacements.showGoalBar && session?.goal && !assistant && <Suspense fallback={null}><GoalBar goal={session.goal} /></Suspense>}
         </div>
+        {/* Host-protected Stop control for an active background round when the optional status bar is hidden or in WaitingView (#33413). */}
+        {canStopBackgroundRound && (!chromePlacements.showRunningStatusBar || Boolean(wait)) && (
+          <div data-background-stop-fallback className="flex shrink-0 items-center justify-end px-2">
+            <StopButton stopping={stopping} onStop={interrupt} />
+          </div>
+        )}
         {composerAction.slot}
         {chatBar.bar("composer")}
         {/* picking messages to forward (#3838): the bar in the composer's place, which stays with its draft */}
