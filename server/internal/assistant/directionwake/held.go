@@ -45,19 +45,19 @@ func HeldForBriefing(d DecisionFacts) bool {
 	return d.ForBriefing && !d.AskedAt.IsZero() && d.AcceptedAt.IsZero() && !d.AgentReply
 }
 
-// CannotUndo reports a decision that cannot be undone or that other people will see: why only the
-// owner decides says so (neverDefault), or taking its recommendation at the deadline could not be
-// undone.
-func CannotUndo(why string, deadline time.Time, reversible, neverDefaultWhy bool) bool {
+// CannotUndo reports a decision that cannot be undone or that other people will see: the why-only
+// fact (neverDefaultWhy, from the owner-decision wording) or taking its recommendation at the
+// deadline could not be undone.
+func CannotUndo(deadline time.Time, reversible, neverDefaultWhy bool) bool {
 	return neverDefaultWhy || !deadline.IsZero() && !reversible
 }
 
 // Waits says whether a can_wait decision is held for the briefing when raised at now. briefingDue
 // is when the next facts briefing runs (zero: none). It returns the reason it is not held, in the
 // words task_review answers with.
-func Waits(why string, deadline time.Time, reversible, neverDefaultWhy bool, briefingDue, now time.Time) (bool, string) {
+func Waits(deadline time.Time, reversible, neverDefaultWhy bool, briefingDue, now time.Time) (bool, string) {
 	switch {
-	case CannotUndo(why, deadline, reversible, neverDefaultWhy):
+	case CannotUndo(deadline, reversible, neverDefaultWhy):
 		return false, NoWaitNeverDefault
 	case !deadline.IsZero() && deadline.Sub(now) < WaitDeadline:
 		return false, NoWaitDeadline

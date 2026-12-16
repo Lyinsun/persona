@@ -24,55 +24,32 @@ import (
 // answers it, and its reversible default is taken at its deadline as any other's (the supervisor's call that it can
 // wait is not overruled by turning briefings off).
 
+// The wait policy constants and pure rules live in the directionwake component; these aliases
+// keep the root call sites and tests on their historical names.
 const (
-	// decisionWaitDeadline: a decision is held only when a briefing is due at least this long before its deadline, so
-	// one whose deadline is nearer than this when it is raised is always pushed.
-	decisionWaitDeadline = 12 * time.Hour
-	// decisionWaitNotice: a held decision that no briefing brought to the owner is pushed once its deadline is this
-	// near: an hour after the latest briefing it could count on, and with this long left to answer.
-	decisionWaitNotice = 11 * time.Hour
-	// decisionWaitFor: a decision is held only when a briefing is due within this long, and one that no briefing
-	// brought to the owner this long after it was raised is pushed.
-	decisionWaitFor = 24 * time.Hour
+	decisionWaitDeadline = directionwake.WaitDeadline
+	decisionWaitNotice   = directionwake.WaitNotice
+	decisionWaitFor      = directionwake.WaitFor
 )
 
-// Why a decision marked can_wait is pushed all the same, as task_review's answer says it.
 const (
-	waitNoNeverDefault = "it cannot be undone or other people will see it"
-	waitNoDeadline     = "its deadline is within 12 hours"
-	waitNoBriefingSoon = "no daily briefing is due within 24 hours"
-	waitNoBriefingTime = "no daily briefing is due at least 12 hours before its deadline"
-	waitNotKept        = "it could not be kept as held"
+	waitNoNeverDefault = directionwake.NoWaitNeverDefault
+	waitNoDeadline     = directionwake.NoWaitDeadline
+	waitNoBriefingSoon = directionwake.NoWaitBriefingSoon
+	waitNoBriefingTime = directionwake.NoWaitBriefingTime
+	waitNotKept        = directionwake.NotKept
 )
 
-// decisionWaits says a decision marked can_wait is held for the briefing when raised at now: why only the owner decides
-// (why), its deadline (zero: none) and whether taking its recommendation at the deadline can be undone. Else why not,
-// in the words task_review answers with. The briefing has to come while the owner still has decisionWaitDeadline to
-// answer: the deadline is counted from when the decision is raised, not from when they are told.
+// decisionWaits says a decision marked can_wait is held for the briefing when raised at now: why
+// only the owner decides (why), its deadline (zero: none) and whether taking its recommendation at
+// the deadline can be undone. Else why not, in the words task_review answers with.
 func (s *Service) decisionWaits(ctx context.Context, why string, deadline time.Time, reversible bool, now time.Time) (bool, string) {
-	switch {
-	case cannotUndo(why, deadline, reversible):
-		return false, waitNoNeverDefault
-	case !deadline.IsZero() && deadline.Sub(now) < decisionWaitDeadline:
-		return false, waitNoDeadline
-	}
-	switch due := s.briefingDue(ctx, now); {
-	case due.IsZero():
-		return true, "" // no briefing at all: Needs you only, never a push
-	case due.Sub(now) > decisionWaitFor:
-		return false, waitNoBriefingSoon
-	case !deadline.IsZero() && due.After(deadline.Add(-decisionWaitDeadline)):
-		return false, waitNoBriefingTime
-	}
-	return true, ""
+	return directionwake.Waits(deadline, reversible, neverDefault(why), s.briefingDue(ctx, now), now)
 }
 
-// cannotUndo: a decision that cannot be undone or that other people will see: why only the owner decides says so
-// (neverDefault), or taking it at its deadline could not be undone. Such a decision is never held for a briefing
-// (decisionWaits), and answering it is open (askRisk): the owner answers it after a look, never from a row or the lock
-// screen.
+// cannotUndo keeps the historical root predicate for callers; the rule lives in directionwake.
 func cannotUndo(why string, deadline time.Time, reversible bool) bool {
-	return neverDefault(why) || !deadline.IsZero() && !reversible
+	return directionwake.CannotUndo(deadline, reversible, neverDefault(why))
 }
 
 // briefingDue is when the next daily routine with facts runs after now, zero when none is on: the routines the
@@ -96,19 +73,11 @@ func (s *Service) briefingDue(ctx context.Context, now time.Time) time.Time {
 	return due
 }
 
-// waitOver says why decision a, held for a briefing since it was raised, is pushed after all at now ("": it still
-// waits). briefed: a daily briefing with facts is on. With none on, nothing will bring it to the owner but Needs you,
-// and it stays there unpushed (decisionWaits).
+// waitOver keeps the root name for the sweep; the pure rule is directionwake.WaitOver.
 func waitOver(a *acceptAsk, briefed bool, now time.Time) string {
-	switch {
-	case !briefed:
-		return ""
-	case now.Sub(a.AskedAt) >= decisionWaitFor:
-		return "no briefing brought it to the owner within 24 hours"
-	case !a.Deadline.IsZero() && a.DueAt.IsZero() && !now.Before(a.Deadline.Add(-decisionWaitNotice)):
-		return "no briefing brought it to the owner and its deadline is within 11 hours"
-	}
-	return ""
+	return directionwake.WaitOver(directionwake.DecisionFacts{
+		Deadline: a.Deadline, DueAt: a.DueAt, AskedAt: a.AskedAt,
+	}, briefed, now)
 }
 
 // sweepWaitingDecisions pushes each decision held for a briefing that none brought to the owner in time (waitOver).
