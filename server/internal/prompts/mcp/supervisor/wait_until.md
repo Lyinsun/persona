@@ -1,4 +1,4 @@
-Wait for CI, releases, approvals or batch jobs on your task, then end the turn. Use `changed`, `match_any` or `match_regex`; avoid Monitor/sleep polling (Monitor only <=10m, changes-only). Owner decisions and runnable work stay active. Hub checks without a model and resumes this session on hit, timeout (also notifies supervisor), repeated failure or cancel; stalled nudges are suppressed. Give one condition: `watch`, `url`+`pr_event`, or `deploy_contains`. Omit `watch.machine` for this computer or use registered id/name/UID (unknown refused). Watches keep approval rules and run >=60s apart. Repeating returns the active wait.{{template "shared/mcp_language" .}}
+Wait for CI, releases, approvals or batch jobs on your own task, then end the turn. Use changed, match_any or match_regex; avoid Monitor/sleep polling. Monitor only for <=10m with changes-only output. Owner decisions and runnable work stay active. The hub checks without a model and resumes this exact session on a hit, timeout, repeated watch failure or cancellation; timeout also notifies the supervisor. Ordinary stalled nudges are suppressed while active. Give exactly one condition: `watch`, `url` with `pr_event`, or `deploy_contains`. For `watch`, omit `machine` for this Agent's computer or use its registered id/name/UID; unknown values are refused at admission. Watches keep the existing approval rules and run at least 60 seconds apart. Repeating the call returns the active registration.{{template "shared/mcp_language" .}}
 
 ```json
 {
@@ -18,8 +18,8 @@ Wait for CI, releases, approvals or batch jobs on your task, then end the turn. 
         "command": {"type": "string", "minLength": 1, "maxLength": 4096},
         "interval_s": {"type": "integer", "minimum": 60, "maximum": 2592000, "description": "Defaults to 300."},
         "timeout_s": {"type": "integer", "minimum": 1, "maximum": 120, "description": "Defaults to 30."},
-        "max_wait_s": {"type": "integer", "minimum": -1, "maximum": 2592000, "description": "<until (0=4h,-1=off)"},
-        "stall_after_s": {"type": "integer", "minimum": -1, "maximum": 2592000, "description": "unchanged wake (0=90m,-1=off)"},
+        "max_wait_s": {"type": "integer", "minimum": -1, "maximum": 2592000, "description": "Independent stall bound shorter than until; wake the supervisor if the wait lasts this long without a hit. 0 uses the hub default (4h); -1 disables."},
+        "stall_after_s": {"type": "integer", "minimum": -1, "maximum": 2592000, "description": "Wake early when successive readings have the same output hash for this long. 0 uses the hub default (90m); -1 disables."},
         "trigger": {"type": "string", "enum": ["exit_code", "changed", "match", "match_any", "match_regex"]},
         "exit_code": {"type": "integer", "enum": [0, 1], "description": "For exit_code; defaults to 0. Other exit statuses are execution failures."},
         "match": {"type": "string", "minLength": 1, "maxLength": 2048, "description": "{{template "shared/watch_match" .}}"},

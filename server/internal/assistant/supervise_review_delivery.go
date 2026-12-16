@@ -105,7 +105,13 @@ func (s *Service) qualifyDelivery(ctx context.Context, t Todo) (*reviewDelivery,
 	if gate == deliveryGateOff && !taskapp.RequiresDeliveryPR(mode) {
 		return proof, nil
 	}
-	readonly, _ := s.readonlyStage(ctx, t.ID)
+	readonly, err := s.readonlyStage(ctx, t.ID)
+	if err != nil {
+		return nil, err
+	}
+	// Read-only tasks without declared work/completion modes keep legacy PR-reference cleanup:
+	// #33204 requires report_to_supervisor(kind=done, findings=[]) before acceptance, which stamps
+	// Phase and makes hasTaskRuntime() true even on legacy research tasks.
 	legacy := (!t.hasStructuredDelivery(brief) || (readonly && !brief.workModeDeclared() && !brief.CompletionModeNow.Valid() && t.WaitState == nil)) &&
 		len(issues) == 0 && !slices.ContainsFunc(links, func(link repository.TaskLink) bool {
 		return !stageMirrorsLink(t.PRURL, t.PRs, link)

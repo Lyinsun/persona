@@ -61,8 +61,8 @@ var HubOwn = []string{"cmd/persona-hub", "internal/hub", "internal/hub/clientop"
 // nodegraphwire is the stdlib-only contract of the L0 Node & Connection graph (its types, sentinel errors and the
 // well-formedness checks every store runs): the shared database's NodeGraphStore uses it, and the graph kernel
 // (internal/nodegraph, application) stays out of the hub.
-// bgjobwire is the stdlib-only contract for read-only background job observations and supervision records shared by
-// internal/db (which persona-hub links) and the manager.
+// bgjobwire is the contract for read-only background job observations and supervision records (importing sdk/go/wire and
+// internal/wireids), shared by internal/db (which persona-hub links) and the manager.
 var Shared = []string{"internal/acceptloop", "internal/agentviewwire", "internal/aiwire", "internal/apierr", "internal/approval", "internal/assistantwire",
 	"internal/bgjobwire", "internal/bus", "internal/buswire", "internal/changelogwire", "internal/channel", "internal/clitext", "internal/compat", "internal/connectorwire", "internal/conversationlog",
 	"internal/conversationlog/logread", "internal/conversationlog/logwire", "internal/cronrule", "internal/db",
