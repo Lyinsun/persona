@@ -59,6 +59,16 @@ type FeishuAllowTargets struct {
 	AllowDocsWrite  bool             `json:"allow_docs_write,omitempty"`
 }
 
+// FeishuScopedAllowRule preserves a connector_gate allow rule's connector, action, and
+// body match constraints alongside its structured FeishuAllowTargets so node-side gates
+// never widen a scoped connector_gate rule into an unscoped ID union.
+type FeishuScopedAllowRule struct {
+	Connector string              `json:"connector,omitempty"`
+	Action    string              `json:"action,omitempty"`
+	Match     map[string]any      `json:"match,omitempty"`
+	Targets   *FeishuAllowTargets `json:"targets,omitempty"`
+}
+
 // CommandGatePolicy holds opt-in, file-only operator overrides for the assistant's Bash command gate.
 // Every flag defaults to false and Rules defaults to empty (strictest behavior). Hard redlines (outward writes,
 // credential paths, explicit deny/confirm connector rules, and Inbox mutation/outbound boundaries) are never
@@ -108,8 +118,9 @@ type AssistantLark struct {
 	ApprovalInlinePreviewMaxChars int `json:"approval_inline_preview_max_chars,omitempty"`
 	// LarkSelfDMAutoApprove enables opt-in auto-approval for strictly verified 1:1 Lark self-DM writes.
 	LarkSelfDMAutoApprove bool `json:"lark_self_dm_auto_approve,omitempty"`
-	// ConnectorFeishuAllowTargets carries validated FeishuAllowTargets configured via connector_gate.
-	ConnectorFeishuAllowTargets *FeishuAllowTargets `json:"connector_feishu_allow_targets,omitempty"`
+	// ConnectorFeishuAllowRules carries validated, scope-preserving FeishuAllowTargets rules
+	// configured via connector_gate in rule declaration order.
+	ConnectorFeishuAllowRules []FeishuScopedAllowRule `json:"connector_feishu_allow_rules,omitempty"`
 }
 
 // AssistantMCPServer is one extension's MCP server for the Claude assistant: a command line on its machine, its tools

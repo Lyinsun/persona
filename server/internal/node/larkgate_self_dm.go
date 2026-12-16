@@ -50,48 +50,72 @@ func (n *Node) tryAutoApproveLarkSelfDM(
 	v larkVerdict,
 	ask, covered, bypassed []larkCall,
 ) (larkCheckOutcome, bool) {
-	if !cfg.LarkSelfDMAutoApprove || confirmWrites || origin == originInbox || mode == proto.ModePlan || hasGatewayTier2 {
-		return larkCheckOutcome{}, false
-	}
-	// Classification can omit harmless commands; self-DM approval requires one standalone call.
-	tree, err := syntax.NewParser().Parse(strings.NewReader(command), "")
-	if err != nil || len(tree.Stmts) != 1 {
-		return larkCheckOutcome{}, false
-	}
-	stmt := tree.Stmts[0]
-	call, ok := stmt.Cmd.(*syntax.CallExpr)
-	if !ok || stmt.Background || stmt.Coprocess || stmt.Negated || len(stmt.Redirs) != 0 || len(call.Assigns) != 0 {
-		return larkCheckOutcome{}, false
-	}
-	if v.deny != "" || v.other || v.unparsed || v.unknown || v.unsure || v.dynamic || v.executableEnv || len(v.unread) > 0 {
-		return larkCheckOutcome{}, false
-	}
-	if len(v.calls) != 1 || len(ask) != 1 || len(covered) != 0 || len(bypassed) != 0 {
+	if !n.verifyStandaloneLarkSelfDM(ctx, cfg, mode, origin, command, confirmWrites, hasGatewayTier2, v, ask, covered, bypassed) {
 		return larkCheckOutcome{}, false
 	}
 	c := v.calls[0]
-	if larkDecision(cfg, c) == "deny" || larkCallHasVoiceHardBlocks(cfg, c) {
-		return larkCheckOutcome{}, false
-	}
-	if c.unverified || c.queryUnknown || c.dataInQuery || c.fileBody || c.opaqueBody || c.relFile {
-		return larkCheckOutcome{}, false
-	}
-	text, ok := extractLarkMessageText(c)
-	if !ok || strings.TrimSpace(text) == "" {
-		return larkCheckOutcome{}, false
-	}
-	if len(voicelint.LintMessage(text, voicelint.WithHardBlocksOnly()).HardBlocks) > 0 {
-		return larkCheckOutcome{}, false
-	}
-	if !n.verifyLarkSelfDM(ctx, cfg, c) {
-		return larkCheckOutcome{}, false
-	}
 	n.grantGateCalls(cfg, session, []larkCall{c}, proto.LarkLetThrough{Kind: proto.LarkThroughBypass})
 	return larkCheckOutcome{
 		decision:   "allow",
 		reason:     "Verified 1:1 Lark self-DM is auto-approved by settings.",
 		reasonCode: "lark_self_dm_auto_approve",
 	}, true
+}
+
+func (n *Node) verifyStandaloneLarkSelfDM(
+	ctx context.Context,
+	cfg proto.AssistantLark,
+	mode, origin, command string,
+	confirmWrites, hasGatewayTier2 bool,
+	v larkVerdict,
+	ask, covered, bypassed []larkCall,
+) bool {
+	if !cfg.LarkSelfDMAutoApprove || confirmWrites || origin == originInbox || mode == proto.ModePlan || hasGatewayTier2 {
+		return false
+	}
+	// Classification can omit harmless commands; self-DM approval requires one standalone call.
+	tree, err := syntax.NewParser().Parse(strings.NewReader(command), "")
+	if err != nil || len(tree.Stmts) != 1 {
+		return false
+	}
+	stmt := tree.Stmts[0]
+	call, ok := stmt.Cmd.(*syntax.CallExpr)
+	if !ok || stmt.Background || stmt.Coprocess || stmt.Negated || len(stmt.Redirs) != 0 || len(call.Assigns) != 0 {
+		return false
+	}
+	if v.deny != "" || v.other || v.unparsed || v.unknown || v.unsure || v.dynamic || v.executableEnv || len(v.unread) > 0 {
+		return false
+	}
+	if len(v.calls) != 1 || len(ask) != 1 || len(covered) != 0 || len(bypassed) != 0 {
+		return false
+	}
+	c := v.calls[0]
+	if larkDecision(cfg, c) == "deny" || larkExplicitConfirm(cfg, c) || larkCallHasVoiceHardBlocks(cfg, c) {
+		return false
+	}
+	if c.unverified || c.queryUnknown || c.dataInQuery || c.fileBody || c.opaqueBody || c.relFile {
+		return false
+	}
+	text, ok := extractLarkMessageText(c)
+	if !ok || strings.TrimSpace(text) == "" {
+		return false
+	}
+	if len(voicelint.LintMessage(text, voicelint.WithHardBlocksOnly()).HardBlocks) > 0 {
+		return false
+	}
+	if !n.verifyLarkSelfDM(ctx, cfg, c) {
+		return false
+	}
+	// Re-check live setting after the up-to-2s external verification in case the operator turned it off concurrently.
+	if n != nil {
+		if n.assistantLarkInvalid() {
+			return false
+		}
+		if cur := n.assistantLark(ctx); !cur.LarkSelfDMAutoApprove {
+			return false
+		}
+	}
+	return true
 }
 
 func (n *Node) verifyLarkSelfDM(ctx context.Context, cfg proto.AssistantLark, c larkCall) bool {
@@ -247,10 +271,46 @@ func extractLarkHTTPMessageText(c larkCall) (string, bool) {
 		if _, text, ok := editableTextFields(c.Body); ok && strings.TrimSpace(text) != "" {
 			return text, true
 		}
+		if text, ok := extractWrappedContentText(c.Body); ok {
+			return text, true
+		}
 	}
 	cleanPath := "/" + strings.Trim(c.Path, "/")
 	if c.Method == "POST" && isOpenAPIMessagePath(cleanPath) {
 		return extractOpenAPITextContent(c.Body)
+	}
+	return "", false
+}
+
+// extractWrappedContentText extracts message text from HTTP bodies carrying a "content" field
+// as either a JSON-encoded string (e.g. {"content":"{\"text\":\"hi\"}"}) or a nested object
+// (e.g. {"content":{"text":"hi"}}).
+func extractWrappedContentText(body string) (string, bool) {
+	if !inspectableJSONObject([]byte(body)) {
+		return "", false
+	}
+	var payload struct {
+		Content json.RawMessage `json:"content"`
+	}
+	if json.Unmarshal([]byte(body), &payload) != nil || len(payload.Content) == 0 {
+		return "", false
+	}
+	var asStr string
+	if json.Unmarshal(payload.Content, &asStr) == nil {
+		trimmed := strings.TrimSpace(asStr)
+		if trimmed == "" {
+			return "", false
+		}
+		if strings.HasPrefix(trimmed, "{") {
+			if _, text, ok := editableTextFields(trimmed); ok && strings.TrimSpace(text) != "" {
+				return text, true
+			}
+			return "", false
+		}
+		return trimmed, true
+	}
+	if _, text, ok := editableTextFields(string(payload.Content)); ok && strings.TrimSpace(text) != "" {
+		return text, true
 	}
 	return "", false
 }
@@ -464,13 +524,26 @@ func (v *cliLarkSelfDMVerifier) GetChat(ctx context.Context, chatID string) (lar
 	if err != nil {
 		return larkSelfDMChat{}, err
 	}
+	return decodeLarkSelfDMChat(out)
+}
+
+func decodeLarkSelfDMChat(out []byte) (larkSelfDMChat, error) {
 	var chat struct {
 		ChatType string `json:"chat_type"`
+		ChatMode string `json:"chat_mode"`
+		External *bool  `json:"external"`
 	}
 	if err := decodeLarkCLIEnvelope(out, &chat); err != nil {
 		return larkSelfDMChat{}, err
 	}
-	return larkSelfDMChat{ChatType: chat.ChatType}, nil
+	if chat.External != nil && *chat.External {
+		return larkSelfDMChat{}, errors.New("external chat is not a self-DM")
+	}
+	chatType := strings.TrimSpace(chat.ChatType)
+	if chatType == "" {
+		chatType = strings.TrimSpace(chat.ChatMode)
+	}
+	return larkSelfDMChat{ChatType: chatType}, nil
 }
 
 func (v *cliLarkSelfDMVerifier) ListChatMembers(ctx context.Context, chatID string) (larkSelfDMChatMembers, error) {
@@ -478,6 +551,10 @@ func (v *cliLarkSelfDMVerifier) ListChatMembers(ctx context.Context, chatID stri
 	if err != nil {
 		return larkSelfDMChatMembers{}, err
 	}
+	return decodeLarkSelfDMChatMembers(out, chatID)
+}
+
+func decodeLarkSelfDMChatMembers(out []byte, chatID string) (larkSelfDMChatMembers, error) {
 	type rawMember struct {
 		MemberID string `json:"member_id"`
 		OpenID   string `json:"open_id"`
@@ -486,42 +563,50 @@ func (v *cliLarkSelfDMVerifier) ListChatMembers(ctx context.Context, chatID stri
 		ChatID      string       `json:"chat_id"`
 		Users       *[]rawMember `json:"users"`
 		Bots        *[]rawMember `json:"bots"`
-		UserTotal   int          `json:"user_total"`
-		BotTotal    int          `json:"bot_total"`
+		UserTotal   *int         `json:"user_total"`
+		BotTotal    *int         `json:"bot_total"`
 		Truncations []any        `json:"truncations"`
 		HasMore     bool         `json:"has_more"`
 	}
 	if err := decodeLarkCLIEnvelope(out, &raw); err != nil {
 		return larkSelfDMChatMembers{}, err
 	}
-	if raw.Users == nil && raw.Bots == nil {
-		return larkSelfDMChatMembers{}, errors.New("missing users/bots in chat members")
+	// Require explicit user membership AND explicit bot presence metadata (bots list or bot_total)
+	// so omitted bot fields never default to zero and masquerade as proven zero-bot chats.
+	if raw.Users == nil || (raw.Bots == nil && raw.BotTotal == nil) {
+		return larkSelfDMChatMembers{}, errors.New("incomplete users/bots metadata in chat members")
 	}
 	if raw.ChatID != "" && raw.ChatID != chatID {
 		return larkSelfDMChatMembers{}, errors.New("chat_id mismatch")
 	}
 	var users []string
-	if raw.Users != nil {
-		for _, m := range *raw.Users {
-			oid := m.MemberID
-			if !validLarkOpenID(oid) {
-				oid = m.OpenID
-			}
-			if !validLarkOpenID(oid) {
-				return larkSelfDMChatMembers{}, errors.New("invalid member open_id")
-			}
-			users = append(users, oid)
+	for _, m := range *raw.Users {
+		oid := m.MemberID
+		if !validLarkOpenID(oid) {
+			oid = m.OpenID
 		}
+		if !validLarkOpenID(oid) {
+			return larkSelfDMChatMembers{}, errors.New("invalid member open_id")
+		}
+		users = append(users, oid)
 	}
 	bots := 0
 	if raw.Bots != nil {
 		bots = len(*raw.Bots)
 	}
+	userTotal := 0
+	if raw.UserTotal != nil {
+		userTotal = *raw.UserTotal
+	}
+	botTotal := 0
+	if raw.BotTotal != nil {
+		botTotal = *raw.BotTotal
+	}
 	return larkSelfDMChatMembers{
 		Users:     users,
 		Bots:      bots,
-		UserTotal: raw.UserTotal,
-		BotTotal:  raw.BotTotal,
+		UserTotal: userTotal,
+		BotTotal:  botTotal,
 		HasMore:   raw.HasMore,
 		Truncated: len(raw.Truncations) > 0,
 	}, nil
@@ -532,15 +617,43 @@ func (v *cliLarkSelfDMVerifier) GetMessageChatID(ctx context.Context, messageID 
 	if err != nil {
 		return "", err
 	}
-	var msg struct {
+	return decodeLarkSelfDMMessageChatID(out, messageID)
+}
+
+func decodeLarkSelfDMMessageChatID(out []byte, messageID string) (string, error) {
+	var resp struct {
+		Items []struct {
+			MessageID string `json:"message_id"`
+			ChatID    string `json:"chat_id"`
+		} `json:"items"`
 		Message struct {
-			ChatID string `json:"chat_id"`
+			MessageID string `json:"message_id"`
+			ChatID    string `json:"chat_id"`
 		} `json:"message"`
 	}
-	if err := decodeLarkCLIEnvelope(out, &msg); err != nil {
+	if err := decodeLarkCLIEnvelope(out, &resp); err != nil {
 		return "", err
 	}
-	return msg.Message.ChatID, nil
+	if len(resp.Items) > 0 {
+		matched := ""
+		for _, item := range resp.Items {
+			if item.MessageID != messageID || strings.TrimSpace(item.ChatID) == "" {
+				continue
+			}
+			if matched != "" && matched != item.ChatID {
+				return "", errors.New("conflicting chat_ids for message")
+			}
+			matched = item.ChatID
+		}
+		if matched == "" {
+			return "", errors.New("message_id not found in items")
+		}
+		return matched, nil
+	}
+	if resp.Message.MessageID != "" && resp.Message.MessageID != messageID {
+		return "", errors.New("message_id mismatch")
+	}
+	return resp.Message.ChatID, nil
 }
 
 func decodeLarkCLIEnvelope(out []byte, dst any) error {

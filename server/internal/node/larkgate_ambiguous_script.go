@@ -102,7 +102,7 @@ func canRelaxAmbiguousScriptGate(
 	confirmWrites, guest, gateWriteFound, boundary bool,
 	secretCheck func(rawPath, cwd string) bool,
 ) bool {
-	if !policy.RelaxAmbiguousScriptGate && !policy.BuiltinRuleDisabled(BuiltinRuleAmbiguousScriptGate) {
+	if !policy.RelaxAmbiguousScriptGate {
 		return false
 	}
 	if confirmWrites || guest || origin == originInbox || mode == proto.ModePlan {
@@ -131,7 +131,7 @@ func canRelaxAmbiguousScriptGate(
 			return false
 		}
 		switch x := node.(type) {
-		case *syntax.FuncDecl, *syntax.CoprocClause, *syntax.ArithmExp, *syntax.ProcSubst:
+		case *syntax.ParamExp, *syntax.CmdSubst, *syntax.FuncDecl, *syntax.CoprocClause, *syntax.ArithmExp, *syntax.ProcSubst:
 			safe = false
 			return false
 		case *syntax.Stmt:
@@ -254,7 +254,10 @@ func ambiguousScriptSafeProbeCall(argv0 string, argNodes []*syntax.Word, cwd str
 	dyn := make([]bool, len(argNodes))
 	for i, w := range argNodes {
 		args[i], dyn[i] = executionWord(w)
-		if !dyn[i] && secretCheck != nil && args[i] != "" && !strings.HasPrefix(args[i], "-") {
+		if dyn[i] {
+			return false
+		}
+		if secretCheck != nil && args[i] != "" && !strings.HasPrefix(args[i], "-") {
 			if secretCheck(args[i], cwd) {
 				return false
 			}
@@ -435,12 +438,17 @@ func ambiguousScriptSafeGit(args []string, dyn []bool) bool {
 		}
 		return true
 	case "branch":
+		// Only permit pure read-only query flags with zero positional branch-creation arguments.
 		for _, a := range rest {
-			switch a {
-			case "-d", "-D", "-m", "-M", "-c", "-C", "-f", "--force", "--delete", "--move", "--copy", "--set-upstream-to", "-u", "--unset-upstream", "--edit-description":
+			if !strings.HasPrefix(a, "-") {
 				return false
 			}
-			if strings.HasPrefix(a, "--set-upstream-to=") {
+			switch a {
+			case "-a", "--all", "-r", "--remotes", "-v", "-vv", "--verbose", "--list", "--show-current", "--no-color", "--color", "--merged", "--no-merged", "--contains", "--no-contains", "--points-at":
+			default:
+				if strings.HasPrefix(a, "--color=") || strings.HasPrefix(a, "--format=") || strings.HasPrefix(a, "--sort=") {
+					continue
+				}
 				return false
 			}
 		}

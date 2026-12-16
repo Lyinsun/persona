@@ -308,6 +308,7 @@ func (n *Node) larkCheckOutcome(ctx context.Context, session, cwd, command strin
 			}
 			return n.confirmCustomRule(ctx, cfg, session, ix, v, command, analysisCommand, proto.CommandGate{}, false, false, confirmWrites, verdict.rule)
 		}
+		n.tryMintCLIRuntimeGrants(ctx, cfg, effectivePolicy, session, mode, origin, command, confirmWrites, guest, gatewayTier2 != nil, v)
 		return larkCheckOutcome{}, nil
 	}
 	// classified: every call read off the command and nothing else in it that the gate cannot follow.

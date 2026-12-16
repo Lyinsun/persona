@@ -539,8 +539,32 @@ func TestCommandGatePolicyT82ExtensionsWireAndValidation(t *testing.T) {
 	if got := MergeFeishuAllowTargets(&FeishuAllowTargets{ConversationIDs: []FeishuTargetID{"*"}}, nil); got != nil {
 		t.Fatalf("invalid wildcard targets must be ignored fail-closed, got %+v", got)
 	}
+	// Overflow across merged sets (> MaxFeishuAllowTargetIDs) fails closed to nil.
+	halfA := make([]FeishuTargetID, 200)
+	halfB := make([]FeishuTargetID, 200)
+	for i := range halfA {
+		halfA[i] = FeishuTargetID("oc_a_" + string(rune('a'+(i%26))) + "_" + string(rune('0'+(i/26))))
+		halfB[i] = FeishuTargetID("oc_b_" + string(rune('a'+(i%26))) + "_" + string(rune('0'+(i/26))))
+	}
+	if got := MergeFeishuAllowTargets(&FeishuAllowTargets{ConversationIDs: halfA}, &FeishuAllowTargets{ConversationIDs: halfB}); got != nil {
+		t.Fatalf("merged targets exceeding MaxFeishuAllowTargetIDs must fail closed, got %d IDs", len(got.ConversationIDs))
+	}
 
-	// Fail-closed validation rejects wildcards, shell chars, spaces, and bad disabled rule names.
+	// FeishuScopedAllowRule deep-clones Match and Targets without aliasing.
+	scoped := []FeishuScopedAllowRule{{
+		Connector: "lark",
+		Action:    "POST /conversations/*/messages",
+		Match:     map[string]any{"tag": "ok"},
+		Targets:   &FeishuAllowTargets{ConversationIDs: []FeishuTargetID{"7704735334747082004"}},
+	}}
+	scopedClone := CloneFeishuScopedAllowRules(scoped)
+	scopedClone[0].Match["tag"] = "mutated"
+	scopedClone[0].Targets.ConversationIDs[0] = "mutated"
+	if scoped[0].Match["tag"] != "ok" || scoped[0].Targets.ConversationIDs[0] != "7704735334747082004" {
+		t.Fatal("CloneFeishuScopedAllowRules aliased Match or Targets")
+	}
+
+	// Fail-closed validation rejects wildcards, shell chars, spaces, bad/unknown disabled rule names.
 	invalidPolicies := []struct {
 		name string
 		p    CommandGatePolicy
@@ -551,6 +575,7 @@ func TestCommandGatePolicyT82ExtensionsWireAndValidation(t *testing.T) {
 		{"whitespace in id", CommandGatePolicy{FeishuAllowTargets: &FeishuAllowTargets{BotIDs: []FeishuTargetID{" bot_1 "}}}},
 		{"empty id", CommandGatePolicy{FeishuAllowTargets: &FeishuAllowTargets{ConversationIDs: []FeishuTargetID{""}}}},
 		{"bad disabled rule whitespace", CommandGatePolicy{DisabledBuiltinRules: []string{"bad rule"}}},
+		{"unknown disabled rule id", CommandGatePolicy{DisabledBuiltinRules: []string{"nonexistent_rule_typo"}}},
 		{"empty disabled rule", CommandGatePolicy{DisabledBuiltinRules: []string{""}}},
 	}
 	for _, tc := range invalidPolicies {

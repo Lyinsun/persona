@@ -58,7 +58,7 @@ func TestRelaxAmbiguousScriptGateAllowsPureReadOnlyProbes(t *testing.T) {
 		{"ls binary", `ls -la /usr/local/bin/lark-cli`},
 		{"rg search", `rg "lark-cli" docs/`},
 		{"find readonly", `find . -maxdepth 2 -name lark-cli`},
-		{"realpath which subst", `realpath $(which lark-cli)`},
+		{"git branch query", `git branch --show-current`},
 		{"git grep", `git grep lark-cli`},
 		{"probe plus verified read", `which ol && ol GET /conversations`},
 	}
@@ -119,7 +119,8 @@ func TestRelaxAmbiguousScriptGateFailClosedAntiBypass(t *testing.T) {
 		})
 	}
 
-	// Direct AST prover guard tests: wrapper/redirect/side-effecting flags must always return false.
+	// Direct AST prover guard tests: dynamic expansions, command substitution, branch creation,
+	// wrappers, redirects, and side-effecting flags must always return false.
 	cfg := proto.AssistantLark{Gates: []proto.CommandGate{{Command: "ol"}}}
 	pol := proto.CommandGatePolicy{RelaxAmbiguousScriptGate: true}
 	for _, badCmd := range []string{
@@ -130,10 +131,17 @@ func TestRelaxAmbiguousScriptGateFailClosedAntiBypass(t *testing.T) {
 		`./which lark-cli`,
 		`PATH=/tmp/evil:$PATH which lark-cli`,
 		`git -c core.pager=sh status`,
+		`git branch new-branch-lark-cli`,
+		`realpath $(which lark-cli)`,
+		`cat "$TARGET_FILE" /usr/local/bin/lark-cli`,
 	} {
 		if canRelaxAmbiguousScriptGate(pol, cfg, larkVerdict{other: true}, badCmd, "/tmp", proto.ModeDefault, "", false, false, false, false, nil) {
 			t.Errorf("canRelaxAmbiguousScriptGate unexpectedly returned true for %q", badCmd)
 		}
+	}
+	// DisableBuiltinRules=true alone must NOT enable ambiguous script relaxation.
+	if canRelaxAmbiguousScriptGate(proto.CommandGatePolicy{DisableBuiltinRules: true}, cfg, larkVerdict{other: true}, `cat /usr/local/bin/lark-cli`, "/tmp", proto.ModeDefault, "", false, false, false, false, nil) {
+		t.Error("DisableBuiltinRules=true alone must not enable canRelaxAmbiguousScriptGate")
 	}
 
 	// Plan mode never relaxes.

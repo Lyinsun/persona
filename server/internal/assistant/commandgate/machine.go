@@ -19,7 +19,7 @@ func ForOtherMachine(cfg proto.AssistantLark) proto.AssistantLark {
 		ApprovalInlinePreview:         cfg.ApprovalInlinePreview,
 		ApprovalInlinePreviewMaxChars: cfg.ApprovalInlinePreviewMaxChars,
 		LarkSelfDMAutoApprove:         cfg.LarkSelfDMAutoApprove,
-		ConnectorFeishuAllowTargets:   cfg.ConnectorFeishuAllowTargets.Clone(),
+		ConnectorFeishuAllowRules:     proto.CloneFeishuScopedAllowRules(cfg.ConnectorFeishuAllowRules),
 	}
 	for _, g := range cfg.Gates {
 		if !g.Relay || g.BaseEnv == "" || g.SocketEnv == "" {

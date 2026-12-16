@@ -25,9 +25,13 @@ func TestForOtherMachinePreservesGatePreferencesWithoutCredentials(t *testing.T)
 		ApprovalInlinePreview:         &disabled,
 		ApprovalInlinePreviewMaxChars: 200,
 		LarkSelfDMAutoApprove:         true,
-		ConnectorFeishuAllowTargets:   &proto.FeishuAllowTargets{OpenIDs: []proto.FeishuTargetID{"ou_owner"}, AllowDocsWrite: true},
-		CLI:                           &proto.LarkCLI{Bin: "/opt/tools/lark-cli", Profile: "secret-profile"},
-		MCPServers:                    []proto.AssistantMCPServer{{ID: "ext", Command: "ext-mcp"}},
+		ConnectorFeishuAllowRules: []proto.FeishuScopedAllowRule{{
+			Connector: "lark",
+			Action:    "POST /conversations/*/messages",
+			Targets:   &proto.FeishuAllowTargets{OpenIDs: []proto.FeishuTargetID{"ou_owner"}, AllowDocsWrite: true},
+		}},
+		CLI:        &proto.LarkCLI{Bin: "/opt/tools/lark-cli", Profile: "secret-profile"},
+		MCPServers: []proto.AssistantMCPServer{{ID: "ext", Command: "ext-mcp"}},
 		Gates: []proto.CommandGate{
 			{Command: "local", Env: map[string]string{"TOKEN": "secret-local"}},
 			{Command: "relay", Auth: &proto.GateAuth{Header: "Authorization", Value: "secret-auth"}, Relay: true, BaseEnv: "GATE_BASE", SocketEnv: "GATE_SOCKET", Env: map[string]string{"PRIVATE": "secret-relay"}},
@@ -43,8 +47,8 @@ func TestForOtherMachinePreservesGatePreferencesWithoutCredentials(t *testing.T)
 	if !got.Policy.Equal(cfg.Policy) {
 		t.Fatalf("policy mismatch: got=%+v want=%+v", got.Policy, cfg.Policy)
 	}
-	if !got.ConnectorFeishuAllowTargets.Equal(cfg.ConnectorFeishuAllowTargets) {
-		t.Fatalf("connector allow targets mismatch: got=%+v want=%+v", got.ConnectorFeishuAllowTargets, cfg.ConnectorFeishuAllowTargets)
+	if len(got.ConnectorFeishuAllowRules) != 1 || !got.ConnectorFeishuAllowRules[0].Targets.Equal(cfg.ConnectorFeishuAllowRules[0].Targets) || got.ConnectorFeishuAllowRules[0].Action != cfg.ConnectorFeishuAllowRules[0].Action {
+		t.Fatalf("connector allow rules mismatch: got=%+v want=%+v", got.ConnectorFeishuAllowRules, cfg.ConnectorFeishuAllowRules)
 	}
 	if got.CLI == nil || got.CLI.Bin != "lark-cli" || cfg.CLI.Bin != "/opt/tools/lark-cli" {
 		t.Fatal("another computer must resolve its own CLI without mutating the source")

@@ -182,11 +182,18 @@ func TestOwnConfigAndSettingsBranchPermissionAndMirrorExcludeInternal(t *testing
 	if badRec.Code != http.StatusBadRequest {
 		t.Fatalf("invalid branch_default_permission_mode status=%d, want 400", badRec.Code)
 	}
-	// JSON null clears the personal override so manager.json default inheritance resumes.
+	// JSON null clears personal override so manager.json default inheritance resumes.
+	fh := &fakeHub{}
+	fh.hello.Assistant.ApprovalMirrorExcludeInternal = true
+	s.hub = fh
+	s.putSettings(httptest.NewRecorder(), httptest.NewRequest(http.MethodPut, "/api/v1/assistant", bytes.NewBufferString(`{"approval_mirror_exclude_internal":false}`)))
+	if s.approvalMirrorExcludeInternalOn(ctx, s.settings(ctx)) {
+		t.Fatal("explicit personal false must override manager default true")
+	}
 	clearRec := httptest.NewRecorder()
 	s.putSettings(clearRec, httptest.NewRequest(http.MethodPut, "/api/v1/assistant", bytes.NewBufferString(`{"approval_mirror_exclude_internal":null}`)))
-	if clearRec.Code != http.StatusOK || s.settings(ctx).ApprovalMirrorExcludeInternal != nil {
-		t.Fatalf("null should clear override: status=%d val=%v", clearRec.Code, s.settings(ctx).ApprovalMirrorExcludeInternal)
+	if clearRec.Code != http.StatusOK || s.settings(ctx).ApprovalMirrorExcludeInternal != nil || !s.approvalMirrorExcludeInternalOn(ctx, s.settings(ctx)) {
+		t.Fatalf("null should clear override and resume manager default true: status=%d val=%v", clearRec.Code, s.settings(ctx).ApprovalMirrorExcludeInternal)
 	}
 }
 

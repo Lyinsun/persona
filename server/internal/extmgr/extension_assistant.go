@@ -458,9 +458,9 @@ func (h *Manager) assistantLark(ctx context.Context) (proto.AssistantLark, error
 	// (chat_rules.go): a hand-written deny or confirm that matches still wins. Nothing the user made, nothing added.
 	larkRules := append(connector.LarkRules(h.cfg.ConnectorGate, h.cfg.LarkGate), connector.LarkRules(h.connectors.UserRules(), nil)...)
 	out := proto.AssistantLark{
-		Rules:                       larkRules,
-		Prefer:                      lc.Prefer,
-		ConnectorFeishuAllowTargets: connector.LarkFeishuAllowTargets(h.cfg.ConnectorGate),
+		Rules:                     larkRules,
+		Prefer:                    lc.Prefer,
+		ConnectorFeishuAllowRules: connector.LarkFeishuAllowRules(h.cfg.ConnectorGate),
 	}
 	if lc.CLI != nil {
 		profile, err := h.larkCLIExecutionProfile(ctx)

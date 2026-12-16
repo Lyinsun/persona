@@ -99,12 +99,8 @@ func (n *Node) serveLarkCLIApproval(w http.ResponseWriter, r *http.Request, key 
 	if bypass && origin != originInbox && decision != "allow" {
 		decision = "allow" // Full access means no approval cards (#25228); deny rules and Inbox limits refused above
 	}
-	if decision != "allow" && known && !confirmWrites && !guest && origin != originInbox && mode != proto.ModePlan {
-		effectivePolicy := cfg.Policy
-		if n.assistantLarkInvalid() {
-			effectivePolicy = proto.CommandGatePolicy{}
-		}
-		if targets := mergedFeishuAllowTargets(cfg, effectivePolicy, n.assistantLarkInvalid()); targets != nil && feishuCallAllowedByTargets(cfg, targets, c) {
+	if decision != "allow" && known && !confirmWrites && !guest && origin != originInbox && mode != proto.ModePlan && !larkExplicitConfirm(cfg, c) {
+		if gp := n.gateProxyIfInit(); gp != nil && gp.takeCLIRuntimeGrant(key.session, c.Method, c.Path, c.Args) {
 			decision = "allow"
 		}
 	}

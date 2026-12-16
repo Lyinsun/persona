@@ -85,6 +85,7 @@ type gateProxy struct {
 	keys          map[string]gateKey        // key → the gate's command and the conversation its process was started for
 	sessionLeases map[gateSessionKey]string // (session, command) → active key in keys for runtime assistant sessions
 	grants        []gateGrant
+	cliGrants     []cliRuntimeGrant
 	// spaces: the conversations known to be in a space (markSpace). A conversation does not change space, so one
 	// stays in it, and only the ones in a space are kept.
 	spaces map[string]struct{}
@@ -947,9 +948,58 @@ func gateJSONDecimalOf(s string) (gateJSONDecimal, bool) {
 	return gateJSONDecimal{negative: negative, digits: significant, exponent: exponent}, true
 }
 
+type cliRuntimeGrant struct {
+	session string
+	method  string
+	path    string
+	args    []string
+	until   time.Time
+}
+
+// grantCLIRuntime records one single-use, exact-argv runtime approval grant minted after
+// larkCheckOutcome verified the full static shell AST and whole-command verdict.
+func (p *gateProxy) grantCLIRuntime(session, method, path string, args []string) {
+	if p == nil || session == "" || len(args) == 0 {
+		return
+	}
+	g := cliRuntimeGrant{
+		session: session,
+		method:  strings.ToUpper(method),
+		path:    path,
+		args:    slices.Clone(args),
+		until:   time.Now().Add(gateGrantFor),
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.pruneLocked()
+	p.cliGrants = append(p.cliGrants, g)
+	if len(p.cliGrants) > gateGrantsMax {
+		p.cliGrants = p.cliGrants[len(p.cliGrants)-gateGrantsMax:]
+	}
+}
+
+// takeCLIRuntimeGrant consumes one matching unexpired exact-argv grant for session.
+func (p *gateProxy) takeCLIRuntimeGrant(session, method, path string, args []string) bool {
+	if p == nil || session == "" || len(args) == 0 {
+		return false
+	}
+	method = strings.ToUpper(method)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.pruneLocked()
+	for i, g := range p.cliGrants {
+		if g.session == session && g.method == method && g.path == path && slices.Equal(g.args, args) {
+			p.cliGrants = slices.Delete(p.cliGrants, i, i+1)
+			return true
+		}
+	}
+	return false
+}
+
 func (p *gateProxy) pruneLocked() {
 	now := time.Now()
 	p.grants = slices.DeleteFunc(p.grants, func(g gateGrant) bool { return now.After(g.until) })
+	p.cliGrants = slices.DeleteFunc(p.cliGrants, func(g cliRuntimeGrant) bool { return now.After(g.until) })
 }
 
 // ServeHTTP is a request of a gated command's (or anything else the assistant runs) to its API.

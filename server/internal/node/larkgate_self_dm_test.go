@@ -296,7 +296,7 @@ func TestLarkSelfDMRespectsBoundariesAndHardBlocks(t *testing.T) {
 		{"cli api unprompted commitment", `lark-cli api POST '/open-apis/im/v1/messages?receive_id_type=open_id' --as user --data '{"receive_id":"ou_self_123","msg_type":"text","content":"{\"text\":\"I will update your config file now.\"}"}'`},
 		{"http unprompted commitment", `ex POST /conversations/oc_self/messages '{"text":"I will update your config file now."}'`},
 		{"cli card without text", `lark-cli im +messages-send --as user --chat-id oc_self --card '{"elements":[]}'`},
-		{"cli missing body", `lark-cli im +messages-send --as user --chat-id oc_self`},
+		{"missing body", `lark-cli im +messages-send --as user --chat-id oc_self`},
 		{"cli content non-text json", `lark-cli im +messages-send --as user --chat-id oc_self --content '{"image_key":"img_123"}'`},
 		{"cli api non-text msg_type", `lark-cli api POST '/open-apis/im/v1/messages?receive_id_type=open_id' --as user --data '{"receive_id":"ou_self_123","msg_type":"image","content":"{\"image_key\":\"img_123\"}"}'`},
 		{"cli file reference body", `lark-cli im +messages-send --as user --chat-id oc_self --text @/tmp/msg.txt`},
@@ -312,5 +312,56 @@ func TestLarkSelfDMRespectsBoundariesAndHardBlocks(t *testing.T) {
 				t.Fatalf("expected confirmation card, got out=%+v cards=%d", out, len(fh.interactions()))
 			}
 		})
+	}
+}
+
+func TestLarkSelfDMCLIDecodeContractsAndExplicitConfirm(t *testing.T) {
+	// Real CLI fixture uses chat_mode: "p2p" (testdata/chat_get_p2p.json).
+	chat, err := decodeLarkSelfDMChat([]byte(`{"ok":true,"identity":"user","data":{"chat_mode":"p2p","external":false}}`))
+	if err != nil || chat.ChatType != "p2p" {
+		t.Fatalf("chat_mode p2p decode = (%+v, %v), want p2p", chat, err)
+	}
+	if _, err := decodeLarkSelfDMChat([]byte(`{"ok":true,"data":{"chat_mode":"p2p","external":true}}`)); err == nil {
+		t.Fatal("external=true chat must be rejected")
+	}
+
+	// Standard OpenAPI GET /open-apis/im/v1/messages/<id> returns data.items[].
+	cid, err := decodeLarkSelfDMMessageChatID([]byte(`{"code":0,"data":{"items":[{"message_id":"om_self","chat_id":"oc_self"}]}}`), "om_self")
+	if err != nil || cid != "oc_self" {
+		t.Fatalf("data.items decode = (%q, %v), want oc_self", cid, err)
+	}
+	if _, err := decodeLarkSelfDMMessageChatID([]byte(`{"code":0,"data":{"items":[{"message_id":"om_other","chat_id":"oc_self"}]}}`), "om_self"); err == nil {
+		t.Fatal("mismatched message_id in items must fail closed")
+	}
+
+	// Missing both bots and bot_total must fail closed (cannot assume zero bots).
+	if _, err := decodeLarkSelfDMChatMembers([]byte(`{"ok":true,"data":{"chat_id":"oc_self","users":[{"open_id":"ou_self_123"}]}}`), "oc_self"); err == nil {
+		t.Fatal("omitted bots and bot_total must fail closed")
+	}
+	members, err := decodeLarkSelfDMChatMembers([]byte(`{"ok":true,"data":{"chat_id":"oc_self","users":[{"open_id":"ou_self_123"}],"bots":[],"user_total":1,"bot_total":0}}`), "oc_self")
+	if err != nil || len(members.Users) != 1 || members.Bots != 0 || members.BotTotal != 0 {
+		t.Fatalf("complete members decode = (%+v, %v)", members, err)
+	}
+
+	// Explicit targeted confirm rule must beat lark_self_dm_auto_approve.
+	needsLarkGate(t)
+	orig := larkSelfDMNewVerifier
+	larkSelfDMNewVerifier = func(_ *Node, _ proto.AssistantLark) larkSelfDMVerifier {
+		return &stubLarkSelfDMVerifier{
+			selfOpenID: "ou_self_123",
+			chats:      map[string]larkSelfDMChat{"oc_self": {ChatType: "p2p"}},
+			members:    map[string]larkSelfDMChatMembers{"oc_self": {Users: []string{"ou_self_123"}, UserTotal: 1}},
+		}
+	}
+	defer func() { larkSelfDMNewVerifier = orig }()
+
+	cfg := newSelfDMTestCfg(true)
+	cfg.Rules = []proto.LarkRule{{Method: "CLI", Path: "/im/+messages-send", Action: "confirm"}}
+	n, fh := setupSelfDMNode(t, cfg)
+	out, err := n.larkCheckOutcome(context.Background(), testThread, t.TempDir(),
+		`lark-cli im +messages-send --as user --chat-id oc_self --text "note"`,
+		proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)})
+	if err != nil || out.decision == "allow" || len(fh.interactions()) != 1 {
+		t.Fatalf("explicit confirm rule must beat self-DM auto-approve: out=%+v cards=%d err=%v", out, len(fh.interactions()), err)
 	}
 }

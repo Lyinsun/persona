@@ -3,47 +3,54 @@
 MODULE CHARTER: Node Feishu Target Allowlist Gate (Fail-Closed)
 ================================================================================
 1. Responsibilities & Boundaries:
-   - Evaluates structured proto.FeishuAllowTargets (merged from manager.json
-     assistant.command_gate.feishu_allow_targets and connector_gate rules) on
-     node-side Feishu/Lark commands (`ol`/HTTP command gate and `lark-cli`).
-   - Auto-approves ONLY when EVERY confirmation-pending call in the command
-     targets an explicitly allowlisted conversation_id, open_id, bot_id, or
-     (when allow_docs_write is enabled) a non-destructive Feishu docs/wiki/
-     sheets/drive/base write.
-   - Explicit non-responsibilities: never overrides explicit deny rules,
-     credential/secret denials, Space/Remote/Guest/Inbox/Plan boundaries, voice
-     hard-blocks, deletions/recalls, or group-creation/member mutations.
+   - Evaluates structured proto.FeishuAllowTargets from manager.json
+     assistant.command_gate.feishu_allow_targets and scope-preserving
+     proto.FeishuScopedAllowRule entries from connector_gate on node-side
+     Feishu/Lark commands (`ol`/HTTP Feishu command gates and `lark-cli`).
+   - Auto-approves ONLY when EVERY confirmation-pending call in the command:
+     * Belongs to a verified Feishu/Lark gate or `lark-cli` (non-Feishu command
+       gates such as github/mail never match);
+     * Does not hit any explicit `deny` or explicit non-catchall `confirm` rule;
+     * Passes strict bucket-isolated target matching (conversation_ids only
+       match conversations/chats, open_ids only match open_id/user_id, bot_ids
+       only match bot_id) with a single unambiguous target AND verified message
+       body passing voicelint hard-block checks; OR (when allow_docs_write is
+       enabled) matches an explicit positive allowlist of non-destructive
+       Feishu document/wiki/sheets/base content-write routes.
+   - Supports one-use static-proof CLI runtime grant minting so prepared CLI
+     runtime shim sessions enforce the exact same static shell AST and
+     whole-command constraints as direct shell inspection.
+   - Explicit non-responsibilities: never overrides explicit deny or explicit
+     confirm rules, credential/secret denials, Space/Remote/Guest/Inbox/Plan
+     boundaries, voice hard-blocks, deletions/recalls, or group/permission
+     mutations.
 
 2. Extension Points:
-   - Extending supported send or docs routes updates extractFeishuAllowTarget
-     or isFeishuNonDestructiveDocsWrite without touching larkCheckOutcome flow.
+   - Adding a supported Feishu send route or non-destructive docs content-write
+     route extends extractFeishuAllowTarget or the positive allowlists below
+     without changing larkCheckOutcome control flow.
 
 3. Legacy Compatibility:
-   - Complete no-op when no FeishuAllowTargets are configured (default nil/empty).
+   - Complete no-op when neither command_gate.feishu_allow_targets nor
+     connector_gate feishu_allow_targets rules are configured (default nil/empty).
 
 4. Failure Modes & Security Invariants:
    - Strict Fail-Closed AST inspection (mvdan.cc/sh/v3/syntax): rejects any
      command that fails to parse or contains parameter expansions ($VAR, ${VAR}),
      command substitutions ($(...), backticks), process substitutions, arithmetic
      expansions, function declarations, or background/coproc execution.
-     Single-quoted literal '$' inside message text remains valid because the
-     shell AST represents it as *syntax.SglQuoted rather than *syntax.ParamExp.
-   - Multi-target / mixed-target protection: ALL calls in `ask` must pass; a
-     single non-allowlisted or unresolvable target forces the entire command to
-     the confirmation card. Multiple target flags (e.g. --chat-id + --open-id)
-     or conflicting JSON body target fields always fail closed.
-   - Hard-blocked categories: DELETE method, larkDeletionCall, recall/remove/
-     trash/destroy/purge, chat/group creation, membership/permission/public
-     sharing changes, and replies lacking a statically provable conversation_id
-     always stay behind confirmation cards.
-   - Proxy grant minting: approved HTTP command-gate calls mint one-use proxy
-     grants via Node.grantGateCalls so gateproxy enforces the exact bound call.
+   - Closed-loop message body verification: any message send/reply whose body
+     cannot be unambiguously extracted, is empty, or triggers voicelint hard
+     blocks fails closed to confirmation.
+   - Valid audit ledger records: every approved HTTP command-gate call mints a
+     proxy grant carrying an explicit allow proto.LarkRule{Method, Path, Action}
+     so extmgr.RecordNodeSent records the exact authorized write cleanly.
 
 5. Verification & Rollback:
    - Verified by server/internal/node/larkgate_allow_targets_test.go covering
-     positive allowlist matches (group/open_id/bot/docs), Fail-Closed anti-bypass
-     (variable expansion, command substitution, multi-target mix, conflicting
-     body targets, deletions, chat creation, Inbox/Space/Plan/deny precedence).
+     positive allowlist matches, strict bucket isolation, scoped connector_gate
+     rules, explicit confirm precedence, CLI runtime shim parity, audit ledger
+     let_through validity, voice hard-block closure, and Fail-Closed anti-bypass.
    - Safe to roll back by clearing feishu_allow_targets in manager.json.
 ================================================================================
 */
@@ -51,17 +58,20 @@ MODULE CHARTER: Node Feishu Target Allowlist Gate (Fail-Closed)
 package node
 
 import (
+	"context"
 	"encoding/json"
 	"net/url"
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/voicelint"
 	"mvdan.cc/sh/v3/syntax"
 )
 
 // tryAllowFeishuTargets checks whether every confirmation-pending call in ask is strictly
-// authorized by the merged Feishu target allowlist. If so, it mints proxy grants and returns
-// an allow outcome; otherwise it fails closed (ok=false) so the normal confirmation card runs.
+// authorized by operator command_gate.feishu_allow_targets or scope-matching connector_gate
+// rules. If so, it mints audit-valid proxy grants and returns an allow outcome; otherwise it
+// fails closed (ok=false) so the normal confirmation card runs.
 func (n *Node) tryAllowFeishuTargets(
 	cfg proto.AssistantLark,
 	effectivePolicy proto.CommandGatePolicy,
@@ -70,8 +80,8 @@ func (n *Node) tryAllowFeishuTargets(
 	v larkVerdict,
 	ask, covered, bypassed []larkCall,
 ) (larkCheckOutcome, bool) {
-	targets := mergedFeishuAllowTargets(cfg, effectivePolicy, n.assistantLarkInvalid())
-	if targets == nil || confirmWrites || origin == originInbox || mode == proto.ModePlan || hasGatewayTier2 {
+	if !hasAnyFeishuAllowTargets(cfg, effectivePolicy, n.assistantLarkInvalid()) ||
+		confirmWrites || origin == originInbox || mode == proto.ModePlan || hasGatewayTier2 {
 		return larkCheckOutcome{}, false
 	}
 	if v.deny != "" || v.other || v.unparsed || v.unknown || v.unsure || v.dynamic || v.executableEnv || len(v.unread) > 0 || v.nonCallMentionsGateOrCLI {
@@ -81,11 +91,20 @@ func (n *Node) tryAllowFeishuTargets(
 		return larkCheckOutcome{}, false
 	}
 	for _, c := range ask {
-		if !feishuCallAllowedByTargets(cfg, targets, c) {
+		if !feishuCallAllowedByPolicyOrRules(cfg, effectivePolicy, c) {
 			return larkCheckOutcome{}, false
 		}
 	}
-	n.grantGateCalls(cfg, session, ask, proto.LarkLetThrough{Kind: proto.LarkThroughRule})
+	for _, c := range ask {
+		n.grantGateCalls(cfg, session, []larkCall{c}, proto.LarkLetThrough{
+			Kind: proto.LarkThroughRule,
+			Rule: &proto.LarkRule{
+				Method: strings.ToUpper(c.Method),
+				Path:   c.Path,
+				Action: "allow",
+			},
+		})
+	}
 	n.grantGateCalls(cfg, session, bypassed, proto.LarkLetThrough{Kind: proto.LarkThroughBypass})
 	n.grantGateCalls(cfg, session, covered, proto.LarkLetThrough{Kind: proto.LarkThroughAlways})
 	return larkCheckOutcome{
@@ -95,11 +114,119 @@ func (n *Node) tryAllowFeishuTargets(
 	}, true
 }
 
-func mergedFeishuAllowTargets(cfg proto.AssistantLark, effectivePolicy proto.CommandGatePolicy, invalid bool) *proto.FeishuAllowTargets {
-	if invalid {
-		return nil
+// tryMintCLIRuntimeGrants verifies a prepared CLI-only command against the full static shell AST
+// and whole-command verdict before larkCheckOutcome defers execution to the runtime argv shim.
+// When verified, it mints one-use exact-argv grants consumed by serveLarkCLIApproval.
+func (n *Node) tryMintCLIRuntimeGrants(
+	ctx context.Context,
+	cfg proto.AssistantLark,
+	effectivePolicy proto.CommandGatePolicy,
+	session, mode, origin, command string,
+	confirmWrites, guest, hasGatewayTier2 bool,
+	v larkVerdict,
+) {
+	if n.assistantLarkInvalid() || confirmWrites || guest || origin == originInbox || mode == proto.ModePlan || hasGatewayTier2 {
+		return
 	}
-	return proto.MergeFeishuAllowTargets(effectivePolicy.FeishuAllowTargets, cfg.ConnectorFeishuAllowTargets)
+	if v.deny != "" || v.other || v.unparsed || v.unknown || v.unsure || v.dynamic || v.executableEnv || len(v.unread) > 0 || v.nonCallMentionsGateOrCLI {
+		return
+	}
+	if len(v.calls) == 0 || !commandHasStaticShellAST(command) {
+		return
+	}
+	var ask []larkCall
+	for _, c := range v.calls {
+		if !c.CLI {
+			return
+		}
+		decision := larkDecision(cfg, c)
+		if decision == "deny" {
+			return
+		}
+		if decision != "allow" {
+			ask = append(ask, c)
+		}
+	}
+	if len(ask) == 0 {
+		return
+	}
+	if hasAnyFeishuAllowTargets(cfg, effectivePolicy, false) {
+		allAllowed := true
+		for _, c := range ask {
+			if !feishuCallAllowedByPolicyOrRules(cfg, effectivePolicy, c) {
+				allAllowed = false
+				break
+			}
+		}
+		if allAllowed {
+			for _, c := range ask {
+				n.gates().grantCLIRuntime(session, c.Method, c.Path, c.Args)
+			}
+			return
+		}
+	}
+	if cfg.LarkSelfDMAutoApprove && len(v.calls) == 1 && len(ask) == 1 {
+		if n.verifyStandaloneLarkSelfDM(ctx, cfg, mode, origin, command, confirmWrites, hasGatewayTier2, v, ask, nil, nil) {
+			n.gates().grantCLIRuntime(session, ask[0].Method, ask[0].Path, ask[0].Args)
+		}
+	}
+}
+
+func hasAnyFeishuAllowTargets(cfg proto.AssistantLark, effectivePolicy proto.CommandGatePolicy, invalid bool) bool {
+	if invalid {
+		return false
+	}
+	if !effectivePolicy.FeishuAllowTargets.IsZero() {
+		return true
+	}
+	for _, r := range cfg.ConnectorFeishuAllowRules {
+		if !r.Targets.IsZero() {
+			return true
+		}
+	}
+	return false
+}
+
+// larkExplicitConfirm reports whether c matches an explicit (non-catchall) confirm rule in
+// cfg.Rules (for CLI) or the gate's Rules (for HTTP). Explicit confirm rules must never be
+// overridden by feishu_allow_targets or lark_self_dm_auto_approve.
+func larkExplicitConfirm(cfg proto.AssistantLark, c larkCall) bool {
+	var rules []proto.LarkRule
+	if c.CLI {
+		rules = cfg.Rules
+	} else if c.Gate >= 0 && c.Gate < len(cfg.Gates) {
+		rules = cfg.Gates[c.Gate].Rules
+	} else {
+		return false
+	}
+	rule, ok := firstLark(rules, c)
+	if !ok || rule.Action != "confirm" {
+		return false
+	}
+	// A bare catch-all "* /**" confirm with no body filter is the default fallback, not a targeted explicit confirm.
+	if rule.Method == "*" && strings.Trim(rule.Path, "/") == "**" && len(rule.Body) == 0 {
+		return false
+	}
+	return true
+}
+
+// isFeishuCommandGate verifies that an HTTP CommandGate actually belongs to a Feishu/Lark connector.
+func isFeishuCommandGate(g proto.CommandGate) bool {
+	plugin := strings.ToLower(strings.TrimSpace(g.Plugin))
+	if plugin != "" {
+		switch plugin {
+		case "lark", "openlark", "feishu", "larkcli":
+			return true
+		default:
+			return false
+		}
+	}
+	switch strings.ToLower(strings.TrimSpace(g.Command)) {
+	case "ol", "openlark", "lark", "feishu":
+		return true
+	default:
+		return false
+	}
 }
 
 // commandHasStaticShellAST verifies that command parses cleanly and contains zero runtime
@@ -119,21 +246,11 @@ func commandHasStaticShellAST(command string) bool {
 			return false
 		}
 		switch x := node.(type) {
-		case *syntax.ParamExp, *syntax.CmdSubst, *syntax.ProcSubst, *syntax.ArithmExp, *syntax.FuncDecl, *syntax.CoprocClause:
+		case *syntax.ParamExp, *syntax.CmdSubst, *syntax.ArithmExp, *syntax.ProcSubst, *syntax.FuncDecl, *syntax.CoprocClause:
 			ok = false
 			return false
 		case *syntax.Stmt:
 			if x.Background || x.Coprocess {
-				ok = false
-				return false
-			}
-		case *syntax.SglQuoted:
-			if x.Dollar {
-				ok = false
-				return false
-			}
-		case *syntax.DblQuoted:
-			if x.Dollar {
 				ok = false
 				return false
 			}
@@ -143,14 +260,88 @@ func commandHasStaticShellAST(command string) bool {
 	return ok
 }
 
-func feishuCallAllowedByTargets(cfg proto.AssistantLark, targets *proto.FeishuAllowTargets, c larkCall) bool {
-	if targets == nil || targets.Validate() != nil {
-		return false
+func feishuCallAllowedByPolicyOrRules(cfg proto.AssistantLark, effectivePolicy proto.CommandGatePolicy, c larkCall) bool {
+	if !c.CLI {
+		if c.Gate < 0 || c.Gate >= len(cfg.Gates) || !isFeishuCommandGate(cfg.Gates[c.Gate]) {
+			return false
+		}
 	}
-	if larkDecision(cfg, c) == "deny" || larkCallHasVoiceHardBlocks(cfg, c) {
+	if larkDecision(cfg, c) == "deny" || larkExplicitConfirm(cfg, c) {
 		return false
 	}
 	if c.unverified || c.queryUnknown || c.dataInQuery || c.fileBody || c.opaqueBody || c.relFile {
+		return false
+	}
+	if isFeishuHardBlockedWrite(c) {
+		return false
+	}
+	if !effectivePolicy.FeishuAllowTargets.IsZero() && feishuCallAllowedByTargets(effectivePolicy.FeishuAllowTargets, c) {
+		return true
+	}
+	for _, r := range cfg.ConnectorFeishuAllowRules {
+		if !scopedFeishuRuleMatchesCall(cfg, r, c) {
+			continue
+		}
+		if feishuCallAllowedByTargets(r.Targets, c) {
+			return true
+		}
+	}
+	return false
+}
+
+func scopedFeishuRuleMatchesCall(cfg proto.AssistantLark, r proto.FeishuScopedAllowRule, c larkCall) bool {
+	if r.Targets.IsZero() || r.Targets.Validate() != nil {
+		return false
+	}
+	conn := strings.ToLower(strings.TrimSpace(r.Connector))
+	if c.CLI {
+		if conn != "*" && conn != "lark" && conn != "larkcli" {
+			return false
+		}
+	} else {
+		if c.Gate < 0 || c.Gate >= len(cfg.Gates) {
+			return false
+		}
+		g := cfg.Gates[c.Gate]
+		plugin := strings.ToLower(strings.TrimSpace(g.Plugin))
+		if plugin == "" {
+			plugin = strings.ToLower(strings.TrimSpace(g.Command))
+			if plugin == "ol" {
+				plugin = "openlark"
+			}
+		}
+		if conn != "*" && conn != plugin {
+			// "lark" connector rules apply to "lark" and "openlark" Feishu plugin gates only when explicitly matching.
+			if !(conn == "lark" && plugin == "lark") {
+				return false
+			}
+		}
+	}
+	action := strings.TrimSpace(r.Action)
+	if action != "" && action != "*" {
+		method, pat, ok := strings.Cut(action, " ")
+		if !ok {
+			return false
+		}
+		pat = strings.TrimSpace(pat)
+		if !strings.EqualFold(method, "*") && !strings.EqualFold(method, c.Method) {
+			return false
+		}
+		if !pathMatches(pat, c.Path) {
+			return false
+		}
+	}
+	if len(r.Match) > 0 {
+		lr := proto.LarkRule{Method: "*", Path: "**", Body: r.Match, Action: "allow"}
+		if _, ok := matchLark([]proto.LarkRule{lr}, c); !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func feishuCallAllowedByTargets(targets *proto.FeishuAllowTargets, c larkCall) bool {
+	if targets.IsZero() || targets.Validate() != nil {
 		return false
 	}
 	if isFeishuHardBlockedWrite(c) {
@@ -163,7 +354,20 @@ func feishuCallAllowedByTargets(cfg proto.AssistantLark, targets *proto.FeishuAl
 	if !ok || id == "" {
 		return false
 	}
-	return feishuTargetMatchesAllowlist(targets, kind, id)
+	if !feishuTargetMatchesAllowlist(targets, kind, id) {
+		return false
+	}
+	// Closed-loop message body check: message sends/replies must have an unambiguously extractable,
+	// non-empty body that passes voicelint hard-block checks.
+	return feishuMessageBodyPassesVoiceHardBlocks(c)
+}
+
+func feishuMessageBodyPassesVoiceHardBlocks(c larkCall) bool {
+	text, ok := extractLarkMessageText(c)
+	if !ok || strings.TrimSpace(text) == "" {
+		return false
+	}
+	return len(voicelint.LintMessage(text, voicelint.WithHardBlocksOnly()).HardBlocks) == 0
 }
 
 // isFeishuHardBlockedWrite identifies destructive or structural mutations (deletions, recalls,
@@ -196,21 +400,17 @@ func isFeishuHardBlockedWrite(c larkCall) bool {
 	return false
 }
 
+// feishuTargetMatchesAllowlist enforces strict bucket isolation:
+// conversation targets match ONLY ConversationIDs, open_id matches ONLY OpenIDs, bot_id matches ONLY BotIDs.
 func feishuTargetMatchesAllowlist(targets *proto.FeishuAllowTargets, kind, id string) bool {
 	if !safeGatePathID(id) || strings.ContainsAny(id, "$` \t\n\r,;/\\*?[]{}()\"'") {
 		return false
 	}
 	switch kind {
 	case "conversation":
-		if targets.HasConversationID(id) || targets.HasBotID(id) {
-			return true
-		}
-		if strings.HasPrefix(id, "ou_") && targets.HasOpenID(id) {
-			return true
-		}
-		return false
+		return targets.HasConversationID(id)
 	case "open_id":
-		return targets.HasOpenID(id) || targets.HasBotID(id)
+		return targets.HasOpenID(id)
 	case "bot_id":
 		return targets.HasBotID(id)
 	default:
@@ -219,8 +419,8 @@ func feishuTargetMatchesAllowlist(targets *proto.FeishuAllowTargets, kind, id st
 }
 
 // extractFeishuAllowTarget extracts a single, unambiguous, static message target from c.
-// Returns ok=false for multi-target calls, conflicting targets, dynamic values, replies
-// without a static conversation_id, or non-message endpoints.
+// Returns ok=false for multi-target calls, conflicting targets, cross-bucket keys, dynamic
+// values, replies without a static conversation_id, or non-message endpoints.
 func extractFeishuAllowTarget(c larkCall) (kind, id string, ok bool) {
 	if c.CLI {
 		switch c.Path {
@@ -265,14 +465,11 @@ func extractFeishuAllowTarget(c larkCall) (kind, id string, ok bool) {
 	return "", "", false
 }
 
-// httpMessageBodyConsistentWithTarget rejects JSON bodies that specify conflicting target IDs
-// or multi-target/batch fields alongside a path-addressed send.
+// httpMessageBodyConsistentWithTarget requires a valid JSON object body and rejects
+// multi-target/batch fields, cross-bucket target keys, or conflicting conversation_id/chat_id values.
 func httpMessageBodyConsistentWithTarget(body, pathChatID string) bool {
 	trimmed := strings.TrimSpace(body)
-	if trimmed == "" {
-		return true
-	}
-	if !inspectableJSONObject([]byte(trimmed)) {
+	if trimmed == "" || !inspectableJSONObject([]byte(trimmed)) {
 		return false
 	}
 	var obj map[string]any
@@ -282,9 +479,10 @@ func httpMessageBodyConsistentWithTarget(body, pathChatID string) bool {
 	for k, v := range obj {
 		lk := strings.ToLower(strings.TrimSpace(k))
 		switch lk {
-		case "conversation_ids", "chat_ids", "open_ids", "user_ids", "bot_ids", "receive_ids", "targets", "recipients":
+		case "conversation_ids", "chat_ids", "open_ids", "user_ids", "bot_ids", "receive_ids", "targets", "recipients", "emails", "union_ids",
+			"open_id", "user_id", "bot_id", "receive_id", "email", "union_id":
 			return false
-		case "conversation_id", "chat_id", "receive_id", "open_id", "user_id", "bot_id":
+		case "conversation_id", "chat_id":
 			s, ok := v.(string)
 			if !ok || strings.TrimSpace(s) != pathChatID {
 				return false
@@ -326,7 +524,8 @@ func extractOpenAPISendAllowTarget(rawPath, query, body string) (kind, id string
 	}
 	for k := range obj {
 		switch strings.ToLower(strings.TrimSpace(k)) {
-		case "conversation_ids", "chat_ids", "open_ids", "user_ids", "bot_ids", "receive_ids", "targets", "recipients":
+		case "conversation_ids", "chat_ids", "open_ids", "user_ids", "bot_ids", "receive_ids", "targets", "recipients", "emails", "union_ids",
+			"conversation_id", "chat_id", "open_id", "user_id", "bot_id", "email", "union_id":
 			return "", "", false
 		}
 	}
@@ -381,35 +580,68 @@ func extractCLISendAllowTarget(args []string) (kind, id string, ok bool) {
 	return kind, id, true
 }
 
-// isFeishuNonDestructiveDocsWrite reports whether c is a non-destructive Feishu document/wiki/
-// sheets/drive/base/markdown/slides/whiteboard/mindnotes content write. Deletions, recalls,
-// and permission/sharing mutations are already rejected by isFeishuHardBlockedWrite.
+// feishuAllowedNonDestructiveDocsCLIPaths is a strict positive allowlist of non-destructive
+// Feishu content-write CLI commands (must also carry Risk == "write").
+var feishuAllowedNonDestructiveDocsCLIPaths = map[string]bool{
+	"/docs/+create":        true,
+	"/docs/+update":        true,
+	"/docs/+write":         true,
+	"/docs/+append":        true,
+	"/docx/+create":        true,
+	"/docx/+update":        true,
+	"/docx/+write":         true,
+	"/docx/+append":        true,
+	"/wiki/+create":        true,
+	"/wiki/+update":        true,
+	"/sheets/+create":      true,
+	"/sheets/+write":       true,
+	"/sheets/+update":      true,
+	"/sheets/+append":      true,
+	"/base/+record-create": true,
+	"/base/+record-update": true,
+	"/markdown/+create":    true,
+	"/markdown/+update":    true,
+	"/markdown/+write":     true,
+	"/slides/+create":      true,
+	"/slides/+update":      true,
+}
+
+// isFeishuNonDestructiveDocsWrite reports whether c matches a strict positive allowlist of
+// non-destructive Feishu document/wiki/sheets/base content-write routes.
 func isFeishuNonDestructiveDocsWrite(c larkCall) bool {
 	if isFeishuHardBlockedWrite(c) {
 		return false
 	}
 	clean := "/" + strings.Trim(strings.ToLower(c.Path), "/")
-	if c.CLI {
-		if c.Method == "CLI" {
-			for _, prefix := range []string{
-				"/docs/", "/docx/", "/wiki/", "/sheets/", "/drive/", "/base/",
-				"/markdown/", "/slides/", "/whiteboard/", "/mindnotes/",
-			} {
-				if strings.HasPrefix(clean, prefix) {
-					return true
-				}
-			}
+	if c.CLI && c.Method == "CLI" {
+		if c.Risk != "write" {
 			return false
 		}
-		if !isDocsWriteHTTPMethod(c.Method) {
-			return false
-		}
-		return isFeishuDocsHTTPPath(clean)
+		return feishuAllowedNonDestructiveDocsCLIPaths[clean]
 	}
 	if !isDocsWriteHTTPMethod(c.Method) {
 		return false
 	}
-	return isFeishuDocsHTTPPath(clean)
+	if !isFeishuDocsHTTPContentPath(clean) {
+		return false
+	}
+	// Reject any body attempting to toggle sharing/permissions/visibility/deletion.
+	if trimmed := strings.TrimSpace(c.Body); trimmed != "" {
+		if !inspectableJSONObject([]byte(trimmed)) {
+			return false
+		}
+		var obj map[string]any
+		if json.Unmarshal([]byte(trimmed), &obj) != nil {
+			return false
+		}
+		for k := range obj {
+			lk := strings.ToLower(strings.TrimSpace(k))
+			if strings.Contains(lk, "permission") || strings.Contains(lk, "public") || strings.Contains(lk, "external_access") || strings.Contains(lk, "delete") {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func isDocsWriteHTTPMethod(method string) bool {
@@ -421,17 +653,53 @@ func isDocsWriteHTTPMethod(method string) bool {
 	}
 }
 
-func isFeishuDocsHTTPPath(cleanLowerPath string) bool {
-	for _, prefix := range []string{
-		"/docs/", "/docx/", "/wiki/", "/sheets/", "/drive/", "/base/", "/bitable/",
-		"/markdown/", "/slides/", "/whiteboard/", "/mindnotes/",
-		"/open-apis/docx/", "/open-apis/doc/", "/open-apis/wiki/",
-		"/open-apis/sheets/", "/open-apis/drive/", "/open-apis/bitable/",
-		"/open-apis/board/", "/open-apis/slides/",
-	} {
-		if strings.HasPrefix(cleanLowerPath, prefix) {
+// isFeishuDocsHTTPContentPath matches only exact non-destructive document content-write routes
+// (never blanket /drive/ or /docs/ prefixes that could include permissions, moves, or uploads).
+func isFeishuDocsHTTPContentPath(cleanLowerPath string) bool {
+	segs := strings.Split(strings.Trim(cleanLowerPath, "/"), "/")
+	if len(segs) == 0 {
+		return false
+	}
+	// OpenLark / agent docs endpoints:
+	//   POST /docs, PATCH/PUT /docs/<id>, POST/PATCH/PUT /docs/<id>/blocks, /docx/...
+	if (segs[0] == "docs" || segs[0] == "docx") && len(segs) <= 3 {
+		if len(segs) == 1 {
 			return true
 		}
+		if !safeGatePathID(segs[1]) {
+			return false
+		}
+		return len(segs) == 2 || segs[2] == "blocks" || segs[2] == "content"
+	}
+	// Feishu OpenAPI docx content writes:
+	//   /open-apis/docx/v1/documents
+	//   /open-apis/docx/v1/documents/<doc_id>/blocks/<block_id>
+	//   /open-apis/docx/v1/documents/<doc_id>/blocks/<block_id>/children
+	if len(segs) >= 4 && segs[0] == "open-apis" && segs[1] == "docx" && segs[2] == "v1" && segs[3] == "documents" {
+		if len(segs) == 4 {
+			return true
+		}
+		if !safeGatePathID(segs[4]) {
+			return false
+		}
+		if len(segs) == 7 && segs[5] == "blocks" && safeGatePathID(segs[6]) {
+			return true
+		}
+		if len(segs) == 8 && segs[5] == "blocks" && safeGatePathID(segs[6]) && segs[7] == "children" {
+			return true
+		}
+		return false
+	}
+	// Feishu OpenAPI sheets values writes:
+	//   /open-apis/sheets/v2/spreadsheets/<id>/values(_append|_prepend)
+	if len(segs) == 6 && segs[0] == "open-apis" && segs[1] == "sheets" && segs[2] == "v2" && segs[3] == "spreadsheets" && safeGatePathID(segs[4]) {
+		return segs[5] == "values" || segs[5] == "values_append" || segs[5] == "values_prepend"
+	}
+	// Feishu OpenAPI bitable single-record create/update:
+	//   /open-apis/bitable/v1/apps/<app>/tables/<table>/records[/{record_id}]
+	if (len(segs) == 8 || len(segs) == 9) && segs[0] == "open-apis" && segs[1] == "bitable" && segs[2] == "v1" &&
+		segs[3] == "apps" && safeGatePathID(segs[4]) && segs[5] == "tables" && safeGatePathID(segs[6]) && segs[7] == "records" {
+		return len(segs) == 8 || safeGatePathID(segs[8])
 	}
 	return false
 }

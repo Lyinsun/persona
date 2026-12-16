@@ -178,8 +178,59 @@ func validateFeishuAllowTargetID(id string) error {
 	return nil
 }
 
+// Clone returns a deep copy of r.
+func (r FeishuScopedAllowRule) Clone() FeishuScopedAllowRule {
+	out := FeishuScopedAllowRule{
+		Connector: r.Connector,
+		Action:    r.Action,
+		Targets:   r.Targets.Clone(),
+	}
+	if len(r.Match) > 0 {
+		out.Match = cloneAnyMap(r.Match)
+	}
+	return out
+}
+
+// CloneFeishuScopedAllowRules returns a deep copy of rules.
+func CloneFeishuScopedAllowRules(rules []FeishuScopedAllowRule) []FeishuScopedAllowRule {
+	if len(rules) == 0 {
+		return nil
+	}
+	out := make([]FeishuScopedAllowRule, len(rules))
+	for i, r := range rules {
+		out[i] = r.Clone()
+	}
+	return out
+}
+
+func cloneAnyMap(src map[string]any) map[string]any {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make(map[string]any, len(src))
+	for k, v := range src {
+		out[k] = cloneAnyValue(v)
+	}
+	return out
+}
+
+func cloneAnyValue(v any) any {
+	switch x := v.(type) {
+	case map[string]any:
+		return cloneAnyMap(x)
+	case []any:
+		cp := make([]any, len(x))
+		for i, item := range x {
+			cp[i] = cloneAnyValue(item)
+		}
+		return cp
+	default:
+		return x
+	}
+}
+
 // MergeFeishuAllowTargets merges two optional FeishuAllowTargets into a deduplicated union.
-// Invalid inputs are ignored fail-closed; returns nil if the merged allowlist is empty.
+// Invalid inputs or merged sets exceeding MaxFeishuAllowTargetIDs fail closed (returns nil).
 func MergeFeishuAllowTargets(a, b *FeishuAllowTargets) *FeishuAllowTargets {
 	var out FeishuAllowTargets
 	merge := func(src *FeishuAllowTargets) {
@@ -195,7 +246,7 @@ func MergeFeishuAllowTargets(a, b *FeishuAllowTargets) *FeishuAllowTargets {
 	}
 	merge(a)
 	merge(b)
-	if out.IsZero() {
+	if out.IsZero() || out.Validate() != nil {
 		return nil
 	}
 	return &out
@@ -208,6 +259,18 @@ func appendUniqueFeishuIDs(dst, src []FeishuTargetID) []FeishuTargetID {
 		}
 	}
 	return dst
+}
+
+// KnownDisabledBuiltinRules lists the supported non-redline built-in rule IDs that
+// may be selectively disabled via CommandGatePolicy.DisabledBuiltinRules.
+var KnownDisabledBuiltinRules = []string{
+	"conservative_dynamic_path",
+	"conservative_unparsed_exec",
+}
+
+// IsKnownDisabledBuiltinRule reports whether name is a recognized built-in rule ID.
+func IsKnownDisabledBuiltinRule(name string) bool {
+	return slices.Contains(KnownDisabledBuiltinRules, name)
 }
 
 // BuiltinRuleDisabled reports whether a non-redline built-in rule name is disabled by p.
@@ -321,6 +384,9 @@ func (p CommandGatePolicy) Validate() error {
 	for i, name := range p.DisabledBuiltinRules {
 		if name == "" || strings.TrimSpace(name) != name || hasSpaceRune(name) || hasControlRune(name) || len(name) > MaxDisabledBuiltinRuleBytes {
 			return fmt.Errorf("disabled_builtin_rules[%d] %q must be a non-empty identifier without whitespace or control characters", i, name)
+		}
+		if !IsKnownDisabledBuiltinRule(name) {
+			return fmt.Errorf("disabled_builtin_rules[%d] %q is not a recognized built-in rule ID", i, name)
 		}
 	}
 	if len(p.Rules) > MaxCommandGateRules {
