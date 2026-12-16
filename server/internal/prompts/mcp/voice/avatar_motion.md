@@ -1,7 +1,7 @@
 {{- /* The one tool of a hybrid-listening call's listen-only session (modules/voice/avatar_listen.go, #33626): it is
 that session's only output, and its calls are never answered. The channels and actions are the avatar controls'
 listen.v1 vocabulary (docs/assistant/voice.md 5.13 "Listening"). */ -}}
-Show ONE silent nonverbal listening reaction on the call avatar (facial expression, head motion, gaze, blink or a subtle gesture). This is your only output channel. Never speak or write text before or after calling it.
+Show ONE silent nonverbal listening reaction on the call avatar (facial expression, head motion, gaze, blink or a subtle gesture). This is your only output channel. Never speak or write text before or after calling it.{{template "shared/mcp_language" .}}
 
 ```json
 {
