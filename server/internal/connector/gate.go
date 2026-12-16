@@ -66,7 +66,7 @@ func ValidateRules(rules []Rule) error {
 		}
 		if r.FeishuAllowTargets != nil {
 			if r.Connector != "*" && !isFeishuConnectorID(r.Connector) {
-				return fmt.Errorf("connector_gate[%d]: feishu_allow_targets is only valid for Feishu connectors (lark, larkcli, feishu, ol, or *), not %q", i, r.Connector)
+				return fmt.Errorf("connector_gate[%d]: feishu_allow_targets is only valid for Feishu connectors (lark, larkcli, feishu, or *), not %q", i, r.Connector)
 			}
 			if r.Decision != Allow {
 				return fmt.Errorf("connector_gate[%d]: feishu_allow_targets is only valid with decision \"allow\"", i)
@@ -165,12 +165,37 @@ func decide(rules []Rule, m Manifest, id, name string, args json.RawMessage, con
 	var fields map[string]any
 	_ = json.Unmarshal(args, &fields)
 	now := userRuleNow()
-	for _, r := range rules {
+	for i, r := range rules {
 		if !matchRule(r, id, name, fields) {
 			continue
 		}
 		if r.Decision == Allow && !r.use.available(now) {
 			continue
+		}
+		// Scoped Feishu allowlists never override explicit deny or confirm rules
+		// declared later in the same policy (deny beats confirm).
+		if r.Decision == Allow && r.FeishuAllowTargets != nil {
+			var laterConfirm *Rule
+			for j := i + 1; j < len(rules); j++ {
+				cand := rules[j]
+				if cand.Decision != Deny && cand.Decision != Confirm {
+					continue
+				}
+				if !matchRule(cand, id, name, fields) {
+					continue
+				}
+				if cand.Decision == Deny {
+					c := cand
+					return Deny, &c, 0
+				}
+				if laterConfirm == nil {
+					c := cand
+					laterConfirm = &c
+				}
+			}
+			if laterConfirm != nil {
+				return Confirm, laterConfirm, 0
+			}
 		}
 		if r.Decision == Allow && m.AlwaysConfirms(name) {
 			return Confirm, nil, 0

@@ -107,7 +107,7 @@ usage() {
   --state-dir <dir>        日志/锁/构建缓存目录（默认 ~/.local/state/persona-fork-deploy）
   --persona-home <dir>     现网 Hub 数据目录（默认 ~/.persona-hub）
   --hub-url <url>          现网 Hub URL（默认 http://127.0.0.1:18660，可用 PERSONA_HUB_URL 覆盖）
-  --machines "<id1 id2>"   需验活的 Hub 注册节点 ID 列表（也可用 PERSONA_MACHINES；未设时停服前自动从 /api/v1/machines 发现）
+  --machines "<id1 id2>"   需验活的 Hub 注册节点 ID 列表（也可用 PERSONA_MACHINES；--dry-run/--deploy/--rollback 必填）
   --no-fetch               不联网 fetch，直接使用本地 ref（仍校验 Fork URL）
   --skip-web               跳过前端构建（仅 --build-only / --dry-run）
   --skip-remote            跳过 devbox2 检查（仅 --dry-run）
@@ -261,6 +261,10 @@ validate_fork_remote() {
 enforce_manual_gate
 if [ "$MODE" != "rollback" ]; then
   validate_fork_remote
+fi
+if [ "$MODE" != "build-only" ] && [ "${#MACHINES[@]}" -eq 0 ]; then
+  echo "ERROR: --$MODE 模式必须显式指定验活节点列表（--machines \"<local_id> <remote_id>\" 或环境变量 PERSONA_MACHINES）" >&2
+  exit 2
 fi
 
 # ---------- 日志与双层排他锁（R2-04：worktree 锁跨模式互斥 + 部署目标锁按目标路径绑定） ----------
@@ -1118,31 +1122,22 @@ install_default_signal_traps
 # ==============================================================================
 if [ "$MODE" = "rollback" ]; then
   log "=== start manual rollback from $ROLLBACK_DIR ==="
-  validate_backup_dir "$ROLLBACK_DIR" || fail_pre_cutover rollback "备份快照完整性校验失败（停服前已拒绝，线上未改动）"
-  # 停服前解析并校验验活节点列表（绝不用 hostname -s 猜测注册 ID）
-  local_rb_m=""
-  if local_rb_m=$(machines_status 5); then
-    if [ "${#MACHINES[@]}" -eq 0 ]; then
-      while IFS= read -r _mid; do
-        [ -n "$_mid" ] && MACHINES+=("$_mid")
-      done < <(awk '$2=="true"{print $1}' <<<"$local_rb_m")
-      if [ "${#MACHINES[@]}" -eq 0 ]; then
-        fail_pre_cutover rollback "未指定 --machines/PERSONA_MACHINES 且现网 /api/v1/machines 无在线节点，请显式指定后重试"
-      fi
-      log "resolved rollback machines from live hub: ${MACHINES[*]}"
-    else
-      for _mid in "${MACHINES[@]}"; do
-        if ! awk -v id="$_mid" '$1==id{found=1} END{exit(found?0:1)}' <<<"$local_rb_m"; then
-          fail_pre_cutover rollback "指定的节点 ID $_mid 不在现网 /api/v1/machines 注册列表中（停服前已拒绝）"
-        fi
-      done
-    fi
+  # 停服前区分现网运行态与已停服应急态：运行中必须通过 HTTP 200 校验全部显式节点 ID 已注册；仅服务确已停止时允许应急回滚直接沿用显式名单
+  local_rb_svc=$(unit_state "personad.service")
+  if [ "$local_rb_svc" = "STOPPED" ]; then
+    log "rollback pre-check: personad.service is already STOPPED (emergency rollback); using explicit MACHINES=${MACHINES[*]}"
   else
-    if [ "${#MACHINES[@]}" -eq 0 ]; then
-      fail_pre_cutover rollback "未指定 --machines/PERSONA_MACHINES 且无法从 $HUB_URL/api/v1/machines 读取注册节点（停服前已拒绝；若现网已停服请显式传入 --machines）"
+    local_rb_m=""
+    if ! local_rb_m=$(machines_status 5); then
+      fail_pre_cutover rollback "personad.service 当前状态为 $local_rb_svc，但无法通过 HTTP 200 读取 /api/v1/machines 校验显式节点列表（停服前已拒绝，线上未改动）"
     fi
-    log "rollback pre-check: live /api/v1/machines unreachable; using explicit MACHINES=${MACHINES[*]}"
+    for _mid in "${MACHINES[@]}"; do
+      if ! awk -v id="$_mid" '$1==id{found=1} END{exit(found?0:1)}' <<<"$local_rb_m"; then
+        fail_pre_cutover rollback "指定的节点 ID $_mid 不在现网 /api/v1/machines 注册列表中（停服前已拒绝，线上未改动）"
+      fi
+    done
   fi
+  validate_backup_dir "$ROLLBACK_DIR" || fail_pre_cutover rollback "备份快照完整性校验失败（停服前已拒绝，线上未改动）"
   db_list >/dev/null || fail_pre_cutover rollback "连不上数据库（persona-postgres）"
   "${SSH[@]}" "$D2" true || fail_pre_cutover rollback "ssh $D2 不通"
   [ "$(df -Pk "$PH" | awk 'NR==2{print $4}')" -gt "$MIN_FREE_KB" ] || fail_pre_cutover rollback "$PH 磁盘剩余不足以建立回滚前恢复点"
@@ -1313,16 +1308,6 @@ check_live_preconditions() {
   if ! pre_m=$(machines_status 5); then
     record_precheck_issue "$strict" "无法通过 HTTP 200 读取 /api/v1/machines"
   else
-    if [ "${#MACHINES[@]}" -eq 0 ]; then
-      while IFS= read -r id; do
-        [ -n "$id" ] && MACHINES+=("$id")
-      done < <(awk '$2=="true"{print $1}' <<<"$pre_m")
-      if [ "${#MACHINES[@]}" -eq 0 ]; then
-        record_precheck_issue "$strict" "未指定 --machines/PERSONA_MACHINES 且 /api/v1/machines 中无在线节点"
-      else
-        log "resolved machines from live hub: ${MACHINES[*]}"
-      fi
-    fi
     for id in "${MACHINES[@]}"; do
       if [ "$SKIP_REMOTE" = 1 ] && [ "$id" = "$D2" ]; then
         DRY_NOTES+=("已跳过 $id 节点检查（--skip-remote）")

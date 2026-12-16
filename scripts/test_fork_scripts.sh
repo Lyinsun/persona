@@ -966,28 +966,46 @@ else
   fail "mock manual --rollback ok" "rc=$rc cur=$cur_v want=$old_v pre_rb_before=$pre_rb_before pre_rb_after=$pre_rb_after"
 fi
 
-# 5q. 未设置 PERSONA_MACHINES 时停服前自动从 /api/v1/machines 发现注册节点 ID
-e_auto=$(setup_mock_env "auto-machines")
-rc=0; MOCK_PERSONA_MACHINES="" run_mock_deploy "$e_auto" "$e_auto/dry.out" --dry-run || rc=$?
-if [ "$rc" -eq 0 ] && grep -q 'resolved machines from live hub: node-primary devbox2' "$e_auto/dry.out"; then
-  pass "mock --dry-run auto-discovers registered machine IDs when PERSONA_MACHINES is unset"
+# 5q. 未设置 --machines/PERSONA_MACHINES 时，--dry-run 与 --rollback 均在参数校验期即刻拒绝（rc=2，0 停服、0 数据库操作）
+e_nom=$(setup_mock_env "no-machines")
+: > "$e_nom/logs/pg.log"
+: > "$e_nom/logs/systemctl.log"
+rc_d=0; MOCK_PERSONA_MACHINES="" run_mock_deploy "$e_nom" "$e_nom/dry-nom.out" --dry-run || rc_d=$?
+rc_r=0; MOCK_PERSONA_MACHINES="" run_mock_deploy "$e_nom" "$e_nom/rb-nom.out" --rollback "$bk_valid" --confirm-manual || rc_r=$?
+if [ "$rc_d" -eq 2 ] && [ "$rc_r" -eq 2 ] && [ ! -s "$e_nom/logs/pg.log" ] && [ ! -s "$e_nom/logs/systemctl.log" ]; then
+  pass "mock --dry-run and --rollback reject missing PERSONA_MACHINES/--machines immediately (rc=2, 0 DB, 0 stop)"
 else
-  fail "mock auto-discover machines" "rc=$rc out=$(cat "$e_auto/dry.out")"
+  fail "mock missing machines guard" "rc_d=$rc_d rc_r=$rc_r pg=$(wc -l < "$e_nom/logs/pg.log") sc=$(wc -l < "$e_nom/logs/systemctl.log")"
 fi
 
-# 5r. 手工 --rollback 未配置节点且 /api/v1/machines 不可达，或显式节点不在注册表，均停服前 Fail-Closed 拒绝
+# 5r. 服务运行中 --rollback 遇 /api/v1/machines 报错(500)或显式节点未注册，均停服前 Fail-Closed（0 停服、0 数据库操作）；服务已停服时应急回滚允许沿用显式节点名单
 : > "$e/logs/systemctl.log"
 : > "$e/logs/pg.log"
-rc=0; MOCK_PERSONA_MACHINES="" MOCK_MACHINES_HTTP_500=1 \
-  run_mock_deploy "$e" "$e/rb-nomachines.out" --rollback "$bk_valid" --confirm-manual || rc=$?
-stops_nm=$(grep -c '^stop ' "$e/logs/systemctl.log" || true)
+rc=0; MOCK_MACHINES_HTTP_500=1 \
+  run_mock_deploy "$e" "$e/rb-500.out" --rollback "$bk_valid" --confirm-manual || rc=$?
+stops_500=$(grep -c '^stop ' "$e/logs/systemctl.log" || true)
+pg_500=$(wc -l < "$e/logs/pg.log" | tr -d '[:space:]')
+: > "$e/logs/systemctl.log"
+: > "$e/logs/pg.log"
 rc2=0; MOCK_PERSONA_MACHINES="" \
   run_mock_deploy "$e" "$e/rb-badmachine.out" --rollback "$bk_valid" --machines "unknown-node-xyz" --confirm-manual || rc2=$?
 stops_bm=$(grep -c '^stop ' "$e/logs/systemctl.log" || true)
-if [ "$rc" -eq 1 ] && [ "$rc2" -eq 1 ] && [ "$stops_nm" -eq 0 ] && [ "$stops_bm" -eq 0 ] && [ "$(cat "$e/service.state")" = "active" ]; then
-  pass "mock manual --rollback fails closed pre-stop when machines cannot be discovered or explicit ID is unregistered"
+pg_bm=$(wc -l < "$e/logs/pg.log" | tr -d '[:space:]')
+# 模拟服务已停服应急回滚：即使 /api/v1/machines 在停服前不可达，只要显式提供 --machines，仍可执行完整回滚并拉起验活
+e_emerg=$(setup_mock_env "rb-emergency")
+rc_dep_em=0; run_mock_deploy "$e_emerg" "$e_emerg/dep.out" --deploy --confirm-manual || rc_dep_em=$?
+bk_emerg=$(ls -1d "$e_emerg/ph/backup-fork/"[0-9]* | head -n 1)
+old_emerg=$(cat "$e_emerg/old.ver")
+echo "inactive" > "$e_emerg/service.state"
+rc3=0; MOCK_PERSONA_MACHINES="" \
+  run_mock_deploy "$e_emerg" "$e_emerg/rb-emerg.out" --rollback "$bk_emerg" --machines "node-primary devbox2" --confirm-manual || rc3=$?
+cur_emerg=$("$e_emerg/ph/bin/personad" --version)
+if [ "$rc" -eq 1 ] && [ "$stops_500" -eq 0 ] && [ "$pg_500" -eq 0 ] && \
+   [ "$rc2" -eq 1 ] && [ "$stops_bm" -eq 0 ] && [ "$pg_bm" -eq 0 ] && [ "$(cat "$e/service.state")" = "active" ] && \
+   [ "$rc_dep_em" -eq 0 ] && [ "$rc3" -eq 0 ] && [ "$cur_emerg" = "$old_emerg" ] && [ "$(cat "$e_emerg/service.state")" = "active" ]; then
+  pass "mock manual --rollback blocks active HTTP-500/unregistered IDs pre-stop (0 stop, 0 DB) and allows STOPPED emergency rollback with explicit --machines"
 else
-  fail "mock rollback machines pre-stop guard" "rc=$rc rc2=$rc2 stops=$stops_nm/$stops_bm out1=$(cat "$e/rb-nomachines.out") out2=$(cat "$e/rb-badmachine.out")"
+  fail "mock rollback machines pre-stop guard" "rc=$rc stops=$stops_500 pg=$pg_500 rc2=$rc2 stops2=$stops_bm pg2=$pg_bm rc3=$rc3 cur=$cur_emerg want=$old_emerg"
 fi
 
 echo "=== 6. E2E 脱敏、身份强校验、隔离 Go 环境、Docker 清理失败与多级进程清理测试 ==="

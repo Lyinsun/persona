@@ -55,7 +55,7 @@ import (
 // isFeishuConnectorID reports whether id names a Feishu/Lark connector.
 func isFeishuConnectorID(id string) bool {
 	switch strings.ToLower(strings.TrimSpace(id)) {
-	case Lark, "larkcli", "feishu", "ol":
+	case Lark, "larkcli", "feishu":
 		return true
 	default:
 		return false
@@ -63,7 +63,7 @@ func isFeishuConnectorID(id string) bool {
 }
 
 // LarkFeishuAllowRules exports all validated, active FeishuAllowTargets rules
-// targeting Lark connectors (lark, larkcli, feishu, ol, *) while preserving each
+// targeting Lark connectors (lark, larkcli, feishu, *) while preserving each
 // rule's Connector, Action, Match, and declaration order.
 func LarkFeishuAllowRules(rules []Rule) []proto.FeishuScopedAllowRule {
 	var out []proto.FeishuScopedAllowRule

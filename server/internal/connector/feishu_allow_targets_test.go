@@ -122,6 +122,34 @@ func TestConnectorGateFeishuAllowTargetsDecide(t *testing.T) {
 		}
 	}
 
+	// Explicit deny and confirm rules must still override feishu_allow_targets even when declared AFTER it.
+	allowFirstRules := []Rule{
+		{
+			Connector: "feishu",
+			Action:    "*",
+			Decision:  Allow,
+			FeishuAllowTargets: &proto.FeishuAllowTargets{
+				ConversationIDs: []proto.FeishuTargetID{"7704735334747082004", "oc_explicit_deny", "oc_explicit_confirm"},
+			},
+		},
+		{Connector: "feishu", Action: "lark_send_message", Match: map[string]any{"conversation_id": "oc_explicit_confirm"}, Decision: Confirm},
+		{Connector: "feishu", Action: "lark_send_message", Match: map[string]any{"conversation_id": "oc_explicit_deny"}, Decision: Deny},
+		{Connector: "feishu", Action: "lark_send_message", Match: map[string]any{"conversation_id": "oc_explicit_confirm"}, Decision: Deny},
+	}
+	if got := Decide(allowFirstRules, m, "feishu", "lark_send_message", json.RawMessage(`{"conversation_id":"oc_explicit_deny","text":"hi"}`)); got != Deny {
+		t.Errorf("allow-first later deny: got %q, want %q", got, Deny)
+	}
+	if got := Decide(allowFirstRules, m, "feishu", "lark_send_message", json.RawMessage(`{"conversation_id":"oc_explicit_confirm","text":"hi"}`)); got != Deny {
+		t.Errorf("allow-first later deny beats earlier confirm: got %q, want %q", got, Deny)
+	}
+	allowThenConfirmOnly := allowFirstRules[:2]
+	if got := Decide(allowThenConfirmOnly, m, "feishu", "lark_send_message", json.RawMessage(`{"conversation_id":"oc_explicit_confirm","text":"hi"}`)); got != Confirm {
+		t.Errorf("allow-first later confirm: got %q, want %q", got, Confirm)
+	}
+	if got := Decide(allowFirstRules, m, "feishu", "lark_send_message", json.RawMessage(`{"conversation_id":"7704735334747082004","text":"hi"}`)); got != Allow {
+		t.Errorf("allow-first unrestricted allowlisted target: got %q, want %q", got, Allow)
+	}
+
 	// Wildcard connector rule with feishu_allow_targets must NEVER match non-Feishu connectors (P1-R4-01).
 	wildcardRules := []Rule{{
 		Connector: "*",

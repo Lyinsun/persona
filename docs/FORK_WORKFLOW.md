@@ -159,11 +159,11 @@ git worktree add --detach /tmp/persona-e2e-wt "$TARGET_SHA"
   --strict-contracts
 git worktree remove /tmp/persona-e2e-wt
 
-# 第 3 步：执行 --dry-run 只读预检（检查 hub HTTP 200、节点在线、DB 迁移、devbox2 SSH、web 目录与磁盘 >= 2 GiB）
-./deploy/persona-fork-deploy.sh --dry-run --no-fetch --ref "$TARGET_SHA"
+# 第 3 步：执行 --dry-run 只读预检（需显式传入 --machines 或设置 PERSONA_MACHINES，核验 hub HTTP 200、节点在线、DB 迁移、devbox2 SSH、web 目录与磁盘 >= 2 GiB）
+./deploy/persona-fork-deploy.sh --dry-run --no-fetch --ref "$TARGET_SHA" --machines "<local_node_id> <remote_node_id>"
 
 # 第 4 步：人工确认后针对同一 TARGET_SHA 执行正式部署
-./deploy/persona-fork-deploy.sh --deploy --confirm-manual --no-fetch --ref "$TARGET_SHA"
+./deploy/persona-fork-deploy.sh --deploy --confirm-manual --no-fetch --ref "$TARGET_SHA" --machines "<local_node_id> <remote_node_id>"
 ```
 
 ### 版本化快照结构与真实回滚语义
