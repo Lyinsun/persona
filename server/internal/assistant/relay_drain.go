@@ -968,6 +968,9 @@ func (s *Service) drainRelays(machine string, list []proto.Session) {
 						s.logf("relay to %s: head changed during retirement save; reselecting after %s", short(id), relayWriteBackoff)
 						s.drainAfterLocked(machine, id, relayWriteBackoff)
 					} else {
+						if !stale && (err == nil || landed) && msg.Tool == superviseTool && msg.Signals != "" {
+							b.deliveredSupervise.Record(id, digestSignalKeys(msg.Signals), b.clock())
+						}
 						s.logf("relay to %s: queue head retired and saved", short(id))
 					}
 				} else if len(b.st.Queue[id]) > 0 {

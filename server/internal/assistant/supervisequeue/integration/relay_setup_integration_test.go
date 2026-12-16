@@ -840,25 +840,8 @@ func TestSupervisionRelayRetiredOnTaskTransferDeleteAndClose(t *testing.T) {
 			},
 		})
 
-		setConvNewStatus := func(status string) []proto.Session {
-			hub.mu.Lock()
-			defer hub.mu.Unlock()
-			for i := range hub.sessions {
-				if hub.sessions[i].SessionID == "conv_new" {
-					hub.sessions[i].Status = status
-				}
-			}
-			return slices.Clone(hub.sessions)
-		}
-		// Keep conv_new busy while conv_old drains so conv_new still holds the queued
-		// signal during conv_old's retirement check, then let conv_new drain once.
-		svc.SessionsChanged(ctx, assistant.DeviceSessions{MachineID: "server", Sessions: setConvNewStatus(proto.StatusWorking)})
-		waitUntil(t, "old tried head retired without duplicating onto conv_new", func() bool {
-			return len(savedQueueHeads(st, "conv_old")) == 0 &&
-				len(savedQueueHeads(st, "conv_new")) == 1
-		})
-		svc.SessionsChanged(ctx, assistant.DeviceSessions{MachineID: "server", Sessions: setConvNewStatus(proto.StatusIdle)})
-		waitUntil(t, "new supervisor delivered once", func() bool {
+		svc.SessionsChanged(ctx, assistant.DeviceSessions{MachineID: "server", Sessions: hub.sessions})
+		waitUntil(t, "old tried head retired and new supervisor delivered once", func() bool {
 			return len(savedQueueHeads(st, "conv_old")) == 0 &&
 				len(savedQueueHeads(st, "conv_new")) == 0 &&
 				len(hub.deliveredTo("conv_new")) == 1

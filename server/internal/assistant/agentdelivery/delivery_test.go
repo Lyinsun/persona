@@ -133,12 +133,16 @@ func (m *memoryWake) current() (db.SessionWork, bool) {
 	return m.row, !m.deleted
 }
 
-func (m *memoryWake) save(row db.SessionWork) {
+func (m *memoryWake) update(apply func(db.SessionWork, bool) (db.SessionWork, bool)) {
 	m.mu.Lock()
+	defer m.mu.Unlock()
+	next, ok := apply(m.row, !m.deleted)
+	if !ok {
+		return
+	}
 	m.saves++
-	m.row = row
+	m.row = next
 	m.deleted = false
-	m.mu.Unlock()
 }
 
 func (m *memoryWake) pending() bool {
@@ -187,7 +191,7 @@ func TestDeliverWakeRetainsRowUntilAck(t *testing.T) {
 			retained := false
 			b.before = func() { retained = m.pending() }
 			attempt, delivered, err := agentdelivery.DeliverWake(context.Background(), e, kind, time.Now(), kind == "continued", "coding",
-				m.current, m.save, b.send)
+				m.current, m.update, b.send)
 			if err != nil || !delivered || attempt != 1 || !retained {
 				t.Fatalf("delivery = attempt %d, delivered %v, retained %v, err %v", attempt, delivered, retained, err)
 			}
@@ -209,7 +213,7 @@ func TestDeliverWakeLostAckReplay(t *testing.T) {
 			m := &memoryWake{row: e}
 			b := newOnceBoundary()
 			b.loseAck = true
-			if _, delivered, err := agentdelivery.DeliverWake(context.Background(), e, kind, time.Now(), false, "", m.current, m.save, b.send); err == nil || delivered {
+			if _, delivered, err := agentdelivery.DeliverWake(context.Background(), e, kind, time.Now(), false, "", m.current, m.update, b.send); err == nil || delivered {
 				t.Fatalf("lost acknowledgement = delivered %v, err %v", delivered, err)
 			}
 			if !m.pending() {
@@ -223,7 +227,7 @@ func TestDeliverWakeLostAckReplay(t *testing.T) {
 			} else {
 				retry.Retries++
 			}
-			if _, delivered, err := agentdelivery.DeliverWake(context.Background(), retry, kind, time.Now(), false, "", m.current, m.save, b.send); err != nil || !delivered {
+			if _, delivered, err := agentdelivery.DeliverWake(context.Background(), retry, kind, time.Now(), false, "", m.current, m.update, b.send); err != nil || !delivered {
 				t.Fatalf("replay = delivered %v, err %v", delivered, err)
 			}
 			requireOneEffect(t, b, id)
@@ -262,7 +266,7 @@ func TestDeliverWakeFailedSendLeavesInactiveTurnUntouched(t *testing.T) {
 			b := newOnceBoundary()
 			b.failNext = errors.New("definite delivery failure")
 			b.before = func() { tc.change(m, e) }
-			if _, delivered, err := agentdelivery.DeliverWake(context.Background(), e, "woke", time.Now(), false, "", m.current, m.save, b.send); err == nil || delivered {
+			if _, delivered, err := agentdelivery.DeliverWake(context.Background(), e, "woke", time.Now(), false, "", m.current, m.update, b.send); err == nil || delivered {
 				t.Fatalf("failed delivery = delivered %v, err %v", delivered, err)
 			}
 			if m.saves != 0 {
@@ -298,7 +302,7 @@ func TestDeliverWakeFailedSendLeavesInactiveTurnUntouched(t *testing.T) {
 					}
 				}
 			}
-			if _, delivered, err := agentdelivery.DeliverWake(context.Background(), e, "woke", time.Now(), false, "", m.current, m.save, b.send); delivered || err != nil {
+			if _, delivered, err := agentdelivery.DeliverWake(context.Background(), e, "woke", time.Now(), false, "", m.current, m.update, b.send); delivered || err != nil {
 				t.Fatalf("inactive replay = delivered %v, err %v", delivered, err)
 			}
 			attempts, _ = b.snapshot()
@@ -317,7 +321,7 @@ func TestDeliverWakeSucceededSendLeavesDeferredTurnUntouched(t *testing.T) {
 		m.row.Work.Deferred = true
 		m.row.WakeAt, m.row.Work.WakeAt = nil, time.Time{}
 	}
-	attempt, delivered, err := agentdelivery.DeliverWake(context.Background(), e, "woke", time.Now(), false, "", m.current, m.save, b.send)
+	attempt, delivered, err := agentdelivery.DeliverWake(context.Background(), e, "woke", time.Now(), false, "", m.current, m.update, b.send)
 	if err != nil || !delivered || attempt != 1 {
 		t.Fatalf("delivery = attempt %d, delivered %v, err %v", attempt, delivered, err)
 	}
@@ -325,7 +329,7 @@ func TestDeliverWakeSucceededSendLeavesDeferredTurnUntouched(t *testing.T) {
 		t.Fatalf("successful delivery overwrote deferral: saves %d, row %+v", m.saves, m.row)
 	}
 	requireOneEffect(t, b, agentdelivery.WakeID(e, "woke"))
-	if _, delivered, err := agentdelivery.DeliverWake(context.Background(), e, "woke", time.Now(), false, "", m.current, m.save, b.send); delivered || err != nil {
+	if _, delivered, err := agentdelivery.DeliverWake(context.Background(), e, "woke", time.Now(), false, "", m.current, m.update, b.send); delivered || err != nil {
 		t.Fatalf("deferred replay = delivered %v, err %v", delivered, err)
 	}
 	attempts, _ := b.snapshot()
@@ -347,7 +351,7 @@ func TestDeliverWakeConcurrentManagers(t *testing.T) {
 			}
 			firstDone := make(chan struct{})
 			go func() {
-				_, _, _ = agentdelivery.DeliverWake(context.Background(), e, kind, time.Now(), false, "", m.current, m.save, b.send)
+				_, _, _ = agentdelivery.DeliverWake(context.Background(), e, kind, time.Now(), false, "", m.current, m.update, b.send)
 				close(firstDone)
 			}()
 			select {
@@ -357,7 +361,7 @@ func TestDeliverWakeConcurrentManagers(t *testing.T) {
 			}
 			secondDone := make(chan struct{})
 			go func() {
-				_, _, _ = agentdelivery.DeliverWake(context.Background(), e, kind, time.Now(), false, "", m.current, m.save, b.send)
+				_, _, _ = agentdelivery.DeliverWake(context.Background(), e, kind, time.Now(), false, "", m.current, m.update, b.send)
 				close(secondDone)
 			}()
 			select {
@@ -379,7 +383,7 @@ func TestDeliverWakeConcurrentManagers(t *testing.T) {
 				} else {
 					retry.Retries++
 				}
-				_, _, _ = agentdelivery.DeliverWake(context.Background(), retry, kind, time.Now(), false, "", m.current, m.save, b.send)
+				_, _, _ = agentdelivery.DeliverWake(context.Background(), retry, kind, time.Now(), false, "", m.current, m.update, b.send)
 				requireOneEffect(t, b, agentdelivery.WakeID(e, kind))
 			}
 		})
@@ -399,7 +403,7 @@ func TestDeliverWakeCancellationDuringSend(t *testing.T) {
 			}
 			done := make(chan struct{})
 			go func() {
-				_, _, _ = agentdelivery.DeliverWake(context.Background(), e, kind, time.Now(), false, "", m.current, m.save, b.send)
+				_, _, _ = agentdelivery.DeliverWake(context.Background(), e, kind, time.Now(), false, "", m.current, m.update, b.send)
 				close(done)
 			}()
 			<-entered
@@ -413,13 +417,42 @@ func TestDeliverWakeCancellationDuringSend(t *testing.T) {
 				t.Fatal("cancelled wake lost its retirement")
 			}
 			if delivered, err := func() (bool, error) {
-				_, delivered, err := agentdelivery.DeliverWake(context.Background(), e, kind, time.Now(), false, "", m.current, m.save, b.send)
+				_, delivered, err := agentdelivery.DeliverWake(context.Background(), e, kind, time.Now(), false, "", m.current, m.update, b.send)
 				return delivered, err
 			}(); delivered || err != nil {
 				t.Fatalf("cancelled replay = delivered %v, err %v", delivered, err)
 			}
 			requireOneEffect(t, b, agentdelivery.WakeID(e, kind))
 		})
+	}
+}
+
+func TestDeliverWakeLoserCannotRearmAfterWinnerAck(t *testing.T) {
+	e := wakeFixture("continued")
+	m := &memoryWake{row: e}
+	loserSent, winnerAcked := make(chan struct{}), make(chan struct{})
+	loserUpdate := func(apply func(db.SessionWork, bool) (db.SessionWork, bool)) {
+		// Pause after the failed send, right before entering the atomic update,
+		// while the winner acknowledges and clears WakeAt.
+		close(loserSent)
+		<-winnerAcked
+		m.update(apply)
+	}
+	loserDone := make(chan struct{})
+	go func() {
+		defer close(loserDone)
+		_, _, _ = agentdelivery.DeliverWake(context.Background(), e, "continued", time.Now().Add(time.Hour), false, "",
+			m.current, loserUpdate, func(context.Context, string) error { return errors.New("lost ack") })
+	}()
+	<-loserSent
+	if _, delivered, err := agentdelivery.DeliverWake(context.Background(), e, "continued", time.Now(), false, "",
+		m.current, m.update, func(context.Context, string) error { return nil }); err != nil || !delivered {
+		t.Fatalf("winner delivery: delivered=%v err=%v", delivered, err)
+	}
+	close(winnerAcked)
+	<-loserDone
+	if m.pending() {
+		t.Fatalf("acknowledged wake re-armed by the losing attempt: WakeAt=%v", m.row.WakeAt)
 	}
 }
 

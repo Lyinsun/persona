@@ -44,49 +44,112 @@ func WakeID(e db.SessionWork, kind string) string {
 }
 
 // DeliverWake sends e's due wake and settles its durable row. current reads the
-// latest manager state, save persists a retry or acknowledgement, and send uses
-// the hub's once-only guard. The due row is retained until send acknowledges it;
-// a cancelled, deferred, missing, or newer turn is never settled by this attempt,
+// latest manager state for the pre-send check, update atomically reads and
+// conditionally commits a retry or acknowledgement under the caller's lock or
+// store compare-and-set, and send uses the hub's once-only guard. The due row
+// is retained until send acknowledges it; a cancelled, deferred, missing,
+// already-acknowledged, or newer turn is never overwritten by this attempt,
 // including when its send fails while that change is in flight.
 func DeliverWake(ctx context.Context, e db.SessionWork, kind string, now time.Time, rateLimited bool, launcher string,
-	current func() (db.SessionWork, bool), save func(db.SessionWork), send func(context.Context, string) error) (int, bool, error) {
+	current func() (db.SessionWork, bool), update func(func(db.SessionWork, bool) (db.SessionWork, bool)), send func(context.Context, string) error) (int, bool, error) {
 	latest, ok := current()
 	if !sameActiveTurn(latest, ok, e.TurnAt) {
 		return 0, false, nil
 	}
 	attempt := max(e.Retries, e.Wakes)
 	if err := send(ctx, WakeID(e, kind)); err != nil {
-		latest, ok = current()
-		if !sameActiveTurn(latest, ok, e.TurnAt) {
-			return attempt, false, err
-		}
-		at := now.Add(2 * time.Minute).UTC()
-		e.WakeAt, e.Work.WakeAt = &at, at
-		if kind == "woke" {
-			e.Wakes--
-		} else {
-			e.Retries--
-		}
-		save(e)
+		update(func(latest db.SessionWork, ok bool) (db.SessionWork, bool) {
+			if !sameActiveTurn(latest, ok, e.TurnAt) {
+				return db.SessionWork{}, false
+			}
+			next := e
+			at := now.Add(2 * time.Minute).UTC()
+			next.WakeAt, next.Work.WakeAt = &at, at
+			if kind == "woke" {
+				next.Wakes--
+			} else {
+				next.Retries--
+			}
+			return next, true
+		})
 		return attempt, false, err
 	}
-	latest, ok = current()
-	if sameActiveTurn(latest, ok, e.TurnAt) {
+	update(func(latest db.SessionWork, ok bool) (db.SessionWork, bool) {
+		if !sameActiveTurn(latest, ok, e.TurnAt) {
+			return db.SessionWork{}, false
+		}
+		next := e
 		if kind == "continued" && rateLimited {
-			e.RateLimitRetries++
-			e.RateLimitLauncher = launcher
+			next.RateLimitRetries++
+			next.RateLimitLauncher = launcher
 		}
-		e.WakeAt, e.Work.WakeAt = nil, time.Time{}
-		if e.Work.On == proto.WaitTransient {
-			e.Work.Attempts, e.Work.Max = 0, 0
+		next.WakeAt, next.Work.WakeAt = nil, time.Time{}
+		if next.Work.On == proto.WaitTransient {
+			next.Work.Attempts, next.Work.Max = 0, 0
 		}
-		save(e)
-	}
+		return next, true
+	})
 	return attempt, true, nil
 }
 
 func sameActiveTurn(latest db.SessionWork, ok bool, turnAt time.Time) bool {
 	return ok && latest.TurnAt.Equal(turnAt) && latest.WakeAt != nil && latest.Work.RetiredAt.IsZero() && !latest.Work.Deferred
+}
+
+// RetiredRetry retires a transient retry when a later stopped row no longer carries its model failure.
+func RetiredRetry(c proto.Session, e db.SessionWork, failure string, rateLimited bool) (db.SessionWork, bool) {
+	retry := e.Work.On == proto.WaitTransient || e.Work.On == proto.WaitUser && e.Retries > 0
+	if !retry || c.Status != proto.StatusDone || !c.UpdatedAt.After(e.TurnAt) || failure != "" || rateLimited {
+		return e, false
+	}
+	e.TurnAt = c.UpdatedAt
+	e.Work = proto.WorkState{TurnAt: c.UpdatedAt, At: time.Now().UTC(), By: "rule"}
+	e.WakeAt, e.InteractionID = nil, ""
+	e.Retries, e.Wakes = 0, 0
+	e.RateLimitRetries, e.RateLimitLauncher = 0, ""
+	return e, true
+}
+
+// ClearWake resets pending wake scheduling and transient attempt counters on e.
+func ClearWake(e *db.SessionWork) {
+	e.WakeAt, e.Work.WakeAt = nil, time.Time{}
+	if e.Work.On == proto.WaitTransient {
+		e.Work.Attempts, e.Work.Max = 0, 0
+	}
+}
+
+// WorkRetiredForTurn reports whether w retired the turn at turnAt.
+func WorkRetiredForTurn(w proto.WorkState, turnAt time.Time) bool {
+	return !w.RetiredAt.IsZero() && (w.RetiredTurnAt.IsZero() || turnAt.Before(w.RetiredTurnAt.Add(2*time.Second)))
+}
+
+// SameTurn reports whether session update time c matches turnAt within two seconds.
+func SameTurn(updatedAt, turnAt time.Time) bool {
+	d := updatedAt.Sub(turnAt)
+	return d > -2*time.Second && d < 2*time.Second
+}
+
+// ResolveActiveWake applies fn to cur and rejects updates targeting a retired or deferred turn.
+func ResolveActiveWake(cur db.SessionWork, has bool, apply func(db.SessionWork, bool) (db.SessionWork, bool)) (db.SessionWork, bool) {
+	next, ok := apply(cur, has)
+	if !ok || (has && (WorkRetiredForTurn(cur.Work, next.TurnAt) || (cur.Work.Deferred && cur.TurnAt.Equal(next.TurnAt)))) {
+		return db.SessionWork{}, false
+	}
+	return next, true
+}
+
+// PersistWakeIfDue writes next through store's conditional PutSessionWorkIfWakeDue
+// when supported, falling back to fallback for minimal in-memory stores.
+func PersistWakeIfDue(ctx context.Context, st any, next db.SessionWork, fallback func(db.SessionWork)) {
+	if cas, ok := st.(interface {
+		PutSessionWorkIfWakeDue(context.Context, db.SessionWork) (bool, error)
+	}); ok {
+		writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		_, _ = cas.PutSessionWorkIfWakeDue(writeCtx, next)
+		cancel()
+		return
+	}
+	fallback(next)
 }
 
 // ReanswerKey identifies one changed answer independently of delivery language.
