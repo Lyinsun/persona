@@ -312,7 +312,7 @@ func TestLiveReplyOnlyAnAgentsOwn(t *testing.T) {
 	sub["agent_id"] = "a1b2c3"
 	raw, _ := json.Marshal(sub)
 	n.displayHook(raw)
-	n.procs[liveSession] = &assistantProc{}
+	n.processes.Register(liveSession, "", &assistantProc{})
 	n.displayHook(batch(liveSecond, 0, false, "Mine.\n"))
 	time.Sleep(50 * time.Millisecond)
 	if got := ev.all(); len(got) != 0 {

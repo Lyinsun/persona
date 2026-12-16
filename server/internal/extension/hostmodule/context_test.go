@@ -30,7 +30,7 @@ func TestContextValidationBounds(t *testing.T) {
 		"extension empty": func(c *hostmodule.Context) { c.Extension = "" },
 		"extension shape": func(c *hostmodule.Context) { c.Extension = "-fixture" },
 		"extension too long": func(c *hostmodule.Context) {
-			c.Extension = hostmodule.ExtensionID(strings.Repeat("a", hostmodule.ExtensionIDMost+1))
+			c.Extension = hostmodule.ModuleExtensionID(strings.Repeat("a", hostmodule.ExtensionIDMost+1))
 		},
 		"invocation empty":      func(c *hostmodule.Context) { c.Invocation = "" },
 		"invocation whitespace": func(c *hostmodule.Context) { c.Invocation = "call 1" },

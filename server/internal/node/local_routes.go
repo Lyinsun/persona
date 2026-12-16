@@ -97,7 +97,7 @@ func (n *Node) serveHookConn(ctx context.Context, c net.Conn, binding *socketBin
 			}
 			n.mu.Lock()
 			defer n.mu.Unlock()
-			p := n.procs[id]
+			p := n.processes.Session(id)
 			return p != nil && p.agent == "claude" && !p.guest && p.origin != originInbox && p.attributable()
 		}
 		return n.handleHookWithResult(ctx, req, func(id, tool string, out any) any {

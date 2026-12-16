@@ -86,6 +86,7 @@ import { DEFAULT_ROW_DISPLAY, resetSidebarRowDisplay, setSidebarRowDisplayOption
 import { setRecentCount } from "../lib/sidebar-recent";
 import { HOME_FEATURE, setShellEntry } from "../lib/shell-entry";
 import * as store from "../lib/store";
+import { AllChatsPopover } from "./assistant/AllChatsPopover";
 import { AssistantSwitcherMenu } from "./AssistantSwitcherMenu";
 import { Sidebar, SidebarRail } from "./Sidebar";
 import { SidebarRowDisplayMenu } from "./SidebarDisplayMenus";
@@ -676,6 +677,54 @@ describe("Sidebar and AssistantSwitcherMenu runtime placement wiring", () => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
     await initI18n("zh-Hans");
+  });
+
+  it("keeps the sidebar and All Chats direction badge in sync across Hub upgrades and local fallback", () => {
+    const chat = { ...chats[0]!, origin: "task", execution_machine_id: "m2" };
+    placementsState.assistant = { machine_id: "m1", leaders: [chat.session_id], conversation_pins_orthogonal: true };
+    const draw = (snapshot?: PublicPlacements) => {
+      placementsState.value = snapshot;
+      act(() => root.render(
+        <SidebarConversationsPlacementContext.Provider value={projectSidebarConversations(snapshot, "regular")}>
+          <SessionRow s={chat} k="j:chat-1" reg={() => () => {}} hover={() => {}} active={false}
+            to={{ name: "persona", sid: chat.session_id }} go={() => () => {}} showState={false} isDirection onMenu={() => {}} />
+          <AllChatsPopover open onClose={() => {}} anchor={host} chats={[chat]} activeKey=""
+            routeOf={() => ({ name: "persona", sid: chat.session_id })} />
+        </SidebarConversationsPlacementContext.Provider>,
+      ));
+    };
+    const option = () => document.querySelector<HTMLElement>('[data-all-chats] [role="option"]')!;
+    const checkBadge = (visible: boolean) => {
+      for (const row of [host, option()]) {
+        const marks = row.querySelectorAll("[data-direction-indicator]");
+        expect(marks).toHaveLength(visible ? 1 : 0);
+        if (visible) expect(marks[0]).toHaveProperty("dataset.uiPlacement", NAV_CONVERSATION_ROW_DIRECTION_BADGE);
+      }
+    };
+
+    draw();
+    checkBadge(false);
+    act(() => setSidebarRowDisplayOption("directionBadge", true));
+    checkBadge(true);
+    // A writable Hub supersedes the local choice, including when its layout predates the badge.
+    draw(makeSnapshot([], { includePhase7: true }));
+    checkBadge(false);
+    draw(makeSnapshot([], { includePhase8: true }));
+    checkBadge(false);
+    act(() => resetSidebarRowDisplay());
+    draw(makeSnapshot([{
+      scope: uIPlacementScope("web:regular"), region_id: defaultConvBucket.region_id,
+      entries: [
+        { id: uIPlacementID(NAV_CONVERSATION_ROW_DIRECTION_BADGE), visibility: "pinned" },
+        { id: uIPlacementID(NAV_CONVERSATION_ROW_MACHINE), visibility: "hidden" },
+        { id: uIPlacementID(NAV_CONVERSATION_ROW_ORIGIN), visibility: "hidden" },
+      ],
+    }], { includePhase8: true }));
+    checkBadge(true);
+    expect(host.querySelector("[data-execution-machine], [data-origin-mark]")).toBeNull();
+    expect(option().querySelector("[data-execution-machine]")?.textContent).toBe("Studio Mac");
+    expect(option().querySelector("[data-origin-mark]")).not.toBeNull();
+    expect(option().querySelector("[data-direction-indicator]")?.className).not.toContain("group-hover");
   });
 
   it("can reset row metadata on a hub that predates the direction badge", async () => {

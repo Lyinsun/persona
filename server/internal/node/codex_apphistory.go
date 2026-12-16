@@ -133,11 +133,8 @@ func withoutGoneRollout(src codexSource, pass *codexListPass) codexSource {
 	return src
 }
 
-// codexAppHistoryPath: the transcript written for src while it exists, else "": for an App chat with no rollout, and for
-// a paginated chat whose history goes on in another rollout segment (its rollout path, or the lineage the file was
-// written from: codex_history_lineage.go) whether a rollout is there or not. Almost every row is an ordinary chat whose
-// rollout is its transcript: that is known from the rollout's existence check, which the list pass shares (#5970).
-// Build the App history path only when needed, since the list asks two or three times per second for each Codex row.
+// codexAppHistoryPath returns the existing projection for a rolloutless App chat or a paginated continuation.
+// Ordinary chats keep their rollout as the transcript. The list's shared existence check avoids extra work (#5970).
 func (n *Node) codexAppHistoryPath(src codexSource, pass *codexListPass) string {
 	if !n.codexAppHistoryWritable(src) {
 		return ""
@@ -191,14 +188,8 @@ func (n *Node) codexAppHistoryChat(id string) (codexSource, codexAppThread, bool
 	return src, t, ok
 }
 
-// refreshCodexAppHistory brings the transcript of session id up to date when it is an App chat with no rollout and the
-// App's databases changed since: the turns finished since are appended, or the file is written anew. One writer at a
-// time, across processes too (two nodes on one computer share the state directory): the others wait for its write (up to
-// codexAppHistoryLockWait), so a chat opened by several requests at once has its transcript for each.
-//
-// It runs the history database read under context.Background(), as every caller before sessions.search relied on:
-// use refreshCodexAppHistoryCtx (sessions_search_codexapp.go) to bound it by a caller's own deadline or
-// cancellation instead.
+// refreshCodexAppHistory updates the App's transcript after database changes. Only one writer may update the file at
+// a time across processes. Use refreshCodexAppHistoryCtx to bound the read by a caller's own context.
 func (n *Node) refreshCodexAppHistory(id string) error {
 	return n.refreshCodexAppHistoryCtx(context.Background(), id)
 }
@@ -465,7 +456,7 @@ func writeCodexAppHistory(ctx context.Context, db string, t codexAppThread, path
 	return res, os.Rename(file.Name(), path)
 }
 
-func (n *Node) pollCodexHistoryReply(w *watch) {
+func (n *Node) pollCodexHistoryReply(w *watch, historyReady bool) {
 	if w.ctx.Err() != nil || n.codexHistoryHasLiveSource(w.id) {
 		w.historyReply = codexdesktop.HistoryReply{}
 		return
@@ -474,14 +465,11 @@ func (n *Node) pollCodexHistoryReply(w *watch) {
 	if !ok || thread.includeRunning || !n.codexAppHistoryWritable(src) {
 		return
 	}
-	// A continuation's active turn belongs to the leaf, never an earlier segment. Its filename
-	// carries the physical database ID even though the watch uses the public conversation ID.
-	leaf := src.thread
-	if codexContinuationPath(thread.RolloutPath) {
-		name, _ := stripCodexRolloutExt(thread.RolloutPath)
-		leaf = name[len(name)-36:]
+	leaf := ""
+	if running, _ := n.codexDesktopProcessRunning(src.home); running {
+		leaf = codexHistoryPreviewThread(src, thread)
 	}
-	reply, changed := w.historyReply.Poll(w.ctx, codexHistoryDBPath(src.home), leaf, querySQLite)
+	reply, changed := w.historyReply.Poll(w.ctx, codexHistoryDBPath(src.home), leaf, time.Now(), historyReady, querySQLite)
 	if !changed {
 		return
 	}

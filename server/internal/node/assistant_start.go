@@ -722,11 +722,11 @@ func (n *Node) spawnClaudeWith(id, cwd, launcher string, resume, spare bool, rou
 	if tui {
 		p.mode, p.effort = tuiMode, tuiEffort // its start flags: nothing to set by control request (syncAssistantModes)
 	}
-	p.owner.Store(n)
+	p.owner.Bind(n)
 	liveAssistants.Store(p, struct{}{})
 	if !spare {
 		n.mu.Lock()
-		n.procs[id] = p
+		n.processes.Register(id, "", p)
 		n.mu.Unlock()
 		if !guest { // so a node started afresh still knows a protected main one (write_boundary_starts.go)
 			n.recordWriteBoundaryStart(id, execution.IsMain, execution.Origin == originInbox, writePolicy)

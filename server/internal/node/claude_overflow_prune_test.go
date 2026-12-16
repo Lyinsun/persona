@@ -467,7 +467,7 @@ func TestAssistantCompactWarmOverflowWithTasksKeepsProcess(t *testing.T) {
 	const id = pruneID
 	in := &stdinBuf{}
 	p := &assistantProc{id: id, agent: "claude", stdin: in, tasks: []string{"tail -f deploy.log"}}
-	n.procs[id] = p
+	n.processes.Register(id, "", p)
 	path := writePruneFile(t, append(cleanTurn("one"), overflowTurnLines("x", "req", overflowFixtureText, false)...))
 	n.paths[id] = path
 	before := readPruneFile(t, path)
@@ -475,7 +475,7 @@ func TestAssistantCompactWarmOverflowWithTasksKeepsProcess(t *testing.T) {
 	if err := n.assistantCompact(context.Background(), id, true); err != nil {
 		t.Fatalf("compact with background tasks: %v", err)
 	}
-	if got := n.procs[id]; got != p {
+	if got := n.processes.Session(id); got != p {
 		t.Fatal("the process with background tasks was stopped/replaced")
 	}
 	p.mu.Lock()
@@ -503,7 +503,7 @@ func TestAssistantCompactWarmOverflowNonClaudeUnaffected(t *testing.T) {
 	// An absolute cwd lets checkLiveAssistantDir's Codex branch verify the directory (the bare proc has no
 	// codex connection); the heal guard itself is what must skip this non-Claude agent.
 	p := &assistantProc{id: id, agent: "codex", cwd: t.TempDir(), stdin: in}
-	n.procs[id] = p
+	n.processes.Register(id, "", p)
 	path := writePruneFile(t, append(cleanTurn("one"), overflowTurnLines("x", "req", overflowFixtureText, false)...))
 	n.paths[id] = path
 	before := readPruneFile(t, path)
@@ -511,7 +511,7 @@ func TestAssistantCompactWarmOverflowNonClaudeUnaffected(t *testing.T) {
 	if err := n.assistantCompact(context.Background(), id, false); err != nil {
 		t.Fatalf("codex compact: %v", err)
 	}
-	if got := n.procs[id]; got != p {
+	if got := n.processes.Session(id); got != p {
 		t.Fatal("the codex process was replaced by the Claude overflow heal")
 	}
 	if !strings.Contains(in.String(), "/compact") {
@@ -550,7 +550,7 @@ func TestAssistantCompactFirstTurnOverflowSettlesDone(t *testing.T) {
 
 	// No process was spawned.
 	n.mu.Lock()
-	_, hasProc := n.procs[id]
+	hasProc := n.processes.Has(id)
 	_, ctxSent := n.ctxSent[id]
 	n.mu.Unlock()
 	if hasProc {
@@ -925,13 +925,13 @@ func TestTakeWarmOverflowHealAtomicGuard(t *testing.T) {
 	n := assistantNode(t)
 	const id = pruneID
 	p := &assistantProc{id: id, agent: "claude", stdin: &stdinBuf{}}
-	n.procs[id] = p
+	n.processes.Register(id, "", p)
 	held, ok := n.takeWarmOverflowHeal(id, p)
 	if !ok || held != p {
 		t.Fatalf("an idle proc was not claimed: held=%v ok=%v", held, ok)
 	}
 	n.mu.Lock()
-	_, still := n.procs[id]
+	still := n.processes.Has(id)
 	n.mu.Unlock()
 	if still {
 		t.Fatal("the claimed proc was not removed from the process map")
@@ -939,13 +939,13 @@ func TestTakeWarmOverflowHealAtomicGuard(t *testing.T) {
 
 	queued := assistantInput{id: "m-queued", text: "delivered but not started", queued: true, at: time.Now()}
 	p2 := &assistantProc{id: id, agent: "claude", stdin: &stdinBuf{}, written: []assistantInput{queued}}
-	n.procs[id] = p2
+	n.processes.Register(id, "", p2)
 	held, ok = n.takeWarmOverflowHeal(id, p2)
 	if ok || held != nil {
 		t.Fatalf("a proc holding a queued message must not be claimed: held=%v ok=%v", held, ok)
 	}
 	n.mu.Lock()
-	current := n.procs[id]
+	current := n.processes.Session(id)
 	n.mu.Unlock()
 	if current != p2 {
 		t.Fatal("the guarded proc was removed or replaced in the process map")
@@ -973,7 +973,7 @@ func TestAssistantCompactWarmOverflowQueuedMessageNotKilled(t *testing.T) {
 	in := &stdinBuf{}
 	queued := assistantInput{id: "m-queued", text: "the message already delivered to Claude", queued: true, at: time.Now()}
 	p := &assistantProc{id: id, agent: "claude", stdin: in, written: []assistantInput{queued}}
-	n.procs[id] = p
+	n.processes.Register(id, "", p)
 	path := writePruneFile(t, append(cleanTurn("one"), overflowTurnLines("x", "req", overflowFixtureText, true)...))
 	n.paths[id] = path
 	before := readPruneFile(t, path)
@@ -981,7 +981,7 @@ func TestAssistantCompactWarmOverflowQueuedMessageNotKilled(t *testing.T) {
 	if err := n.assistantCompact(context.Background(), id, true); err != nil {
 		t.Fatalf("assistantCompact with a queued message: %v", err)
 	}
-	if got := n.procs[id]; got != p {
+	if got := n.processes.Session(id); got != p {
 		t.Fatal("the process holding a queued message was stopped or replaced")
 	}
 	p.mu.Lock()

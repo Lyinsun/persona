@@ -21,7 +21,7 @@ func gateReadDefaultNode(t *testing.T) (*Node, *fakeHub, proto.AssistantLark) {
 	n := codexTestNode(t)
 	fh := withFakeHub(t, n)
 	n.setPolicy(cfg, time.Now().Add(time.Hour))
-	n.procs[testThread] = &assistantProc{id: testThread, agent: "claude", exited: make(chan struct{})}
+	n.processes.Register(testThread, "", &assistantProc{id: testThread, agent: "claude", exited: make(chan struct{})})
 	n.persistModes(testThread, proto.ModeDefault, "")
 	fh.answer = func(proto.Interaction) proto.Resolution { return proto.Resolution{Allow: boolp(false)} }
 	return n, fh, cfg

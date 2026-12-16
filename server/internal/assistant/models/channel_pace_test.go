@@ -9,6 +9,45 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
+func TestFleetChangedTurnRecordsShared429Cooldown(t *testing.T) {
+	ctx := t.Context()
+	comp := New(channelPaceTestHost{pools: map[string]GatewayQuotaPool{
+		"claude-gw": {Source: "shared", Provider: "claude"},
+	}})
+	var cfg assistantwire.TriageConfig
+	now := time.Date(2026, 12, 15, 13, 0, 0, 0, time.UTC)
+	row := proto.Session{
+		SessionID: "worker", Launcher: "claude-gw", Model: "claude-sonnet",
+		Status: proto.StatusDone, LastText: "Finished", UpdatedAt: now,
+	}
+	comp.ObserveFleetSessionTurn(ctx, "box", row, SessionTurnOutcome{}, cfg, now)
+
+	failed := row
+	failed.UpdatedAt = now.Add(time.Second)
+	failed.TurnError = "HTTP 429 Retry-After: 45"
+	failed.TurnErrorCode = proto.TurnErrorRateLimited
+	comp.ObserveFleetSessionTurn(ctx, "box", failed, SessionTurnOutcomeOf(&row), cfg, failed.UpdatedAt)
+	wantKey := assistantwire.ChannelPaceKey{Channel: "pool:shared:claude", Model: row.Model}
+	cooling := comp.ChannelPaceSnapshot(failed.UpdatedAt)
+	if len(cooling) != 1 || cooling[0].Key != wantKey || cooling[0].State != assistantwire.ChannelPaceCooling ||
+		cooling[0].CoolingUntil.Before(failed.UpdatedAt.Add(45*time.Second)) {
+		t.Fatalf("changed 429 turn did not arm the shared cooldown: %+v", cooling)
+	}
+
+	clean := row
+	clean.UpdatedAt = failed.UpdatedAt.Add(time.Second)
+	comp.ObserveFleetSessionTurn(ctx, "box", clean, SessionTurnOutcomeOf(&failed), cfg, clean.UpdatedAt)
+	ramp := comp.ChannelPaceSnapshot(clean.UpdatedAt)
+	if len(ramp) != 1 || ramp[0].State != assistantwire.ChannelPacePacing || ramp[0].RampRemaining == 0 {
+		t.Fatalf("clean turn did not start ramp-up: %+v", ramp)
+	}
+	replayAt := clean.UpdatedAt.Add(time.Second)
+	comp.ObserveFleetSessionTurn(ctx, "box", clean, SessionTurnOutcomeOf(&clean), cfg, replayAt)
+	if after := comp.ChannelPaceSnapshot(replayAt); len(after) != 1 || after[0].RampRemaining != ramp[0].RampRemaining {
+		t.Fatalf("replaying a clean turn advanced ramp-up: before %+v, after %+v", ramp, after)
+	}
+}
+
 func TestChannelPaceKeyPrecedenceAndSharedMultiWorkerRecovery(t *testing.T) {
 	ctx := context.Background()
 	comp := &Component{}

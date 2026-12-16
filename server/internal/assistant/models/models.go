@@ -163,10 +163,11 @@ func AgentsOverride(id string) bool { return id == PurposeAgent }
 
 const PurposeMain = dispatchcap.PurposeMain
 
-// LockModels protects model configuration while the settings tool and the schedule use the Locked methods.
+// LockModels remains for scheduled task grants and orphan task cleanup. Other callers use
+// ReadBinding and conditional edits owned by this component.
 func (c *Component) LockModels() { c.models.Mu.Lock() }
 
-// UnlockModels releases lockModels.
+// UnlockModels releases the scheduled task configuration lock.
 func (c *Component) UnlockModels() { c.models.Mu.Unlock() }
 
 // SetModelsSecret is the key the models seal launcher keys and derive channel key fingerprints with (secret.key).

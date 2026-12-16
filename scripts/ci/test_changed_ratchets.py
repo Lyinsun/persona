@@ -449,6 +449,17 @@ func (Module) Register(modapi.Host) error { return nil }
         self.commit("Remove the last entry")
         self.assertEqual(self.raised(), [])
 
+    def test_web_shell_debt_cannot_add_or_exchange_an_import_edge(self):
+        path = "web/shell-imports.baseline.json"
+        edge = "modules/demo/Page.tsx -> core/ChatSlots.tsx"
+        other = "modules/demo/Page.tsx -> core/ShellSlots.tsx"
+        self.on_main(lambda: self.json(path, [edge]))
+        self.git("merge", "-q", "main")
+        for candidate in ([edge, other], [other], []):
+            self.json(path, candidate)
+            self.commit("Update the recorded shell imports")
+            self.assertEqual(self.raised(), [path + ': adds "' + other + '"'] if candidate else [])
+
     def test_lines_list_items_and_lint_issues_never_grow(self):
         self.write(SHOTS, "# only shrinks\ndocs/a.png\ndocs/c.png\n")
         self.json("scripts/ci/migration_enum_baseline.json", {"hub": ["devices.kind", "devices.role"]})
@@ -954,6 +965,7 @@ class CoreUIGovernanceTests(CommandCase):
     @unittest.skipUnless(WEB_TS.is_file(), "requires the trusted Web TypeScript install")
     def test_conversation_row_marks_in_the_merge_tree(self):
         hosts = {
+            "web/src/views/ConversationRowDecorations.tsx": 'function renderConversationRowDecorations() { return <>%s</> }',
             "web/src/views/SidebarRows.tsx": 'function SessionRow() { const link = <RowTag>{title}%s</RowTag>; return link }',
             "web/src/views/assistant/AllChatsPopover.tsx":
                 'function AllChatsPopover() { return <a role="option">{title}%s</a> }',
@@ -1051,10 +1063,11 @@ class CoreUIGovernanceTests(CommandCase):
     @unittest.skipUnless(WEB_TS.is_file(), "requires the trusted Web TypeScript install")
     def test_live_conversation_rows_accept_style_edits_but_reject_visibility_bypasses(self):
         swift = native.VIEWS + "Assistant/"
-        web_gate = ("rowDisplay.directionBadge && ", "")
+        call = "{renderConversationRowDecorations("
         cases = {
-            "web/src/views/SidebarRows.tsx": web_gate,
-            "web/src/views/assistant/AllChatsPopover.tsx": web_gate,
+            "web/src/views/ConversationRowDecorations.tsx": ("rowDisplay.directionBadge && ", ""),
+            "web/src/views/SidebarRows.tsx": (call, "<PrioritySignal />" + call),
+            "web/src/views/assistant/AllChatsPopover.tsx": (call, "<PrioritySignal />" + call),
             swift + "AssistantSidebar.swift": ("if directionMarkVisible {", "if isDirection {"),
             swift + "AutoConversationsView.swift":
                 ("DirectionRowIndicator.isVisible(in: model, isDirection: isDirection)", "isDirection"),
@@ -1625,22 +1638,30 @@ class CoreUIGovernanceTests(CommandCase):
         catalog = placement.parity.CATALOG + "recommendation_navigation.go"
         sidebar = "web/src/views/sidebar-placements.ts"
         go_source, web_source = ((self.repo / path).read_text(encoding="utf-8") for path in (catalog, sidebar))
+        def run_check():
+            if WEB_TS.is_file():
+                code, _, error = self.ui()
+                return code, error
+            change = changed_ratchets.Change(changed_ratchets.Repository(self.repo), "main", "change")
+            failures, notes = changed_ratchets.ui_placement_failures(change)
+            self.assertFalse(notes)
+            return (1 if failures else 0), "\n".join(failures)
         self.write(catalog, go_source.replace('"core/navigation.theme", pinned', '"core/navigation.theme", /* unchanged */  pinned'))
         self.write(sidebar, web_source + '\nexport const unrelated = "more";\n')
         self.commit("Reformat the catalog and edit unrelated client logic")
-        self.assertEqual(self.ui()[0], 0)
+        self.assertEqual(run_check()[0], 0)
         self.write(catalog, go_source.replace('"core/navigation.theme", pinned', '"core/navigation.theme", hidden'))
         self.write(sidebar, web_source.replace('[NAV_THEME]: { defaultVisibility: "pinned"', '[NAV_THEME]: { defaultVisibility: "hidden"'))
         self.write(registry.PROJECTIONS, (ROOT / registry.PROJECTIONS).read_text(encoding="utf-8").replace(
             "core/navigation.theme=pinned", "core/navigation.theme=hidden"))
         self.commit("Remove an optional shortcut by default")
-        self.assertEqual(self.ui()[0], 0)
+        self.assertEqual(run_check()[0], 0)
         self.write(catalog, go_source.replace('"core/navigation.fullscreen", hidden', '"core/navigation.fullscreen", more'))
         self.write(sidebar, web_source.replace('[NAV_FULLSCREEN]: { defaultVisibility: "hidden"', '[NAV_FULLSCREEN]: { defaultVisibility: "more"'))
         self.write(registry.PROJECTIONS, (ROOT / registry.PROJECTIONS).read_text(encoding="utf-8").replace(
             "core/navigation.fullscreen=hidden", "core/navigation.fullscreen=more"))
         self.commit("Expose a hidden shortcut in More on both sides")
-        code, _, error = self.ui()
+        code, error = run_check()
         self.assertEqual(code, 1, error)
         self.assertEqual(error.count("hidden -> more"), 2, error)
 

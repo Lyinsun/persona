@@ -137,7 +137,7 @@ func TestAssistantRefusalStopMovesToTheNextModel(t *testing.T) {
 			n := assistantNode(t)
 			writeRefusalTranscript(t, n, id, refusalStopPrompt, refusalStopRow, tc.reply(`"isApiErrorMessage":true,`))
 			p := &assistantProc{id: id, agent: "claude", launcher: "claude", model: modelExecution{Model: "primary-model"}}
-			n.procs[id] = p
+			n.processes.Register(id, "", p)
 			kinds := n.claudeResultKinds(id)
 			if !slices.Contains(kinds, assistantRecordKind) {
 				t.Fatalf("the transcript's failed turn was not read: %v", kinds)

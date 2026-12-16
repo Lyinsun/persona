@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/approval"
+	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistant/settingcard"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -58,6 +59,19 @@ func (r BatchRequest) Changes() []BatchChange { return r.changes }
 func (r BatchRequest) Reason() string         { return r.reason }
 func (r BatchRequest) UserQuote() string      { return r.userQuote }
 func (r BatchRequest) Raw() json.RawMessage   { return r.raw }
+
+// PrepareBatchProfile rereads the profile for a menu proposal without expiring
+// the published profile or its pairing. Other batches keep their lazy reload.
+func (b *ProfileCache[P]) PrepareBatchProfile(ctx context.Context, req BatchRequest, store func() platform.Store, withDigest func(P, *int) P, logf func(string, ...any), unread error) error {
+	if !slices.ContainsFunc(req.changes, func(c BatchChange) bool { return c.key == "labs."+mainContextMenu.id }) {
+		b.Expire()
+		return nil
+	}
+	if _, ok := b.load(ctx, store, withDigest, logf, true); !ok {
+		return unread
+	}
+	return nil
+}
 
 // BatchCardEntry describes one effective change rendered onto a batch approval card.
 type BatchCardEntry struct {
@@ -121,7 +135,7 @@ func NewPreparedSetting(entry BatchCardEntry, class proto.DecisionClass, applyCh
 
 // BatchHooks bridges pure batch orchestration to the assistant service without widening Host.
 type BatchHooks struct {
-	withPlanCtx       func(context.Context) context.Context
+	withPlanCtx       func(context.Context, BatchRequest) (context.Context, error)
 	checkLocation     func(context.Context, string, string, json.RawMessage) error
 	loadTrust         func(context.Context) (map[string]bool, map[string]TrustHome, error)
 	lookupTrustDevice func(context.Context, string) TrustDevice
@@ -132,7 +146,7 @@ type BatchHooks struct {
 
 // NewBatchHooks constructs a BatchHooks value.
 func NewBatchHooks(
-	withPlanCtx func(context.Context) context.Context,
+	withPlanCtx func(context.Context, BatchRequest) (context.Context, error),
 	checkLocation func(context.Context, string, string, json.RawMessage) error,
 	loadTrust func(context.Context) (map[string]bool, map[string]TrustHome, error),
 	lookupTrustDevice func(context.Context, string) TrustDevice,
@@ -206,7 +220,11 @@ func (p *BatchPlan) ReplacementKey() string {
 func PrepareBatch(ctx context.Context, req BatchRequest, l i18n.Lang, hooks BatchHooks) (*BatchPlan, error) {
 	planCtx := ctx
 	if hooks.withPlanCtx != nil {
-		planCtx = hooks.withPlanCtx(ctx)
+		var err error
+		planCtx, err = hooks.withPlanCtx(ctx, req)
+		if err != nil {
+			return nil, err
+		}
 	}
 	seenNonTrust := map[string]struct{ key, action, value string }{}
 	type pendingTrust struct {
@@ -419,6 +437,11 @@ func ApplyBatch(ctx context.Context, req BatchRequest, l i18n.Lang, hooks BatchH
 			if appliedCount == 0 {
 				return "", runErr
 			}
+			// The approval coordinator interprets these sentinels as "nothing
+			// applied". After a successful item they describe only the failed item.
+			if errors.Is(runErr, approval.ErrStale) || errors.Is(runErr, approval.ErrNotApplied) {
+				runErr = errors.New(runErr.Error())
+			}
 			return "", fmt.Errorf("applied %d of %d changes before %s failed: %w", appliedCount, len(fresh.items), it.entry.key, runErr)
 		}
 		appliedCount++
@@ -428,7 +451,7 @@ func ApplyBatch(ctx context.Context, req BatchRequest, l i18n.Lang, hooks BatchH
 }
 
 // RunBatch validates req, asks for a single approval card when changes are needed, and applies
-// all changes atomically on approval.
+// the approved changes in order, reporting partial completion across resources.
 func RunBatch(
 	ctx context.Context,
 	h approvalHost,

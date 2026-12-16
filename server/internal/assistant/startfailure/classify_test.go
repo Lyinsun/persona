@@ -147,6 +147,7 @@ func TestClassifyWords(t *testing.T) {
 		{"directory /example/401 does not exist: an absolute path is required", KindDirectoryMissing(), EvidenceLegacy()},
 		{signInScreenFailure + " HTTP 429", KindSignedOut(), EvidenceLegacy()},
 		{"invalid model", KindRequestRejected(), EvidenceLegacy()},
+		{assistantwire.ConfigDirClaudeOnly, KindRequestRejected(), EvidenceLegacy()},
 		{"Agents can only start with a Claude Code or Codex launcher", KindRequestRejected(), EvidenceLegacy()},
 		{"invalid launcher work", KindRequestRejected(), EvidenceLegacy()},
 		{"invalid session id 401", KindRequestRejected(), EvidenceLegacy()},

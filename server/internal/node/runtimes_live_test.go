@@ -75,7 +75,8 @@ func TestRuntimeLiveForwardSanitizeAndCleanup(t *testing.T) {
 	var out liveTestBuf
 	n.peer = rpc.New("test", &out)
 	n.runtimes = newRuntimeRegistry()
-	host := &RuntimeHost{reg: n.runtimes, node: n, logger: log.New(io.Discard, "", 0)}
+	host := &RuntimeHost{reg: n.runtimes, logger: log.New(io.Discard, "", 0)}
+	host.hub.Bind(n)
 
 	h := n.runtimes.add(nil)
 	h.ready = true
@@ -295,7 +296,8 @@ func TestRuntimeLiveDoesNotOverrideClaudePane(t *testing.T) {
 	var out liveTestBuf
 	n.peer = rpc.New("test", &out)
 	n.runtimes = newRuntimeRegistry()
-	host := &RuntimeHost{reg: n.runtimes, node: n, logger: log.New(io.Discard, "", 0)}
+	host := &RuntimeHost{reg: n.runtimes, logger: log.New(io.Discard, "", 0)}
+	host.hub.Bind(n)
 	h := n.runtimes.add(nil)
 	h.ready = true
 	h.hello.Runtime = "ext"

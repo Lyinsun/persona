@@ -911,6 +911,10 @@ func (n *Node) codexAppRunningNow(home string) (running, complete bool) {
 	if home != "" && codexDesktopAvailable(home) {
 		return true, true
 	}
+	return n.codexDesktopProcessRunning(home)
+}
+
+func (n *Node) codexDesktopProcessRunning(home string) (running, complete bool) {
 	if n.codices == nil {
 		return false, true
 	}

@@ -349,7 +349,7 @@ func TestAssistantSessionRouteSkipsCodexTranscriptLookup(t *testing.T) {
 		t.Fatalf("non-assistant Codex session triggered %d stats, want 0", stats)
 	}
 	// An assistant-owned process must still be detected immediately.
-	n.procs[codexID] = &assistantProc{}
+	n.processes.Register(codexID, "", &assistantProc{})
 	if !n.isAssistantSessionIn(codexID, newCodexListPass()) {
 		t.Fatal("assistant-owned Codex session was not detected")
 	}

@@ -106,7 +106,7 @@ func TestRuntimeCompactionSettlementKeepsInFlightRowClassified(t *testing.T) {
 	if !ok {
 		t.Fatal("missing runtime owner")
 	}
-	unlock := n.typing.lock(id)
+	unlock := n.execution().Writes().Take(id)
 	compact, err := n.startRuntimeCompactionLocked(t.Context(), host, id, true, true, false)
 	unlock()
 	if err != nil {
@@ -448,7 +448,7 @@ func TestSilentRuntimeCompactionSettledByEventDespiteUnknownStatus(t *testing.T)
 	if !ok {
 		t.Fatal("missing runtime owner")
 	}
-	unlock := n.typing.lock(id)
+	unlock := n.execution().Writes().Take(id)
 	compaction, err := n.startRuntimeCompactionLocked(t.Context(), rtHost, id, true, true, false)
 	unlock()
 	if err != nil {
@@ -754,7 +754,7 @@ func TestAssistantRuntimeCompactionKeepsSilentStatus(t *testing.T) {
 	if !ok {
 		t.Fatal("missing runtime owner")
 	}
-	unlock := n.typing.lock(id)
+	unlock := n.execution().Writes().Take(id)
 	compaction, err := n.startRuntimeCompactionLocked(t.Context(), host, id, true, true, false)
 	unlock()
 	if err != nil {

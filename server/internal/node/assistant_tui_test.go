@@ -612,7 +612,7 @@ func TestInteractiveClaudeCodeDescendsFromTheBridge(t *testing.T) {
 	}
 	n := codexTestNode(t)
 	n.mu.Lock()
-	n.procs["main-chat"] = &assistantProc{id: "main-chat", cmd: &exec.Cmd{Process: self}}
+	n.processes.Register("main-chat", "", &assistantProc{id: "main-chat", cmd: &exec.Cmd{Process: self}})
 	n.mu.Unlock()
 	for _, path := range []string{os.Getenv("PATH"), slow + string(os.PathListSeparator) + os.Getenv("PATH")} {
 		t.Setenv("PATH", path)

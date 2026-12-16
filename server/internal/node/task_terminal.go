@@ -98,12 +98,12 @@ func (n *Node) closeTaskTerminal(ctx context.Context, target devicewire.TaskTerm
 	if host.ParsePane(target.PaneID).Kind == host.Herdr && !n.terminalReclaimAllowed(ctx, id, agentTerminalGrace()) {
 		return skipped
 	}
-	release, ok := n.recovery.tryLock(id)
+	release, ok := n.execution().Recovery().TryTake(id)
 	if !ok {
 		return skipped
 	}
 	defer release()
-	unlock, ok := n.typing.tryLock(id)
+	unlock, ok := n.execution().Writes().TryTake(id)
 	if !ok {
 		return skipped
 	}

@@ -157,13 +157,13 @@ func (n *Node) wakeEffortChange(s *proto.Session) {
 }
 
 func (n *Node) tryEffortChange(id string) {
-	unlock, ok := n.typing.tryLock(id)
+	unlock, ok := n.execution().Writes().TryTake(id)
 	if !ok {
 		return
 	}
 	defer unlock()
 	share := n.switches()
-	unlockEffort, ok := share.modesInput.tryLock(id)
+	unlockEffort, ok := share.modesInput.TryTake(id)
 	if !ok {
 		return
 	}

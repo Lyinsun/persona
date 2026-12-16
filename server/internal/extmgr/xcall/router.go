@@ -351,7 +351,7 @@ func (r *Router) RegisterCaller(decl CallerDeclaration) (Generation, error) {
 	if decl.Runtime != extwire.XCallRuntimeHub {
 		return 0, newCallError(extwire.XCallErrInvalidRequest, ErrInvalidRequest, "caller runtime must be hub", false, nil)
 	}
-	if !hostcontract.ExtensionID(decl.Extension).Valid() {
+	if !hostcontract.ModuleExtensionID(decl.Extension).Valid() {
 		return 0, newCallError(extwire.XCallErrInvalidRequest, ErrInvalidRequest, "invalid caller extension ID", false, nil)
 	}
 	if decl.Version != "" {
@@ -364,7 +364,7 @@ func (r *Router) RegisterCaller(decl CallerDeclaration) (Generation, error) {
 	}
 	deps := make(map[wireids.ExtensionID]versionMatcher, len(decl.Depends))
 	for _, dep := range decl.Depends {
-		if !hostcontract.ExtensionID(dep.Target).Valid() || dep.Target == decl.Extension {
+		if !hostcontract.ModuleExtensionID(dep.Target).Valid() || dep.Target == decl.Extension {
 			return 0, newCallError(extwire.XCallErrInvalidRequest, ErrInvalidRequest, "invalid caller dependency target", false, nil)
 		}
 		if _, dup := deps[dep.Target]; dup {
@@ -423,7 +423,7 @@ func (r *Router) RegisterTargetServices(extensionID wireids.ExtensionID, extensi
 	if dispatcher == nil {
 		return 0, newCallError(extwire.XCallErrInvalidRequest, ErrInvalidRequest, "target dispatcher is required", false, nil)
 	}
-	if !hostcontract.ExtensionID(extensionID).Valid() {
+	if !hostcontract.ModuleExtensionID(extensionID).Valid() {
 		return 0, newCallError(extwire.XCallErrInvalidRequest, ErrInvalidRequest, "invalid target extension ID", false, nil)
 	}
 	if _, err := extension.ParseVersion(extensionVersion); err != nil {
@@ -454,7 +454,7 @@ func (r *Router) RegisterTargetServices(extensionID wireids.ExtensionID, extensi
 	if !r.enabled || r.guard == nil {
 		return 0, newCallError(extwire.XCallErrDisabled, ErrDisabled, "cross-extension RPC is disabled", false, nil)
 	}
-	gen, err := r.guard.Enable(hostcontract.ExtensionID(extensionID), perms...)
+	gen, err := r.guard.Enable(hostcontract.ModuleExtensionID(extensionID), perms...)
 	if err != nil {
 		if errors.Is(err, hostguard.ErrDisabled) {
 			return 0, newCallError(extwire.XCallErrDisabled, ErrDisabled, "cross-extension RPC is disabled", false, err)
@@ -492,7 +492,7 @@ func (r *Router) DisableTarget(extensionID wireids.ExtensionID) {
 	guard := r.guard
 	r.mu.Unlock()
 	if guard != nil {
-		guard.Disable(hostcontract.ExtensionID(extensionID))
+		guard.Disable(hostcontract.ModuleExtensionID(extensionID))
 	}
 }
 
@@ -530,10 +530,10 @@ func (r *Router) Invoke(ctx context.Context, caller CallerContext, req InvokePar
 	if caller.runtime != extwire.XCallRuntimeHub {
 		return InvokeResult{}, newCallError(extwire.XCallErrInvalidRequest, ErrInvalidRequest, "caller runtime must be hub", false, nil)
 	}
-	if !hostcontract.ExtensionID(caller.extension).Valid() || !caller.generation.Valid() {
+	if !hostcontract.ModuleExtensionID(caller.extension).Valid() || !caller.generation.Valid() {
 		return InvokeResult{}, newCallError(extwire.XCallErrInvalidRequest, ErrInvalidRequest, "invalid host caller identity", false, nil)
 	}
-	if !hostcontract.ExtensionID(req.Target).Valid() || !req.Service.Valid() || !req.Method.Valid() {
+	if !hostcontract.ModuleExtensionID(req.Target).Valid() || !req.Service.Valid() || !req.Method.Valid() {
 		return InvokeResult{}, newCallError(extwire.XCallErrInvalidRequest, ErrInvalidRequest, "invalid target, service or method", false, nil)
 	}
 	if req.TimeoutMS < 0 {
@@ -722,7 +722,7 @@ func (r *Router) Invoke(ctx context.Context, caller CallerContext, req InvokePar
 	}
 
 	guardCtx, err := hostcontract.NewContext(
-		hostcontract.ExtensionID(req.Target),
+		hostcontract.ModuleExtensionID(req.Target),
 		hostcontract.InvocationID(invocationID),
 		hostcontract.Method("xcall."+string(req.Service)+"."+string(req.Method)),
 		targetGen,

@@ -222,7 +222,7 @@ func TestNewAgentWithTheDesktopLauncherStartsTheSessionInTheApp(t *testing.T) {
 	defer func() {
 		waitFor(t, "the first message in the session's inbox", firstMessageReceived)
 		waitFor(t, "the desktop session's first send to finish", func() bool {
-			unlock, ok := n.typing.tryLock(s.SessionID)
+			unlock, ok := n.execution().Writes().TryTake(s.SessionID)
 			if ok {
 				unlock()
 			}

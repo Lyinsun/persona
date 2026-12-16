@@ -102,29 +102,6 @@ func Unknown(status int, body []byte) Outcome {
 	return Outcome{status: status, body: bytes.Clone(body), disposition: dispositionUnknown}
 }
 
-// ClassifyHTTP inspects a captured HTTP response written by the start handler and classifies it into Done, Retryable,
-// Unknown, or Failed.
-func ClassifyHTTP(status int, body []byte, uncertain bool) Outcome {
-	if status == 0 {
-		status = http.StatusOK
-	}
-	if status >= 200 && status < 300 {
-		return Done(status, body)
-	}
-	var parsed struct {
-		Delivered string `json:"delivered"`
-		Retryable bool   `json:"retryable"`
-	}
-	_ = json.Unmarshal(body, &parsed)
-	if uncertain || parsed.Delivered == "unknown" || parsed.Delivered == "yes" {
-		return Unknown(status, body)
-	}
-	if parsed.Delivered == "none" && parsed.Retryable {
-		return Retryable(status, body)
-	}
-	return Failed(status, body)
-}
-
 // storedResult keeps the exact HTTP status and raw response bytes as a JSON object (satisfying jsonb_typeof = object).
 type storedResult struct {
 	Status int    `json:"status"`

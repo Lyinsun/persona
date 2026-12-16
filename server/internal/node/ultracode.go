@@ -644,7 +644,7 @@ func (n *Node) applyUltracode(ctx context.Context, id, pane string) (typed bool,
 		}
 		return true, uncertain(err)
 	}
-	n.typing.typed(pane, cmd)
+	n.execution().Input().Typed(pane, cmd)
 	var value *bool
 	var rejected bool
 	for range 15 {

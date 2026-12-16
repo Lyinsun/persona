@@ -16,6 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/hometerm"
 	"github.com/nwverse/persona/server/internal/assistant/inboxreconcile"
 	"github.com/nwverse/persona/server/internal/assistant/knowledge"
+	"github.com/nwverse/persona/server/internal/assistant/larkxdm"
 	"github.com/nwverse/persona/server/internal/assistant/meetingtools"
 	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
 	"github.com/nwverse/persona/server/internal/assistant/phonetools"
@@ -270,6 +271,9 @@ func (s *Service) sessionMCPToolsVisible(ctx context.Context, machine, session s
 				return nil, err
 			}
 			tools = append(tools, replies...)
+			if ctx.Value(asideCallerKey{}) == nil && larkxComponent(s).HasFullSession(ctx, session) {
+				tools = append(tools, larkxdm.Tools()...)
+			}
 			tools = append(tools, s.healthTools(ctx, machine, session)...)
 			tools = append(tools, s.externalSources().SourceTools(ctx, machine, session)...)
 			tools = append(tools, s.externalSources().WatchTools(ctx, machine, session)...)
@@ -521,6 +525,9 @@ func (s *Service) mcpCallWithOrigin(ctx context.Context, machine, session, name 
 		return s.dispatchTool(ctx, machine, session, name, args)
 	}
 	// Per-conversation tools (not in Tools; handlers enforce eligibility) and the assistant's own tools.
+	if assistant && name == larkxdm.ReplyTool && ctx.Value(asideCallerKey{}) == nil {
+		return larkxComponent(s).ReplyCallBySession(ctx, session, name, args)
+	}
 	if assistant && (name == channelroute.ReplyTool || name == spaceStateTool || name == spacereview.ToolName || name == inboxreconcile.ToolName || name == hometerm.ToolName || slices.Contains(healthToolNames, name) || s.isOwnTool(ctx, toolfold.SOTAAuthority(name))) {
 		return s.Tool(ctx, ToolCall{Name: name, Arguments: args, MachineID: machine, SessionID: session})
 	}

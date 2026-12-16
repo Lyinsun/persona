@@ -254,7 +254,7 @@ func TestLarkDownloadPolicyMatrix(t *testing.T) {
 
 		// 2. origin:inbox session -> DENY (Hard Redline 3)
 		nInbox, fhInbox, _, workInbox := newDownloadPolicyTestNode(t, proto.CommandGatePolicy{AllowLocalDownloadPaths: true}, proto.ModeDefault)
-		nInbox.procs[testThread].origin = originInbox
+		nInbox.processes.Session(testThread).origin = originInbox
 		res, err = nInbox.larkCheckOutcome(context.Background(), testThread, workInbox, cmd,
 			proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)})
 		if err != nil || res.decision != "deny" || len(fhInbox.interactions()) != 0 {

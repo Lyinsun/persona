@@ -314,5 +314,21 @@
   "switch_all_pick_source_chat": "聊天命令设置的",
   "switch_all_pick_source_last_good": "恢复到上次可用设置",
   "reversible_settings_title": "允许助手更改可撤销的设置",
-  "reversible_settings_hint": "部分界面和实验室设置无需确认。可以请助手撤销更改。"
+  "reversible_settings_hint": "部分界面和实验室设置无需确认。可以请助手撤销更改。",
+  "fleet_all_blocked_title": "默认通道「{name}」在所有在线电脑上均阻塞",
+  "fleet_partial_blocked_title": "默认通道「{name}」在部分电脑上阻塞",
+  "fleet_blocked_badge": "{blocked}/{total} 台机阻塞 · {reason}",
+  "fleet_blocked_badge_count": "{blocked}/{total} 台机阻塞",
+  "fleet_blocked_badge_all": "全网阻塞 · {reason}",
+  "fleet_all_blocked_desc": "当前默认编程通道全网不可用（{reason}），新建或派发的 Agent 将无法启动。建议一键切换到可用通道。",
+  "fleet_partial_blocked_desc": "部分在线电脑无法通过此通道启动（{reason}），其余健康电脑仍可正常使用。",
+  "fleet_switch_action": "切换默认通道为 {name}",
+  "fleet_fallback_healthy": "{healthy}/{total} 台机健康",
+  "fleet_switched": "已将默认编程通道切换为「{name}」",
+  "fleet_kind_timeout": "超时",
+  "fleet_kind_auth": "凭证被拒绝",
+  "fleet_kind_model_route": "模型路由不可用",
+  "fleet_kind_not_in_terminal": "终端不可用",
+  "fleet_kind_cli_outdated": "版本过旧",
+  "fleet_kind_other": "检查未通过"
 }

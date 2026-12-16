@@ -56,7 +56,7 @@ func runtimeCLIRig(t *testing.T, mode string, space, remote bool) (*Node, *fakeH
 	n.setPolicy(proto.AssistantLark{CLI: &proto.LarkCLI{Bin: real, Profile: "work"}}, n.policy.Snapshot().FetchedAt())
 	n.setPolicy(n.policyConfig(), time.Now().Add(time.Hour))
 	n.larkRisks = map[string]string{"work\x00docs +update": "write", "work\x00docs list": "read", "work\x00docs get": "read", "work\x00docs search": "read", "work\x00im +messages-send": "write", "work\x00drive files delete": "high-risk-write", "work\x00docs dangerous": "high-risk-write", "work\x00custom unknown": ""}
-	n.procs[testThread] = &assistantProc{id: testThread, agent: "claude", cwd: cwd, exited: make(chan struct{})}
+	n.processes.Register(testThread, "", &assistantProc{id: testThread, agent: "claude", cwd: cwd, exited: make(chan struct{})})
 	n.noteModes(testThread, mode, "")
 	exe, err := os.Executable()
 	if err != nil {
@@ -316,7 +316,7 @@ func TestLarkCLIRuntimeCodexBypassWithoutCommandCallback(t *testing.T) {
 		t.Fatal("test must cover native Codex approvals disabled")
 	}
 	n, hub, cwd, base, calls := runtimeCLIRig(t, proto.ModeBypass, false, false)
-	n.procs[testThread].agent = "cx_test"
+	n.processes.Session(testThread).agent = "cx_test"
 	// Native Codex approvals are disabled, so the child shim itself is the gate. The reconciled owner-send
 	// red line still raises one phone card and, with the test hub refusing, the send never reaches the CLI.
 	err := runRuntimeScript(t, cwd, base, "import subprocess\nsubprocess.run(['lark-cli','im','+messages-send','--as','user','--text','hello'],check=True)\n")

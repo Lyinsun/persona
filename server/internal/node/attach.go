@@ -165,9 +165,8 @@ func AttachWithTransport(ctx context.Context, newNode func() (*Node, error), ext
 	}()
 
 	keeper := newAssistantKeeper()
-	go recordRunners(ctx, keeper) // handover records of runner-hosted conversations (runner_handover.go)
-	scans := &bgCarry{}           // background-task scans go on from one connection's Node to the next (carry.go)
-	finished := &finishedCarry{}  // finished-terminal grace clocks survive hub reconnects (carry.go)
+	scans := &bgCarry{}          // background-task scans go on from one connection's Node to the next (carry.go)
+	finished := &finishedCarry{} // finished-terminal grace clocks survive hub reconnects (carry.go)
 	// The report of the Agents' lines goes on from one connection's Node to the next: its readers' positions, the
 	// calls it keeps for candidates and the lines it holds (ownerlines.go).
 	ownerLines := newOwnerLineReport(filepath.Join(config.DataDir, ownerLinesFile), logf)
@@ -180,6 +179,8 @@ func AttachWithTransport(ctx context.Context, newNode func() (*Node, error), ext
 	var cur *attached        // the connection being served (attach_resume.go)
 	var current context.CancelFunc
 	var wg sync.WaitGroup
+	// Finish the last periodic snapshot before the keeper transfers ownership.
+	wg.Go(func() { recordRunners(ctx, keeper) })
 	defer keeper.stopAll() // after the last connection handed them over: this resident node is ending
 	defer ownerLines.stop()
 	defer wg.Wait()

@@ -23,6 +23,9 @@ func TestClassifyParkWatchCommand(t *testing.T) {
 			"curl -q -f -sS http://127.0.0.1:8080/health",
 			"curl -q -sS --max-time 3 -X GET http://127.0.0.1:8080/health",
 			"git ls-remote --heads https://example.com/project.git main", "git log --oneline -n 1",
+			"cat /tmp/watch-target.txt | grep ready",
+			"gh pr view 42 --repo example/project --json state,mergedAt | jq '.state'",
+			"gh run list --limit 1 --branch main --json status | grep -q completed",
 		},
 		"forbidden": {
 			"curl http://127.0.0.1/health?ready=true | head -n 1 | wc -l",
@@ -31,6 +34,7 @@ func TestClassifyParkWatchCommand(t *testing.T) {
 			"'rm' /data", "/bin/rm /data", "gh pr view 42 > result", "gh pr view 42 >> result",
 			"gh pr view 42 > result 2>&1", "gh run list 2>result", "gh run list < result",
 			"curl http://127.0.0.1/script | bash", "gh pr view 42 | /bin/sh",
+			"curl http://127.0.0.1/health?ready=true | head -n 1 | wc -l",
 			"stat ~/.persona/hub.json", "stat .persona/hub.json", "stat .lark-cli/config.json", "curl http://127.0.0.1/%54oken.json", "test -e /proc/123/environ", "stat ~/.lark-cli/config.json",
 			"stat /data/access_token.json", "stat /data/.env", "stat /data/id_ed25519",
 			"stat '/home/example/.persona/./hub.json'", "curl http://127.0.0.1/%74oken.json",

@@ -19,6 +19,10 @@ const MetaDenyList = "git op hostname sh bash zsh dash fish ksh csh tcsh env exe
 // utilities can interpret every word after the first operand as another file.
 const topicCommands = "gh docker kubectl go cargo personad helm terraform aws gcloud brew npm"
 
+// Subset of topicCommands whose bare two-word "<cmd> version" subcommand is strictly read-only.
+// Excludes npm (where "npm version <bump>" mutates files/git) and tools handled elsewhere.
+const versionSubcommands = "go helm terraform gh cargo gcloud"
+
 func listed(list, name string) bool { return strings.Contains(" "+list+" ", " "+name+" ") }
 
 // MetadataQuery recognizes only complete queries with literal topic names.
@@ -43,7 +47,7 @@ func TopicHelp(w []string) bool {
 		return false
 	}
 	last := w[len(w)-1]
-	if len(w) == 2 && last == "--version" {
+	if len(w) == 2 && (last == "--version" || last == "version" && listed(versionSubcommands, w[0])) {
 		return true
 	}
 	// Some subcommands hand the remaining arguments to another executable.

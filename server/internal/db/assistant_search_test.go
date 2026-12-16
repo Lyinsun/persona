@@ -94,7 +94,8 @@ func TestAssistantSearchIndex(t *testing.T) {
 		t.Fatalf("after purging: %+v", cursors)
 	}
 
-	// a reset (search-reindex, #6340): emptied like a purge, and counted, so a running manager lets go of its cursors
+	// a reset (search-reindex, #6340): counted, and queued as an online staged rebuild that leaves the live index
+	// serving searches until its stage swaps in
 	if n, err := d.SearchReset(ctx); err != nil || n != 0 {
 		t.Fatalf("resets before the first: %d, %v", n, err)
 	}
@@ -109,14 +110,21 @@ func TestAssistantSearchIndex(t *testing.T) {
 			t.Fatalf("resets %d (%v), want %d", n, err, want)
 		}
 	}
-	if got := search([]string{"bluelane"}, "trip"); got != nil {
-		t.Fatalf("after a reset: %v", got)
+	if got := search([]string{"bluelane"}, "trip"); len(got) != 1 || got[0] != "trip/1 of 1" {
+		t.Fatalf("reset emptied the live index: %v", got)
 	}
-	if cursors, _ := d.SearchCursors(ctx); len(cursors) != 0 {
-		t.Fatalf("cursors after a reset: %+v", cursors)
+	if cursors, _ := d.SearchCursors(ctx); len(cursors) != 1 || cursors[0].SessionID != "trip" {
+		t.Fatalf("live cursors after a reset: %+v", cursors)
+	}
+	rb, ok, err := d.SearchRebuildState(ctx)
+	if err != nil || !ok || rb.TargetReset != 2 || rb.Generation != "reset-2" {
+		t.Fatalf("rebuild state after resets: %+v ok=%v err=%v", rb, ok, err)
 	}
 	if err := d.PurgeSearch(ctx); err != nil {
 		t.Fatal(err)
+	}
+	if _, ok, _ := d.SearchRebuildState(ctx); ok {
+		t.Fatal("purge left a rebuild state")
 	}
 	if n, _ := d.SearchReset(ctx); n != 2 {
 		t.Fatalf("a purge counted as a reset: %d", n)
@@ -225,5 +233,131 @@ func TestAssistantSearchStrongMigrationRewindsOnlyWhatMayChange(t *testing.T) {
 	}
 	if n, err := d.SearchReset(ctx); err != nil || n != before {
 		t.Fatalf("resets %d (before %d), %v", n, before, err)
+	}
+}
+
+// Incremental indexing keeps row checksums and the rolling prefix hash, prunes only the diverged tail, and swaps a
+// staged full rebuild into the live generation atomically while deleting conversations from both generations.
+func TestAssistantSearchIncrementalAndStagedRebuild(t *testing.T) {
+	ctx := context.Background()
+	d, err := Open(ctx, freshDatabase(t), ManagerSet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	at := time.Date(2026, 11, 14, 9, 0, 0, 0, time.UTC)
+	chain := ""
+	mk := func(seq int, word string) SearchItemRow {
+		r := SearchItemRow{Seq: seq, ItemID: fmt.Sprintf("i%d#0", seq), Role: "user", TS: at.Add(time.Duration(seq) * time.Minute),
+			Body: fmt.Sprintf("%s %d", word, seq), Folded: fmt.Sprintf("%s %d", word, seq)}
+		r.Checksum = SearchRowChecksum(r.Seq, r.ItemID, r.Role, r.Body, r.Folded)
+		chain = SearchPrefixHash(chain, r.Checksum)
+		r.PrefixHash = chain
+		return r
+	}
+	// The Go checksum formulas match the SQL migration backfill expression byte for byte.
+	var sqlChecksum, sqlPrefix string
+	if err := d.pool.QueryRow(ctx, `SELECT encode(sha256(convert_to($1::text || chr(31) || $2 || chr(31) || $3 || chr(31) || $4 || chr(31) || $5, 'UTF8')), 'hex')`,
+		"1", "i1#0", "user", "alpha 1", "alpha 1").Scan(&sqlChecksum); err != nil {
+		t.Fatal(err)
+	}
+	if goChecksum := SearchRowChecksum(1, "i1#0", "user", "alpha 1", "alpha 1"); sqlChecksum != goChecksum {
+		t.Fatalf("SQL checksum %s != Go %s", sqlChecksum, goChecksum)
+	}
+	if err := d.pool.QueryRow(ctx, `SELECT encode(sha256(convert_to($1 || chr(31) || $2, 'UTF8')), 'hex')`, "prev", sqlChecksum).Scan(&sqlPrefix); err != nil {
+		t.Fatal(err)
+	}
+	if goPrefix := SearchPrefixHash("prev", sqlChecksum); sqlPrefix != goPrefix {
+		t.Fatalf("SQL prefix %s != Go %s", sqlPrefix, goPrefix)
+	}
+
+	var rows []SearchItemRow
+	for seq := 1; seq <= 5; seq++ {
+		rows = append(rows, mk(seq, "alpha"))
+	}
+	if err := d.PutSearchPage(ctx, "server", "trip", "h1", 5, chain, rows); err != nil {
+		t.Fatal(err)
+	}
+	got, err := d.SearchIndexRowsAfter(ctx, "server", "trip", -1, "", 10)
+	if err != nil || len(got) != 5 {
+		t.Fatalf("rows after: %+v %v", got, err)
+	}
+	if got[4].Checksum == "" || got[4].PrefixHash != chain {
+		t.Fatalf("stored fingerprints: %+v", got[4])
+	}
+	if got[0].Checksum != SearchRowChecksum(1, "i1#0", "user", "alpha 1", "alpha 1") {
+		t.Fatalf("stored checksum mismatch: %+v", got[0])
+	}
+	// Tail revision: prune seq >= 4, keep the verified prefix and its prefix hash.
+	if err := d.PruneSearchTail(ctx, "server", "trip", "h2", 4, got[2].PrefixHash); err != nil {
+		t.Fatal(err)
+	}
+	cursors, err := d.SearchCursors(ctx)
+	if err != nil || len(cursors) != 1 || cursors[0].History != "h2" || cursors[0].AfterSeq != 3 || cursors[0].PrefixHash != got[2].PrefixHash {
+		t.Fatalf("cursor after prune: %+v %v", cursors, err)
+	}
+	remaining, _ := d.SearchIndexRowsAfter(ctx, "server", "trip", -1, "", 10)
+	if len(remaining) != 3 || remaining[2].Seq != 3 {
+		t.Fatalf("rows after prune: %+v", remaining)
+	}
+	// Resume forward from divergeSeq-1 with the new tail.
+	chain = remaining[2].PrefixHash
+	r4 := mk(4, "beta")
+	if err := d.PutSearchPage(ctx, "server", "trip", "h2", 4, chain, []SearchItemRow{r4}); err != nil {
+		t.Fatal(err)
+	}
+	if hits, _ := d.SearchAssistantItems(ctx, []string{"server"}, []string{"trip"}, []string{"beta"}, 5); len(hits) != 1 || hits[0].Seq != 4 {
+		t.Fatalf("new tail hit: %+v", hits)
+	}
+
+	// Staged rebuild: the live generation keeps serving while the stage builds; deletion removes both; swap replaces
+	// the live generation in one transaction.
+	if err := d.PutSearchPage(ctx, "server", "gone", "h1", 1, chain, []SearchItemRow{{Seq: 1, ItemID: "g1", Role: "user", Body: "gamma", Folded: "gamma"}}); err != nil {
+		t.Fatal(err)
+	}
+	_ = d.ResetSearch(ctx) // create rebuild request (increments reset count)
+	if err := d.PutSearchStagePage(ctx, "server", "trip", "h3", 1, "stageprefix", []SearchItemRow{{Seq: 1, ItemID: "s1", Role: "user", Body: "delta", Folded: "delta", Checksum: SearchRowChecksum(1, "s1", "user", "delta", "delta"), PrefixHash: "stageprefix"}}); err != nil {
+		t.Fatal(err)
+	}
+	if hits, _ := d.SearchAssistantItems(ctx, []string{"server"}, []string{"trip"}, []string{"delta"}, 5); len(hits) != 0 {
+		t.Fatalf("staged row visible before swap: %+v", hits)
+	}
+	if hits, _ := d.SearchAssistantItems(ctx, []string{"server"}, []string{"trip"}, []string{"beta"}, 5); len(hits) != 1 {
+		t.Fatalf("live row lost during rebuild: %+v", hits)
+	}
+	if err := d.PutSearchStagePage(ctx, "server", "gone", "h1", 1, "goneStage", []SearchItemRow{{Seq: 1, ItemID: "gs1", Role: "user", Body: "gamma", Folded: "gamma"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.DropSearchConversation(ctx, "server", "gone"); err != nil {
+		t.Fatal(err)
+	}
+	if rows, _ := d.SearchStageIndexRowsAfter(ctx, "server", "gone", -1, "", 10); len(rows) != 0 {
+		t.Fatalf("deletion left staged rows: %+v", rows)
+	}
+	if rows, _ := d.SearchIndexRowsAfter(ctx, "server", "gone", -1, "", 10); len(rows) != 0 {
+		t.Fatalf("deletion left live rows: %+v", rows)
+	}
+	// Complete the stage with a caught-up cursor, then swap atomically.
+	if err := d.PutSearchStagePage(ctx, "server", "trip", "h3", 2, "stageprefix2", nil); err != nil {
+		t.Fatal(err)
+	}
+	// A staged conversation deleted in the ledger must not be resurrected by the swap.
+	if err := d.PutConversationDeletion(ctx, "server", "gone", []byte(`{"machine":"server","id":"gone","at":"2026-11-14T09:00:00Z"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.SwapSearchStage(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, _ := d.SearchRebuildState(ctx); ok {
+		t.Fatal("swap left rebuild state")
+	}
+	if hits, _ := d.SearchAssistantItems(ctx, []string{"server"}, []string{"trip"}, []string{"delta"}, 5); len(hits) != 1 {
+		t.Fatalf("staged generation not live after swap: %+v", hits)
+	}
+	if hits, _ := d.SearchAssistantItems(ctx, []string{"server"}, []string{"trip"}, []string{"beta"}, 5); len(hits) != 0 {
+		t.Fatalf("old live row survived swap: %+v", hits)
+	}
+	if rows, _ := d.SearchStageIndexRowsAfter(ctx, "server", "trip", -1, "", 10); len(rows) != 0 {
+		t.Fatalf("stage not cleared by swap: %+v", rows)
 	}
 }

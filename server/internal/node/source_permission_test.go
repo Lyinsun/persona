@@ -540,7 +540,7 @@ func TestSourcePermissionHubProcsMismatchDoesNotPoisonOtherCallers(t *testing.T)
 	// Unrelated caller sidA on its own PID must NOT be poisoned by otherPID's mismatch.
 	proof := n.sourcePermissionIn([]int{os.Getpid()}, sidA, "a2a_send", args)
 	if !proof.Matches(sidA, "a2a_send", args) || proof.Class != peerModeBypass {
-		t.Fatalf("hub n.procs mismatch poisoned unrelated caller: %+v", proof)
+		t.Fatalf("process directory mismatch affected an unrelated caller: %+v", proof)
 	}
 	// A caller whose own lineage passes through the ambiguous PID still fails closed.
 	if otherMark != "" {

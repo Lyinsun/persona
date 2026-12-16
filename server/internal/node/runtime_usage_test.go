@@ -22,7 +22,8 @@ func TestRuntimeUsageReport(t *testing.T) {
 	h.hello.Runtime = "toy"
 	h.hello.Agent = "grok"
 	n.runtimes.setSessions(h, []proto.Session{{SessionID: "s1", Agent: "grok"}, {SessionID: "s2", Agent: "grok"}})
-	host := &RuntimeHost{reg: n.runtimes, node: n}
+	host := &RuntimeHost{reg: n.runtimes}
+	host.hub.Bind(n)
 	stamp := time.Now().UTC().Format(time.RFC3339Nano)
 	report := func(id, key string) map[string]any {
 		return map[string]any{"session_id": id, "request_id": key, "ts": stamp, "model": "model", "input": 10, "output": 20, "cache_read": 30, "cache_write": 40, "reasoning": 7}

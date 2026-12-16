@@ -3,10 +3,10 @@ package node
 import (
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -22,8 +22,7 @@ type historyTurn struct {
 	items              [][2]string // kind, JSON
 }
 
-// writeCodexHistory writes the App's history database in home, inserting the items in reverse order: the history is
-// read in the order of their ordinals, not of their rows.
+// writeCodexHistory inserts items in reverse order to exercise ordinal-based reads.
 func writeCodexHistory(t *testing.T, home string, turns []historyTurn) {
 	t.Helper()
 	q := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
@@ -486,9 +485,7 @@ func TestCodexAppChatWithoutReadableHistoryHasNoTranscript(t *testing.T) {
 			project := t.TempDir()
 			writeCodexApp(t, home, project, codexAppSchema+codexAppRow(appChat, "", project, "Alpha chat", time.Now(), 0))
 			if sql != "" {
-				if out, err := exec.Command(sqlite3WithJSON(t), filepath.Join(home, "thread_history_1.sqlite"), sql).CombinedOutput(); err != nil {
-					t.Fatalf("sqlite3: %v: %s", err, out)
-				}
+				sqliteWrite(t, filepath.Join(home, "thread_history_1.sqlite"), sql)
 			}
 			var id string
 			for _, s := range n.codexSessions(map[string]bool{}) {
@@ -565,6 +562,8 @@ func TestCodexAppChatFailedTurnAndRunningOnly(t *testing.T) {
 	if _, err := n.file(ids[appOld]); err == nil {
 		t.Fatal("a transcript for a chat whose only turn still runs")
 	}
+	n.codices.scan = func() []codexProcess { return []codexProcess{{home: home, desktop: true}} }
+	sqliteWrite(t, codexHistoryDBPath(home), "UPDATE thread_items SET created_at_ms = CAST(strftime('%s','now') AS INTEGER) * 1000;")
 	hub := withHub(t, n)
 	if err := n.watch(ids[appOld], 0); err != nil {
 		t.Fatal(err)
@@ -689,46 +688,51 @@ func TestWatchedCodexAppHistoryShowsTheLatestActiveReply(t *testing.T) {
 	const segmentID = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
 	segment := strings.TrimSuffix(base, ".jsonl") + "_" + segmentID + ".jsonl"
 	header := fmt.Sprintf(`{"type":"session_meta","payload":{"id":%q,"history_base":{"thread_id":%q,"end_ordinal_exclusive":1}}}`+"\n", appChat, appChat)
-	writeFile(t, segment, header)
 	writeCodexApp(t, home, project, codexAppSchema+
 		codexAppRow(appChat, segment, project, "Desktop conversation", time.Now(), 0)+
 		`ALTER TABLE threads ADD COLUMN history_mode TEXT DEFAULT 'paginated';`)
+	first := strings.Repeat("x", 32768) + " Checking the details"
 	turns := []historyTurn{
 		{thread: appChat, id: "old", status: "completed", ordinal: 0, items: [][2]string{answerItem("old", "Previous reply")}},
 		{thread: appChat, id: "abandoned", status: "inProgress", ordinal: 1, items: [][2]string{answerItem("abandoned", "Abandoned reply")}},
-		{thread: segmentID, id: "current", status: "inProgress", ordinal: 2, items: [][2]string{userItem("input", "Please check"), answerItem("first", "Checking the details")}},
+		{thread: segmentID, id: "current", status: "inProgress", ordinal: 2, items: [][2]string{userItem("input", "Please check"), answerItem("first", first)}},
+	}
+	var running atomic.Bool
+	running.Store(true)
+	n.codices.scan = func() []codexProcess {
+		if running.Load() {
+			return []codexProcess{{home: home, desktop: true}}
+		}
+		return nil
 	}
 	writeCodexHistory(t, home, turns)
-	id := n.registerCodex(home, appChat, segment)
-	hub := withHub(t, n)
+	sqliteWrite(t, codexHistoryDBPath(home), "UPDATE thread_items SET created_at_ms = CAST(strftime('%s','now') AS INTEGER) * 1000;")
+	id, hub := n.registerCodex(home, appChat, segment), withHub(t, n)
 	if err := n.watch(id, 0); err != nil {
 		t.Fatal(err)
 	}
 	defer n.unwatch(id)
-	first := "Checking the details"
+	waitFor(t, "the unverified continuation to have no preview", func() bool { return slices.Equal(hub.liveTextEvents(), []string{""}) })
+	writeFile(t, segment, header)
 	waitFor(t, "the stored live reply", func() bool {
 		return slices.Contains(hub.liveTextEvents(), first) && !strings.Contains(historyText(hub.got()), first)
 	})
 
-	second := "The details look right"
-	turns[2].items = append(turns[2].items, answerItem("second", second),
-		[2]string{"reasoning", `{"id":"thinking","summary":["Private reasoning"]}`})
+	second := first + " The details look right"
+	turns[2].items[1] = answerItem("first", second)
+	turns[2].items = append(turns[2].items, [2]string{"reasoning", `{"id":"thinking","summary":["Private reasoning"]}`})
 	writeCodexHistory(t, home, turns)
 	waitFor(t, "the replacement live reply", func() bool { return slices.Contains(hub.liveTextEvents(), second) })
-
+	running.Store(false)
+	waitFor(t, "the abandoned turn to clear", func() bool { return slices.Equal(hub.liveTextEvents(), []string{"", first, second, ""}) })
 	turns[2].status = "completed"
 	writeCodexHistory(t, home, turns)
-	waitFor(t, "the final transcript and cleared preview", func() bool {
-		return strings.Contains(historyText(hub.got()), second) && slices.Equal(hub.liveTextEvents(), []string{first, second, ""})
-	})
+	waitFor(t, "the final transcript", func() bool { return strings.Contains(historyText(hub.got()), second) })
 }
 
-// closeLikeTheApp leaves db as the Codex App does when it closes it: in WAL mode, checkpointed, without -wal and -shm.
 func closeLikeTheApp(t *testing.T, db string) {
 	t.Helper()
-	if out, err := exec.Command(sqlite3WithJSON(t), db, "PRAGMA journal_mode=WAL; PRAGMA wal_checkpoint(TRUNCATE);").CombinedOutput(); err != nil {
-		t.Fatalf("sqlite3: %v: %s", err, out)
-	}
+	sqliteWrite(t, db, "PRAGMA journal_mode=WAL; PRAGMA wal_checkpoint(TRUNCATE);")
 	os.Remove(db + "-wal")
 	os.Remove(db + "-shm")
 	if codexDBTarget(db) == db {
@@ -736,8 +740,7 @@ func closeLikeTheApp(t *testing.T, db string) {
 	}
 }
 
-// With the App's databases closed (the App quit, or they were idle), its chats are listed and their history read all the
-// same: sqlite3 -readonly cannot open a WAL database whose -shm is gone, so it is opened as immutable.
+// Closed WAL databases without a shared-memory file are read as immutable.
 func TestCodexAppChatsReadWhileTheAppHasItsDatabasesClosed(t *testing.T) {
 	n := remoteTestNode(t)
 	home := n.codexHome()
@@ -871,8 +874,7 @@ func TestAWatchedCodexAppChatWhoseRolloutGoes(t *testing.T) {
 	})
 }
 
-// After a failed read the chat is tried again soon once the history database changes, at once when the chat does; a lock
-// that cannot be taken for another reason than another writer is not waited for.
+// History retries back off on database changes. Unrecoverable lock errors return immediately.
 func TestCodexAppChatHistoryFailureBackoffAndLockErrors(t *testing.T) {
 	defer func(soon, wait time.Duration) { codexAppHistoryRetrySoon, codexAppHistoryLockWait = soon, wait }(codexAppHistoryRetrySoon, codexAppHistoryLockWait)
 	n := remoteTestNode(t)
@@ -880,9 +882,7 @@ func TestCodexAppChatHistoryFailureBackoffAndLockErrors(t *testing.T) {
 	project := t.TempDir()
 	writeCodexApp(t, home, project, codexAppSchema+codexAppRow(appChat, "", project, "Alpha chat", time.Now(), 0))
 	db := filepath.Join(home, "thread_history_1.sqlite")
-	if out, err := exec.Command(sqlite3WithJSON(t), db, "CREATE TABLE thread_turns (thread_id TEXT, turn_id TEXT);").CombinedOutput(); err != nil {
-		t.Fatalf("sqlite3: %v: %s", err, out)
-	}
+	sqliteWrite(t, db, "CREATE TABLE thread_turns (thread_id TEXT, turn_id TEXT);")
 	if _, s := readChat(t, n, appChat); s != "" {
 		t.Fatalf("read with another schema: %s", s)
 	}

@@ -94,3 +94,30 @@ func (h searchindexHost) OwnerLines(ctx context.Context, c proto.Session, rows [
 
 // StoreDurable asks the to-dos' question (todoDB).
 func (h searchindexHost) StoreDurable() bool { return h.s.todoDB() != nil }
+
+// Call marks the index's own node reads as background, so the manager's history-read tracker does not count them as
+// interactive foreground reads against the index.
+func (h searchindexHost) Call(ctx context.Context, device, method string, params, out any) error {
+	return h.s.Call(searchindex.WithBackgroundCall(ctx), device, method, params, out)
+}
+
+// SearchLoadPressure reports database pressure to background indexing (searchindex's optional pressureHost): the
+// background pool (or a single unpartitioned pool) is saturated or waiting. A saturated foreground pool does not
+// starve background work: that is what the separate background pool is for, and interactive history reads yield
+// through searchindex.ForegroundRead instead.
+func (h searchindexHost) SearchLoadPressure(context.Context) bool {
+	st, ok := h.s.store().(interface{ PoolStats() db.PoolStatsReport })
+	if !ok {
+		return false
+	}
+	rep := st.PoolStats()
+	for _, p := range rep.Pools {
+		if p.Role != db.PoolBackground.String() && p.Role != "" {
+			continue
+		}
+		if p.MaxConns > 0 && (p.Waiting > 0 || p.Acquired*100 >= p.MaxConns*80) {
+			return true
+		}
+	}
+	return false
+}

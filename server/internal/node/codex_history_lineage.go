@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/nwverse/persona/server/internal/node/codexdesktop"
 )
 
 // Revert keeps the abandoned rows. A continuation's session_meta names the retained base and its exclusive
@@ -18,16 +20,22 @@ type codexHistorySegment struct {
 	end *int64
 }
 
-func stripCodexRolloutExt(base string) (string, bool) {
-	if stem, ok := strings.CutSuffix(base, ".jsonl.zst"); ok {
-		return stem, true
-	}
-	return strings.CutSuffix(base, ".jsonl")
-}
+func codexContinuationPath(path string) bool { return codexdesktop.IsContinuationPath(path) }
 
-func codexContinuationPath(path string) bool {
-	name, ok := stripCodexRolloutExt(filepath.Base(path))
-	return ok && len(name) > 37 && name[len(name)-37] == '_' && rolloutUUID(name[len(name)-36:])
+// codexHistoryPreviewThread returns the current physical key only when the App and
+// the retained history agree. A missing continuation can leave indexed stale rows.
+func codexHistoryPreviewThread(src codexSource, t codexAppThread) string {
+	if current, ok := codexPaginatedThreadOf(src); ok && current.RolloutPath != t.RolloutPath {
+		return ""
+	}
+	if !codexContinuationPath(t.RolloutPath) {
+		return src.thread
+	}
+	segments, err := codexHistorySegments(src.home, t)
+	if err != nil || len(segments) < 2 {
+		return ""
+	}
+	return segments[len(segments)-1].id
 }
 
 func codexHistorySegments(home string, t codexAppThread) ([]codexHistorySegment, error) {
@@ -39,7 +47,7 @@ func codexHistorySegments(home string, t codexAppThread) ([]codexHistorySegment,
 	seen := map[string]bool{}
 	var end *int64
 	for {
-		name, ok := stripCodexRolloutExt(filepath.Base(p))
+		name, ok := codexdesktop.StripRolloutExtension(filepath.Base(p))
 		if !ok || len(name) < 36 {
 			return nil, fmt.Errorf("invalid Codex history segment")
 		}

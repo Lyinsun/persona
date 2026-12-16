@@ -1,5 +1,6 @@
 import type { TodoWaitWatch, TodoWaitWatchObservation } from "./todo-wait-wire";
 import type { CriterionArtifact } from "./criterion-evidence-wire";
+import type { DeliveryVerification } from "./delivery-verification";
 import { formatDate, t } from "../i18n";
 import { isLegacyCodexRouteNotice } from "./compatibility";
 import type { Todo } from "./todos";
@@ -98,11 +99,14 @@ export interface TaskReview {
   waiting_on?: Parked["waiting_on"];
   parks?: number;
   evidence?: ParkEvidence;
+  delivery_verification?: DeliveryVerification;
 }
 
 export interface Supervision {
   /** Server projection; a fresh accepted review removes it. */
   acceptance_recheck?: { reason: "repository" | "links" | "completion" | "delivery"; requested_at: string; queued: boolean };
+  /** Optional structured check projection carrying delivery_verification on supervision. */
+  check?: { delivery_verification?: DeliveryVerification } | null;
   supervisor: string;
   done_when?: string[];
   /** Latest per-entry reports/checks. Absent on older hubs; done_when owns text and order. */

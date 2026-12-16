@@ -43,6 +43,16 @@ func (s *testStore) PutSetting(_ context.Context, key string, value any) error {
 	return nil
 }
 
+type testStartCall struct {
+	machine     string
+	sessionID   string
+	key         string
+	prompt      string
+	tools       []string
+	purpose     string
+	fullSession bool
+}
+
 type testHost struct {
 	store         *testStore
 	sends         []map[string]any
@@ -50,8 +60,11 @@ type testHost struct {
 	decisions     int
 	withdrawn     []string
 	starts        []string
+	startReqs     []testStartCall
 	researchTools [][]string
 	backgrounds   []string
+	nextSessionID func() string
+	startReturnID func(testStartCall) string
 }
 
 func (h *testHost) Store() Store                     { return h.store }
@@ -64,15 +77,23 @@ func (h *testHost) Owner(context.Context) string   { return "owner" }
 func (h *testHost) Locale(context.Context) string  { return "zh-CN" }
 func (h *testHost) Lang(context.Context) i18n.Lang { return "zh-Hans" }
 func (h *testHost) Logf(string, ...any)            {}
-func (h *testHost) NewSessionID() string           { return "sess_new" }
-func (h *testHost) StartGuest(_ context.Context, _, id, key, prompt string) error {
-	h.starts = append(h.starts, prompt)
-	return nil
+func (h *testHost) NewSessionID() string {
+	if h.nextSessionID != nil {
+		return h.nextSessionID()
+	}
+	return "sess_new"
 }
-func (h *testHost) StartResearchGuest(_ context.Context, _, id, key, prompt string, tools []string, _ string) error {
+func (h *testHost) StartGuest(_ context.Context, machine, id, key, prompt string, tools []string, purpose string, fullSession bool) (string, error) {
+	req := testStartCall{machine: machine, sessionID: id, key: key, prompt: prompt, tools: append([]string(nil), tools...), purpose: purpose, fullSession: fullSession}
 	h.starts = append(h.starts, prompt)
-	h.researchTools = append(h.researchTools, append([]string(nil), tools...))
-	return nil
+	h.startReqs = append(h.startReqs, req)
+	if !fullSession && (len(tools) > 1 || purpose != "") {
+		h.researchTools = append(h.researchTools, append([]string(nil), tools...))
+	}
+	if h.startReturnID != nil {
+		return h.startReturnID(req), nil
+	}
+	return id, nil
 }
 func (h *testHost) SendOnce(_ context.Context, _, session, text, clientMessageID string) error {
 	h.starts = append(h.starts, text)

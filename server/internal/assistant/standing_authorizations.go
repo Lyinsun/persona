@@ -96,11 +96,9 @@ func (s *Service) standingForDirectoryFromList(ctx context.Context, list Standin
 		if grant.Messages != nil || grant.MachineID != machine {
 			continue
 		}
-		matches, err := s.standingScopeMatches(ctx, machine, grant.Directory, cwd)
-		if err != nil {
+		if matches, err := s.standingScopeMatches(ctx, machine, grant.Directory, cwd); err != nil {
 			return nil, err
-		}
-		if matches {
+		} else if matches {
 			out = append(out, grant)
 		}
 	}
@@ -148,13 +146,7 @@ func prepareStandingChangeWith(before, in StandingAuthorizations, now time.Time,
 	if len(in.Authorizations) > 64 {
 		return StandingAuthorizations{}, nil, errors.New("at most 64 standing authorizations are allowed")
 	}
-	baseRevoked := before.RevokedScopes
-	var removedSelected []cardpolicy.RevokedScope
-	if clearRevoked {
-		baseRevoked = nil
-	} else if len(removeRevoked) > 0 {
-		baseRevoked, removedSelected = cardpolicy.RemoveRevokedScopes(baseRevoked, removeRevoked)
-	}
+	baseRevoked, removedSelected := cardpolicy.PrepareStandingRevokedBase(before.RevokedScopes, clearRevoked, removeRevoked)
 	out := StandingAuthorizations{Revision: before.Revision + 1, Authorizations: []StandingAuthorization{}, RevokedScopes: slices.Clone(baseRevoked)}
 	seen := map[string]bool{}
 	normalizeDelegationTargets(&in)
@@ -172,13 +164,9 @@ func prepareStandingChangeWith(before, in StandingAuthorizations, now time.Time,
 					return StandingAuthorizations{}, nil, err
 				}
 			}
-			grant.Identity = nil
-			grant.ID, grant.GrantedAt = "sa_"+randomHex(12), now.UTC()
-			if grant.Messages == nil && read != nil {
-				if id, ok := read(grant.MachineID, grant.Directory); ok && cardpolicy.ValidCapturedIdentity(id) {
-					cp := id
-					grant.Identity = &cp
-				}
+			grant.ID, grant.GrantedAt, grant.Identity = "sa_"+randomHex(12), now.UTC(), nil
+			if grant.Messages == nil {
+				grant.Identity = cardpolicy.CaptureVerifiedIdentity(read, grant.MachineID, grant.Directory)
 			}
 			added = append(added, grant)
 		} else if i := slices.IndexFunc(before.Authorizations, func(old StandingAuthorization) bool { return old.ID == grant.ID }); i < 0 || !grantEqualModuloIdentity(before.Authorizations[i], grant) {
@@ -197,13 +185,11 @@ func prepareStandingChangeWith(before, in StandingAuthorizations, now time.Time,
 			removed = append(removed, old)
 		}
 	}
-	addedDir := cardpolicy.RevokedScopePairs(standingRevokedInputs(added))
-	out.RevokedScopes = cardpolicy.UpdateRevokedScopesWithSnapshots(baseRevoked, standingRevokedInputs(removed), addedDir, read)
-	if len(addedDir) > 0 {
-		if err := cardpolicy.CheckRevokedScopeCapacity(out.RevokedScopes, cardpolicy.BuildActiveDirScopes(standingRevokedInputs(out.Authorizations), read)); err != nil {
-			return StandingAuthorizations{}, nil, err
-		}
+	next, err := cardpolicy.ApplyStandingRevocations(baseRevoked, standingRevokedInputs(removed), standingRevokedInputs(added), standingRevokedInputs(out.Authorizations), read)
+	if err != nil {
+		return StandingAuthorizations{}, nil, err
 	}
+	out.RevokedScopes = next
 	return out, removedSelected, nil
 }
 
@@ -256,27 +242,8 @@ func standingAuthorizationCard(l i18n.Lang, removed, added []StandingAuthorizati
 	return group
 }
 
-func standingGrantDiff(before, after []StandingAuthorization) (removed, added []StandingAuthorization, machines []string) {
-	has := func(gs []StandingAuthorization, id string) bool {
-		return slices.ContainsFunc(gs, func(g StandingAuthorization) bool { return g.ID == id })
-	}
-	for _, g := range before {
-		if g.MachineID != "" {
-			machines = append(machines, g.MachineID)
-		}
-		if !has(after, g.ID) {
-			removed = append(removed, g)
-		}
-	}
-	for _, g := range after {
-		if g.MachineID != "" {
-			machines = append(machines, g.MachineID)
-		}
-		if !has(before, g.ID) {
-			added = append(added, g)
-		}
-	}
-	return removed, added, machines
+func standingGrantDiff(before, after []StandingAuthorization) ([]StandingAuthorization, []StandingAuthorization, []string) {
+	return cardpolicy.StandingGrantDiff(before, after, func(g StandingAuthorization) string { return g.ID }, func(g StandingAuthorization) string { return g.MachineID })
 }
 
 func (s *Service) setStandingAuthorizations(ctx context.Context, value json.RawMessage) (*ownChange, error) {
@@ -313,11 +280,8 @@ func (s *Service) setStandingAuthorizations(ctx context.Context, value json.RawM
 	names := s.machineApprovalNames(ctx, machines)
 	cardGroup := func(l i18n.Lang) settings.CardDiffGroup {
 		g := standingAuthorizationCard(l, removed, added, names)
-		if clearedRevoked {
-			g.Fields = append(g.Fields, settings.CardDiffField{Label: settings.DiffLabel(l, "removed"), Before: fmt.Sprintf("revoked history (%d)", len(before.RevokedScopes))})
-		}
-		for _, sc := range removedSelected {
-			g.Fields = append(g.Fields, settings.CardDiffField{Label: settings.DiffLabel(l, "removed"), Before: "revoked scope " + sc.Label()})
+		for _, desc := range cardpolicy.RevokedHistoryRemovalDescriptions(clearedRevoked, len(before.RevokedScopes), removedSelected) {
+			g.Fields = append(g.Fields, settings.CardDiffField{Label: settings.DiffLabel(l, "removed"), Before: desc})
 		}
 		return g
 	}
@@ -456,11 +420,17 @@ func standingTaskPaths(t PlanTask, extra ...string) []string {
 	}
 	return cardpolicy.StandingTaskPaths(t.containerWorkspace(), t.scratchWorkspace() || t.spaceWorkspace(), t.Cwd, taskRunDir(t), targetDir, repos, extra)
 }
-func standingRevocationMatchesTaskFromList(ctx context.Context, s *Service, list StandingAuthorizations, t PlanTask, confirmed []string, extra ...string) (bool, []string) {
+func standingTaskUnverifiedAliases(t PlanTask, sourceCwd string) map[string]string {
+	if t.Workspace == nil || t.Workspace.Mode != workspaceNew || t.WorkspaceResolved == nil || !t.WorkspaceResolved.Created {
+		return nil
+	}
+	return cardpolicy.WorktreeUnverifiedAliases(t.Machine, sourceCwd, t.WorkspaceResolved.Path, firstNonEmpty(t.WorkspaceResolved.Branch, t.Workspace.Branch))
+}
+func standingRevocationMatchesTaskFromList(ctx context.Context, s *Service, list StandingAuthorizations, t PlanTask, confirmed []string, aliases map[string]string, extra ...string) (bool, []string) {
 	if len(list.RevokedScopes) == 0 || t.Skipped || t.Machine == "" {
 		return false, nil
 	}
-	state, keys := cardpolicy.MatchedRevokedScopeKeysWith(cardpolicy.FilterRevokedScopes(list.RevokedScopes, confirmed), confirmed, t.Machine, standingTaskPaths(t, extra...), func(d string) (proto.RepositoryIdentity, bool) { return readStandingIdentity(ctx, s, t.Machine, d) })
+	state, keys := cardpolicy.MatchedRevokedScopeKeysWithAliases(cardpolicy.FilterRevokedScopes(list.RevokedScopes, confirmed), confirmed, t.Machine, standingTaskPaths(t, extra...), aliases, func(d string) (proto.RepositoryIdentity, bool) { return readStandingIdentity(ctx, s, t.Machine, d) })
 	return state != cardpolicy.ScopeNoMatch, keys
 }
 func standingRevocationBlocksTask(ctx context.Context, s *Service, t PlanTask, extra ...string) (bool, int64, error) {
@@ -468,7 +438,7 @@ func standingRevocationBlocksTask(ctx context.Context, s *Service, t PlanTask, e
 	if err != nil {
 		return true, 0, err
 	}
-	blocked, _ := standingRevocationMatchesTaskFromList(ctx, s, list, t, nil, extra...)
+	blocked, _ := standingRevocationMatchesTaskFromList(ctx, s, list, t, nil, nil, extra...)
 	return blocked, list.Revision, nil
 }
 func standingRevocationBlocksAutoStart(ctx context.Context, s *Service, tasks []PlanTask) (bool, int64) {
@@ -478,7 +448,7 @@ func standingRevocationBlocksAutoStart(ctx context.Context, s *Service, tasks []
 	}
 	blocked := false
 	for i := range tasks {
-		if b, matched := standingRevocationMatchesTaskFromList(ctx, s, list, tasks[i], nil); b {
+		if b, matched := standingRevocationMatchesTaskFromList(ctx, s, list, tasks[i], nil, nil); b {
 			blocked, tasks[i].StandingConfirmedScopes = true, matched
 		}
 	}
@@ -510,8 +480,9 @@ func (s *Service) prepareStandingLaunchAttempt(ctx context.Context, t *PlanTask,
 		confirmed = t.StandingConfirmedScopes
 	}
 	hold := &standingLaunchHoldError{machine: t.Machine, target: taskRunDir(*t), sourceCwd: sourceCwd}
+	aliases := standingTaskUnverifiedAliases(*t, sourceCwd)
 	for attempt := range 2 {
-		if blocked, matched := standingRevocationMatchesTaskFromList(ctx, s, list, *t, confirmed, sourceCwd, sourceRunDir); blocked {
+		if blocked, matched := standingRevocationMatchesTaskFromList(ctx, s, list, *t, confirmed, aliases, sourceCwd, sourceRunDir); blocked {
 			hold.scopes = cardpolicy.MergeScopeKeys(confirmed, matched)
 			return "", hold
 		}
@@ -620,6 +591,30 @@ func (s *Service) saveStandingHoldPlanIfAbsent(ctx context.Context, holdID, conv
 	s.appendPlanFeed(ctx, conv, holdPlan, now)
 	s.broadcastEvent(ctx, assistantwire.TaskPlanEvent[*TaskPlan]{Type: assistantwire.TaskPlanChanged, Plan: s.planWithSpace(ctx, s.planWithSuggestion(ctx, holdPlan, s.lang(ctx)))})
 	s.scheduleOpenPlanSuspectedRefresh(conv)
+}
+
+func persistOpenPlanStandingConfirmedScopes(ctx context.Context, s *Service, id string, tasks []PlanTask) {
+	cardpolicy.RetryOpenPlanStandingKeyWrite(id, func() (bool, bool, error) {
+		cur, err := s.loadPlan(ctx, id)
+		if err != nil {
+			return false, false, err
+		}
+		if cur.State != planOpen || len(cur.Tasks) != len(tasks) {
+			return true, false, nil
+		}
+		changed := false
+		for i := range cur.Tasks {
+			if merged := cardpolicy.MergeScopeKeys(cur.Tasks[i].StandingConfirmedScopes, tasks[i].StandingConfirmedScopes); !slices.Equal(cur.Tasks[i].StandingConfirmedScopes, merged) {
+				cur.Tasks[i].StandingConfirmedScopes, changed = merged, true
+			}
+		}
+		if !changed {
+			return true, false, nil
+		}
+		prev := cur.UpdatedAt
+		moved, err := s.movePlanVersion(ctx, cur, planOpen, &prev)
+		return moved, !moved, err
+	}, s.logf)
 }
 
 func (s *Service) ensureStandingHoldPlan(ctx context.Context, p *TaskPlan, i int, pt PlanTask) {

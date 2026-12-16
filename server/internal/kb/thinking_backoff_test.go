@@ -128,7 +128,7 @@ func TestKBWritersDisableThinkingOnWire(t *testing.T) {
 		replyFn = func() string {
 			return `{"items":[{"key":"docs/d1","one_line":"Spec doc","importance":"P2","relevance":6,"tags":["spec"],"projects":[]}]}`
 		}
-		if err := store.PutItem(&Item{Kind: KindDoc, ID: "d1", Title: "Design Spec", At: now}); err != nil {
+		if err := store.PutItem(&Item{Kind: KindDoc, Content: "Body", ID: "d1", Title: "Design Spec", At: now}); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := e.TagItems(ctx, 5); err != nil {

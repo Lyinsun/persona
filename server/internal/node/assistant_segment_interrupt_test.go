@@ -58,7 +58,7 @@ func TestClearSegmentInterrupt(t *testing.T) {
 				delete(f.results, "thread/backgroundTerminals/list")
 				f.mu.Unlock()
 			case "concurrent send":
-				defer n.typing.lock(testThread)()
+				defer n.execution().Writes().Take(testThread)()
 			}
 			if tc.code == "" {
 				go func() {
@@ -118,7 +118,7 @@ func clearSegmentCodex(t *testing.T) (*Node, *codexConn, *fakeAppServer) {
 	withFakeHub(t, n)
 	p, c, f := newFakeCodex(t, n, t.TempDir())
 	p.id, c.threadID = testThread, testThread
-	n.procs[testThread] = p
+	n.processes.Register(testThread, "", p)
 	n.state.put(testThread, sessionState{Launcher: "codex", Cwd: p.cwd})
 	f.mu.Lock()
 	f.results["thread/backgroundTerminals/list"] = map[string]any{"data": []any{}}
@@ -156,7 +156,7 @@ func TestClearSegmentAlternateProfileUsesRawThreadID(t *testing.T) {
 		t.Fatal(err)
 	}
 	n.mu.Lock()
-	n.procs[public] = p
+	n.processes.Register(public, "", p)
 	n.mu.Unlock()
 	codexEvent(t, c, "turn/started", map[string]any{"threadId": rawThread, "turn": map[string]any{"id": "turn-1"}})
 
@@ -436,7 +436,7 @@ func TestClearSegmentTurnAgyAndLocalIdleVsActive(t *testing.T) {
 		proc := &assistantProc{id: testThread, agent: "claude"}
 		proc.reaped.Store(true)
 		n.mu.Lock()
-		n.procs[testThread] = proc
+		n.processes.Register(testThread, "", proc)
 		n.mu.Unlock()
 		if got := readTurn(t, n, testThread); got.Status != proto.StatusUnknown || got.Reason != "segment_turn_unverified" {
 			t.Fatalf("non-attributable local process got %+v, want unknown + segment_turn_unverified", got)

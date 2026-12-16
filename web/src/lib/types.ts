@@ -1558,6 +1558,13 @@ export interface FormerMain {
 /** The hub returns null until a choice is saved. Older hubs omit unsupported fields. */
 export type UILabChoice = boolean | null;
 
+/** Optional Hub GitHub authentication status for PR delivery checks (read-only; omitted on older hubs). */
+export interface GitHubAuthStatus {
+  state: "ready" | "missing" | "error";
+  reason?: string;
+  checked_at?: string;
+}
+
 export interface AssistantInfo extends TodoReadMetadata {
   /** Omitted by older hubs; zero is an authoritative empty list. */
   sidebar?: { unarchived_chat_count: number } | null;
@@ -1678,6 +1685,8 @@ export interface AssistantInfo extends TodoReadMetadata {
   rpg_role_icons?: UILabChoice;
   /** Additive receipts for Labs experiments. Older managers omit the field. */
   labs_seen?: string[];
+  /** Optional Hub GitHub authentication status for PR delivery checks (read-only; omitted on older hubs). */
+  github_auth_status?: GitHubAuthStatus;
   conversations: Session[];
 }
 

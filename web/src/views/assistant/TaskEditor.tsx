@@ -11,7 +11,7 @@ import { navigate } from "../../lib/router";
 import {
   BYPASS, DAY_NAMES, everyLabel, fromLocalInput, grantKinds, INTERVALS, lastRunText, MAX_EVERY, MIN_EVERY, momentLabel, nextRun, normalizeDays,
   parseTime, permissionModeOptions, repeatsLabel, sameTask, taskBody, taskStartsFresh, taskTitle, toLocalInput, untilLabel, validateTask,
-  INBOX_SOURCE_LABELS_FEATURE, TASK_CRON_FEATURE, TASK_INBOX_FEATURE, TASK_PUSH_FEATURE, WEEKEND, withPush, withRepeat, WORKDAYS, type GrantKind, type InboxMode, type Push, type Repeat, type Run, type Task, type RunHistory, historyRuns,
+  INBOX_SOURCE_LABELS_FEATURE, TASK_CRON_FEATURE, TASK_INBOX_FEATURE, TASK_PUSH_FEATURE, WEEKEND, withPush, withRepeat, WORKDAYS, type GrantKind, type InboxMode, type Push, type Repeat, type Run, type Task, type TaskLauncherName, type RunHistory, historyRuns,
 } from "../../lib/routines";
 import { hubHas, useStore } from "../../lib/store";
 import { Button, cx, Dialog, Spinner, toast, useNow } from "../../ui/atoms";
@@ -40,6 +40,7 @@ const CHIP = "h-6 whitespace-nowrap rounded-full px-2.5 text-[11.5px] font-mediu
 
 export function TaskEditor({
   task,
+  sourceLaunchers,
   history,
   latest,
   onClose,
@@ -47,6 +48,7 @@ export function TaskEditor({
   onDeleted,
 }: {
   task: Task;
+  sourceLaunchers?: readonly TaskLauncherName[];
   history?: Run[];
   latest?: Task;
   onClose: () => void;
@@ -309,7 +311,7 @@ export function TaskEditor({
             )}
           </section>
 
-          {hasExecution && <Suspense fallback={<Spinner />}><TaskExecutionFields draft={draft} saved={saved} disabled={working} onChange={set} /></Suspense>}
+          {hasExecution && <Suspense fallback={<Spinner />}><TaskExecutionFields draft={draft} sourceLaunchers={sourceLaunchers} saved={saved} disabled={working} onChange={set} /></Suspense>}
 
           <section>
             <SectionTitle>{t("assistant-taskeditor.section_prompt")}</SectionTitle>

@@ -82,7 +82,7 @@ func newInboxReadOnlyFixture(t *testing.T, enabled bool, mode string) inboxReadO
 		"\x00im +chat-search":                 "read",
 		"\x00im +messages-resources-download": "write",
 	}
-	n.procs[testThread] = &assistantProc{id: testThread, agent: "claude", origin: originInbox, cwd: repo, exited: make(chan struct{})}
+	n.processes.Register(testThread, "", &assistantProc{id: testThread, agent: "claude", origin: originInbox, cwd: repo, exited: make(chan struct{})})
 	if mode == "" {
 		mode = proto.ModeDefault
 	}
@@ -421,7 +421,7 @@ func TestInboxLocalReadOnlyBashScopeBoundaries(t *testing.T) {
 
 	t.Run("non-inbox origin disabled", func(t *testing.T) {
 		f := newInboxReadOnlyFixture(t, true, proto.ModeDefault)
-		f.n.procs[testThread].origin = ""
+		f.n.processes.Session(testThread).origin = ""
 		dec, _, err := f.n.larkCheck(context.Background(), testThread, f.repo, safeCmd,
 			proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)})
 		if err != nil || dec == "allow" {
@@ -506,7 +506,7 @@ func TestInboxLocalReadOnlyBashRuntimesAndNoAlwaysBash(t *testing.T) {
 
 	t.Run("Codex command approval accepts readonly without card and prompts on mutation", func(t *testing.T) {
 		f := newInboxReadOnlyFixture(t, true, proto.ModeDefault)
-		p := f.n.procs[testThread]
+		p := f.n.processes.Session(testThread)
 		p.agent = "codex"
 		c := &codexConn{n: f.n, p: p, files: map[string][]string{}}
 
@@ -585,7 +585,7 @@ func TestInboxLocalReadOnlyBashRuntimesAndNoAlwaysBash(t *testing.T) {
 		if !ok || h == nil {
 			t.Fatal("missing runtime conn for inboxSID")
 		}
-		n.procs[inboxSID] = &assistantProc{id: inboxSID, agent: agyAgent, origin: originInbox, cwd: repo, exited: make(chan struct{})}
+		n.processes.Register(inboxSID, "", &assistantProc{id: inboxSID, agent: agyAgent, origin: originInbox, cwd: repo, exited: make(chan struct{})})
 		n.persistModes(inboxSID, proto.ModeDefault, "")
 		no := false
 		hub.mu.Lock()
@@ -1408,7 +1408,7 @@ func TestInboxReadOnlyBashFlagParsingHardening(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	f.n.procs[testThread].cwd = cleanDir
+	f.n.processes.Session(testThread).cwd = cleanDir
 
 	rejected := []struct {
 		name string
@@ -1542,7 +1542,7 @@ func TestInboxReadOnlyBashJQEnvFilterFalsePositives(t *testing.T) {
 	if err := os.WriteFile(safeJSON, []byte(`{"env":"prod","items":[{"type":"env","name":"a"}]}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	f.n.procs[testThread].cwd = cleanDir
+	f.n.processes.Session(testThread).cwd = cleanDir
 
 	allowed := []struct {
 		name string

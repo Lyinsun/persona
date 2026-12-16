@@ -258,7 +258,7 @@ func TestLarkBypassScriptPolicyMatrix(t *testing.T) {
 		// and defense-in-depth false inside canRelaxNonGatedBypassScript) even in ModeBypass.
 		for _, mode := range []string{proto.ModeDefault, proto.ModeBypass} {
 			nInbox, fhInbox, _, workInbox := newBypassScriptPolicyTestNode(t, proto.CommandGatePolicy{RelaxNonGatedBypassScripts: true}, mode, false)
-			nInbox.procs[testThread].origin = originInbox
+			nInbox.processes.Session(testThread).origin = originInbox
 			res, err = nInbox.larkCheckOutcome(context.Background(), testThread, workInbox, `ADMIN="${X:-~/bin/a}"; $ADMIN get`,
 				proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)})
 			if err != nil || res.decision != "deny" || len(fhInbox.interactions()) != 0 {

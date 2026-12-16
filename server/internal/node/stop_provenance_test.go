@@ -168,7 +168,7 @@ func TestUserCloseEntryPointsHoldRecoveryLock(t *testing.T) {
 					return
 				}
 				observed = true
-				if release, free := n.recovery.tryLock(id); free {
+				if release, free := n.execution().Recovery().TryTake(id); free {
 					release()
 					t.Error("user closure did not serialize with guarded recovery")
 				}
@@ -250,7 +250,7 @@ func TestRunningObservationRevokesOldResumeEligibility(t *testing.T) {
 func TestRunningObservationCannotEraseAnInFlightUserClose(t *testing.T) {
 	n, _, _ := herdrNode(t)
 	n.state.put(sidA, sessionState{Launcher: "claude", Cwd: "/work/project", StopCause: proto.StopUser})
-	release := n.recovery.lock(sidA)
+	release := n.execution().Recovery().Take(sidA)
 	n.observedRunning(sidA)
 	cause := n.stopCause(sidA)
 	release()

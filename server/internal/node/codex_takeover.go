@@ -416,7 +416,7 @@ func (n *Node) prepareCodexTakeover(ctx context.Context, id string) (*codexTakeo
 }
 
 func (n *Node) commitCodexTakeover(ctx context.Context, id, token string, confirm bool) (session *proto.Session, err error) {
-	defer n.typing.lock(id)()
+	defer n.execution().Writes().Take(id)()
 	defer func() {
 		if err != nil && encryptedCodexFailure(err.Error()) {
 			n.takeovers.mu.Lock()

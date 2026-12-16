@@ -115,7 +115,7 @@ func TestCloseoutStartLeavesOthersAlone(t *testing.T) {
 	n, asked := closeoutStartNode(t, func() (string, error) { return "the form", nil })
 	const chat = "11111111-1111-4111-8111-111111111111"
 	n.mu.Lock()
-	n.procs[chat] = &assistantProc{id: chat, agent: "claude", exited: make(chan struct{})}
+	n.processes.Register(chat, "", &assistantProc{id: chat, agent: "claude", exited: make(chan struct{})})
 	n.mu.Unlock()
 	pane := sockRequest{Kind: "hook", Pane: "w1:p1"}
 	sub, prompt := startHook("s1"), startHook("s1")

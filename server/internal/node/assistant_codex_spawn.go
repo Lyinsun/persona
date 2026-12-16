@@ -226,10 +226,10 @@ func (n *Node) spawnAssistantAppServer(agent, id, cwd, launcher string, resume, 
 	p.cx = c
 	trackCodexProtocol(c)
 	n.mu.Lock()
-	n.akeys[key] = p
+	n.processes.Register("", key, p)
 	n.mu.Unlock()
 	go n.watchCodexStderr(p, agent, key, stderr)
-	p.owner.Store(n)
+	p.owner.Bind(n)
 	liveAssistants.Store(p, struct{}{})
 	go c.read(stdout)
 	go n.watchCodexExit(p, c, key, wait, releaseGates)
@@ -249,7 +249,7 @@ func (n *Node) spawnAssistantAppServer(agent, id, cwd, launcher string, resume, 
 	}
 	if !spare {
 		n.mu.Lock()
-		n.procs[p.id] = p
+		n.processes.Register(p.id, "", p)
 		n.mu.Unlock()
 		if agent == "codex" { // with its thread id, a new thread's too (write_boundary_starts.go)
 			n.recordWriteBoundaryStart(p.id, execution.IsMain, procOrigin == originInbox, writePolicy)
@@ -349,4 +349,4 @@ func (p codexSparePort) AbandonFreshStart(id string) {
 	p.n.mu.Unlock()
 }
 
-func (p codexSparePort) Lock(id string) func() { return p.n.assistantLife.lock(id) }
+func (p codexSparePort) Lock(id string) func() { return p.n.assistantExec().Life().Take(id) }

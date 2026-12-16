@@ -209,7 +209,7 @@ func TestTaskTerminalCloseRefusesUnsafeState(t *testing.T) {
 
 func TestTaskTerminalCloseKeepsInFlightOwnerInput(t *testing.T) {
 	n, f, target, _, _ := taskTerminalFixture(t)
-	unlock := n.typing.lock(target.SessionID)
+	unlock := n.execution().Writes().Take(target.SessionID)
 	defer unlock()
 	if result := askTaskTerminalClose(t, n, target); result != devicewire.TaskTerminalSkipped {
 		t.Fatalf("cleanup with input in flight = %s", result)

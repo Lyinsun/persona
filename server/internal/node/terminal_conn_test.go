@@ -44,7 +44,7 @@ func servedTerminalNode(t *testing.T, n *Node) (call func(method string, params 
 func TestTerminalControlEndsWithTheConnection(t *testing.T) {
 	bin, log, _ := fakeControlHerdr(t)
 	controlSupport.set(bin, true)
-	n := &Node{agents: map[string]host.Agent{"s1": {PaneID: "w1:p1"}}, procs: map[string]*assistantProc{}, state: newState(),
+	n := &Node{agents: map[string]host.Agent{"s1": {PaneID: "w1:p1"}}, state: newState(),
 		hosts: herdrHosts(&herdr.Client{Bin: bin})}
 	call, end := servedTerminalNode(t, n)
 	if err := call("terminal.watch", map[string]any{"session_id": "s1", "control": map[string]any{"cols": 44, "rows": 30}}); err != nil {
@@ -74,7 +74,7 @@ esac
 	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	n := &Node{agents: map[string]host.Agent{"s1": {PaneID: "w1:p1"}}, procs: map[string]*assistantProc{}, state: newState(),
+	n := &Node{agents: map[string]host.Agent{"s1": {PaneID: "w1:p1"}}, state: newState(),
 		hosts: herdrHosts(&herdr.Client{Bin: bin})}
 	call, end := servedTerminalNode(t, n)
 	if err := call("terminal.watch", map[string]any{"session_id": "s1"}); err != nil {
@@ -132,7 +132,7 @@ esac
 func slotNode(bin string) *Node {
 	controlSupport.set(bin, true)
 	return &Node{agents: map[string]host.Agent{"s1": {PaneID: "w1:p1"}, "s2": {PaneID: "w1:p2"}},
-		procs: map[string]*assistantProc{}, state: newState(), hosts: herdrHosts(&herdr.Client{Bin: bin})}
+		state: newState(), hosts: herdrHosts(&herdr.Client{Bin: bin})}
 }
 
 // hubConn is one hub connection to a node, served as Node.Serve serves it: the connection's ctx ends once the node

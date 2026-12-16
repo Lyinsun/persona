@@ -314,5 +314,21 @@
   "switch_all_pick_source_chat": "チャットコマンドで設定",
   "switch_all_pick_source_last_good": "最後に動いた設定に戻した",
   "reversible_settings_title": "アシスタントに元に戻せる設定の変更を許可",
-  "reversible_settings_hint": "一部の表示設定や Labs の変更は確認不要です。アシスタントに取り消しを頼めます。"
+  "reversible_settings_hint": "一部の表示設定や Labs の変更は確認不要です。アシスタントに取り消しを頼めます。",
+  "fleet_all_blocked_title": "デフォルトチャネル「{name}」が全オンラインマシンでブロック中",
+  "fleet_partial_blocked_title": "デフォルトチャネル「{name}」が一部のマシンでブロック中",
+  "fleet_blocked_badge": "{blocked}/{total} 台ブロック · {reason}",
+  "fleet_blocked_badge_count": "{blocked}/{total} 台ブロック",
+  "fleet_blocked_badge_all": "全マシンでブロック · {reason}",
+  "fleet_all_blocked_desc": "現在のデフォルトチャネルは利用できません（{reason}）。正常なチャネルに切り替えると、新しいエージェントをすぐ起動できます。",
+  "fleet_partial_blocked_desc": "一部のオンラインマシンでこのチャネルを起動できません（{reason}）。正常なマシンでは引き続き利用できます。",
+  "fleet_switch_action": "デフォルトチャネルを {name} に切り替え",
+  "fleet_fallback_healthy": "{healthy}/{total} 台正常",
+  "fleet_switched": "デフォルトチャネルを「{name}」に切り替えました",
+  "fleet_kind_timeout": "タイムアウト",
+  "fleet_kind_auth": "認証エラー",
+  "fleet_kind_model_route": "モデル利用不可",
+  "fleet_kind_not_in_terminal": "ターミナル不可",
+  "fleet_kind_cli_outdated": "バージョンが古い",
+  "fleet_kind_other": "チェック失敗"
 }

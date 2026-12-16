@@ -27,6 +27,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistant/sidebar"
+	"github.com/nwverse/persona/server/internal/assistant/startops"
 	"github.com/nwverse/persona/server/internal/assistant/supervisionrole"
 	"github.com/nwverse/persona/server/internal/assistant/watchstall"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -52,6 +53,8 @@ const settingsKey = settings.ProfileKey
 type profileSave func(context.Context, settings.ProfileEdit, storedSettings) error
 
 type profileEditOptions struct {
+	menu        *settings.MenuIntent // menu-only edit, in place of the general callback
+	notify      *bool                // let the HTTP writer combine pin and settings notifications
 	save        profileSave
 	changed     *bool // conditional profile edit, including the first migration
 	check       func(Settings) error
@@ -326,7 +329,8 @@ type Settings struct {
 	// HealthStrengthAtlas enables the experimental exercise reference and muscle maps. Nil is off.
 	HealthStrengthAtlas *bool `json:"health_strength_atlas,omitempty"`
 	// SidebarDerivedNav enables the 3-tab Assistant sidebar and derived work navigation across clients (#25221). nil is off (the default).
-	SidebarDerivedNav *bool `json:"sidebar_derived_nav,omitempty"`
+	SidebarDerivedNav     *bool `json:"sidebar_derived_nav,omitempty"`
+	VisualEvidenceAnyPath *bool `json:"visual_evidence_any_path,omitempty"` // owner-gated arbitrary host image paths; default off
 	// MemoryExtensionStandingBytes is how many bytes of the memory extension's standing (always-in-context) entries a
 	// standing channel carries when the extension states no budget, and the most it may state above 8192
 	// (memoryExtensionBatch.standingBudget, docs/assistant/health.md "Budgets"): 4096 (4 KB, the default when nil),
@@ -668,7 +672,9 @@ func (s *Service) updateProfile(ctx context.Context, fn func(*Settings, settings
 	var gateChanged, notify, migrated bool
 	defer func() {
 		b.change.Unlock()
-		if notify {
+		if edit.notify != nil {
+			*edit.notify = notify
+		} else if notify {
 			broadcastSettingsChanged(ctx, s)
 		}
 		if gateChanged {
@@ -688,7 +694,6 @@ func (s *Service) updateProfile(ctx context.Context, fn func(*Settings, settings
 	}
 	change := func(v *Settings, write settings.ProfileEdit, changes *settings.ChangeSet) error {
 		previous = *v
-		before, floor = mcpSettings(*v), deliveryGateOf(*v)
 		// Seed leaders before the first unpin. Side-row writers defer migration.
 		if !v.PinnedDirectionsMigrated && settings.Conditional(write.Store()) && edit.sideRowOnly == nil {
 			if err := convpins.Migrate(ctx, write, &v.PinnedConversations, v.Leaders, s.sameMachine, func(id string) string {
@@ -699,6 +704,13 @@ func (s *Service) updateProfile(ctx context.Context, fn func(*Settings, settings
 			migrated, v.PinnedDirectionsMigrated = true, true
 			changes.RequireMigration()
 		}
+		if edit.menu != nil {
+			if migrated {
+				v.PinnedConversations = v.normalizedPins()
+			}
+			return changes.ApplyMenu(&v.UILabs, *edit.menu)
+		}
+		before, floor = mcpSettings(previous), deliveryGateOf(previous)
 		if err := fn(v, write); err != nil {
 			return err
 		}
@@ -716,6 +728,10 @@ func (s *Service) updateProfile(ctx context.Context, fn func(*Settings, settings
 	v, result, err := settings.Update(ctx, &b.profile, s.store(), withProfileDigest, change, edit.check, edit.sideRowOnly, edit.save, errAssistantSettingsUnread, s.logf)
 	if err != nil || result.NoOp() {
 		return v, err
+	}
+	if edit.menu != nil {
+		notify = result.Menu().SavedChanged() || migrated && !slices.Equal(previous.normalizedPins(), v.PinnedConversations)
+		return v, nil
 	}
 	if result.Unpair() {
 		s.tags.Unpair() // still under change, never take the book lock while holding prefs.mu
@@ -925,12 +941,7 @@ func (s *Service) profileDefaults(ctx context.Context, v Settings) Settings {
 	if v.MachineID == "" || !slices.Contains(def.Machines, v.MachineID) {
 		v.MachineID = def.MachineID
 	}
-	if v.Launcher == "" {
-		v.Launcher = def.Launcher
-	}
-	if v.Launcher == "" {
-		v.Launcher = "claude"
-	}
+	v.Launcher = cmp.Or(v.Launcher, def.Launcher, "claude")
 	if def.SupervisionBatchMinutes != nil {
 		v.SupervisionBatchMinutes = def.SupervisionBatchMinutes
 	}
@@ -1967,11 +1978,9 @@ func (s *Service) warm(launcher string) {
 	// started in the main chat's, on a carried pick too (startMain, startOn).
 	profiled := s.models().WithNewConversationProfile(ctx, machine, params)
 	ctx = context.WithValue(ctx, supervisionStartup{}, supervisionrole.RoleMain())
-	err = s.call(ctx, machine, DeviceAssistantWarm, params, nil)
-	if profiled && (nodeOutdated(err) || profileRefused(err)) { // as startOn: an old node, or another agent than Claude Code
-		delete(params, "config_dir")
-		err = s.call(ctx, machine, DeviceAssistantWarm, params, nil)
-	}
+	err = startops.Dispatch(ctx, params, profiled, func() error {
+		return s.call(ctx, machine, DeviceAssistantWarm, params, nil)
+	})
 	if err != nil {
 		s.logf("warm assistant: %v", err)
 	}

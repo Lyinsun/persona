@@ -3,6 +3,7 @@ package startfailure
 import (
 	"strings"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/modelretry"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -17,7 +18,8 @@ var requestWords = lazyre.New(`^invalid launcher |^invalid session id |^invalid 
 
 func requestRejected(text string) bool {
 	switch text {
-	case "Agents can only start with a Claude Code or Codex launcher",
+	case assistantwire.ConfigDirClaudeOnly,
+		"Agents can only start with a Claude Code or Codex launcher",
 		"A new Codex’s reasoning effort is set by its launcher. Switch back to inherited",
 		"エージェントの起動はClaude CodeかCodexのランチャーにのみ対応しています", // i18n-ignore: launcher validation
 		"新しいCodexの思考レベルはランチャーで管理されます。継承に戻してください":      // i18n-ignore: effort validation

@@ -111,14 +111,15 @@ func TestKBToolsFormatTheData(t *testing.T) {
 	_ = e.Store.AppendMessages(c, []kb.Line{{At: time.Now(), Sender: "张三", Text: "周五灰度"}, {At: time.Now(), Sender: "李四", Text: "灰度名单"}})
 
 	out, err := runTool(s, "c1", "kb_search", map[string]any{"query": "灰度"})
-	if err != nil || strings.Count(out, "\n") != 2 || !strings.Contains(out, "chats/lark-f1/messages/") || !strings.Contains(out, ": - ") {
+	if head, hits, _ := strings.Cut(out, "\n"); err != nil || !json.Valid([]byte(head)) || strings.Count(hits, "\n") != 2 || !strings.Contains(hits, "chats/lark-f1/messages/") || !strings.Contains(hits, ": - ") {
 		t.Fatalf("search: %q %v", out, err)
 	}
-	if out, err := runTool(s, "c1", "kb_search", map[string]any{"query": "灰度", "limit": 1}); err != nil || strings.Count(out, "\n") != 1 {
+	out, err = runTool(s, "c1", "kb_search", map[string]any{"query": "灰度", "limit": 1})
+	if head, hits, _ := strings.Cut(out, "\n"); err != nil || !json.Valid([]byte(head)) || strings.Count(hits, "\n") != 1 {
 		t.Fatalf("search, one: %q %v", out, err)
 	}
-	if out, err := runTool(s, "c1", "kb_search", map[string]any{"query": "灰度", "messages": false}); err != nil ||
-		out != "知识库里没有与「灰度」相关的内容。" || strings.Contains(out, dir) {
+	out, err = runTool(s, "c1", "kb_search", map[string]any{"query": "灰度", "messages": false})
+	if head, body, _ := strings.Cut(out, "\n"); err != nil || !json.Valid([]byte(head)) || body != "知识库里没有与「灰度」相关的内容。" || strings.Contains(out, dir) {
 		t.Fatalf("search without the messages: %q %v", out, err)
 	}
 
@@ -205,11 +206,11 @@ func TestKBToolsEmptyAnswersAreLocalizedAndPathFree(t *testing.T) {
 		s := newKBService(t, f)
 		dir := kbEng(t, s).Store.Dir
 		out, err := runTool(s, "c1", "kb_search", map[string]any{"query": "发布会"})
-		if err != nil || out != w.search || strings.Contains(out, dir) {
+		if head, body, _ := strings.Cut(out, "\n"); err != nil || !json.Valid([]byte(head)) || body != w.search || strings.Contains(out, dir) {
 			t.Fatalf("%s search empty: %q %v", lang, out, err)
 		}
 		out, err = runTool(s, "c1", "kb_search", map[string]any{"query": "  "})
-		if err != nil || out != w.searchNoQuery || strings.Contains(out, dir) {
+		if head, body, _ := strings.Cut(out, "\n"); err != nil || !json.Valid([]byte(head)) || body != w.searchNoQuery || strings.Contains(out, dir) {
 			t.Fatalf("%s search without a query: %q %v", lang, out, err)
 		}
 		out, err = runTool(s, "c1", "kb_list", map[string]any{"kind": "projects"})

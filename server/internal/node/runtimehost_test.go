@@ -239,7 +239,7 @@ func TestRuntimeStaysAcrossHubConnections(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	rh.detach(a) // that connection ends
+	detachTestHub(rh, a) // that connection ends
 	waitFor(t, "told the hub left", func() bool { return slices.Equal(rt.hubStates(), []bool{true, false}) })
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -268,7 +268,7 @@ func TestRuntimeStaysAcrossHubConnections(t *testing.T) {
 	waitFor(t, "told a hub is here again", func() bool { return slices.Equal(rt.hubStates(), []bool{true, false, true}) })
 
 	// A late end of the old connection (after the new one attached) changes nothing.
-	rh.detach(a)
+	detachTestHub(rh, a)
 	time.Sleep(50 * time.Millisecond)
 	if rh.current() != b || len(rt.hubStates()) != 3 {
 		t.Fatalf("a stale detach took over: current %p, hub pushes %v", rh.current(), rt.hubStates())
@@ -284,5 +284,27 @@ func TestRuntimeOwnSocketWithoutResidentNode(t *testing.T) {
 	rt := dialRuntime(t, n, dshHello())
 	if hub, _ := rt.helloR["hub"].(bool); !hub {
 		t.Fatal("hello on a node serving a hub said no hub")
+	}
+}
+
+func detachTestHub(rh *RuntimeHost, n *Node) {
+	if b := rh.hub.Snapshot(); b.Value() == n {
+		rh.detach(b)
+	}
+}
+
+func TestRuntimeBindingReplacedOnSameEndpoint(t *testing.T) {
+	n, _ := testNode(t)
+	rh := newNodeTestRuntime(n, "")
+	detach := rh.attach(n)
+	first := rh.hub.Snapshot()
+	disconnect := rh.attach(n)
+	detach()
+	if first.Current() || rh.current() != n {
+		t.Fatal("obsolete detach removed the replacement")
+	}
+	disconnect()
+	if rh.current() != nil {
+		t.Fatal("stale connection after detach")
 	}
 }
