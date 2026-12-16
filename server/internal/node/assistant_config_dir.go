@@ -445,10 +445,13 @@ func (n *Node) legacyAssistantProfile(ctx context.Context, launcher string) (str
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	cmd := loginShell(ctx, localEnvironmentRead("CLAUDE_CONFIG_DIR", "__PERSONA_LEGACY_PROFILE__"))
+	killGroupOnCancel(cmd)
 	if out, err := cmd.Output(); err == nil {
 		if value, ok := markedLine(string(out), "__PERSONA_LEGACY_PROFILE__"); ok {
 			dir = value
 		}
+	} else if ctx.Err() != nil {
+		return "", ctx.Err()
 	}
 	if dir == "" {
 		return "default", nil

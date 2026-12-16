@@ -405,12 +405,14 @@ func (n *Node) spawnClaudeWith(id, cwd, launcher string, resume, spare bool, rou
 		}
 	}
 	execution := executionOption(options)
-	startCtx := context.Background()
+	startCtx := nodekit.StartContext(execution.StartupContext)
 	if proto.IsExternalLauncher(launcher) {
 		startCtx = externalStartContext(execution)
 		if err := startCtx.Err(); err != nil {
 			return nil, externalAdapterError(startCtx, err)
 		}
+	} else if startCtx.Err() != nil {
+		return nil, startCtx.Err()
 	}
 	if err := execution.check("claude"); err != nil {
 		return nil, err
@@ -464,7 +466,7 @@ func (n *Node) spawnClaudeWith(id, cwd, launcher string, resume, spare bool, rou
 		args = append(args, "--append-system-prompt", system)
 	}
 	// Persona's hooks: a plugin, or in --settings for a claude that loads none (hooksplugin.go).
-	settings, hooks := n.claudeStartSettings(context.Background(), launcher, "assistant", cwd, configPath)
+	settings, hooks := n.claudeStartSettings(startCtx, launcher, "assistant", cwd, configPath)
 	if !guest {
 		var sourceErr error
 		settings, sourceErr = n.sourceClaudeSettings(startCtx, launcher, cwd, settings, configPath, sourceSession(assistantModelSource(execution), id))
@@ -479,7 +481,7 @@ func (n *Node) spawnClaudeWith(id, cwd, launcher string, resume, spare bool, rou
 		procOrigin = n.assistantOrigin(id)
 	}
 	compaction.direct = nodekit.DirectRole(execution.IsMain, execution.SupervisionRole, execution.DirectLeader, procOrigin == originInbox) && !guest && round.toolSet == "" && n.preparedPrompt(cwd).direct
-	if hooks == "" && n.launcherOwnSettings(context.Background(), launcher) != "" {
+	if hooks == "" && n.launcherOwnSettings(startCtx, launcher) != "" {
 		compaction.ownSettings = ""
 	}
 	toolSearch := n.assistantToolSearch(launcher, execution.Model, compaction)
