@@ -26,10 +26,11 @@ const (
 // patterns, "*" for any — whose arguments' top-level fields equal Match when it is set (a string value is a pattern
 // too) gets Decision. The first matching rule decides; when none matches, the user confirms.
 type Rule struct {
-	Connector string         `json:"connector"`
-	Action    string         `json:"action"`
-	Match     map[string]any `json:"match,omitempty"`
-	Decision  string         `json:"decision"`
+	Connector          string                    `json:"connector"`
+	Action             string                    `json:"action"`
+	Match              map[string]any            `json:"match,omitempty"`
+	Decision           string                    `json:"decision"`
+	FeishuAllowTargets *proto.FeishuAllowTargets `json:"feishu_allow_targets,omitempty"`
 
 	// fromUser marks a rule the user made from the ledger (SetUserRules), so a write it let through is told apart from one a
 	// hand-written rule did (LetThrough.UserRule). Not in the JSON: no file can say it.
@@ -63,6 +64,20 @@ func ValidateRules(rules []Rule) error {
 				return fmt.Errorf("connector_gate[%d]: a lark action is \"<METHOD> <path>\" or \"*\", not %q", i, r.Action)
 			}
 		}
+		if r.FeishuAllowTargets != nil {
+			if r.Connector != "*" && !isFeishuConnectorID(r.Connector) {
+				return fmt.Errorf("connector_gate[%d]: feishu_allow_targets is only valid for Feishu connectors (lark, larkcli, openlark, feishu, or *), not %q", i, r.Connector)
+			}
+			if r.Decision != Allow {
+				return fmt.Errorf("connector_gate[%d]: feishu_allow_targets is only valid with decision \"allow\"", i)
+			}
+			if r.FeishuAllowTargets.IsZero() {
+				return fmt.Errorf("connector_gate[%d]: feishu_allow_targets must specify at least one target or allow_docs_write", i)
+			}
+			if err := r.FeishuAllowTargets.Validate(); err != nil {
+				return fmt.Errorf("connector_gate[%d]: %w", i, err)
+			}
+		}
 	}
 	return nil
 }
@@ -75,6 +90,10 @@ func LarkRules(rules []Rule, larkGate []proto.LarkRule) []proto.LarkRule {
 	now := userRuleNow()
 	for _, r := range rules {
 		if r.Connector != Lark {
+			continue
+		}
+		if r.FeishuAllowTargets != nil {
+			// Structured FeishuAllowTargets rules are carried via LarkFeishuAllowRules, never flattened into bare LarkRules.
 			continue
 		}
 		if r.Decision == Allow && !r.use.available(now) {
@@ -94,6 +113,9 @@ func GateRules(rules []Rule, id string) []proto.LarkRule {
 	now := userRuleNow()
 	for _, r := range rules {
 		if r.Connector != id {
+			continue
+		}
+		if r.FeishuAllowTargets != nil {
 			continue
 		}
 		if r.Decision == Allow && !r.use.available(now) {
@@ -190,7 +212,13 @@ func matchRule(r Rule, id, name string, fields map[string]any) bool {
 		}
 		return false
 	}
-	return matchFields(r.Match, fields)
+	if !matchFields(r.Match, fields) {
+		return false
+	}
+	if r.FeishuAllowTargets != nil {
+		return matchFeishuAllowTargetsRule(id, r.FeishuAllowTargets, name, fields)
+	}
+	return true
 }
 
 func lookupFieldAny(fields map[string]any, target string) (val any, exact, found bool) {

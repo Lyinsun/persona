@@ -195,6 +195,14 @@ type Placement struct {
 	// manager.json ("assistant_rewind_enabled": false). Default is enabled (false); never disables read-only viewing
 	// of already saved historical branches (#18238).
 	AssistantRewindOff bool `json:"assistant_rewind_off,omitempty"`
+	// BranchDefaultPermissionMode is manager.json's assistant.branch_default_permission_mode ("", "default", "plan",
+	// or "bypassPermissions"): applied to newly started non-main/branch conversations when the start request does not
+	// explicitly specify permission_mode. Empty preserves legacy default behavior.
+	BranchDefaultPermissionMode string `json:"branch_default_permission_mode,omitempty"`
+	// ApprovalMirrorExcludeInternal is manager.json's assistant.approval_mirror_exclude_internal: when true and
+	// approval_mirror_tools is not explicitly overridden, excludes internal self-management tools (schedule_*, todo_*,
+	// watch_source, kb_update, agent_*, etc.) from phone/main approval mirroring. Default false.
+	ApprovalMirrorExcludeInternal bool `json:"approval_mirror_exclude_internal,omitempty"`
 }
 
 // DeviceCall is device.call's params. Device is a machine id, or DeviceAll for DeviceDevicesList and fleet-wide DeviceInteractionsList.

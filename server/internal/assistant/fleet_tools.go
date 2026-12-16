@@ -4,12 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/commandgate"
 	"github.com/nwverse/persona/server/internal/assistant/exttools"
 	"github.com/nwverse/persona/server/internal/assistant/foldadapt"
 	"github.com/nwverse/persona/server/internal/assistant/hometerm"
@@ -665,42 +665,20 @@ func (s *Service) isOwnTool(ctx context.Context, name string) bool {
 // keeps only credential-free relay metadata.
 func (s *Service) assistantLark(ctx context.Context, machine string) (proto.AssistantLark, error) {
 	policy := s.commandGate.Policy()
+	v := s.settings(ctx)
+	selfDM := v.LarkSelfDMAutoApprove != nil && *v.LarkSelfDMAutoApprove
 	if s.ext == nil {
-		return proto.AssistantLark{Policy: policy}, nil
+		return (proto.AssistantLark{}).WithApprovalSettings(policy, v.ApprovalInlinePreview, v.ApprovalInlinePreviewMaxChars, selfDM), nil
 	}
 	cfg, err := s.ext.AssistantLark(ctx)
 	if err != nil {
 		return cfg, err
 	}
-	cfg.Policy = policy
-	if s.sameMachine(machine, s.settings(ctx).MachineID) {
+	cfg = cfg.WithApprovalSettings(policy, v.ApprovalInlinePreview, v.ApprovalInlinePreviewMaxChars, selfDM)
+	if s.sameMachine(machine, v.MachineID) {
 		return cfg, nil
 	}
-	return otherMachineLark(cfg), nil
-}
-
-// otherMachineLark is what another personal machine's gate gets for the assistant conversations the manager starts
-// there (a Lark /agent placed on it, #5479): the rules and lark-cli's name, so its lark-cli calls go by lark-cli's own
-// risk levels instead of all being confirmed. It also gets relayed command gates without their Env or Auth: the local
-// node generates their wrappers and proxy, and the manager retrieves the credentials when it answers gate.relay. Direct
-// command gates, the extensions' MCP servers and the manager computer's profile stay here; that machine uses its
-// lark-cli's default profile, and an absolute bin is looked up there by its base name.
-func otherMachineLark(cfg proto.AssistantLark) proto.AssistantLark {
-	out := proto.AssistantLark{Rules: cfg.Rules, Policy: cfg.Policy}
-	for _, g := range cfg.Gates {
-		if !g.Relay || g.BaseEnv == "" || g.SocketEnv == "" {
-			continue
-		}
-		g.Env, g.Auth = nil, nil
-		out.Gates = append(out.Gates, g)
-	}
-	if cfg.CLI != nil {
-		out.CLI = &proto.LarkCLI{Bin: cfg.CLI.Bin}
-		if out.CLI.Bin != "" {
-			out.CLI.Bin = filepath.Base(out.CLI.Bin)
-		}
-	}
-	return out
+	return commandgate.ForOtherMachine(cfg), nil
 }
 
 // assistantSummary is the text a gated command's card shows, as its plugin names what the ids are; false: none.

@@ -29,6 +29,7 @@ func (n *Node) invalidateAssistantLarkLocked() {
 	n.larkCfgAt = time.Time{}
 	n.larkCfgTryAt = time.Time{}
 	n.larkCfgInvalid = true
+	n.cliGrants = nil
 	n.larkCfg = denyAssistantLark(n.larkCfg)
 }
 
@@ -36,11 +37,19 @@ func denyAssistantLark(cfg proto.AssistantLark) proto.AssistantLark {
 	deny := []proto.LarkRule{{Method: "*", Path: "**", Action: "deny"}}
 	cfg.Rules = deny
 	cfg.Policy = proto.CommandGatePolicy{}
+	cfg.LarkSelfDMAutoApprove = false
+	cfg.ConnectorFeishuAllowRules = nil
 	cfg.Gates = slices.Clone(cfg.Gates)
 	for i := range cfg.Gates {
 		cfg.Gates[i].Rules = deny
 	}
 	return cfg
+}
+
+func (n *Node) assistantLarkGen() uint64 {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.larkCfgGen
 }
 
 func (n *Node) assistantLarkInvalid() bool {

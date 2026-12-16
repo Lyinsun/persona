@@ -11,32 +11,12 @@ import (
 	"github.com/nwverse/persona/server/internal/ai"
 	"github.com/nwverse/persona/server/internal/assistant/approvalexplain"
 	"github.com/nwverse/persona/server/internal/assistant/askround"
+	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// defaultApprovalMirrorTools limits the two new routes to operations that can change something. Read-only runtime tools
-// are deliberately absent. A node command gate contributes only its explicit WriteOperation classification; extension
-// writes are admitted through ToolAccess below, so installing a connector does not require editing this list. After the
-// read-only exclusion, an explicit approval_mirror_tools replaces the complete write list and both fallbacks.
-var defaultApprovalMirrorTools = []string{
-	"Write", "Edit", "MultiEdit", "NotebookEdit",
-	"agent_archive", "agent_autoname", "agent_interrupt", "agent_modes", "agent_send", "agent_start", "agent_supervise",
-	"cancel_followup", "conversation_new", "conversation_send", "direction_name", "kb_update", "mail_send", "notify_user",
-	"persona_settings", "repository_add", "schedule_followup", "schedule_routine", "skill_import", "supervision_finish",
-	"task_plan", "task_review", "task_scope", "todo_complete", "todo_create", "todo_delete", "todo_reopen", "todo_update",
-}
-
-// These reads stay out even if a malformed card claims write metadata or an
-// explicit custom allowlist names one. The allowlist selects among writes; it
-// is not a way to route read-only confirmations.
-var defaultApprovalMirrorReadTools = map[string]bool{
-	"Read": true, "Glob": true, "Grep": true, "WebFetch": true, "WebSearch": true,
-	"inbox_suggest": true, "kb_get": true, "kb_list": true, "kb_search": true,
-	"lark_chats": true, "lark_messages": true, "lark_search": true,
-	"larkcli_chats": true, "larkcli_messages": true, "larkcli_search": true,
-}
+var defaultApprovalMirrorTools = settings.DefaultApprovalMirrorTools()
 
 // Built-in read families that are not connector declarations or Inbox-policy entries.
 var approvalMirrorAssistantReadTools = map[string]bool{
@@ -47,7 +27,7 @@ var approvalMirrorAssistantReadTools = map[string]bool{
 }
 
 func approvalMirrorKnownReadTool(name string) bool {
-	if defaultApprovalMirrorReadTools[name] || approvalMirrorAssistantReadTools[name] {
+	if settings.ApprovalMirrorReadTool(name) || approvalMirrorAssistantReadTools[name] {
 		return true
 	}
 	// The Inbox policy deliberately permits a few internal writes (kb_update and task_scope).
@@ -59,33 +39,25 @@ func approvalMirrorKnownReadTool(name string) bool {
 	return inboxReadOnlyTools[name] || inboxReadOnlyPhoneTools[name]
 }
 
-func approvalMirrorToolName(name string) string {
-	name = compat.CanonicalMCPToolName(strings.TrimSpace(name))
-	rest, ok := strings.CutPrefix(name, "mcp__")
-	i := strings.LastIndex(rest, "__")
-	if !ok || i <= 0 || !compat.IsMCPServer(strings.TrimPrefix(rest[:i], "plugin_")) || rest[i+2:] == "" {
-		return name
-	}
-	return rest[i+2:]
-}
+func approvalMirrorToolName(name string) string { return settings.ApprovalMirrorToolName(name) }
 
 func cleanApprovalMirrorTools(names []string) []string {
-	out := make([]string, 0, len(names))
-	seen := make(map[string]bool, len(names))
-	for _, name := range names {
-		name = approvalMirrorToolName(name)
-		if name == "" || seen[name] {
-			continue
-		}
-		seen[name] = true
-		out = append(out, name)
-	}
-	return out
+	return settings.CleanApprovalMirrorTools(names)
 }
 
-func approvalMirrorToolNames(v Settings) []string {
+func (s *Service) approvalMirrorExcludeInternalOn(ctx context.Context, v Settings) bool {
+	if v.ApprovalMirrorExcludeInternal != nil {
+		return *v.ApprovalMirrorExcludeInternal
+	}
+	return s.hello(ctx).Assistant.ApprovalMirrorExcludeInternal
+}
+
+func (s *Service) approvalMirrorToolNamesEffective(ctx context.Context, v Settings) []string {
 	if v.ApprovalMirrorTools != nil {
 		return cleanApprovalMirrorTools(*v.ApprovalMirrorTools)
+	}
+	if s.approvalMirrorExcludeInternalOn(ctx, v) {
+		return settings.ExternalOnlyApprovalMirrorTools()
 	}
 	return slices.Clone(defaultApprovalMirrorTools)
 }
@@ -94,6 +66,10 @@ func (s *Service) approvalMirrorToolAllowed(ctx context.Context, ix proto.Intera
 	v := s.settings(ctx)
 	name := approvalMirrorToolName(ix.ToolName)
 	if approvalMirrorKnownReadTool(name) {
+		return false
+	}
+	excludeInternal := v.ApprovalMirrorTools == nil && s.approvalMirrorExcludeInternalOn(ctx, v)
+	if excludeInternal && settings.IsInternalSelfManagedTool(name) {
 		return false
 	}
 	// A command gate's explicit classification wins over any configured name:

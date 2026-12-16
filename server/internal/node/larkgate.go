@@ -131,6 +131,7 @@ func (n *Node) larkCheckOutcome(ctx context.Context, session, cwd, command strin
 	// manager's exact-call continuation fingerprint.
 	ix.ExecutionCwd = cwd
 	ix.OutwardWrite = false
+	ix.MessagePreview = nil // only the node's own parse of this command may fill it
 	cfg := n.assistantLark(ctx)
 	if slices.ContainsFunc(cfg.Gates, func(g proto.CommandGate) bool { return g.Auth != nil }) {
 		n.gates() // the proxy goes by this Node's config from now on (a resident node's next connection)
@@ -190,13 +191,15 @@ func (n *Node) larkCheckOutcome(ctx context.Context, session, cwd, command strin
 		if !customRuleChecked {
 			customRuleChecked = true
 			customVerdict, customRuleOK = matchCommandGateRules(effectivePolicy.Rules, commandGateRuleRequest{
-				rawCommand:      command,
-				analysisCommand: analysisCommand,
-				cwd:             cwd,
-				home:            n.home,
-				permissionMode:  mode,
-				allowEligible:   allowEligible,
-				secretCheck:     n.inboxSecretPathDeniedIn,
+				rawCommand:               command,
+				analysisCommand:          analysisCommand,
+				cwd:                      cwd,
+				home:                     n.home,
+				permissionMode:           mode,
+				allowEligible:            allowEligible,
+				secretCheck:              n.inboxSecretPathDeniedIn,
+				disableDynamicPathGuard:  effectivePolicy.BuiltinRuleDisabled(BuiltinRuleConservativeDynamicPath),
+				disableUnparsedExecGuard: effectivePolicy.BuiltinRuleDisabled(BuiltinRuleConservativeUnparsedExec),
 			})
 		}
 		return customVerdict, customRuleOK
@@ -305,6 +308,7 @@ func (n *Node) larkCheckOutcome(ctx context.Context, session, cwd, command strin
 			}
 			return n.confirmCustomRule(ctx, cfg, session, ix, v, command, analysisCommand, proto.CommandGate{}, false, false, confirmWrites, verdict.rule)
 		}
+		n.tryMintCLIRuntimeGrants(ctx, cfg, effectivePolicy, session, mode, origin, command, confirmWrites, guest, gatewayTier2 != nil, v)
 		return larkCheckOutcome{}, nil
 	}
 	// classified: every call read off the command and nothing else in it that the gate cannot follow.
@@ -408,6 +412,9 @@ func (n *Node) larkCheckOutcome(ctx context.Context, session, cwd, command strin
 		if needsCard && gatewayTier2 == nil && canRelaxNonGatedBypassScript(effectivePolicy, cfg, v, command, analysisCommand, bypass, origin, write, boundary) {
 			return larkCheckOutcome{}, nil
 		}
+		if needsCard && gatewayTier2 == nil && canRelaxAmbiguousScriptGate(effectivePolicy, cfg, v, command, cwd, mode, origin, confirmWrites, guest, write, boundary, n.inboxSecretPathDeniedIn) {
+			return larkCheckOutcome{}, nil
+		}
 		if needsCard {
 			ix.Kind = proto.IxPermission
 			title := wholeCommandTitle(cfg.Gates, v, analysisCommand, g, write)
@@ -421,6 +428,7 @@ func (n *Node) larkCheckOutcome(ctx context.Context, session, cwd, command strin
 			}
 			ix.WriteOperation = knownGateWrite || slices.ContainsFunc(v.calls, larkKnownWrite)
 			ix.OutwardWrite = wholeCommandOutwardWrite(cfg.Gates, v, write, title)
+			ix.MessagePreview = n.larkMessagePreviewForVerdict(ctx, cfg, v)
 			describeLarkDownloadApproval(&ix, cfg.Gates, v, command, write, i18n.From(ctx))
 			if gatewayTier2 != nil && strings.TrimSpace(ix.Summary) == "" {
 				ix.Summary = i18n.T(i18n.From(ctx), "node-larkgate.gateway_approval_needed")
@@ -491,6 +499,12 @@ func (n *Node) larkCheckOutcome(ctx context.Context, session, cwd, command strin
 		}
 		return larkCheckOutcome{decision: "allow", reason: "读操作"}, nil
 	}
+	if outcome, ok := n.tryAutoApproveLarkSelfDM(ctx, cfg, session, mode, origin, command, confirmWrites, gatewayTier2 != nil, v, ask, covered, bypassed); ok {
+		return outcome, nil
+	}
+	if outcome, ok := n.tryAllowFeishuTargets(cfg, effectivePolicy, session, mode, origin, command, confirmWrites, gatewayTier2 != nil, v, ask, covered, bypassed); ok {
+		return outcome, nil
+	}
 	title := callTitle(cfg.Gates, ask[0])
 	ix.Kind, ix.ToolName = proto.IxPermission, cmp.Or(title, "Bash")
 	ix.GatedCommand = summarizeGatedCommand(cfg.Gates, v, command)
@@ -498,7 +512,11 @@ func (n *Node) larkCheckOutcome(ctx context.Context, session, cwd, command strin
 	if ix.GatedCommand.Risk == proto.GatedCommandUnknown {
 		ix.Summary = gatedCommandFallback(lang, ix.GatedCommand, command)
 	} else {
-		ix.Summary = larkSummaryWithContext(cfg.Gates, ask, n.larkCardContexts(ctx, cfg, ask), lang)
+		contexts := n.larkCardContexts(ctx, cfg, ask)
+		ix.Summary = larkSummaryWithContext(cfg.Gates, ask, contexts, lang)
+		if larkPreviewVerdictEligible(v) && len(ask) == 1 && ask[0].Gate == v.calls[0].Gate && larkPreviewCallStatic(ask[0]) {
+			ix.MessagePreview = larkMessagePreviewForCalls(cfg, ask, contexts)
+		}
 	}
 	ix.WriteOperation = slices.ContainsFunc(ask, larkKnownWrite)
 	remember := ask
@@ -569,6 +587,7 @@ func (n *Node) confirmCustomRule(
 	}
 	ix.WriteOperation = knownGateWrite || slices.ContainsFunc(v.calls, larkKnownWrite)
 	ix.OutwardWrite = wholeCommandOutwardWrite(cfg.Gates, v, write, title)
+	ix.MessagePreview = n.larkMessagePreviewForVerdict(ctx, cfg, v)
 	out, err := n.confirmLark(ctx, session, ix, nil, confirmWrites, title)
 	if err != nil || out.decision != "allow" {
 		return out, err
@@ -859,13 +878,20 @@ func (n *Node) confirmLark(ctx context.Context, session string, ix proto.Interac
 }
 
 func larkCallHasVoiceHardBlocks(cfg proto.AssistantLark, c larkCall) bool {
-	if c.CLI || c.Gate < 0 || c.Gate >= len(cfg.Gates) || cfg.Gates[c.Gate].Auth == nil || c.relFile || c.fileBody || c.dataInQuery || c.queryUnknown {
+	if c.relFile || c.fileBody || c.dataInQuery || c.queryUnknown || c.unverified || c.opaqueBody {
 		return false
 	}
-	if kind, _, _ := larkMessageTarget(c); kind == "" {
+	if c.CLI {
+		text, ok := extractLarkCLIMessageText(c)
+		if !ok || strings.TrimSpace(text) == "" {
+			return false
+		}
+		return len(voicelint.LintMessage(text, voicelint.WithHardBlocksOnly()).HardBlocks) > 0
+	}
+	if c.Gate < 0 || c.Gate >= len(cfg.Gates) || cfg.Gates[c.Gate].Auth == nil {
 		return false
 	}
-	_, text, ok := editableTextFields(c.Body)
+	text, ok := extractLarkHTTPMessageText(c)
 	if !ok || strings.TrimSpace(text) == "" {
 		return false
 	}

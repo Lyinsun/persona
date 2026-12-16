@@ -11,6 +11,7 @@ import (
 	"github.com/nwverse/persona/server/internal/aiwire"
 	"github.com/nwverse/persona/server/internal/assistant/commandgate"
 	"github.com/nwverse/persona/server/internal/assistant/segmentrotate"
+	assistantsettings "github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/managerconf"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -59,6 +60,8 @@ type ownConfig struct {
 		AssistantRewindEnabled        defaultTrueBool          `json:"assistant_rewind_enabled"`
 		CommandGate                   *proto.CommandGatePolicy `json:"command_gate,omitempty"`
 		AutoFreshSegment              *segmentrotate.Config    `json:"auto_fresh_segment,omitempty"`
+		BranchDefaultPermissionMode   *string                  `json:"branch_default_permission_mode,omitempty"`
+		ApprovalMirrorExcludeInternal bool                     `json:"approval_mirror_exclude_internal,omitempty"`
 	} `json:"assistant"`
 	Agents *assistantwire.AgentsConfig `json:"agents"`
 	KB     *struct {
@@ -106,7 +109,8 @@ func readOwnConfig(file string) (ownConfig, error) {
 		return c, nil
 	}
 	b, err := managerconf.Sections(file, "project_review", "assistant.assistant_rewind_enabled", "assistant.command_gate", "assistant.auto_fresh_segment",
-		"assistant.closed_worktree_ttl_hours", "assistant.internal_fleet_autonomy")
+		"assistant.closed_worktree_ttl_hours", "assistant.internal_fleet_autonomy",
+		"assistant.branch_default_permission_mode", "assistant.approval_mirror_exclude_internal")
 	if err != nil {
 		if os.IsNotExist(err) {
 			return c, nil
@@ -139,6 +143,9 @@ func readOwnConfig(file string) (ownConfig, error) {
 		if err := commandgate.Validate(a.CommandGate); err != nil {
 			return c, err
 		}
+		if a.BranchDefaultPermissionMode != nil && !assistantsettings.ValidBranchDefaultPermissionMode(*a.BranchDefaultPermissionMode) {
+			return c, fmt.Errorf("assistant.branch_default_permission_mode %q must be empty, default, plan, or bypassPermissions", *a.BranchDefaultPermissionMode)
+		}
 	}
 	return c, c.ProjectReview.validate()
 }
@@ -149,7 +156,11 @@ func (c ownConfig) over(h Hello) Hello {
 	// preserve a value supplied by the hub.
 	h.Assistant.AutoApproveReversibleSettings = c.Assistant != nil && c.Assistant.AutoApproveReversibleSettings
 	h.Assistant.InternalFleetAutonomy = c.Assistant != nil && c.Assistant.InternalFleetAutonomy
+	h.Assistant.ApprovalMirrorExcludeInternal = c.Assistant != nil && c.Assistant.ApprovalMirrorExcludeInternal
 	if a := c.Assistant; a != nil {
+		if a.BranchDefaultPermissionMode != nil {
+			h.Assistant.BranchDefaultPermissionMode = strings.TrimSpace(*a.BranchDefaultPermissionMode)
+		}
 		h.Assistant.MemoryDreaming = a.MemoryDreaming
 		h.Assistant.CompleteAgentlessTodos = a.CompleteAgentlessTodos
 		if a.SupervisionBatchMinutes != nil {

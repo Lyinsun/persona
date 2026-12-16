@@ -599,7 +599,12 @@ func (s *Service) startOnResult(ctx context.Context, machine string, p StartPara
 	default:
 		mode, _ := params["permission_mode"].(string)
 		if mode == "" {
-			mode = cmp.Or(s.settings(ctx).DefaultPermissionMode, proto.ModeBypass)
+			if !main {
+				mode = s.branchDefaultPermissionMode(ctx)
+			}
+			if mode == "" {
+				mode = cmp.Or(s.settings(ctx).DefaultPermissionMode, proto.ModeBypass)
+			}
 			params["permission_mode"] = mode
 		}
 		if explicitPermission != "" {
@@ -728,6 +733,17 @@ func (s *Service) putInboxPermissionMode(ctx context.Context, machine, session s
 	}
 	params[assistantwire.InboxPermissionModeParam] = mode
 	return nil
+}
+
+// branchDefaultPermissionMode returns the configured default permission_mode for non-main
+// (branch) assistant conversations when neither the request nor model binding specifies one.
+// Empty falls back to DefaultPermissionMode.
+func (s *Service) branchDefaultPermissionMode(ctx context.Context) string {
+	mode := cmp.Or(strings.TrimSpace(s.settings(ctx).BranchDefaultPermissionMode), strings.TrimSpace(s.hello(ctx).Assistant.BranchDefaultPermissionMode))
+	if !assistantsettings.ValidBranchDefaultPermissionMode(mode) {
+		return ""
+	}
+	return mode
 }
 
 // startPermissionModeSupported checks an inherited or saved mode against the launcher the start finally runs on.
@@ -1837,6 +1853,11 @@ func (s *Service) sendParamsOwn(ctx context.Context, p SendParams) (map[string]a
 			delete(params, "permission_mode")
 		}
 		mode := cmp.Or(cfg.DefaultPermissionMode, proto.ModeBypass)
+		if !main {
+			if branchMode := s.branchDefaultPermissionMode(ctx); branchMode != "" {
+				mode = branchMode
+			}
+		}
 		if s.startPermissionModeSupported(ctx, executionMachine, used, mode) {
 			params[assistantwire.DefaultPermissionModeParam] = mode
 		}

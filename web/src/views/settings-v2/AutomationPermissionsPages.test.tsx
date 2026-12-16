@@ -125,6 +125,9 @@ const fullAssistantProfile = {
   default_permission_mode: "default",
   readonly_mode: "sandbox",
   approval_mirror_main: true,
+  approval_inline_preview: true,
+  approval_inline_preview_max_chars: 8000,
+  lark_self_dm_auto_approve: false,
   approval_plain_explain: true,
   owner_reply_approval: false,
   persistent_owner_action_cards: false,
@@ -1042,5 +1045,98 @@ describe("Settings v2 PermissionsPage", () => {
     });
     await flush();
     expect(puts).toContainEqual({ readonly_mode: "prompt" });
+
+    // Inline message preview max chars validates range and saves valid value via PUT /assistant
+    const maxCharsInput = host.querySelector<HTMLInputElement>('[data-settings-row="approval-inline-preview-max-chars"] input')!;
+    expect(maxCharsInput.value).toBe("8000");
+
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+      setter.call(maxCharsInput, "50");
+      maxCharsInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      maxCharsInput.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+    });
+    expect(host.querySelector('[data-settings-row="approval-inline-preview-max-chars"] [role="alert"]')?.textContent)
+      .toContain(t("settings-assistantsettings.approval_inline_preview_max_chars_invalid"));
+    expect(puts.some((p) => "approval_inline_preview_max_chars" in p)).toBe(false);
+
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+      setter.call(maxCharsInput, "4000");
+      maxCharsInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      maxCharsInput.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+    });
+    await flush();
+    expect(puts).toContainEqual({ approval_inline_preview_max_chars: 4000 });
+
+    // Toggling inline preview off hides max-chars input and persists PUT /assistant
+    const previewSwitch = host.querySelector<HTMLButtonElement>('[data-settings-row="approval-inline-preview"] [role="switch"]')!;
+    await act(async () => {
+      previewSwitch.click();
+    });
+    await flush();
+    expect(puts).toContainEqual({ approval_inline_preview: false });
+    expect(host.querySelector('[data-settings-row="approval-inline-preview-max-chars"]')).toBeNull();
+
+    // Toggling Lark self-DM auto-approve persists PUT /assistant
+    const selfDMSwitch = host.querySelector<HTMLButtonElement>('[data-settings-row="lark-self-dm-auto-approve"] [role="switch"]')!;
+    await act(async () => {
+      selfDMSwitch.click();
+    });
+    await flush();
+    expect(puts).toContainEqual({ lark_self_dm_auto_approve: true });
+  });
+
+  it("rolls back inline preview, max chars draft, and self-DM toggles when server PUT response omits confirmation", async () => {
+    installApiMock((_url, _body) => {
+      // Simulate a response missing the new fields (e.g. older manager or unconfirmed save)
+      const { approval_inline_preview: _p, approval_inline_preview_max_chars: _m, lark_self_dm_auto_approve: _s, ...legacy } = fullAssistantProfile;
+      return legacy;
+    });
+
+    history.replaceState(null, "", "/settings?tab=safety");
+    await act(async () => {
+      root.render(
+        <Suspense fallback={null}>
+          <SettingsV2Shell onToggleSidebar={() => {}} />
+        </Suspense>,
+      );
+    });
+    await act(async () => vi.dynamicImportSettled());
+    await flush();
+
+    // Max chars draft reverts to 8000 on unconfirmed PUT
+    const maxCharsInput = host.querySelector<HTMLInputElement>('[data-settings-row="approval-inline-preview-max-chars"] input')!;
+    expect(maxCharsInput.step).toBe("1");
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+      setter.call(maxCharsInput, "201");
+      maxCharsInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      maxCharsInput.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+    });
+    await flush();
+    expect(maxCharsInput.value).toBe("8000");
+
+    // Inline preview switch reverts to true on unconfirmed PUT
+    const previewSwitch = host.querySelector<HTMLButtonElement>('[data-settings-row="approval-inline-preview"] [role="switch"]')!;
+    await act(async () => {
+      previewSwitch.click();
+    });
+    await flush();
+    expect(previewSwitch.getAttribute("aria-checked")).toBe("true");
+
+    // Self-DM switch reverts to false on unconfirmed PUT
+    const selfDMSwitch = host.querySelector<HTMLButtonElement>('[data-settings-row="lark-self-dm-auto-approve"] [role="switch"]')!;
+    await act(async () => {
+      selfDMSwitch.click();
+    });
+    await flush();
+    expect(selfDMSwitch.getAttribute("aria-checked")).toBe("false");
   });
 });

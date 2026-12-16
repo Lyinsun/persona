@@ -473,3 +473,21 @@ func TestRecordNodeSentVoiceGateMetadata(t *testing.T) {
 		t.Fatalf("row 8 (DELETE non-text route) = %+v", r)
 	}
 }
+
+func TestNodeLetThroughAcceptsFeishuAllowTargetsRule(t *testing.T) {
+	lt := proto.LarkLetThrough{
+		Kind: proto.LarkThroughRule,
+		Rule: &proto.LarkRule{
+			Method: "POST",
+			Path:   "/conversations/7704735334747082004/messages",
+			Action: "allow",
+		},
+	}
+	got, err := nodeLetThrough(lt)
+	if err != nil {
+		t.Fatalf("nodeLetThrough rejected feishu_allow_targets rule grant: %v", err)
+	}
+	if got["kind"] != proto.LarkThroughRule || got["rule"] == nil {
+		t.Fatalf("unexpected ledger let_through payload: %+v", got)
+	}
+}

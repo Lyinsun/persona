@@ -45,6 +45,30 @@ type CommandGateRule struct {
 	Reason      string            `json:"reason,omitempty"`
 }
 
+// FeishuTargetID is one exact Feishu/Lark conversation, user open_id, or bot identifier
+// (no wildcards or shell metacharacters).
+type FeishuTargetID string
+
+// FeishuAllowTargets configures an explicit, fail-closed target allowlist for Feishu/Lark
+// message sends and optional non-destructive document writes. Every configured ID is exact
+// (no wildcards or shell metacharacters).
+type FeishuAllowTargets struct {
+	ConversationIDs []FeishuTargetID `json:"conversation_ids,omitempty"`
+	OpenIDs         []FeishuTargetID `json:"open_ids,omitempty"`
+	BotIDs          []FeishuTargetID `json:"bot_ids,omitempty"`
+	AllowDocsWrite  bool             `json:"allow_docs_write,omitempty"`
+}
+
+// FeishuScopedAllowRule preserves a connector_gate allow rule's connector, action, and
+// body match constraints alongside its structured FeishuAllowTargets so node-side gates
+// never widen a scoped connector_gate rule into an unscoped ID union.
+type FeishuScopedAllowRule struct {
+	Connector string              `json:"connector,omitempty"`
+	Action    string              `json:"action,omitempty"`
+	Match     map[string]any      `json:"match,omitempty"`
+	Targets   *FeishuAllowTargets `json:"targets,omitempty"`
+}
+
 // CommandGatePolicy holds opt-in, file-only operator overrides for the assistant's Bash command gate.
 // Every flag defaults to false and Rules defaults to empty (strictest behavior). Hard redlines (outward writes,
 // credential paths, explicit deny/confirm connector rules, and Inbox mutation/outbound boundaries) are never
@@ -54,6 +78,19 @@ type CommandGatePolicy struct {
 	AllowLocalDownloadPaths     bool `json:"allow_local_download_paths,omitempty"`
 	RelaxNonGatedBypassScripts  bool `json:"relax_non_gated_bypass_scripts,omitempty"`
 	AllowInboxLocalReadOnlyBash bool `json:"allow_inbox_local_readonly_bash,omitempty"`
+	// RelaxAmbiguousScriptGate relaxes conservative script_unknown confirmation cards for
+	// AST-verified read-only probe/inspection scripts that merely mention gated command names
+	// (such as `which ol lark-cli`) without executing any write or opaque interpreter. Default false.
+	RelaxAmbiguousScriptGate bool `json:"relax_ambiguous_script_gate,omitempty"`
+	// FeishuAllowTargets configures explicit Feishu/Lark allowlisted targets (conversation_ids,
+	// open_ids, bot_ids) and optional non-destructive docs write allowlisting. Default nil (off).
+	FeishuAllowTargets *FeishuAllowTargets `json:"feishu_allow_targets,omitempty"`
+	// DisableBuiltinRules disables non-redline built-in command gate heuristic rules so command
+	// interception is controlled solely by manager.json's explicit rules. Hard security redlines
+	// remain enforced. Default false.
+	DisableBuiltinRules bool `json:"disable_builtin_rules,omitempty"`
+	// DisabledBuiltinRules disables specific non-redline built-in rule IDs by name. Default empty.
+	DisabledBuiltinRules []string `json:"disabled_builtin_rules,omitempty"`
 	// Rules are ordered operator-defined rules for local Bash commands in owner, local, non-space, non-remote,
 	// non-guest, non-Inbox Assistant conversations. Omitted on the wire when empty.
 	Rules []CommandGateRule `json:"rules,omitempty"`
@@ -74,6 +111,16 @@ type AssistantLark struct {
 	MCPServers []AssistantMCPServer `json:"mcp_servers,omitempty"`
 	// Policy holds opt-in, file-only operator overrides from manager.json. Omitted on the wire when all flags are false.
 	Policy CommandGatePolicy `json:"policy,omitzero"`
+	// ApprovalInlinePreview controls whether outward message approval cards render an inline target and body
+	// preview on the first screen. Nil defaults to true; false disables the preview.
+	ApprovalInlinePreview *bool `json:"approval_inline_preview,omitempty"`
+	// ApprovalInlinePreviewMaxChars caps the inline preview body length in runes. Zero uses the node default (8000).
+	ApprovalInlinePreviewMaxChars int `json:"approval_inline_preview_max_chars,omitempty"`
+	// LarkSelfDMAutoApprove enables opt-in auto-approval for strictly verified 1:1 Lark self-DM writes.
+	LarkSelfDMAutoApprove bool `json:"lark_self_dm_auto_approve,omitempty"`
+	// ConnectorFeishuAllowRules carries validated, scope-preserving FeishuAllowTargets rules
+	// configured via connector_gate in rule declaration order.
+	ConnectorFeishuAllowRules []FeishuScopedAllowRule `json:"connector_feishu_allow_rules,omitempty"`
 }
 
 // AssistantMCPServer is one extension's MCP server for the Claude assistant: a command line on its machine, its tools
@@ -149,4 +196,35 @@ type GateTool struct {
 type LarkCLI struct {
 	Bin     string `json:"bin,omitempty"`
 	Profile string `json:"profile,omitempty"`
+}
+
+// ApprovalInlinePreviewMaxChars returns the effective preview body cap; unset or invalid settings use 8000 runes.
+func ApprovalInlinePreviewMaxChars(value *int) int {
+	if value != nil && *value >= 200 && *value <= 16000 {
+		return *value
+	}
+	return 8000
+}
+
+// ValidApprovalInlinePreviewMaxChars accepts an omitted value, a default reset, or a supported body cap.
+func ValidApprovalInlinePreviewMaxChars(value *int) bool {
+	return value == nil || *value == 0 || (*value >= 200 && *value <= 16000)
+}
+
+// NormalizeApprovalInlinePreviewMaxChars copies a supplied cap, representing a default reset as nil.
+func NormalizeApprovalInlinePreviewMaxChars(value *int) *int {
+	if value == nil || *value == 0 {
+		return nil
+	}
+	n := *value
+	return &n
+}
+
+// WithApprovalSettings applies the manager's authoritative gate, preview, and self-DM settings to a node configuration.
+func (cfg AssistantLark) WithApprovalSettings(policy CommandGatePolicy, preview *bool, maxChars *int, selfDM bool) AssistantLark {
+	cfg.Policy = policy
+	cfg.ApprovalInlinePreview = preview
+	cfg.ApprovalInlinePreviewMaxChars = ApprovalInlinePreviewMaxChars(maxChars)
+	cfg.LarkSelfDMAutoApprove = selfDM
+	return cfg
 }

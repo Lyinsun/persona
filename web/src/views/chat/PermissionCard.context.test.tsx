@@ -4,7 +4,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { initI18n, t } from "../../i18n";
 import { reset } from "../../lib/store";
-import type { PermissionContext } from "../../lib/permission-context";
+import { permissionContext, type PermissionContext } from "../../lib/permission-context";
+import type { Item } from "../../lib/types";
 import type { Interaction } from "../../lib/types";
 import { DecisionCardContext } from "./decision-card";
 import { PermissionCard } from "./PermissionCard";
@@ -68,6 +69,26 @@ it("shows the transcript rationale and a jump that calls the pager source action
   expect(jump.textContent).toContain(t("chat-interactions.permission_context_jump"));
   act(() => jump.click());
   expect(viewSource).toHaveBeenCalledOnce();
+});
+
+it("cleans server context and falls back to a real request", () => {
+  const request = { request: { id: "u1", text: "Find the report" }, sourceItemId: "u1" };
+  render({ ...ix, context_text: '<persona-context>private</persona-context>Explain the request' });
+  expect(host.querySelector("[data-permission-context]")?.textContent).toContain("Explain the request");
+  expect(host.querySelector("[data-permission-context]")?.textContent).not.toContain("private");
+  render({ ...ix, context_text: '<persona-approval-result>{"status":' }, { permissionContext: request });
+  expect(host.querySelector("[data-permission-context]")?.textContent).toContain("Find the report");
+});
+
+it("hides context when only approval callbacks are available", () => {
+  const items = [
+    { id: "u1", role: "user", kind: "text", text: '<persona-approval-result>{}</persona-approval-result>' },
+    { id: "u2", role: "user", kind: "text", text: '<persona-approval-result>{}</persona-approval-result>' },
+    { id: "t1", role: "assistant", kind: "tool_use", tool_use_id: "call_1" },
+  ] as Item[];
+  const card = { ...ix, tool_use_id: "call_1", context_text: '<persona-context>private</persona-context>' };
+  render(card, { permissionContext: permissionContext(card, items) });
+  expect(host.querySelector("[data-permission-context]")).toBeNull();
 });
 
 it("renders no context block when neither source has text", () => {

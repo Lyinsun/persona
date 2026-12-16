@@ -23,6 +23,9 @@ interface PermissionsProfile {
   manager?: string;
   readonly_mode?: "sandbox" | "prompt";
   approval_mirror_main?: boolean;
+  approval_inline_preview?: boolean;
+  approval_inline_preview_max_chars?: number;
+  lark_self_dm_auto_approve?: boolean;
   owner_reply_approval?: boolean;
   persistent_owner_action_cards?: boolean;
   owner_reply_approval_phrases?: string[];
@@ -49,6 +52,10 @@ function PermissionsPageInner({ manager }: { manager: string }) {
   const [reload, setReload] = useState(0);
   const [readonlyBusy, setReadonlyBusy] = useState(false);
   const [mirrorBusy, setMirrorBusy] = useState(false);
+  const [inlinePreviewBusy, setInlinePreviewBusy] = useState(false);
+  const [inlinePreviewMaxCharsDraft, setInlinePreviewMaxCharsDraft] = useState("");
+  const [inlinePreviewMaxCharsError, setInlinePreviewMaxCharsError] = useState("");
+  const [selfDMBusy, setSelfDMBusy] = useState(false);
   const [ownerApprovalBusy, setOwnerApprovalBusy] = useState(false);
   const [outboundRevision, setOutboundRevision] = useState(0);
   const readonlyHintId = useId();
@@ -68,6 +75,13 @@ function PermissionsPageInner({ manager }: { manager: string }) {
     );
     return () => controller.abort();
   }, [scopedApi, reload]);
+
+  useEffect(() => {
+    if (typeof info?.approval_inline_preview_max_chars === "number") {
+      setInlinePreviewMaxCharsDraft(String(info.approval_inline_preview_max_chars));
+      setInlinePreviewMaxCharsError("");
+    }
+  }, [info?.approval_inline_preview_max_chars]);
 
   const setReadonlyMode = async (mode: "sandbox" | "prompt") => {
     if (readonlyBusy) return;
@@ -97,6 +111,75 @@ function PermissionsPageInner({ manager }: { manager: string }) {
       toast(t("settings-assistantsettings.save_failed", { error: errorText(e) }), "error");
     } finally {
       setMirrorBusy(false);
+    }
+  };
+
+  const setApprovalInlinePreview = async (on: boolean) => {
+    if (inlinePreviewBusy) return;
+    const before = info?.approval_inline_preview ?? !on;
+    setInlinePreviewBusy(true);
+    setInfo((cur) => (cur ? { ...cur, approval_inline_preview: on } : cur));
+    try {
+      const r = await scopedApi<PermissionsProfile>("/assistant", { method: "PUT", json: { approval_inline_preview: on } });
+      if (r.manager !== manager || r.approval_inline_preview !== on) {
+        throw new Error(t("settings-assistantsettings.owner_approval_unconfirmed"));
+      }
+      setInfo((cur) => (cur ? { ...cur, approval_inline_preview: r.approval_inline_preview } : cur));
+    } catch (e) {
+      setInfo((cur) => (cur ? { ...cur, approval_inline_preview: before } : cur));
+      toast(t("settings-assistantsettings.save_failed", { error: errorText(e) }), "error");
+    } finally {
+      setInlinePreviewBusy(false);
+    }
+  };
+
+  const saveApprovalInlinePreviewMaxChars = async () => {
+    if (inlinePreviewBusy || !info) return;
+    const raw = inlinePreviewMaxCharsDraft.trim();
+    const parsed = Number(raw);
+    if (!/^\d+$/.test(raw) || !Number.isInteger(parsed) || parsed < 200 || parsed > 16000) {
+      setInlinePreviewMaxCharsError(t("settings-assistantsettings.approval_inline_preview_max_chars_invalid"));
+      return;
+    }
+    setInlinePreviewMaxCharsError("");
+    const before = info.approval_inline_preview_max_chars;
+    if (parsed === before) return;
+    setInlinePreviewBusy(true);
+    try {
+      const r = await scopedApi<PermissionsProfile>("/assistant", {
+        method: "PUT",
+        json: { approval_inline_preview_max_chars: parsed },
+      });
+      if (r.manager !== manager || r.approval_inline_preview_max_chars !== parsed) {
+        throw new Error(t("settings-assistantsettings.owner_approval_unconfirmed"));
+      }
+      const next = r.approval_inline_preview_max_chars;
+      setInfo((cur) => (cur ? { ...cur, approval_inline_preview_max_chars: next } : cur));
+      setInlinePreviewMaxCharsDraft(String(next));
+    } catch (e) {
+      setInlinePreviewMaxCharsDraft(String(before));
+      toast(t("settings-assistantsettings.save_failed", { error: errorText(e) }), "error");
+    } finally {
+      setInlinePreviewBusy(false);
+    }
+  };
+
+  const setLarkSelfDM = async (on: boolean) => {
+    if (selfDMBusy) return;
+    const before = info?.lark_self_dm_auto_approve ?? !on;
+    setSelfDMBusy(true);
+    setInfo((cur) => (cur ? { ...cur, lark_self_dm_auto_approve: on } : cur));
+    try {
+      const r = await scopedApi<PermissionsProfile>("/assistant", { method: "PUT", json: { lark_self_dm_auto_approve: on } });
+      if (r.manager !== manager || r.lark_self_dm_auto_approve !== on) {
+        throw new Error(t("settings-assistantsettings.owner_approval_unconfirmed"));
+      }
+      setInfo((cur) => (cur ? { ...cur, lark_self_dm_auto_approve: r.lark_self_dm_auto_approve } : cur));
+    } catch (e) {
+      setInfo((cur) => (cur ? { ...cur, lark_self_dm_auto_approve: before } : cur));
+      toast(t("settings-assistantsettings.save_failed", { error: errorText(e) }), "error");
+    } finally {
+      setSelfDMBusy(false);
     }
   };
 
@@ -192,6 +275,74 @@ function PermissionsPageInner({ manager }: { manager: string }) {
                   disabled={mirrorBusy || readOnly}
                   onChange={(on) => void setApprovalMirror(on)}
                   label={t("settings-assistantsettings.approval_mirror_main")}
+                />
+              </Row>
+            )}
+            {typeof info.approval_inline_preview === "boolean" && (
+              <>
+                <Row
+                  anchor="approval-inline-preview"
+                  label={t("settings-assistantsettings.approval_inline_preview")}
+                  hint={t("settings-assistantsettings.approval_inline_preview_hint")}
+                  wrapHint
+                >
+                  <Switch
+                    on={info.approval_inline_preview}
+                    disabled={inlinePreviewBusy || readOnly}
+                    onChange={(on) => void setApprovalInlinePreview(on)}
+                    label={t("settings-assistantsettings.approval_inline_preview")}
+                  />
+                </Row>
+                {info.approval_inline_preview && (
+                  <Row
+                    anchor="approval-inline-preview-max-chars"
+                    label={t("settings-assistantsettings.approval_inline_preview_max_chars")}
+                    hint={t("settings-assistantsettings.approval_inline_preview_max_chars_hint")}
+                    wrapHint
+                    stackOnNarrow
+                  >
+                    <div className="flex flex-col items-end gap-1">
+                      <input
+                        type="number"
+                        min={200}
+                        max={16000}
+                        step={1}
+                        aria-label={t("settings-assistantsettings.approval_inline_preview_max_chars")}
+                        value={inlinePreviewMaxCharsDraft}
+                        disabled={inlinePreviewBusy || readOnly}
+                        className={cx(settingsFieldClass, "w-28 text-right")}
+                        onChange={(e) => {
+                          setInlinePreviewMaxCharsDraft(e.target.value);
+                          if (inlinePreviewMaxCharsError) setInlinePreviewMaxCharsError("");
+                        }}
+                        onBlur={() => void saveApprovalInlinePreviewMaxChars()}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            void saveApprovalInlinePreviewMaxChars();
+                          }
+                        }}
+                      />
+                      {inlinePreviewMaxCharsError && (
+                        <p role="alert" className="text-micro text-red">{inlinePreviewMaxCharsError}</p>
+                      )}
+                    </div>
+                  </Row>
+                )}
+              </>
+            )}
+            {typeof info.lark_self_dm_auto_approve === "boolean" && (
+              <Row
+                anchor="lark-self-dm-auto-approve"
+                label={t("settings-assistantsettings.lark_self_dm_auto_approve")}
+                hint={t("settings-assistantsettings.lark_self_dm_auto_approve_hint")}
+                wrapHint
+              >
+                <Switch
+                  on={info.lark_self_dm_auto_approve}
+                  disabled={selfDMBusy || readOnly}
+                  onChange={(on) => void setLarkSelfDM(on)}
+                  label={t("settings-assistantsettings.lark_self_dm_auto_approve")}
                 />
               </Row>
             )}

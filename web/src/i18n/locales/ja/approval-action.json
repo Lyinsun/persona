@@ -43,5 +43,9 @@
   "action_reminder": "リマインダーを変更",
   "action_move_mail": "メールを別のフォルダに移動",
   "action_transfer": "コンピュータ間でファイルを転送",
-  "action_unknown": "影響の確認が必要な操作を実行"
+  "action_unknown": "影響の確認が必要な操作を実行",
+  "message_preview_to": "送信先",
+  "message_preview_mentions": "メンション",
+  "message_preview_body": "メッセージ",
+  "message_preview_truncated": "長いメッセージのため先頭部分のみ表示しています。全文は詳細で確認できます。"
 }

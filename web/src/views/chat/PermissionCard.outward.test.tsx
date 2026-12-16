@@ -74,3 +74,59 @@ describe("an outward write's text on its approval card (#24195)", () => {
     }
   });
 });
+
+// The outgoing message of one recognized send/reply, drawn on the card's first screen (`message_preview`).
+describe("an outward message's preview on its approval card", () => {
+  const send: Interaction = {
+    id: "ix_send", machine_id: "hub", session_id: "main", kind: "permission", tool_name: "Chat", outward_write: true,
+    decision_class: "outward", summary: "Send to Ops room", // i18n-ignore: server-supplied text
+    tool_input: { command: "ol POST /conversations/oc_ops/messages '{\"text\":\"…\"}'" },
+    gated_command: { risk: "write", references: ["ol"], line_count: 1 },
+    message_preview: {
+      target_name: "Ops room", target_id: "oc_ops", target_kind: "group", mentions: ["Alex", "Sam"],
+      body: "Deploy is done.\n\nPlease verify the dashboards.",
+    },
+  };
+  const preview = () => host.querySelector<HTMLElement>("[data-message-preview]");
+
+  it("shows the target, the @ mentions and the whole text with its line breaks before Details", async () => {
+    await draw(send);
+    const block = preview()!;
+    expect(block).not.toBeNull();
+    expect(block.querySelector("[data-message-preview-target]")?.textContent).toContain("Ops room");
+    expect(block.querySelector("[data-message-preview-target]")?.getAttribute("data-message-preview-target")).toBe("group");
+    expect([...block.querySelectorAll("[data-message-preview-mentions] span")].map((s) => s.textContent)).toContain("@Alex");
+    const body = block.querySelector<HTMLElement>("[data-message-preview-body]")!;
+    expect(body.textContent).toBe("Deploy is done.\n\nPlease verify the dashboards.");
+    expect(body.className).toContain("whitespace-pre-wrap");
+    expect(body.className).toContain("max-h-56");
+    expect(body.className).toContain("overflow-y-auto");
+    expect(block.querySelector("[data-message-preview-truncated]")).toBeNull();
+    // the preview sits above the Details fold, and the raw command is still behind Details
+    const toggle = host.querySelector<HTMLElement>("[data-testid=approval-details-toggle]")!;
+    expect(block.compareDocumentPosition(toggle) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(host.querySelector("[data-gated-command]")).toBeNull();
+  });
+
+  it("names the target id when the chat name is unknown, and omits empty parts", async () => {
+    await draw({ ...send, message_preview: { target_id: "oc_ops", body: "hi" } });
+    const block = preview()!;
+    expect(block.querySelector("[data-message-preview-target]")?.textContent).toContain("oc_ops");
+    expect(block.querySelector("[data-message-preview-mentions]")).toBeNull();
+    expect(block.querySelector("[data-message-preview-body]")?.textContent).toBe("hi");
+  });
+
+  it("says so, gently, when the body was cut", async () => {
+    await draw({ ...send, message_preview: { ...send.message_preview, truncated: true } });
+    expect(preview()!.querySelector("[data-message-preview-truncated]")).not.toBeNull();
+  });
+
+  it("draws nothing for an empty preview, and the card is as before without the field", async () => {
+    await draw({ ...send, message_preview: {} });
+    expect(preview()).toBeNull();
+    const { message_preview: _omitted, ...plain } = send;
+    await draw(plain);
+    expect(preview()).toBeNull();
+    expect(host.querySelector("[data-approval-command-preview]")).not.toBeNull();
+  });
+});

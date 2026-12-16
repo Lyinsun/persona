@@ -90,6 +90,12 @@ import (
 const (
 	maxCompiledRuleCacheEntries = 64
 	maxCustomRuleParseDepth     = 16
+	// BuiltinRuleConservativeDynamicPath names the built-in heuristic that conservatively
+	// flags bare commands under a dynamically modified PATH against tightening rules.
+	BuiltinRuleConservativeDynamicPath = "conservative_dynamic_path"
+	// BuiltinRuleConservativeUnparsedExec names the built-in heuristic that conservatively
+	// flags unparseable shell text mentioning a tightening rule's executable token.
+	BuiltinRuleConservativeUnparsedExec = "conservative_unparsed_exec"
 )
 
 type commandGateRuleRequest struct {
@@ -104,6 +110,10 @@ type commandGateRuleRequest struct {
 	allowEligible bool
 	// secretCheck optionally flags sensitive/credential paths (e.g. Node.inboxSecretPathDeniedIn).
 	secretCheck func(rawPath, cwd string) bool
+	// disableDynamicPathGuard disables the built-in conservative dynamic-PATH fallback on unrelated bare commands.
+	disableDynamicPathGuard bool
+	// disableUnparsedExecGuard disables the built-in conservative regex fallback on unparsed syntax.
+	disableUnparsedExecGuard bool
 }
 
 type customRuleVerdict struct {
@@ -1086,7 +1096,7 @@ func (cr *compiledCommandGateRule) invocationMatchesAllowExecAndPrefix(call cust
 func (cr *compiledCommandGateRule) matchTighteningExecAndPrefix(req commandGateRuleRequest, inv customRuleASTSummary, pathCache map[bareExecLookupKey]string) criterionOutcome {
 	best := criterionNoMatch
 	for _, call := range inv.calls {
-		m := cr.invocationMatchesTighteningExecAndPrefix(call, req.cwd, pathCache)
+		m := cr.invocationMatchesTighteningExecAndPrefix(call, req.cwd, pathCache, req.disableDynamicPathGuard)
 		if m.matched && !m.conservative {
 			return criterionExact
 		}
@@ -1098,7 +1108,7 @@ func (cr *compiledCommandGateRule) matchTighteningExecAndPrefix(req commandGateR
 		return best
 	}
 	// If AST parsing failed, conservatively match when the raw command text names a restricted executable.
-	if !inv.astOK && cr.execWordRe != nil {
+	if !inv.astOK && !req.disableUnparsedExecGuard && cr.execWordRe != nil {
 		if cr.execWordRe.MatchString(req.rawCommand) || (req.analysisCommand != "" && cr.execWordRe.MatchString(req.analysisCommand)) {
 			return criterionConservative
 		}
@@ -1106,7 +1116,7 @@ func (cr *compiledCommandGateRule) matchTighteningExecAndPrefix(req commandGateR
 	return criterionNoMatch
 }
 
-func (cr *compiledCommandGateRule) invocationMatchesTighteningExecAndPrefix(call customRuleInvocation, cwd string, pathCache map[bareExecLookupKey]string) criterionOutcome {
+func (cr *compiledCommandGateRule) invocationMatchesTighteningExecAndPrefix(call customRuleInvocation, cwd string, pathCache map[bareExecLookupKey]string, disableDynamicPathGuard bool) criterionOutcome {
 	rule := cr.rule
 	words := call.tightWords
 	dyn := call.tightDynamic
@@ -1166,8 +1176,9 @@ func (cr *compiledCommandGateRule) invocationMatchesTighteningExecAndPrefix(call
 	}
 	if !execMatched {
 		// If a bare command runs under a dynamically modified PATH that cannot be statically resolved,
-		// conservatively require confirmation unless static prefix arguments already rule out this rule.
-		if call.tightPathDynamic && !strings.Contains(words[0], "/") {
+		// conservatively require confirmation unless static prefix arguments already rule out this rule
+		// or the operator explicitly disabled conservative_dynamic_path.
+		if !disableDynamicPathGuard && call.tightPathDynamic && !strings.Contains(words[0], "/") {
 			for i := 1; i < len(rule.Prefix); i++ {
 				if i >= len(words) {
 					return criterionNoMatch

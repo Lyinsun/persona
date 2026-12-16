@@ -43,5 +43,9 @@
   "action_reminder": "更改提醒",
   "action_move_mail": "将邮件移到另一个文件夹",
   "action_transfer": "在电脑之间传输文件",
-  "action_unknown": "执行需要核查影响的操作"
+  "action_unknown": "执行需要核查影响的操作",
+  "message_preview_to": "发送给",
+  "message_preview_mentions": "@ 提及",
+  "message_preview_body": "消息内容",
+  "message_preview_truncated": "消息较长，这里只显示前半部分，完整内容见详情。"
 }
