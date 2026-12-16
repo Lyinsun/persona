@@ -26,7 +26,7 @@ type HeldHost interface {
 // push. It returns true when main was told. The root sweep calls it only when no facts briefing is
 // on and the decision qualifies for escalation (heldEscalates).
 func NotifyFallback(ctx context.Context, h HeldHost, id string, a DecisionFacts, now time.Time, escalates bool) bool {
-	if !escalates || !FallbackDue(a.AskedAt, a.MainToldAt, now, FallbackAfter) {
+	if !escalates || !HeldFallbackDue(a.AskedAt, a.MainToldAt, now, FallbackAfter) {
 		return false
 	}
 	cur, ok := h.HeldAskCopy(id)
