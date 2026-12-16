@@ -544,6 +544,17 @@ monotonic_ms() {
   python3 -c 'import time; print(int(time.monotonic() * 1000))'
 }
 
+machine_status_line() {
+  local want_id=$1 table=$2 _rid _rest
+  while IFS=' ' read -r _rid _rest; do
+    if [ "$_rid" = "$want_id" ]; then
+      printf '%s %s\n' "$_rid" "$_rest"
+      return 0
+    fi
+  done <<<"$table"
+  return 1
+}
+
 VERIFY_ERR=""
 verify_live() {
   local want=$1
@@ -580,7 +591,7 @@ verify_live() {
         else
           bad=""
           for id in "${MACHINES[@]}"; do
-            line=$(awk -v id="$id" '$1==id' <<<"$m")
+            line=$(machine_status_line "$id" "$m" || true)
             if [ "$line" != "$id true $want" ]; then
               bad+="${id}(${line:-不在列表}) "
             fi
@@ -1141,14 +1152,7 @@ if [ "$MODE" = "rollback" ]; then
       fail_pre_cutover rollback "单元当前状态 service=$local_rb_svc socket=$local_rb_sock，无法通过 HTTP 200 读取 /api/v1/machines 校验显式节点列表（停服前已拒绝，线上未改动）"
     fi
     for _mid in "${MACHINES[@]}"; do
-      _found=0
-      while IFS=' ' read -r _rid _rest; do
-        if [ "$_rid" = "$_mid" ]; then
-          _found=1
-          break
-        fi
-      done <<<"$local_rb_m"
-      if [ "$_found" != 1 ]; then
+      if ! machine_status_line "$_mid" "$local_rb_m" >/dev/null; then
         fail_pre_cutover rollback "指定的节点 ID $_mid 不在现网 /api/v1/machines 注册列表中（停服前已拒绝，线上未改动）"
       fi
     done
@@ -1329,7 +1333,7 @@ check_live_preconditions() {
         DRY_NOTES+=("已跳过 $id 节点检查（--skip-remote）")
         continue
       fi
-      line=$(awk -v id="$id" '$1==id' <<<"$pre_m")
+      line=$(machine_status_line "$id" "$pre_m" || true)
       if [ "$line" != "$id true $CUR" ]; then
         record_precheck_issue "$strict" "升级前节点 $id 不在线或版本不是 $CUR（当前：${line:-不在列表}）"
       fi

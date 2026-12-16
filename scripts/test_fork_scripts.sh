@@ -976,11 +976,13 @@ e_nom=$(setup_mock_env "no-machines")
 : > "$e_nom/logs/systemctl.log"
 rc_d=0; MOCK_PERSONA_MACHINES="" run_mock_deploy "$e_nom" "$e_nom/dry-nom.out" --dry-run || rc_d=$?
 rc_r=0; MOCK_PERSONA_MACHINES="" run_mock_deploy "$e_nom" "$e_nom/rb-nom.out" --rollback "$bk_valid" --confirm-manual || rc_r=$?
-rc_ml=0; MOCK_PERSONA_MACHINES=$'node-primary\ndevbox2' run_mock_deploy "$e_nom" "$e_nom/dry-ml.out" --dry-run || rc_ml=$?
-if [ "$rc_d" -eq 2 ] && [ "$rc_r" -eq 2 ] && [ "$rc_ml" -eq 2 ] && [ ! -s "$e_nom/logs/pg.log" ] && [ ! -s "$e_nom/logs/systemctl.log" ]; then
-  pass "mock --dry-run and --rollback reject missing/multiline PERSONA_MACHINES/--machines immediately (rc=2, 0 DB, 0 stop)"
+rc_ml_env_lf=0; MOCK_PERSONA_MACHINES=$'node-primary\ndevbox2' run_mock_deploy "$e_nom" "$e_nom/dry-ml-lf.out" --dry-run || rc_ml_env_lf=$?
+rc_ml_env_cr=0; MOCK_PERSONA_MACHINES=$'node-primary\rdevbox2' run_mock_deploy "$e_nom" "$e_nom/dry-ml-cr.out" --dry-run || rc_ml_env_cr=$?
+rc_ml_cli_rb=0; MOCK_PERSONA_MACHINES="" run_mock_deploy "$e_nom" "$e_nom/rb-ml-cli.out" --rollback "$bk_valid" --machines $'node-primary\ndevbox2' --confirm-manual || rc_ml_cli_rb=$?
+if [ "$rc_d" -eq 2 ] && [ "$rc_r" -eq 2 ] && [ "$rc_ml_env_lf" -eq 2 ] && [ "$rc_ml_env_cr" -eq 2 ] && [ "$rc_ml_cli_rb" -eq 2 ] && [ ! -s "$e_nom/logs/pg.log" ] && [ ! -s "$e_nom/logs/systemctl.log" ]; then
+  pass "mock --dry-run and --rollback reject missing/multiline(LF/CR env & CLI) PERSONA_MACHINES/--machines immediately (rc=2, 0 DB, 0 stop)"
 else
-  fail "mock missing/multiline machines guard" "rc_d=$rc_d rc_r=$rc_r rc_ml=$rc_ml pg=$(wc -l < "$e_nom/logs/pg.log") sc=$(wc -l < "$e_nom/logs/systemctl.log")"
+  fail "mock missing/multiline machines guard" "rc_d=$rc_d rc_r=$rc_r lf=$rc_ml_env_lf cr=$rc_ml_env_cr cli_rb=$rc_ml_cli_rb pg=$(wc -l < "$e_nom/logs/pg.log") sc=$(wc -l < "$e_nom/logs/systemctl.log")"
 fi
 
 # 5r. 运行态或 socket 仍在监听时 --rollback 遇 /api/v1/machines 500 或未注册节点，均停服前 Fail-Closed（0 stop、0 DB）；双单元均 STOPPED 时允许显式 --machines 应急回滚
