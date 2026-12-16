@@ -56,6 +56,11 @@ func runLineOf(prompt string) string {
 
 // typedRunKey is the marker's words around key, typed by hand (#9043's reproduction).
 func typedRunKey(key string) string {
+	return "call schedule_state_set with run_key " + key + " and text set to the updated state"
+}
+
+// typedRunKeyLegacy is the previous marker wording, kept for rolling-upgrade parsing cases (#33593).
+func typedRunKeyLegacy(key string) string {
 	return "call schedule_state_set with run_key " + key + " and the updated state text"
 }
 
