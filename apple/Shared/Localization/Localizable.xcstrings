@@ -34780,6 +34780,28 @@
         }
       }
     },
+    "Applies to Assistant and coding Agents. Queue waits for the current reply to finish. Steer guides the reply right away when supported, or stops it and sends your message. Messages wait while a question or approval is pending.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Applies to Assistant and coding Agents. Queue waits for the current reply to finish. Steer guides the reply right away when supported, or stops it and sends your message. Messages wait while a question or approval is pending."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "アシスタントとコーディングエージェントに適用されます。「順番待ち」は今の返信が終わるまで待ちます。「すぐ送信」は対応していれば返信中に内容を伝え、非対応の場合は返信を止めて送信します。質問への回答や承認を待つ間は常に順番待ちになります。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "适用于助手和编程 Agent。选「排队等待」，新消息会在当前回复结束后发送。选「立即插话」，支持插话时会直接引导当前回复，否则会先停止回复再发送。等待你回答问题或确认时，新消息始终排队。"
+          }
+        }
+      }
+    },
     "Applies to [Settings Labs]": {
       "localizations": {
         "en": {
@@ -55142,28 +55164,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "ヘルスケアに表示する項目を選びます。項目を外しても記録は残ります。"
-          }
-        }
-      }
-    },
-    "Choose what happens when you send another message while Persona is still replying. Queue waits until the current reply finishes; Send immediately delivers it right away.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Choose what happens when you send another message while Persona is still replying. Queue waits until the current reply finishes; Send immediately delivers it right away."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Persona が返信している間に新しいメッセージを送ったときの動作を選びます。「順番待ち」は現在の返信が終わってから送り、「すぐ送信」はその場で渡します。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "选择 Persona 仍在回复时收到新消息的处理方式。排队等待会在当前回复结束后再发；立即发送会马上发给它。"
           }
         }
       }
@@ -101154,28 +101154,6 @@
         }
       }
     },
-    "Follow-up Messages": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Follow-up Messages"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "返信中の新しいメッセージ"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "回复中收到新消息"
-          }
-        }
-      }
-    },
     "Follow-up [Agent Follow-Up]": {
       "extractionState": "manual",
       "localizations": {
@@ -138462,6 +138440,28 @@
         }
       }
     },
+    "Steer": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Steer"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "すぐ送信"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "立即插话"
+          }
+        }
+      }
+    },
     "Still opening the conversation…": {
       "localizations": {
         "en": {
@@ -139559,6 +139559,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "菜单已满时，终端仍会显示在“更多”中。"
+          }
+        }
+      }
+    },
+    "While Replying": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "While Replying"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "返信中の追加メッセージ"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "回复时的后续消息"
           }
         }
       }
@@ -210898,28 +210920,6 @@
         }
       },
       "extractionState": "manual"
-    },
-    "Send Immediately": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Send Immediately"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "すぐ送信"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "立即发送"
-          }
-        }
-      }
     },
     "Send Messages To": {
       "localizations": {
@@ -317578,50 +317578,6 @@
         }
       }
     },
-    "Default · Explicit isolation (recommended)": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Default · Explicit isolation (recommended)"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "デフォルト · 明示的な分離（推奨）"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "默认 · 显式隔离模式（推荐）"
-          }
-        }
-      }
-    },
-    "Each conversation stays on the selected Antigravity account. There is no automatic account rotation.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Each conversation stays on the selected Antigravity account. There is no automatic account rotation."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "会話は選択した Antigravity アカウントに固定されます。アカウント間で自動的に切り替わることはありません。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "每个对话都绑定所选 Antigravity 账号。此模式不会自动跨号轮换。"
-          }
-        }
-      }
-    },
     "Enable cross-account scheduling": {
       "localizations": {
         "en": {
@@ -317754,146 +317710,669 @@
         }
       }
     },
-    "Profile: %@": {
-      "comment": "profile_id is the Antigravity account/profile id this launcher runs under, shown on a launcher row.",
+    "Antigravity": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Profile: %1$@"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Profile：%1$@"
+            "value": "Antigravity"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "プロファイル：%1$@"
+            "value": "Antigravity"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Antigravity"
           }
         }
       }
     },
-    "File-isolated": {
-      "comment": "Shown as a chip when an Antigravity launcher keeps its OAuth credentials in a file.",
+    "Default account": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "File-isolated"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "文件隔离"
+            "value": "Default account"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "ファイル分離"
+            "value": "デフォルトのアカウント"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "默认账号"
           }
         }
       }
     },
-    "Keychain-isolated": {
-      "comment": "Shown as a chip when an Antigravity launcher keeps its OAuth credentials in the keychain.",
+    "· %lld accounts": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Keychain-isolated"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "钥匙串隔离"
+            "value": "· %1$lld accounts"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "キーチェーン分離"
+            "value": "· %1$lld アカウント"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "· %1$lld 个账号"
           }
         }
       }
     },
-    "Antigravity profile": {
-      "comment": "Section header in LauncherPicker describing the Antigravity pool mode semantics.",
+    "Sign-in unknown": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Antigravity profile"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Antigravity profile"
+            "value": "Sign-in unknown"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "Antigravity プロファイル"
+            "value": "ログイン状況は不明です"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "登录状态未知"
           }
         }
       }
     },
-    "%ld active session": {
-      "comment": "One active session on an Agy launcher (LauncherModelPicker footer).",
+    "Active sessions: %lld": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "%ld active session"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%ld 个活动会话"
+            "value": "Active sessions: %1$lld"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "%ld 件アクティブなセッション"
+            "value": "アクティブなセッション：%1$lld"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "活跃会话：%1$lld"
           }
         }
       }
     },
-    "%ld active sessions": {
-      "comment": "Multiple active sessions on an Agy launcher (LauncherModelPicker footer).",
+    "5h used · %@": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "%ld active sessions"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%ld 个活动会话"
+            "value": "5h used · %1$@"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "%ld 件アクティブなセッション"
+            "value": "5 時間の使用量 · %1$@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "5 小时已用 · %1$@"
+          }
+        }
+      }
+    },
+    "Same sign-in as %@. Shares the same quota.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Same sign-in as %1$@. Shares the same quota."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ と同じアカウントでログインしているため、利用枠は共通です。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "与 %1$@ 登录了同一个账号，共用额度。"
+          }
+        }
+      }
+    },
+    "Manage Antigravity accounts": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Manage Antigravity accounts"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Antigravity アカウントを管理"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "管理 Antigravity 账号"
+          }
+        }
+      }
+    },
+    "Choose an account": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose an account"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "アカウントを選択"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择账号"
+          }
+        }
+      }
+    },
+    "Choose an Antigravity account on this computer.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose an Antigravity account on this computer."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このコンピュータの Antigravity アカウントを選択してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请在这台电脑上选择 Antigravity 账号。"
+          }
+        }
+      }
+    },
+    "Unknown scheduling mode": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unknown scheduling mode"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "スケジュール方式が不明です"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "调度模式未知"
+          }
+        }
+      }
+    },
+    "Couldn't load Antigravity accounts.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn't load Antigravity accounts."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Antigravity のアカウントを読み込めませんでした。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法加载 Antigravity 账号。"
+          }
+        }
+      }
+    },
+    "Explicit isolation keeps other accounts out of automatic scheduling by default. Usage-limit fallbacks you configured manually still apply. Signing in twice with the same account does not add quota.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Explicit isolation keeps other accounts out of automatic scheduling by default. Usage-limit fallbacks you configured manually still apply. Signing in twice with the same account does not add quota."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "明示的な分離では、既定で他のアカウントを自動割り当ての対象に含めません。利用上限に達したときの切り替え先として手動で設定した項目は引き続き有効です。同じアカウントで複数回ログインしても利用枠は増えません。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显式隔离默认不将其他账号纳入自动调度。你之前手动配置的用量后备项仍会生效。重复登录同一账号不会增加额度。"
+          }
+        }
+      }
+    },
+    "This computer is offline. Accounts are read-only until it reconnects.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This computer is offline. Accounts are read-only until it reconnects."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このコンピュータはオフラインです。再接続するまでアカウントは閲覧のみ可能です。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台电脑已离线，重新连接前只能查看账号。"
+          }
+        }
+      }
+    },
+    "Add independent account": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add independent account"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "独立したアカウントを追加"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "添加独立账号"
+          }
+        }
+      }
+    },
+    "Remove Antigravity account?": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove Antigravity account?"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Antigravity アカウントを削除しますか？"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移除 Antigravity 账号？"
+          }
+        }
+      }
+    },
+    "Removing %@ stops its sessions and deletes its sign-in and local conversation index. Shared settings and skills are kept.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Removing %1$@ stops its sessions and deletes its sign-in and local conversation index. Shared settings and skills are kept."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ を削除すると、セッションが停止し、ログイン情報とローカルの会話インデックスが削除されます。共有設定とスキルは残ります。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移除 %1$@ 会停止其会话，清除登录信息和本地对话索引。共享设置和技能会保留。"
+          }
+        }
+      }
+    },
+    "Sign in on this computer": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sign in on this computer"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このコンピュータでログイン"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在这台电脑上登录"
+          }
+        }
+      }
+    },
+    "The new account wasn't returned. Refresh the account list.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The new account wasn't returned. Refresh the account list."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新しいアカウントの情報を取得できませんでした。一覧を更新してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未收到新账号的信息，请刷新账号列表。"
+          }
+        }
+      }
+    },
+    "Signed in to %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Signed in to %1$@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ にログインしました"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已登录 %1$@"
+          }
+        }
+      }
+    },
+    "Add an independent Antigravity account on %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add an independent Antigravity account on %1$@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ の Antigravity に独立したアカウントを追加"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "为 %1$@ 的 Antigravity 添加独立账号"
+          }
+        }
+      }
+    },
+    "Account ID": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Account ID"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "アカウント ID"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "账号 ID"
+          }
+        }
+      }
+    },
+    "Use 1–32 lowercase letters, digits, hyphens or underscores. Start with a letter or digit. The IDs default and native are reserved. Names must fit in 128 bytes and cannot contain @.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use 1–32 lowercase letters, digits, hyphens or underscores. Start with a letter or digit. The IDs default and native are reserved. Names must fit in 128 bytes and cannot contain @."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ID は英小文字、数字、ハイフン、アンダースコアの 1～32 文字で、先頭は英字または数字にします。default と native は予約済みです。表示名は 128 バイト以内で、@ は使えません。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ID 长度为 1–32 个字符，可用小写英文字母、数字、连字符和下划线，以字母或数字开头。不能使用 default 或 native。显示名称最多 128 字节，不能含 @。"
+          }
+        }
+      }
+    },
+    "Run this command in Terminal on %@ to sign in to %@.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Run this command in Terminal on %1$@ to sign in to %2$@."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ のターミナルで次のコマンドを実行し、%2$@ にログインしてください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请在 %1$@ 的终端执行以下命令，登录 %2$@。"
+          }
+        }
+      }
+    },
+    "No browser on this computer": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No browser on this computer"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このコンピュータにブラウザがない"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台电脑没有浏览器"
+          }
+        }
+      }
+    },
+    "Copy command": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy command"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "コマンドをコピー"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制命令"
+          }
+        }
+      }
+    },
+    "Command copied": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Command copied"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "コマンドをコピーしました"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已复制命令"
+          }
+        }
+      }
+    },
+    "Waiting for sign-in…": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Waiting for sign-in…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ログインを待っています…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在等待登录…"
+          }
+        }
+      }
+    },
+    "Start a new chat with another account": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Start a new chat with another account"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "別のアカウントで新しいチャットを開始"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "用其他账号新建会话"
           }
         }
       }
@@ -317918,54 +318397,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "無名のプロファイル"
-          }
-        }
-      }
-    },
-    "Each Antigravity launcher is bound to one profile. Antigravity's pool mode decides how it schedules sessions across profiles (explicit one-profile-per-session, auto fallback when the chosen profile hits a model usage limit, or pooled distributes fresh starts across one shared pool). Changing the pool mode never moves or shares the files already stored under a profile — it only changes which runtime pool the next session lands in.": {
-      "comment": "Description under Antigravity profile section header in LauncherPicker. Explains pool_mode is a scheduling hint, not storage isolation.",
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Each Antigravity launcher is bound to one profile. Antigravity's pool mode decides how it schedules sessions across profiles (explicit one-profile-per-session, auto fallback when the chosen profile hits a model usage limit, or pooled distributes fresh starts across one shared pool). Changing the pool mode never moves or shares the files already stored under a profile — it only changes which runtime pool the next session lands in."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "每个 Antigravity launcher 绑定一个 profile。Antigravity 的 pool mode 决定它如何在 profiles 之间调度会话：explicit 每次只用所选 profile 的运行时；auto fallback 所选 profile 碰到模型额度限制时退到共享运行时；pooled 把新启动分摊到一个共享运行时池。修改 pool mode 不会移动或共享某个 profile 下已经存好的文件——它只改变下一次会话落到哪个运行时池。"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "各 Antigravity launcher は 1 つのプロファイルに紐づいています。Antigravity の pool mode はセッションをプロファイル間でどうスケジュールするかを決めます（explicit は選ばれたプロファイルのランタイムのみ、auto fallback は選ばれたプロファイルがモデルの利用上限に達したとき共有ランタイムへ、pooled は新しいセッションを 1 つの共有プールに分散）。pool mode を変えても、既にプロファイルに保存されたファイルが移動したり共有されたりはしません。次のセッションがどのランタイムプールに届くかが変わるだけです。"
-          }
-        }
-      }
-    },
-    "Antigravity bound this launcher to one profile. Antigravity's pool mode decides how sessions are scheduled across profiles — it never moves or shares profile files between runs.": {
-      "comment": "Footer under LauncherModelPicker when the bound launcher is Antigravity. Explains pool_mode is a scheduling hint.",
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Antigravity bound this launcher to one profile. Antigravity's pool mode decides how sessions are scheduled across profiles — it never moves or shares profile files between runs."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Antigravity 把这个 launcher 绑定到一个 profile。Antigravity 的 pool mode 决定会话如何在多个 profiles 之间调度——它不会移动或共享 profile 下已存好的文件。"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Antigravity はこの launcher を 1 つのプロファイルに紐づけています。Antigravity の pool mode はセッションをプロファイル間でどうスケジュールするかを決めます——プロファイルに既にあるファイルを移動したり共有したりはしません。"
           }
         }
       }
@@ -326849,6 +327280,255 @@
           "stringUnit": {
             "state": "translated",
             "value": "结束方向后，进行中的任务会尝试交回主对话跟进，对话与任务不会被关闭或删除，当前的置顶状态也会保持不变。"
+          }
+        }
+      }
+    },
+    "A hub group is too old for this app. Update the Persona server to reconnect.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A hub group is too old for this app. Update the Persona server to reconnect."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このアプリに対して古すぎるサーバーグループがあります。再接続するには Persona サーバーを更新してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "有一个服务器分组版本过旧，请更新 Persona 服务器后再重连。"
+          }
+        }
+      }
+    },
+    "A hub group needs a newer Persona app. Update the app to reconnect.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A hub group needs a newer Persona app. Update the app to reconnect."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新しい Persona アプリが必要なサーバーグループがあります。再接続するにはアプリを更新してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "有一个服务器分组需要更新的 Persona App，请更新 App 后再重连。"
+          }
+        }
+      }
+    },
+    "“%@” is too old for this app. Update the Persona server to reconnect.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "“%@” is too old for this app. Update the Persona server to reconnect."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "「%@」のサーバーが古すぎます。再接続するには Persona サーバーを更新してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "“%@”的服务器版本过旧，请更新 Persona 服务器后再重连。"
+          }
+        }
+      }
+    },
+    "“%@” needs a newer Persona app. Update the app to reconnect.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "“%@” needs a newer Persona app. Update the app to reconnect."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "「%@」には新しい Persona アプリが必要です。再接続するにはアプリを更新してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "“%@”需要更新的 Persona App，请更新 App 后再重连。"
+          }
+        }
+      }
+    },
+    "%lld queued · Delivery unconfirmed [Queue Strip]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld queued · Delivery unconfirmed"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "キュー%lld件・配信未確認"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "排队中 %lld 条 · 送达待确认"
+          }
+        }
+      }
+    },
+    "%lld queued, delivery unconfirmed [Queue Strip]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld queued, delivery unconfirmed"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "キュー%lld件、配信未確認"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "排队中 %lld 条，送达待确认"
+          }
+        }
+      }
+    },
+    "Check the chat before sending again. [Queue Strip]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Check the chat before sending again."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "再送する前に会話を確認してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请先查看对话，避免重复发送。"
+          }
+        }
+      }
+    },
+    "Delivery unconfirmed [Queue Strip]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delivery unconfirmed"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "配信未確認"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "送达待确认"
+          }
+        }
+      }
+    },
+    "Item %lld: Delivery unconfirmed, %@ [Queue Strip]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Item %1$lld: Delivery unconfirmed, %2$@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$lld件目：配信未確認、%2$@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "第 %1$lld 条：送达待确认，%2$@"
+          }
+        }
+      }
+    },
+    "Item %lld: Delivery unconfirmed, %@, %lld images [Queue Strip]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Item %1$lld: Delivery unconfirmed, %2$@, %3$lld images"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$lld件目：配信未確認、%2$@、画像%3$lld枚"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "第 %1$lld 条：送达待确认，%2$@，%3$lld 张图片"
+          }
+        }
+      }
+    },
+    "Check the chat before sending again. Tap to edit or delete. [Queue Strip]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Check the chat before sending again. Tap to edit or delete."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "再送する前に会話を確認してください。タップして編集または削除できます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请先查看对话，避免重复发送。点按可编辑取回或删除。"
           }
         }
       }

@@ -82,7 +82,7 @@ func TestMemoryExtensionMerge(t *testing.T) {
 		t.Fatalf("%+v", b.Entries)
 	}
 	s, _ := memoryExtensionService(t, true)
-	if u := s.memoryExtensionUses(context.Background(), true)(memoryExtensionBatch{Entries: b.Entries[1:]}.assistantEntries()[0]); u.Known || !u.sensitive() {
+	if u := s.memoryExtensionUses(context.Background(), true)(memoryExtensionBatch{Entries: b.Entries[1:]}.assistantEntries()[0]); u.Known || !u.Sensitive() {
 		t.Errorf("an untagged source's entry = %+v, want not known", u)
 	}
 	if b, failed := memoryExtensionMerge(nil); failed || len(b.Entries) != 0 {

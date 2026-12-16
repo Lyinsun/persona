@@ -33,8 +33,8 @@ func conversationsInvalid(method, message string) error {
 	return &rpc.Error{Code: bus.CodeInvalidParams, Message: method + ": " + message}
 }
 
-// entrySourceID is a ledger entry's id derived from parts, the same for the same parts (the root's
-// entries_sources.go).
+// entrySourceID is a ledger entry's id derived from parts, the same for the same parts (entries_sources.go, which
+// moved from the root to internal/assistant/entrysources and keeps its own there).
 func entrySourceID(parts ...string) string {
 	b, _ := json.Marshal(parts)
 	sum := sha256.Sum256(b)

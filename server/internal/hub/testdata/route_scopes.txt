@@ -248,6 +248,7 @@ assistant.ask        GET /api/v1/assistant/capabilities
 -                    GET /api/v1/assistant/capabilities/tool-surface
 -                    GET /api/v1/assistant/capabilities/usage
 -                    GET /api/v1/assistant/capabilities/{kind}/{id}
+-                    GET /api/v1/assistant/capability-matrix
 -                    GET /api/v1/assistant/captures
 -                    GET /api/v1/assistant/cli-capabilities
 -                    GET /api/v1/assistant/collaboration-roles
@@ -302,6 +303,8 @@ machines.read        GET /api/v1/assistant/machine-resources
 -                    GET /api/v1/assistant/modules
 -                    GET /api/v1/assistant/north-star
 -                    GET /api/v1/assistant/notifications
+-                    GET /api/v1/assistant/onboard-presets
+-                    GET /api/v1/assistant/onboarding
 -                    GET /api/v1/assistant/organization/snapshot
 -                    GET /api/v1/assistant/outbound-messages
 -                    GET /api/v1/assistant/overview-digest
@@ -631,6 +634,7 @@ agents.read          GET /api/v1/sessions/archived
 -                    GET /api/v1/sessions/content-search
 -                    GET /api/v1/sessions/{mid}/{sid}/agent-messages
 -                    GET /api/v1/sessions/{mid}/{sid}/checkpoints
+-                    GET /api/v1/sessions/{mid}/{sid}/checkpoints/fork
 agents.read          GET /api/v1/sessions/{mid}/{sid}/info
 agents.read          GET /api/v1/sessions/{mid}/{sid}/items
 agents.read          GET /api/v1/sessions/{mid}/{sid}/items/{iid}/full
@@ -689,6 +693,7 @@ todos.read           GET /api/v1/todos/{id}/decisions
 -                    GET /api/v1/todos/{id}/journey
 -                    GET /api/v1/todos/{id}/pipeline
 tasks.plan           GET /api/v1/todos/{id}/plans/{plan_id}
+-                    GET /api/v1/todos/{id}/reports/{report}
 todos.read           GET /api/v1/todos/{id}/repositories
 todos.read           GET /api/v1/todos/{id}/timeline
 -                    GET /api/v1/todos/{id}/trace
@@ -865,6 +870,11 @@ leaders.write        POST /api/v1/assistant/directions/{id}/progress
 -                    POST /api/v1/assistant/memory/dreams/proposals/{id}/reject
 -                    POST /api/v1/assistant/memory/dreams/{id}/undo
 -                    POST /api/v1/assistant/notifications/{id}/ack
+-                    POST /api/v1/assistant/onboard-presets/apply
+-                    POST /api/v1/assistant/onboard-presets/preview
+-                    POST /api/v1/assistant/onboarding/complete
+-                    POST /api/v1/assistant/onboarding/skip
+-                    POST /api/v1/assistant/onboarding/start
 -                    POST /api/v1/assistant/origins/backfill
 -                    POST /api/v1/assistant/outbound-messages
 -                    POST /api/v1/assistant/outbound/adapt-tone
@@ -1170,6 +1180,8 @@ agents.control       POST /api/v1/sessions
 agents.archive_idle  POST /api/v1/sessions/{mid}/{sid}/archive-idle
 -                    POST /api/v1/sessions/{mid}/{sid}/attach
 -                    POST /api/v1/sessions/{mid}/{sid}/autoname
+-                    POST /api/v1/sessions/{mid}/{sid}/checkpoints/fork
+-                    POST /api/v1/sessions/{mid}/{sid}/checkpoints/fork/resolve
 -                    POST /api/v1/sessions/{mid}/{sid}/clear
 -                    POST /api/v1/sessions/{mid}/{sid}/close
 -                    POST /api/v1/sessions/{mid}/{sid}/continue-in-new-chat

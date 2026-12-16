@@ -45,6 +45,15 @@ func TestClaudePowerShellPreferencesPreserveUserPolicy(t *testing.T) {
 			t.Fatal("opaque wrapper configuration replaced", err)
 		}
 	}
+	// A test node has the generated settings a start names, as a running node does (#32725); one that is gone stops it.
+	n, home := testNode(t)
+	ours := filepath.Join(n.dir, "claude-settings.json")
+	if path, err := claudePowerShellSettings(t.Context(), n.dir, ours, home, home); err != nil || readSettings(t, path)["hooks"] == nil || os.Remove(ours) != nil {
+		t.Fatal("the generated settings did not reach the policy", err)
+	}
+	if _, err := claudePowerShellSettings(t.Context(), n.dir, ours, home, home); err == nil {
+		t.Fatal("a start without its settings file went on")
+	}
 }
 func TestClaudePowerShellGeneratedHooksPreserveLegacyBash(t *testing.T) {
 	for _, assistant := range []bool{false, true} {

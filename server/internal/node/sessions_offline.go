@@ -1,11 +1,11 @@
 package node
 
 import (
+	"cmp"
 	"maps"
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -330,7 +330,9 @@ func (n *Node) scanOffline() []proto.Session {
 	}
 	// Newest first, and only what is listed counts: a session the filters below leave out (a blocked or out-of-scope
 	// directory, a probe that never said anything, an older copy) took one of the 80 and pushed a listed one out.
-	sort.SliceStable(cands, func(i, j int) bool { return cands[i].st.ModTime().After(cands[j].st.ModTime()) })
+	slices.SortStableFunc(cands, func(a, b cand) int {
+		return cmp.Or(b.st.ModTime().Compare(a.st.ModTime()), cmp.Compare(a.path, b.path))
+	})
 	limit := [...]int{others: 80, assistants: maxAssistantOffline, keptOnes: len(cands), desktopOnes: maxDesktopOffline,
 		desktopFolded: maxDesktopFolded, spaceOnes: maxSpaceOffline}
 	var counted, ownedCounted [len(limit)]int
@@ -431,7 +433,9 @@ func (n *Node) codexAssistantsAtRestIn(seen map[string]bool, pass *codexListPass
 		}
 		cands = append(cands, cand{id, path, cwd, st})
 	}
-	sort.Slice(cands, func(i, j int) bool { return cands[i].st.ModTime().After(cands[j].st.ModTime()) })
+	slices.SortFunc(cands, func(a, b cand) int {
+		return cmp.Or(b.st.ModTime().Compare(a.st.ModTime()), cmp.Compare(a.id, b.id))
+	})
 	var out []proto.Session
 	quiet := 0
 	for _, c := range cands {

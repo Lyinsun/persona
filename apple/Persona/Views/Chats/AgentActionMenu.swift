@@ -399,16 +399,10 @@ struct AgentActionMenuReader: View {
     let handlers: AgentMenuHandlers
 
     var body: some View {
-        #if os(iOS)
         let link = model.link(session.group)
         let projection = usesHeaderPlacements ? link?.uiPlacementProjection : nil
         let rowProjection = usesHeaderPlacements ? nil : link?.uiPlacementProjection(in: AgentRowPlacement.region.id)
         let workspaceProjection = usesHeaderPlacements ? link?.uiPlacementProjection(in: FileWorkspacePlacement.region.id) : nil
-        #else
-        let projection: UIPlacementProjection? = nil
-        let rowProjection: UIPlacementProjection? = nil
-        let workspaceProjection: UIPlacementProjection? = nil
-        #endif
         AgentActionMenu(facts: AgentActionFacts(session: session, model: model, currentPane: currentPane, hosted: hosted,
                                                 showsSpace: showsSpace, showsLinkedTodo: showsLinkedTodo, sides: sides,
                                                 headerProjection: projection, rowProjection: rowProjection, workspaceProjection: workspaceProjection),

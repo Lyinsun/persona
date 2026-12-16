@@ -30,10 +30,17 @@ const (
 // 3 on stay (keep reworking; the existing max_rework_rounds safety cap still turns a stuck task into needs_user).
 var DefaultLadder = []string{ActionRetry, ActionNext, ActionStay}
 
-// DefaultExcludedKinds are rework_kind values that do not count toward the ladder: external input, and substantive new
-// requirements (the owner changed what is wanted), so the worker's model is not at fault. These mirror the two kinds
-// the stalled cap already treats as non-fault (taskapp.IsStalledReworkKind).
+// DefaultExcludedKinds preserve the default for input changes and unmarked substantive progress.
 var DefaultExcludedKinds = []string{"external_input", "substantive_new"}
+
+// LadderKind attributes a substantive rework to quality only when the reviewer explicitly marked it.
+// The original kind still governs the stalled counter and remains readable by older hubs.
+func LadderKind(kind string, qualityDefect bool) string {
+	if qualityDefect && kind == "substantive_new" {
+		return "quality_defect"
+	}
+	return kind
+}
 
 // DefaultIdleFailure counts a no-progress/idle stall (>= 30 minutes) as one failure by default.
 const DefaultIdleFailure = true

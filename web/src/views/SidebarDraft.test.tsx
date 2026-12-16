@@ -189,7 +189,7 @@ describe("a sidebar row with an unsent draft (#5568)", () => {
     await show("s1");
     typeInto("  \n\t ");
     await show("s2");
-    expect(localStorage.getItem("draft:hub/s1")).toBe("  \n\t ");
+    expect(localStorage.getItem("draft:hub/s1")).toBeNull(); // a whitespace-only draft is not saved (#32761)
     expect(draftOf("s1")).toBeUndefined();
   });
 

@@ -768,6 +768,18 @@ func (s *Service) loadStagesLocked(ctx context.Context) bool {
 	return true
 }
 
+// readonlyStage reads one persisted dispatch flag. A failed load must not
+// silently turn a read-only report into an ordinary one.
+func (s *Service) readonlyStage(ctx context.Context, id string) (bool, error) {
+	b := &s.reports
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !s.loadStagesLocked(ctx) {
+		return false, fmt.Errorf("could not verify the task mode; retry the report or review")
+	}
+	return b.stages[id].Readonly, nil
+}
+
 // todoStages are the kept stages, for the todos as they are read.
 func (s *Service) todoStages(ctx context.Context) map[string]todoStage {
 	b := &s.reports

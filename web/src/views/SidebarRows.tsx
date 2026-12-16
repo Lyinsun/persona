@@ -30,7 +30,7 @@ import { cx, EASE, SidebarFoldChevron, useMenu, useNow } from "../ui/atoms";
 import { askConfirm } from "../ui/confirm";
 import { PersonaProgressOrbit, StateTally, StatusMark } from "../ui/StatusMark";
 import { When } from "../ui/When";
-import { runningWorkflows, workflowLine, workflowShortLine } from "../lib/workflows";
+import { runningWorkflows, workflowLine, workflowShortLine } from "../lib/workflow-reads";
 import { ultracodeMarkShown } from "../lib/ultracode-reads";
 import { Rolling } from "../ui/Rolling";
 import { BrandMark } from "../ui/BrandMark";

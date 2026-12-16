@@ -593,7 +593,36 @@ func TestDistBudget(t *testing.T) {
 	// add 62 B packed (482,034 B -> 482,096 B, measured with Go 1.27.4 rather than weakening the gate).
 	// Implementing OpenCode companion `driver.check` (`launchers.check`) and graceful ACP effort/variant fallback
 	// in `integrations/opencode/lib/companion.js` (#32795) adds 3,289 B packed (482,096 B -> 485,385 B, exact measured size).
-	const budget = 485_385
+	// Persisting Antigravity turn completion after context compaction and starting fresh continuation turns
+	// (`integrations/antigravity/lib/{runtime,prompt-session,turn-lifecycle,work-progress}.js`) adds 517 B packed
+	// (485,352 B on current main -> 485,869 B, exact measured size; main had only 33 B of headroom). This is runtime
+	// code the bridge needs, so raise to the measured size rather than weakening the gate.
+	// Separating trailing Antigravity snapshot resources with a newline (`antigravity/src/prompt-session.ts`,
+	// `antigravity/lib/prompt-order.js`), O(n log n) paragraph-boundary and quote-aware linear-time tag/view-errors
+	// stripping with single-pass leading close-tag consumption, strict balanced compaction-recovery parsing, and
+	// faithful HEAD^ legacy migration (`runtime-sdk/lib/compat.js`, `antigravity/lib/map.js`,
+	// `antigravity/src/prompt-session.ts`), unified whole-step media verification (`resolveStepMedia`) with
+	// validated dual compact/full queue echo digests, textDigest/mediaDigests backfill, transient media read retry
+	// backoff, same-pass path signature conflict detection, receipt-preserving clear(), tracked-file cache
+	// invalidation, dedicated mediaProjectionHandoffs watched-session updates/unwatch cleanup, and receipt
+	// amendment (`runtime-sdk/lib/queue-journal.js`, `antigravity/src/{media,queued-inputs}.ts`,
+	// `antigravity/lib/runtime.js`), and `content-v4` history version bumps (`antigravity/lib/{runtime,desktop}.js`;
+	// #32429) bring the packed size on origin/main cae031f065 (including #32936, #32957, #32955, #33005, and #33049)
+	// to 498,636 B (+12,767 B over the 485,869 B ceiling, measured with go1.27.4; exact measured size).
+	// Keeping OpenCode companion live sessions on a monotonic seq and stable per-session live generation across
+	// multi-turn v2 SQLite updates and rotated chains (`integrations/opencode/lib/companion.js`, #33203) adds 683 B
+	// packed (498,636 B -> 499,319 B, exact measured size).
+	// Tracking a consistent chain-wide revert key across rotated native segments and preserving cached live items
+	// when a transient DB read fails on liveMode=false (`integrations/opencode/lib/companion.js`, #33217) adds 30 B
+	// packed (499,319 B -> 499,349 B, exact measured size).
+	// Handling `/compact` commands as compaction notices without skewing `userInputCount` and aligning OpenCode
+	// v1/v2 compaction records and ACP `opencode/compaction` updates to the standard divider contract
+	// (`integrations/opencode/lib/{companion,map}.js`, #33226) adds 710 B packed (499,349 B -> 500,059 B, exact
+	// measured size).
+	// Distinguishing transient SQLite read failures from legitimately missing unflushed non-root segments across
+	// rotated OpenCode session chains (`integrations/opencode/lib/companion.js`, #33283) adds 208 B packed
+	// (500,059 B -> 500,267 B, exact measured size).
+	const budget = 500_267
 	_, out := generateIntegrations(t)
 	entries, err := os.ReadDir(out)
 	if err != nil {

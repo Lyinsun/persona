@@ -590,10 +590,8 @@ func admissionHubWithStore(t *testing.T, st Store) (*Service, *fakeHub, *resourc
 	f.launcherList = []proto.Launcher{{Name: "claude"}, {Name: "work"}}
 	s := newServiceOn(t, f, st)
 	d := &resourceDevs{
-		fleetDevs: newFleetDevs(),
-		machines:  map[string]*proto.Machine{},
-		samples:   map[string]*proto.MetricSample{},
-		versions:  map[string]*bool{},
+		fleetDevs: newFleetDevs(), machines: map[string]*proto.Machine{}, samples: map[string]*proto.MetricSample{},
+		versions: map[string]*bool{},
 	}
 	d.add("busy", "Busy")
 	d.add("idle", "Idle")
@@ -967,9 +965,7 @@ func TestAdmissionQueueTierGroupRespectsResolvedLauncher(t *testing.T) {
 	if err := st.PutSetting(ctx, models.ModelProfilesKey, models.ModelProfiles{
 		Revision: 1,
 		Profiles: []models.ModelProfile{{
-			ID:    "perf",
-			Name:  "Performance",
-			Tiers: map[string]models.ModelTier{"capped": {Launcher: "work"}},
+			ID: "perf", Name: "Performance", Tiers: map[string]models.ModelTier{"capped": {Launcher: "work"}},
 		}},
 	}); err != nil {
 		t.Fatal(err)
@@ -989,21 +985,11 @@ func TestAdmissionQueueTierGroupRespectsResolvedLauncher(t *testing.T) {
 	}
 	s.superviseTodo(ctx, todo.ID, "conv1", nil, 0, "")
 	task := PlanTask{
-		TodoID:        todo.ID,
-		Title:         "tier-grouped",
-		Prompt:        "do work",
-		Machine:       "busy",
-		MachinePolicy: machineFixed,
-		Cwd:           "/home/me/code/app",
-		Tier:          "capped", // Launcher intentionally empty: resolved via tier at dispatch
+		TodoID: todo.ID, Title: "tier-grouped", Prompt: "do work", Machine: "busy", MachinePolicy: machineFixed, Cwd: "/home/me/code/app",
+		Tier: "capped", // Launcher intentionally empty: resolved via tier at dispatch
 	}
 	p := &TaskPlan{
-		ID:           "plan_tier_q",
-		Conversation: "conv1",
-		State:        planStarted,
-		Tasks:        []PlanTask{task},
-		CreatedAt:    time.Now(),
-		UpdatedAt:    time.Now(),
+		ID: "plan_tier_q", Conversation: "conv1", State: planStarted, Tasks: []PlanTask{task}, CreatedAt: time.Now(), UpdatedAt: time.Now(),
 	}
 	if err := s.savePlan(ctx, p); err != nil {
 		t.Fatal(err)
@@ -1116,8 +1102,7 @@ type admissionQueueRestartStore struct {
 
 func newAdmissionQueueRestartStore() *admissionQueueRestartStore {
 	return &admissionQueueRestartStore{
-		heldRestartStore: newHeldRestartStore(),
-		plans:            map[string]db.TaskPlanRow{},
+		heldRestartStore: newHeldRestartStore(), plans: map[string]db.TaskPlanRow{},
 	}
 }
 
@@ -1211,12 +1196,8 @@ func TestAdmissionQueueRecoversStaleClaimAfterRestart(t *testing.T) {
 		task := admissionPlanTask("busy", machineFixed)
 		task.TodoID = todo.ID
 		p := &TaskPlan{
-			ID:           "plan_restart_claim",
-			Conversation: "conv1",
-			State:        planStarted,
-			Tasks:        []PlanTask{*task},
-			CreatedAt:    time.Now().UTC().Add(-2 * time.Minute),
-			UpdatedAt:    time.Now().UTC().Add(-2 * time.Minute),
+			ID: "plan_restart_claim", Conversation: "conv1", State: planStarted, Tasks: []PlanTask{*task},
+			CreatedAt: time.Now().UTC().Add(-2 * time.Minute), UpdatedAt: time.Now().UTC().Add(-2 * time.Minute),
 		}
 		if err := old.savePlan(ctx, p); err != nil {
 			t.Fatal(err)
@@ -1281,20 +1262,12 @@ func TestAdmissionQueueRecoversStaleClaimAfterRestart(t *testing.T) {
 		task.TodoID = todo.ID
 		nextAt := time.Now().UTC().Add(30 * time.Second)
 		task.Queue = &TaskQueue{
-			Reason:   "Machine busy",
-			Key:      "assistant-tasks.admission_load",
-			Attempt:  1,
-			QueuedAt: time.Now().UTC().Add(-time.Minute),
-			NextAt:   nextAt,
-			Claimed:  true,
+			Reason: "Machine busy", Key: "assistant-tasks.admission_load", Attempt: 1, QueuedAt: time.Now().UTC().Add(-time.Minute),
+			NextAt: nextAt, Claimed: true,
 		}
 		p := &TaskPlan{
-			ID:           "plan_restart_due",
-			Conversation: "conv1",
-			State:        planStarted,
-			Tasks:        []PlanTask{*task},
-			CreatedAt:    time.Now().UTC().Add(-time.Minute),
-			UpdatedAt:    time.Now().UTC().Add(-time.Second),
+			ID: "plan_restart_due", Conversation: "conv1", State: planStarted, Tasks: []PlanTask{*task},
+			CreatedAt: time.Now().UTC().Add(-time.Minute), UpdatedAt: time.Now().UTC().Add(-time.Second),
 		}
 		if err := old.savePlan(ctx, p); err != nil {
 			t.Fatal(err)
@@ -1348,71 +1321,47 @@ func TestAdmissionQueueRecoversStaleClaimAfterRestart(t *testing.T) {
 			make func(*PlanTask)
 		}{
 			{
-				name: "handoff",
-				plan: "plan_restart_handoff",
+				name: "handoff", plan: "plan_restart_handoff",
 				make: func(pt *PlanTask) {
 					pt.HandoffID = "handoff_restart_no_replay"
 					pt.Queue = &TaskQueue{
-						Reason:   "Machine busy",
-						Key:      "assistant-tasks.admission_load",
-						Attempt:  1,
-						QueuedAt: now.Add(-time.Minute),
-						NextAt:   now.Add(-time.Second),
-						Claimed:  true,
+						Reason: "Machine busy", Key: "assistant-tasks.admission_load", Attempt: 1, QueuedAt: now.Add(-time.Minute),
+						NextAt: now.Add(-time.Second), Claimed: true,
 					}
 				},
 			},
 			{
-				name: "gateway_quota",
-				plan: "plan_restart_gateway",
+				name: "gateway_quota", plan: "plan_restart_gateway",
 				make: func(pt *PlanTask) {
 					pt.Queue = &TaskQueue{
-						Reason:   "Quota wait",
-						Key:      gatewayQuotaWaitKey,
-						Attempt:  1,
-						QueuedAt: now.Add(-time.Minute),
-						NextAt:   now.Add(-time.Second),
-						Claimed:  true,
+						Reason: "Quota wait", Key: gatewayQuotaWaitKey, Attempt: 1, QueuedAt: now.Add(-time.Minute),
+						NextAt: now.Add(-time.Second), Claimed: true,
 						Gateway: &taskGatewayWait{
-							Pool:     models.GatewayQuotaPool{Source: "gw1", Provider: "claude"},
-							Launcher: "work",
-							Since:    now.Add(-time.Minute),
-							Deadline: now.Add(time.Hour),
+							Pool: models.GatewayQuotaPool{Source: "gw1", Provider: "claude"}, Launcher: "work",
+							Since: now.Add(-time.Minute), Deadline: now.Add(time.Hour),
 						},
 					}
 				},
 			},
 			{
-				name: "workspace_queue",
-				plan: "plan_restart_workspace",
+				name: "workspace_queue", plan: "plan_restart_workspace",
 				make: func(pt *PlanTask) {
 					pt.Queue = &TaskQueue{
-						Reason:   "Workspace busy",
-						Key:      workspaceQueueKey,
-						Attempt:  1,
-						QueuedAt: now.Add(-time.Minute),
-						NextAt:   now.Add(-time.Second),
-						Claimed:  true,
+						Reason: "Workspace busy", Key: workspaceQueueKey, Attempt: 1, QueuedAt: now.Add(-time.Minute),
+						NextAt: now.Add(-time.Second), Claimed: true,
 						Workspace: &taskWorkspaceWait{
-							Machine: "busy",
-							Path:    "/home/me/code/app",
-							OwnerID: "todo_owner",
+							Machine: "busy", Path: "/home/me/code/app", OwnerID: "todo_owner",
 						},
 					}
 				},
 			},
 			{
-				name: "request_gate",
-				plan: "plan_restart_request_gate",
+				name: "request_gate", plan: "plan_restart_request_gate",
 				make: func(pt *PlanTask) {
 					pt.RequestGate = "todo_req_root"
 					pt.Queue = &TaskQueue{
-						Reason:   "Request unconfirmed",
-						Key:      requestGateKey,
-						Attempt:  1,
-						QueuedAt: now.Add(-time.Minute),
-						NextAt:   now.Add(-time.Second),
-						Claimed:  true,
+						Reason: "Request unconfirmed", Key: requestGateKey, Attempt: 1, QueuedAt: now.Add(-time.Minute),
+						NextAt: now.Add(-time.Second), Claimed: true,
 					}
 				},
 			},
@@ -1427,12 +1376,8 @@ func TestAdmissionQueueRecoversStaleClaimAfterRestart(t *testing.T) {
 			task.TodoID = todo.ID
 			tc.make(task)
 			p := &TaskPlan{
-				ID:           tc.plan,
-				Conversation: "conv1",
-				State:        planStarted,
-				Tasks:        []PlanTask{*task},
-				CreatedAt:    now.Add(-time.Minute),
-				UpdatedAt:    now.Add(-time.Second),
+				ID: tc.plan, Conversation: "conv1", State: planStarted, Tasks: []PlanTask{*task}, CreatedAt: now.Add(-time.Minute),
+				UpdatedAt: now.Add(-time.Second),
 			}
 			if err := old.savePlan(ctx, p); err != nil {
 				t.Fatal(err)
@@ -1475,20 +1420,12 @@ func TestAdmissionQueueRecoversStaleClaimAfterRestart(t *testing.T) {
 		task := admissionPlanTask("busy", machineFixed)
 		task.TodoID = todo.ID
 		task.Queue = &TaskQueue{
-			Reason:   "Machine busy",
-			Key:      "assistant-tasks.admission_load",
-			Attempt:  1,
-			QueuedAt: now.Add(-time.Minute),
-			NextAt:   now.Add(-time.Second),
-			Claimed:  true,
+			Reason: "Machine busy", Key: "assistant-tasks.admission_load", Attempt: 1, QueuedAt: now.Add(-time.Minute),
+			NextAt: now.Add(-time.Second), Claimed: true,
 		}
 		p := &TaskPlan{
-			ID:           "plan_restart_linked",
-			Conversation: "conv1",
-			State:        planStarted,
-			Tasks:        []PlanTask{*task},
-			CreatedAt:    now.Add(-time.Minute),
-			UpdatedAt:    now.Add(-time.Second),
+			ID: "plan_restart_linked", Conversation: "conv1", State: planStarted, Tasks: []PlanTask{*task},
+			CreatedAt: now.Add(-time.Minute), UpdatedAt: now.Add(-time.Second),
 		}
 		if err := old.savePlan(ctx, p); err != nil {
 			t.Fatal(err)
@@ -1560,13 +1497,9 @@ func queuedHandoffStart(t *testing.T, s *Service, d *resourceDevs, planID string
 	}
 	s.superviseTodo(ctx, todo.ID, "conv1", nil, 0, "")
 	saved, created, err := s.persistTodoContextHandoff(ctx, TodoContextHandoff{
-		ID:             assistantwire.TodoHandoffID("handoff_" + planID),
-		OperationID:    assistantwire.TodoHandoffOperationID("op_" + planID),
-		TodoID:         wireids.TodoID(todo.ID),
-		Summary:        "Carry forward prior findings.",
-		DeliveryStatus: handoffDeliveryPending,
-		CreatedAt:      time.Now().UTC(),
-		UpdatedAt:      time.Now().UTC(),
+		ID: assistantwire.TodoHandoffID("handoff_" + planID), OperationID: assistantwire.TodoHandoffOperationID("op_" + planID),
+		TodoID: wireids.TodoID(todo.ID), Summary: "Carry forward prior findings.", DeliveryStatus: handoffDeliveryPending,
+		CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC(),
 	})
 	if err != nil || !created {
 		t.Fatalf("persist handoff: created=%v err=%v", created, err)
@@ -1579,12 +1512,8 @@ func queuedHandoffStart(t *testing.T, s *Service, d *resourceDevs, planID string
 		mutate(task, todo)
 	}
 	p := &TaskPlan{
-		ID:           planID,
-		Conversation: "conv1",
-		State:        planStarted,
-		Tasks:        []PlanTask{*task},
-		CreatedAt:    time.Now().UTC(),
-		UpdatedAt:    time.Now().UTC(),
+		ID: planID, Conversation: "conv1", State: planStarted, Tasks: []PlanTask{*task}, CreatedAt: time.Now().UTC(),
+		UpdatedAt: time.Now().UTC(),
 	}
 	if err := s.savePlan(ctx, p); err != nil {
 		t.Fatal(err)

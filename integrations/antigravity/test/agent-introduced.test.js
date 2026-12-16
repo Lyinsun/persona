@@ -155,14 +155,14 @@ test("agy built-in subagents in assistant dir emit is_subagent+parent_session_id
   assert.equal(legacyRow.is_subagent, undefined);
   assert.equal(legacyRow.agent_introduced, undefined);
 
-  // 3. Normal non-assistant coding Agent subagent preserves #19545 contract: agent_introduced=true without forcing is_subagent.
+  // 3. Normal non-assistant coding Agent subagent emits is_subagent + parent_session_id + agent_introduced so it folds under its parent (#14817).
   const codingSubRow = liveById["agy2-" + codingSubId];
   assert.equal(codingSubRow.agent_introduced, true);
-  assert.equal(codingSubRow.is_subagent, undefined);
-  assert.equal(codingSubRow.parent_session_id, undefined);
+  assert.equal(codingSubRow.is_subagent, true);
+  assert.equal(codingSubRow.parent_session_id, "agy2-" + codingParentId);
 
   // 4. listHistory (sessions.history) marks legitimate assistant conversations assistant:true,
-  //    but excludes both built-in subagents from assistant:true and preserves is_subagent/parent_session_id.
+  //    excludes built-in subagents from assistant:true, and preserves is_subagent/parent_session_id for both assistant and coding subagents.
   const hist = await node.peer.call("sessions.history", {
     since: new Date(now.getTime() - 60 * 86_400_000).toISOString(),
     until: new Date(now.getTime() + 60_000).toISOString(),
@@ -179,7 +179,8 @@ test("agy built-in subagents in assistant dir emit is_subagent+parent_session_id
   }
   assert.equal(histById["agy2-" + codingSubId]?.assistant, undefined);
   assert.equal(histById["agy2-" + codingSubId]?.agent_introduced, true);
-  assert.equal(histById["agy2-" + codingSubId]?.is_subagent, undefined);
+  assert.equal(histById["agy2-" + codingSubId]?.is_subagent, true);
+  assert.equal(histById["agy2-" + codingSubId]?.parent_session_id, "agy2-" + codingParentId);
 });
 
 test("agy legacy summary DB without hierarchy columns still flags assistant-dir SYSTEM_MESSAGE subagent via subHead", async (t) => {
@@ -566,4 +567,75 @@ test("cold-start rescan without parent conversation still classifies disk-persis
     assert.equal(histById["agy-" + cid]?.is_subagent, true, `cold listHistory must mark ${cid} as is_subagent`);
     assert.equal(histById["agy-" + cid]?.agent_introduced, true);
   }
+});
+
+test("running coding invoke_subagent children emit is_subagent and parent_session_id in same pass (#14817)", async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "agy-coding-subagent-running-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const agyDir = join(home, "agy");
+  const repoDir = join(home, "repo");
+  mkdirSync(agyDir, { recursive: true });
+  mkdirSync(repoDir, { recursive: true });
+
+  const now = new Date();
+  const t0 = new Date(now.getTime() - 5_000).toISOString();
+  const t1 = new Date(now.getTime() - 2_000).toISOString();
+  const tChild = now.toISOString();
+  const parentId = "eeeeeeee-1111-4222-8333-000000000001";
+  const childRunningId = "eeeeeeee-1111-4222-8333-000000000002";
+
+  const writeTranscript = (id, steps, mtime) => {
+    const logs = join(agyDir, "brain", id, ".system_generated", "logs");
+    mkdirSync(logs, { recursive: true });
+    const file = join(logs, "transcript.jsonl");
+    writeFileSync(file, steps.map((s) => JSON.stringify(s)).join("\n") + "\n");
+    utimesSync(file, mtime, mtime);
+  };
+
+  writeTranscript(parentId, [
+    { step_index: 0, type: "USER_INPUT", source: "USER_EXPLICIT", content: "Audit perf", created_at: t0 },
+    {
+      step_index: 1, type: "PLANNER_RESPONSE", status: "DONE", created_at: t0,
+      tool_calls: [{ name: "invoke_subagent", args: { TypeName: "research", Role: "Perf Auditor", Prompt: "Scan" } }],
+    },
+    {
+      step_index: 2, type: "GENERIC", status: "DONE", created_at: t1,
+      content: `Created At: ${t1}\nCompleted At: ${t1}\nCreated the following subagent:\n${JSON.stringify({ conversationId: childRunningId })}\n`,
+    },
+  ], new Date(t1));
+
+  writeTranscript(childRunningId, [
+    { step_index: 0, type: "USER_INPUT", source: "USER_EXPLICIT", content: "Scan", created_at: tChild },
+  ], now);
+
+  const repoUri = JSON.stringify([pathToFileURL(repoDir).href]);
+  const db = new DatabaseSync(join(agyDir, "conversation_summaries.db"));
+  db.exec(`CREATE TABLE conversation_summaries (
+    conversation_id TEXT PRIMARY KEY, status TEXT, not_fully_idle INTEGER, killed INTEGER,
+    step_count INTEGER, title TEXT, workspace_uris TEXT, last_modified_time TEXT,
+    parent_conversation_id TEXT, nesting_depth INTEGER, agent_name TEXT
+  )`);
+  const ins = db.prepare("INSERT INTO conversation_summaries VALUES (?,?,?,?,?,?,?,?,?,?,?)");
+  ins.run(parentId, "CASCADE_RUN_STATUS_RUNNING", 1, 0, 3, "Audit perf", repoUri, t1, "", 0, "");
+  ins.run(childRunningId, "CASCADE_RUN_STATUS_RUNNING", 1, 0, 1, "", repoUri, tChild, "", 0, "");
+  db.close();
+
+  const node = await startFakeNode(t);
+  const runtime = createAgyRuntime({
+    home, agyDir, socketPath: node.path, log: () => {},
+    runtime: "agy", launcher: "agy", prefix: "agy-",
+  });
+  t.after(async () => { await runtime.stop(); });
+  runtime.start();
+  await node.ready;
+  await waitUntil("coding parent and running child published", () => (node.last("runtime.sessions")?.sessions?.length ?? 0) === 2);
+
+  const liveById = Object.fromEntries(node.last("runtime.sessions").sessions.map((r) => [r.session_id, r]));
+  assert.equal(liveById["agy-" + parentId]?.is_subagent, undefined);
+  const childRow = liveById["agy-" + childRunningId];
+  assert.ok(childRow);
+  assert.equal(childRow.status, "working");
+  assert.equal(childRow.agent_introduced, true);
+  assert.equal(childRow.is_subagent, true);
+  assert.equal(childRow.parent_session_id, "agy-" + parentId);
 });

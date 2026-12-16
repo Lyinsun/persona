@@ -1,6 +1,7 @@
 package shellcmd
 
 import (
+	"os"
 	"path"
 	"path/filepath"
 	"strings"
@@ -30,4 +31,14 @@ func ShellPath(word, hostPath string) string {
 		return path.Clean(word)
 	}
 	return hostPath
+}
+
+// HostMisreads reports whether the host's filepath cannot say where a path word points: the word is rooted (it starts
+// at / or \, or names a drive) without being absolute to the host. That happens only on Windows, where Git Bash opens
+// /proc and / from Git's own root and /c/Users from drive C:, while filepath.Join would put all three under the
+// working directory, and Windows reads \x and C:x from the current drive's root and C:'s current directory. A check
+// that places path words with filepath refuses such a word rather than join it (#32961). Off Windows a word rooted at
+// / is absolute, so this is always false.
+func HostMisreads(word string) bool {
+	return !filepath.IsAbs(word) && (filepath.VolumeName(word) != "" || word != "" && os.IsPathSeparator(word[0]))
 }

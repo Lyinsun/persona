@@ -15,7 +15,7 @@ import { memo, useCallback, useContext, useEffect, useLayoutEffect, useRef, useS
 import { ComposerLayout } from "./composer-layout/host";
 import { catalogSnapshot, subscribeCatalogs, t } from "../../i18n";
 import { agentName } from "../../lib/agent-kind";
-import { onModelPicker, requestModelPicker, sessionLauncher } from "../../lib/model-switch";
+import { onModelPicker, requestModelPicker, sessionLauncher, type ModelPickerIntent } from "../../lib/model-switch";
 import { effortVariantBase, withoutEffortQualifier } from "../../lib/launcher-model-reads";
 import { effortTitle } from "../../lib/session-actions";
 import { dropPick, launcherOffered, pickServiceTier, usePickedEffort, usePickedLauncher, usePickedModel, usePickedServiceTier, usePickedStartMachine } from "../../lib/assistant-chat";
@@ -321,7 +321,7 @@ export function useAssistantTurnFix(session: Session | undefined, on: boolean): 
     // the four dimensions' last working setup (#17368); the hub says when it keeps none
     fix.restore = {
       label: t("chat-modelpill.restore_last_good"),
-      run: () => void import("../../lib/execution-restore").then((m) => m.restoreLastGood(getSession(mid, sid) ?? session)),
+      run: () => void import("../../lib/execution-restore").then((m) => m.restoreLastGood(getSession(mid, sid) ?? session, assistantPickerKey(mid, sid))),
     };
   }
   if (kept && session.model_pick) {
@@ -467,12 +467,16 @@ export const AssistantModelPill = memo(function AssistantModelPill({
     });
   }, [mid, scope, catalogLauncher, realCatalogLauncher, modelHost, useDefaultManager]);
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
+  const [intent, setIntent] = useState<ModelPickerIntent>();
   const button = useRef<HTMLButtonElement>(null);
-  const close = useCallback(() => setAnchor(null), []);
+  const close = useCallback(() => { setAnchor(null); setIntent(undefined); }, []);
   useEffect(close, [close, scope]);
   // a model error's "Fix it" opens it (useAssistantTurnFix): the chat's own pick, not a new provider
   const sid = session?.session_id;
-  useEffect(() => (sid && logicalMid ? onModelPicker(assistantPickerKey(logicalMid, sid), () => setAnchor(button.current)) : undefined), [logicalMid, sid]);
+  useEffect(() => (sid && logicalMid ? onModelPicker(assistantPickerKey(logicalMid, sid), request => {
+    setIntent(request);
+    setAnchor(button.current);
+  }) : undefined), [logicalMid, sid]);
   const shown = Boolean(anchor) && Boolean(mid);
   // every list again behind the one shown, once per opening
   useEffect(() => {
@@ -504,6 +508,8 @@ export const AssistantModelPill = memo(function AssistantModelPill({
       <ModelPill current={view} pending={pendingSwitch} loading={view.loading} failed={view.failed} open={Boolean(anchor)} onOpen={(el) => setAnchor((a) => (a ? null : el))} onPreload={preloadPanel} workflow={workflow} buttonRef={button} />
       {shown && anchor && (
         <AssistantModelPanel
+          key={`${mid}:${intent?.launcher ?? ""}`}
+          intent={intent}
           chat={chat}
           pendingSwitch={pendingSwitch}
           onSwitchRequested={(target) => setRequest({ source, target })}

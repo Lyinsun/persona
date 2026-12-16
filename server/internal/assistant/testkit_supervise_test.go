@@ -2113,13 +2113,19 @@ func newSupervisedServiceOnHub(t *testing.T, f *fakeHub, st Store, opts Options)
 	f.mu.Lock()
 	f.judge = `{"verdict":"done","reason":"PR 已合并"}`
 	f.mu.Unlock()
-	raw, _ := json.Marshal(map[string]any{"tasks": []map[string]any{{
-		"title": "修登录崩溃", "prompt": "iPad 横屏时登录页崩溃，修好并补测试", "machine": "box", "cwd": "/code/app", "readonly": true,
-		"why": "这个仓库最近在 box 上", "done_when": []string{"PR 合并到 master", " ", "浅色 / 深色截图贴进 PR", "PR 合并到 master"},
-		"expect_minutes": 30,
+	// This fixture implements a repair. Read-only investigations declare their findings separately.
+	raw, _ := json.Marshal(map[string][]PlanTask{"tasks": {{Machine: "box",
+		Title: "修登录崩溃", Prompt: "iPad 横屏时登录页崩溃，修好并补测试", Cwd: "/code/app", Role: "worker",
+		Why: "这个仓库最近在 box 上", DoneWhen: []string{"PR 合并到 master", " ", "浅色 / 深色截图贴进 PR", "PR 合并到 master"}, ExpectMinutes: 30,
 	}}})
-	if _, err := s.toolTaskPlan(context.Background(), "conv1", raw); err != nil {
+	receipt, err := s.toolTaskPlan(t.Context(), "conv1", raw)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if strings.Contains(receipt, "needs the user's Start") {
+		if _, err := s.startPlan(t.Context(), planIDRe.FindString(receipt), nil, false); err != nil {
+			t.Fatal(err)
+		}
 	}
 	waitFor(t, "the link", func() bool { return len(onlyTodo(s).Agents) == 1 && s.taskStarting.Load() == 0 })
 	waitAgentTabNaming(t, s) // the start's detached tab naming asks agent.title: callers count model and node calls
@@ -2409,4 +2415,20 @@ func (st *driftPolicyTestStore) UpdateTaskPlan(_ context.Context, id, fromState,
 func (st *driftPolicyTestStore) AppendFeed(context.Context, db.FeedRow) error { return nil }
 func (st *driftPolicyTestStore) Feed(context.Context, string, time.Time, int) ([]db.FeedRow, error) {
 	return nil, nil
+}
+
+// Keep the check at the call site so failures name the scenario and the
+// failing observation. Arguments must be safe even on a successful path.
+func failSupervisionIf(t testing.TB, failed bool, format string, args ...any) {
+	t.Helper()
+	if failed {
+		t.Fatalf(format, args...)
+	}
+}
+
+func requireSupervisionOK(t testing.TB, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
 }

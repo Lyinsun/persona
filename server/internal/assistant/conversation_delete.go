@@ -587,6 +587,9 @@ func conversationWrite(method string) bool {
 // the old transcript it would copy, and neither may bypass a tombstone.
 func (s *Service) conversationParamsAvailable(ctx context.Context, machine string, params any) error {
 	ids := assistantwire.ConversationParamIDs(params)
+	if ids == [3]string{} {
+		return nil
+	}
 	if err := checkReservedWebBundleSessions(ids[:]...); err != nil {
 		return err
 	}

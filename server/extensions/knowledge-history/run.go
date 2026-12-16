@@ -70,6 +70,9 @@ func (d *historyDriver) step(ctx context.Context, work *historyWork, anchors *hi
 			}
 		}
 		if st.Positions != nil {
+			if !searching {
+				w.cache = anchors
+			}
 			done, err := d.stepPositionalMode(ctx, e, w, &st, searching)
 			work.verified = d.verifiedChats[w.id]
 			return done, err

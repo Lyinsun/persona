@@ -155,5 +155,20 @@
   "input_unsupported": "この実行設定ではファイルとスキルを選択できません。テキストと定型プロンプトは利用できます。",
   "input_changed": "このファイルは別のコンピュータ、フォルダ、またはエージェントで選ばれました。削除して選び直してください。",
   "plan_edit_discard_body": "このプランへの編集内容は失われます。",
-  "plan_edit_discard_action": "破棄"
+  "plan_edit_discard_action": "破棄",
+  "plan_edit_machine_auto": "自動選択",
+  "plan_edit_machine_auto_checking": "自動選択（確認中…）",
+  "plan_edit_machine_checking": "リアルタイムの余力とおすすめを確認中…",
+  "plan_edit_machine_recommended_badge": "おすすめ · {name}",
+  "plan_edit_machine_fallback_badge": "代替 · {name}",
+  "plan_edit_machine_hub_fallback_note": "ほかに条件を満たすオンラインのコンピューターがないため、Persona を動かしているコンピューターを使います。",
+  "plan_edit_machine_no_match": "現在、すべての条件と余力を満たすオンラインのコンピューターがありません。手動で選ぶか設定を見直してください。",
+  "plan_edit_machine_pinned_hub": "このタスクは Persona を動かしているコンピューターに固定されています。",
+  "plan_edit_machine_pinned_reason": "ローカルコンピューターに固定：{reason}",
+  "plan_edit_machine_local_bound": "このコンピューターのローカルディレクトリまたはワークスペースに紐付いているため、自動選択には切り替えられません。",
+  "plan_edit_machine_restore_auto": "自動選択に戻す",
+  "plan_edit_machine_auto_suggests": "自動選択のおすすめ：{name}",
+  "plan_edit_machine_unavailable": "リアルタイムのおすすめを取得できませんでした。コンピューターはそのまま選べます。",
+  "plan_edit_machine_retry": "再試行",
+  "plan_edit_machine_tag_recommended": "おすすめ"
 }

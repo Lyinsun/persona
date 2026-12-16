@@ -92,7 +92,7 @@ Use `phase: waiting` with `wait_state` only for unmet criteria awaiting an actor
     },
     "findings": {
       "type":"array",
-      "description":"multi_issue_report only: findings on done/blocked, or [] if none new; stable IDs.",
+      "description":"Required on done for read-only or multi-issue tasks. Use [] for no findings. Keep stable IDs on updates.",
       "maxItems":30,
       "items":{
         "type":"object",

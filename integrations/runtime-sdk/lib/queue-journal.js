@@ -88,8 +88,23 @@ export function createQueueJournal({ owner, read, write, validMarker, validEcho 
     return pending
   }
 
+  function amend(id, updates) {
+    const state = sessions.get(id)
+    if (!state || !updates.size) return
+    let changed = false
+    const receipts = state.receipts.map(receipt => {
+      const echo = updates.get(receipt.clientMsgId)
+      if (!receipt.echo || !echo || receipt.echo.ordinal !== echo.ordinal || !validEcho(echo)) return receipt
+      changed = true
+      return { ...receipt, echo }
+    })
+    if (!changed) return
+    save(id, state.inputs, receipts)
+    return state.inputs
+  }
+
   return {
-    restore, replace, dispatch, confirm,
+    restore, replace, dispatch, confirm, amend,
     state: id => sessions.get(id),
     unavailable: id => unavailable.has(id),
     clear(id) {

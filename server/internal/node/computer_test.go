@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/testkit/fakeexe"
 )
 
 func TestCuaParsing(t *testing.T) {
@@ -136,16 +137,12 @@ case "$1" in
 status) echo "Cua Driver daemon is running"; exit 0 ;;
 call)
   out="$3"; tool="$4"; input=$(cat)
-  case "$tool" in get_window_state) cp "` + pngPath + `" "$out" ;; esac
+  case "$tool" in get_window_state) cp ` + shellQuote(pngPath) + ` "$out" ;; esac
   case "$input" in *fail*) echo "boom: no window" >&2; exit 3 ;; esac
   printf '{"tool": "%s", "input": %s}\n' "$tool" "$input" ;;
 esac
 `
-	bin := filepath.Join(dir, "cua-driver")
-	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	return bin
+	return fakeexe.Write(t, filepath.Join(dir, "cua-driver"), script) // cua-driver.exe on Windows (#32726)
 }
 
 func TestComputerCall(t *testing.T) {
@@ -263,21 +260,17 @@ case "$1" in
 status) echo "Cua Driver daemon is running"; exit 0 ;;
 call)
   tool="$4"; input=$(cat)
-  echo "$tool $input" >> "` + log + `"
+  echo "$tool $input" >> ` + shellQuote(log) + `
   label=$(printf '%s' "$input" | sed -n 's/.*"session":"\([^"]*\)".*/\1/p')
-  if [ -n "$label" ] && [ -e "` + gone + `/$label" ]; then
-    if [ "$tool" = start_session ]; then rm "` + gone + `/$label"; printf '{"active": true, "revived": true}\n'; exit 0; fi
+  if [ -n "$label" ] && [ -e ` + shellQuote(gone) + `/"$label" ]; then
+    if [ "$tool" = start_session ]; then rm ` + shellQuote(gone) + `/"$label"; printf '{"active": true, "revived": true}\n'; exit 0; fi
     echo "session has ended; tool call '$tool' was rejected. Call start_session with session '$label' to start it again, or use a new session label." >&2
     exit 1
   fi
   printf '{"tool": "%s", "input": %s}\n' "$tool" "$input" ;;
 esac
 `
-	bin = filepath.Join(dir, "cua-driver")
-	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	return bin, log
+	return fakeexe.Write(t, filepath.Join(dir, "cua-driver"), script), log // cua-driver.exe on Windows (#32726)
 }
 
 // The hub may start the call's own label again, and nothing else with it; the node's own label starts again by

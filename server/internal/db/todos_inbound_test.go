@@ -177,6 +177,7 @@ todo_imports.source CHECK ((source = 'reminders'::text))
 reference agent_placements.task_id
 reference assistant_conversation_topics.todo_id
 reference assistant_custody.todo_id
+reference checkpoint_forks.parent_todo_id
 reference interactions.todo_id
 reference model_routing.todo_id
 reference supervision_triage.todo_id

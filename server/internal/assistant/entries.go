@@ -2,10 +2,13 @@ package assistant
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
+	"strings"
 	"sync/atomic"
 
 	entriesapi "github.com/nwverse/persona/server/internal/assistant/entries"
+	"github.com/nwverse/persona/server/internal/assistant/entrysources"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -70,4 +73,98 @@ func (b *BusHub) EntriesReadAccess(id string) (bool, bool) {
 		return a.EntriesReadAccess(id)
 	}
 	return false, false
+}
+
+// The card decisions and the entries tool are internal/assistant/entrysources (#7891), which lists the ledger through
+// the API above. Their root side is here too, so the root gains no file: the accessor, the names the rest of the
+// package calls, and the Host adapter.
+
+// The tags a card decision carries for its to-do and its direction, which leader_memory.go reads back.
+const (
+	entryTagTodoPrefix      = entrysources.TodoTagPrefix
+	entryTagDirectionPrefix = entrysources.DirectionTagPrefix
+)
+
+// entrySources is the ledger's sources on the Service, made at each call: the component holds no state.
+func (s *Service) entrySources() *entrysources.Component {
+	return entrysources.New(&entrySourcesHost{s})
+}
+
+// ledgerCardDecisions writes the owner's answers to card ix into the ledger (todo_decisions.go and tools.go call it).
+func (s *Service) ledgerCardDecisions(ctx context.Context, ix proto.Interaction, r proto.Resolution, status string) error {
+	return s.entrySources().CardDecisions(ctx, ix, r, status)
+}
+
+// toolEntries is the entries tool, decisions_query and decision_record (tools.go's dispatch calls it).
+func (s *Service) toolEntries(ctx context.Context, machine, session, name string, args json.RawMessage) (string, error) {
+	return s.entrySources().Tool(ctx, machine, session, name, args)
+}
+
+// entrySourcesHost is the ledger sources' Host: the Service it forwards to, held in a field (platform_host.go says
+// why). Each method reads the Service when it is called.
+type entrySourcesHost struct{ s *Service }
+
+func (h *entrySourcesHost) Store() platform.Store           { return h.s.store() }
+func (h *entrySourcesHost) Logf(format string, args ...any) { h.s.logf(format, args...) }
+func (h *entrySourcesHost) Session(ctx context.Context, machine, id string) (proto.Session, bool) {
+	return h.s.session(ctx, machine, id)
+}
+func (h *entrySourcesHost) OwnerMachine(ctx context.Context) string {
+	return h.s.settings(ctx).MachineID
+}
+func (h *entrySourcesHost) Guest(ctx context.Context, machine, session string) (bool, error) {
+	_, guest, err := h.s.guestOf(ctx, machine, session)
+	return guest, err
+}
+func (h *entrySourcesHost) OutwardReader(ctx context.Context) bool { return isOutwardReader(ctx) }
+func (h *entrySourcesHost) IsLeader(ctx context.Context, conversation string) bool {
+	return h.s.supervisionRoleOf(ctx, conversation).IsLeader()
+}
+func (h *entrySourcesHost) LeaderBoundProject(ctx context.Context, session string) (string, string) {
+	return h.s.leaderBoundProject(ctx, session)
+}
+func (h *entrySourcesHost) ListEntries(ctx context.Context, p proto.AssistantEntriesParams, personal bool) (proto.AssistantEntriesResult, error) {
+	return h.s.entries().List(ctx, p, personal)
+}
+func (h *entrySourcesHost) RecallMemory(ctx context.Context, session string, entries []proto.AssistantEntry) []proto.AssistantEntry {
+	return h.s.recallMemory(ctx, session, entries).Entries
+}
+func (h *entrySourcesHost) JournalMemory(ctx context.Context, session, role, scene string, entries []proto.AssistantEntry) {
+	h.s.journalMemory(ctx, session, role, scene, entries)
+}
+
+// RecallExtensionMemory is recallExtensionMemoryFor (memory_extension_source.go) under the project resolveRecallProject
+// gives, each recalled entry as the proto entry of its id, text and extension.
+func (h *entrySourcesHost) RecallExtensionMemory(ctx context.Context, machine, session, project, tag string) []proto.AssistantEntry {
+	slug, name := h.s.resolveRecallProject(ctx, machine, session, project, tag)
+	var out []proto.AssistantEntry
+	for _, m := range h.s.recallExtensionMemoryFor(ctx, session, tag, slug, name) {
+		out = append(out, proto.AssistantEntry{ID: proto.AssistantEntryID(m.ID), Text: m.Text, MemoryExtension: m.Extension})
+	}
+	return out
+}
+
+// CardTodoScope is the card's to-do from the to-do book: the one it names, else the one active in the conversation,
+// loaded from the database first when there is one, and its project, supervisor and direction when the book has it.
+func (h *entrySourcesHost) CardTodoScope(ctx context.Context, todo, machine, session string) (id, project, supervisor, direction string) {
+	s := h.s
+	if todo == "" && machine != "" && session != "" {
+		s.todos.mu.RLock()
+		todo = strings.TrimSpace(s.todos.activeBySession[[2]string{machine, session}])
+		s.todos.mu.RUnlock()
+	}
+	if todo == "" {
+		return "", "", "", ""
+	}
+	if s.todoDB() != nil {
+		_ = s.ensureTodosLoaded(ctx)
+	}
+	t, ok := s.todoNow(todo)
+	if !ok {
+		return todo, "", "", ""
+	}
+	if t.Supervision != nil {
+		supervisor = t.Supervision.Supervisor
+	}
+	return todo, t.Project, supervisor, t.DirectionID
 }

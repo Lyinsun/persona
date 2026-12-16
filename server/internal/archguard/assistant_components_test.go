@@ -121,6 +121,8 @@ var componentHooks = []struct {
 	// the root's Agents display, list view, naming, highlights and Lark card tests: the six settings keys they seed
 	// and read; its Agent-introduced Unread tests: the quiet mode's cache they read and set (#7891)
 	{"internal/assistant/agentprefs/hooks.go", 8},
+	// the root's card decision tests: a card's scope, tags and expiry, and how long a decision is kept (#7891)
+	{"internal/assistant/entrysources/hooks.go", 2},
 }
 
 const componentHooksHint = "move the test that needs it into the component's own package and delete the hook " +

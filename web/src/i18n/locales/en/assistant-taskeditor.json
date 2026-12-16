@@ -159,5 +159,20 @@
   "input_unsupported": "File and skill selections are unavailable with these execution settings. You can still use text and reusable prompts.",
   "input_changed": "This file belongs to a different computer, folder or agent. Remove it and select it again.",
   "plan_edit_discard_body": "Your edits to this plan will be lost.",
-  "plan_edit_discard_action": "Discard"
+  "plan_edit_discard_action": "Discard",
+  "plan_edit_machine_auto": "Auto",
+  "plan_edit_machine_auto_checking": "Auto (Checking…)",
+  "plan_edit_machine_checking": "Checking real-time computer headroom…",
+  "plan_edit_machine_recommended_badge": "Recommended · {name}",
+  "plan_edit_machine_fallback_badge": "Fallback · {name}",
+  "plan_edit_machine_hub_fallback_note": "No other eligible computer is online, so this uses the computer running Persona.",
+  "plan_edit_machine_no_match": "No online computer currently matches every requirement. Choose a computer manually or adjust options.",
+  "plan_edit_machine_pinned_hub": "Pinned to the computer running Persona for this task.",
+  "plan_edit_machine_pinned_reason": "Pinned to local computer: {reason}",
+  "plan_edit_machine_local_bound": "Bound to a local checkout or workspace on this computer, so automatic selection is unavailable.",
+  "plan_edit_machine_restore_auto": "Use auto",
+  "plan_edit_machine_auto_suggests": "Auto recommends {name}",
+  "plan_edit_machine_unavailable": "Live recommendations are unavailable right now. You can still pick a computer.",
+  "plan_edit_machine_retry": "Retry",
+  "plan_edit_machine_tag_recommended": "Recommended"
 }

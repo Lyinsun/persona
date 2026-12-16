@@ -72,6 +72,9 @@ var supervisedStarts = map[string]string{
 	// a stage handoff starts the next role's Agent on a to-do whose ledger runPlanTaskStart (or agent_start's
 	// prepareAgentTask) already made; it neither replaces nor closes that supervision.
 	"handoffRoleStage": "startPlanWithReleaseOptions",
+	// a parallel verification seat starts a read-only Agent on the same to-do with the same ledger; its receipts
+	// advance or rework the covered stage and never replace or close that supervision.
+	"startVerifySeat": "startPlanWithReleaseOptions",
 }
 
 // startOptOuts are the start paths that stay unsupervised on purpose, with why. Each is the user's own conversation or

@@ -4,9 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
 	"slices"
 
 	approvalops "github.com/nwverse/persona/server/internal/approval"
@@ -175,47 +173,33 @@ func overriddenBinding(b ModelBinding) bool {
 	return b.Provider != "" || b.Model != "" || b.Effort != "" || b.PermissionMode != "" || !b.Orchestrator.Empty()
 }
 
+// getTerminalCooldown returns the resolved terminal-model cooldown document for persona_settings.
+func (s *Service) getTerminalCooldown(ctx context.Context) (string, error) {
+	return s.models().TerminalCooldownDocument(ctx)
+}
+
+// setTerminalCooldown validates and persists the cooldown document through the models component, sharing the HTTP
+// route's parser and limits; the standard owner approval gate wraps the returned proposal.
+func (s *Service) setTerminalCooldown(ctx context.Context, raw json.RawMessage) (*ownChange, error) {
+	change, err := s.models().PrepareTerminalCooldown(ctx, raw)
+	if err != nil {
+		return nil, err
+	}
+	if change == nil || change.Unchanged() {
+		return &ownChange{summary: "assistant.model_terminal_cooldown is unchanged"}, nil
+	}
+	return &ownChange{cardText: change.CardText,
+		preview: &settingChangePreview{before: change.Before(), after: change.After()}, apply: change.Apply}, nil
+}
+
 // setLarkStyleModel accepts the same fields as the Web purpose editor for the Lark /agent and private-chat guest
 // research purposes. Unlike the older provider-only model groups, it can set just model/effort and can clear the
-// whole override with null; writes still need the owner's approval.
+// whole override with null; writes still need the owner's approval. The value parser lives in the models component
+// to keep the assistant root package from growing.
 func (s *Service) setLarkStyleModel(ctx context.Context, id string, v json.RawMessage) (*ownChange, error) {
-	label := models.PurposeName(i18n.En, id)
-	trimmed := bytes.TrimSpace(v)
-	if len(trimmed) == 0 {
-		return nil, errors.New(`value must be a provider ID, null, or {"provider"?, "model"?, "effort"?}`)
-	}
-	var patch models.ModelPatch
-	switch trimmed[0] {
-	case '"':
-		providerID, err := models.ModelGroupProviderValue(v)
-		if err != nil {
-			return nil, err
-		}
-		raw, _ := json.Marshal(providerID)
-		patch.Provider = raw
-	case '{':
-		dec := json.NewDecoder(bytes.NewReader(trimmed))
-		dec.DisallowUnknownFields()
-		if err := dec.Decode(&patch); err != nil {
-			return nil, fmt.Errorf("invalid %s model value: %w", label, err)
-		}
-		var trailing any
-		if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
-			return nil, errors.New(label + " model value must be one JSON object")
-		}
-		if patch.Revision != nil {
-			return nil, errors.New("revision is read from the current setting; read it again and retry")
-		}
-		if patch.PermissionMode != nil || patch.ConfigDir != nil || patch.Runtime != nil || patch.Orchestrator != nil || patch.Candidates != nil {
-			return nil, errors.New("only provider, model and effort belong in this value; use Model Settings for permissions and other options")
-		}
-	case 'n':
-		if !bytes.Equal(trimmed, []byte("null")) {
-			return nil, errors.New("invalid " + label + " model value")
-		}
-		patch.Provider, patch.Model, patch.Effort = json.RawMessage("null"), json.RawMessage("null"), json.RawMessage("null")
-	default:
-		return nil, errors.New(`value must be a provider ID, null, or {"provider"?, "model"?, "effort"?}`)
+	patch, err := models.ParseLarkStyleModelValue(v, models.PurposeName(i18n.En, id))
+	if err != nil {
+		return nil, err
 	}
 	return s.setModelGroupPatch(ctx, id, patch)
 }

@@ -29,3 +29,15 @@ type RoleHotSwapPrompt struct {
 }
 
 func RenderRoleHotSwap(p RoleHotSwapPrompt) string { return render("assistant/role_hot_swap", p) }
+
+// RoleVerifySeatPrompt is one seat's prompt in a parallel verification stage: its @role and the exact locked commit.
+type RoleVerifySeatPrompt struct {
+	Language     string
+	Index, Total int
+	Role, Kind   string
+	Head, Prompt string
+}
+
+func RenderRoleVerifySeat(p RoleVerifySeatPrompt) string {
+	return render("assistant/role_verify_seat", p)
+}

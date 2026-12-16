@@ -20,6 +20,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/agentwait"
 	"github.com/nwverse/persona/server/internal/assistant/callerror"
 	"github.com/nwverse/persona/server/internal/assistant/channelroute"
+	"github.com/nwverse/persona/server/internal/assistant/checkpointfork"
 	"github.com/nwverse/persona/server/internal/assistant/custody"
 	"github.com/nwverse/persona/server/internal/assistant/decisionbrief"
 	"github.com/nwverse/persona/server/internal/assistant/dispatchcap"
@@ -35,6 +36,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/ownerwait"
 	"github.com/nwverse/persona/server/internal/assistant/ownerwords/source"
 	"github.com/nwverse/persona/server/internal/assistant/pushgrade"
+	"github.com/nwverse/persona/server/internal/assistant/rolepipeline"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistant/spacereview"
 	"github.com/nwverse/persona/server/internal/assistant/supervisors/supervisionstore"
@@ -86,7 +88,7 @@ func (s *Service) Tools(ctx context.Context) []proto.Tool {
 	if s.storeFn.Load() != nil {
 		cfg = s.settings(ctx)
 	}
-	tools := prompts.WireTools(toolNames, cfg.collaborationRolesOn())
+	tools := prompts.WireToolsWithWorkspaceFork(toolNames, cfg.collaborationRolesOn(), cfg.workspaceCheckpointRewindOn())
 	for i := range tools {
 		switch {
 		case tools[i].Name == "task_plan" && s.poolsOn():
@@ -106,7 +108,7 @@ func (s *Service) Tools(ctx context.Context) []proto.Tool {
 	if ownerReplyApprovalOn(cfg) {
 		tools = append(tools, toolsNamed([]string{ownerActionPrepareTool})...)
 	}
-	tools = append(tools, toolsNamed([]string{"todo_split", "todo_merge", "todo_external_run", "todo_evidence_add"})...)
+	tools = append(tools, toolsNamed([]string{"todo_split", "todo_merge", "todo_external_run", "todo_evidence_add", "bgjob_register", "bgjob_update", "bgjob_status", "bgjob_ack"})...)
 	tools = append(tools, toolsNamed(toolfold.TaskKernelToolNames)...)
 	if s.urgentcall().On(ctx) {
 		tools = append(tools, toolsNamed([]string{"urgent_call"})...)
@@ -246,6 +248,8 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		return s.knowledge.HistoryTool(ctx, name, args)
 	}
 	switch name {
+	case checkpointfork.ToolName:
+		return s.checkpointFork().Tool(ctx, machine, self, args)
 	case "decision_record", "decisions_query":
 		return s.toolEntries(ctx, machine, self, name, args)
 	case "rulebook_read":
@@ -1147,9 +1151,9 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		a.Pool = strings.TrimSpace(a.Pool)
 		var rolePipeline *assistantwire.RolePipelineStartRequest
 		if a.RolePipeline != nil && a.RolePipeline.Enabled && s.rolePipelineOn(ctx) {
-			in, enabled := rolePipelineStartRequest(a.RolePipeline, s.collaborationRoles(ctx))
+			in, enabled := rolepipeline.StartRequest(a.RolePipeline, s.collaborationRoles(ctx))
 			if enabled {
-				preview, err := normalizeRolePipeline("agent-start", a.Prompt, in, maxReworkRoundsOf(s.settings(ctx)), time.Now(), s.collaborationRoles(ctx))
+				preview, err := rolepipeline.Normalize("agent-start", a.Prompt, in, maxReworkRoundsOf(s.settings(ctx)), time.Now(), s.collaborationRoles(ctx))
 				if err != nil {
 					return "", fmt.Errorf("the role pipeline is not valid; no agent was started: %w", err)
 				}

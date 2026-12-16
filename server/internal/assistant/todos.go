@@ -14,6 +14,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/agentprompt"
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/cardreport"
 	"github.com/nwverse/persona/server/internal/assistant/lifecycle"
 	"github.com/nwverse/persona/server/internal/assistant/managedworkspace"
 	placementrank "github.com/nwverse/persona/server/internal/assistant/placement"
@@ -390,6 +391,7 @@ func (s *Service) loadTodoInventory(ctx context.Context) (bool, error) {
 	if ok {
 		s.reconcileDeploymentPolicy(ctx)
 		s.armRecoveredTodoChanged()
+		s.rearmRolePipelineTimeouts(ctx)
 	}
 	return ok, err
 }
@@ -1252,6 +1254,10 @@ func (s *Service) todoRoutes() {
 	s.criterionEvidenceRefreshRoutes()
 	s.todoCategoryRoutes()
 	s.todoImageRoutes()
+	s.handle("GET /api/v1/todos/{id}/reports/{report}", cardreport.Handler(func() cardreport.Store {
+		st, _ := s.store().(cardreport.Store)
+		return st
+	}))
 	s.todoRepositoryRoutes()
 	s.workspaceNamingRoutes()
 	s.taskWorkspaceRoutes()

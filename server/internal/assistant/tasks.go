@@ -1011,7 +1011,7 @@ func (s *Service) pureReadOnlyRolePipeline(ctx context.Context, t PlanTask) bool
 	if !s.rolePipelineOn(ctx) {
 		return false
 	}
-	in, enabled := rolePipelineStartRequest(t.RolePipeline, s.collaborationRoles(ctx))
+	in, enabled := rolepipeline.StartRequest(t.RolePipeline, s.collaborationRoles(ctx))
 	if !enabled || len(in.Stages) == 0 {
 		return false
 	}

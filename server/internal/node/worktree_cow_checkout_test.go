@@ -31,9 +31,9 @@ func TestWorktreeCoWCheckoutWholeCleanDirsAndIsolatesDirtyCrossBranch(t *testing
 	_ = os.WriteFile(filepath.Join(repo, "mixed", "edited.txt"), []byte("committed\n"), 0o644)
 	_ = os.WriteFile(filepath.Join(repo, "oldonly", "gone.txt"), []byte("old-branch-only\n"), 0o644)
 	_ = os.Symlink("clean_inside.txt", filepath.Join(repo, "mixed", "link_inside"))
-	runGitTest(t, repo, "init", "-b", "main")
-	runGitTest(t, repo, "config", "user.email", "test@example.com")
-	runGitTest(t, repo, "config", "user.name", "Test")
+	for _, args := range [][]string{{"init", "-b", "main"}, {"config", "user.email", "test@example.com"}, {"config", "user.name", "Test"}, {"config", "core.autocrlf", "false"}} { // check out the LF written here on any host
+		runGitTest(t, repo, args...)
+	}
 	runGitTest(t, repo, "add", ".")
 	runGitTest(t, repo, "commit", "-m", "base commit")
 	baseHEAD := strings.TrimSpace(runGitTestOut(t, repo, "rev-parse", "HEAD"))
@@ -168,9 +168,9 @@ func TestWorktreeCoWPopulateDirectSameHeadAndDirty(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(repo, ".gitignore"), []byte("dirtypkg/ignored.txt\n"), 0o644)
 	_ = os.WriteFile(filepath.Join(repo, "cleanpkg", "keep.txt"), []byte("same-head\n"), 0o644)
 	_ = os.WriteFile(filepath.Join(repo, "dirtypkg", "tracked.txt"), []byte("committed-v1\n"), 0o644)
-	runGitTest(t, repo, "init", "-b", "main")
-	runGitTest(t, repo, "config", "user.email", "test@example.com")
-	runGitTest(t, repo, "config", "user.name", "Test")
+	for _, args := range [][]string{{"init", "-b", "main"}, {"config", "user.email", "test@example.com"}, {"config", "user.name", "Test"}, {"config", "core.autocrlf", "false"}} { // check out the LF written here on any host
+		runGitTest(t, repo, args...)
+	}
 	runGitTest(t, repo, "add", ".")
 	runGitTest(t, repo, "commit", "-m", "base")
 
@@ -233,9 +233,9 @@ func TestWorktreeCoWCheckoutTOCTOUFallbackOnDirtyDest(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = os.WriteFile(filepath.Join(repo, "cleanpkg", "a.txt"), []byte("clean\n"), 0o644)
-	runGitTest(t, repo, "init", "-b", "main")
-	runGitTest(t, repo, "config", "user.email", "test@example.com")
-	runGitTest(t, repo, "config", "user.name", "Test")
+	for _, args := range [][]string{{"init", "-b", "main"}, {"config", "user.email", "test@example.com"}, {"config", "user.name", "Test"}, {"config", "core.autocrlf", "false"}} { // check out the LF written here on any host
+		runGitTest(t, repo, args...)
+	}
 	runGitTest(t, repo, "add", ".")
 	runGitTest(t, repo, "commit", "-m", "base")
 

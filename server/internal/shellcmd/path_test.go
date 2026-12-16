@@ -2,6 +2,7 @@ package shellcmd
 
 import (
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -34,6 +35,28 @@ func TestShellPathWordsArePOSIXOnEveryHost(t *testing.T) {
 	for _, word := range []string{"out.log", "../x", "~/x", filepath.Join(t.TempDir(), "a")} {
 		if got := ShellPath(word, host); got != host {
 			t.Errorf("ShellPath(%q) = %q, want the host's reading", word, got)
+		}
+	}
+}
+
+// A rooted word the host does not read as absolute is refused by path checks, not joined to the working directory
+// (#32961): on Windows Git Bash opens /proc and /c/Users outside it, and Windows reads \x and C:x from a drive.
+func TestHostMisreadsRootedWordsOnlyWhereTheHostDoes(t *testing.T) {
+	windows := runtime.GOOS == "windows"
+	for word, want := range map[string]bool{
+		"/proc/self/cmdline": windows, "/": windows, "/c/Users/me/.persona/hub.json": windows, "/dev/urandom": windows,
+		`\x`: windows, `\Windows\System32`: windows, "C:x": windows, "c:": windows,
+		"": false, "out.log": false, "../x": false, "~/x": false, "-": false, filepath.Join(t.TempDir(), "a"): false,
+	} {
+		if got := HostMisreads(word); got != want {
+			t.Errorf("HostMisreads(%q) = %v, want %v", word, got, want)
+		}
+	}
+	if windows {
+		for _, word := range []string{`C:\x`, "C:/x", `\\server\share\x`, "//server/share/x"} {
+			if HostMisreads(word) {
+				t.Errorf("HostMisreads(%q) = true for a path absolute on Windows", word)
+			}
 		}
 	}
 }

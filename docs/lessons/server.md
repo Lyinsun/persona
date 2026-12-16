@@ -3577,7 +3577,9 @@ wrapped network errors, which carry addresses, stream query parameters and certi
   setting holds with one guarded write that must fail with SQLSTATE 25006 (psql prints the SQLSTATE only with
   `VERBOSITY=verbose`; matching the message text would also accept unrelated failures).
 - Killing a `docker run` client on a timeout leaves its container running. Name every container, and remove it by name
-  (`docker rm --force`) after the client exits or is killed; then check with `docker container inspect` that it is gone.
+  (`docker rm --force`) after the client exits or is killed. A failed inspect can also mean the daemon is unreachable.
+  Confirm removal with a successful empty listing filtered by name, including stopped containers. Report a failed
+  lookup as unverified and keep the client on the final cleanup list (#33277).
 - `backup verify` passing says nothing about tasks, approvals or outboxes: the drill's `--checks verify-only` passes a
   restore whose approval was resolved afterwards, which the read-only acceptance fails.
 

@@ -213,6 +213,40 @@ export interface RolePipelineSummarySwap {
   to_role: CollaborationRoleSlug;
 }
 
+/**
+ * One parallel verification seat's state: pending (not started), running (its read-only Agent works), passed, changes
+ * (blocking findings), or failed (could not start or timed out).
+ */
+export type RolePipelineSeatState = "pending" | "running" | "passed" | "changes" | "failed";
+export const ROLE_PIPELINE_SEAT_STATES: readonly RolePipelineSeatState[] = ["pending", "running", "passed", "changes", "failed"];
+
+/** A RolePipelineSeatState this app does not know, kept as it came. */
+export interface UnknownRolePipelineSeatState {
+  unknown: string;
+}
+
+/** A raw RolePipelineSeatState: one this app knows, or UnknownRolePipelineSeatState with the raw value. */
+export function parseRolePipelineSeatState(raw: string): RolePipelineSeatState | UnknownRolePipelineSeatState {
+  const known = ROLE_PIPELINE_SEAT_STATES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const hook = TaskCoreWireDefects.unknownEnum;
+  if (hook !== null) {
+    hook("RolePipelineSeatState", raw);
+  }
+  const unknown: UnknownRolePipelineSeatState = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * One read-only seat of a parallel verification group, projected compactly on the task list.
+ */
+export interface RolePipelineSummarySeat {
+  role: CollaborationRoleSlug;
+  state: RolePipelineSeatState;
+}
+
 export interface RolePipelineSummaryStage {
   id: RolePipelineStageID;
   kind: RolePipelineStageKind;
@@ -221,6 +255,11 @@ export interface RolePipelineSummaryStage {
   done?: boolean;
   current?: boolean;
   sent_back?: boolean;
+  /**
+   * The parallel verification seats' roles and live states while the stage runs a verification group; absent on a
+   * single-role stage.
+   */
+  verify_seats?: RolePipelineSummarySeat[];
 }
 
 export interface RolePipelineSummary {

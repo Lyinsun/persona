@@ -86,3 +86,56 @@ it("loads the role catalog only when the owner opens the inline swap", async () 
   expect(api).toHaveBeenCalledTimes(1);
   expect(api.mock.calls[0][0]).toBe("/assistant/collaboration-roles");
 });
+
+// #33033: a running pipeline whose current stage's Agent stopped on an error shows the task's status, not ● in progress.
+it("marks the current stage stopped and names the task's status when its Agent was cut off", () => {
+  const running = summary({ state: "running", rework_rounds: 0, last_finding: undefined, stages: [
+    { id: rolePipelineStageID("investigate"), kind: "investigate", role: collaborationRoleSlug("@codeinsight"), current: true },
+    { id: rolePipelineStageID("implement"), kind: "implement", role: collaborationRoleSlug("@dev") },
+  ] });
+  const linked = { ...todo(running), created_at: "2026-12-14T01:00:00Z", updated_at: "2026-12-14T01:00:00Z",
+    agents: [{ machine_id: "mac_1", session_id: "s1", linked_at: "2026-12-14T01:00:00Z" }] } as unknown as Todo;
+  Object.assign(getState(), {
+    assistant: { manager: "assistant", collaboration_roles: true, conversations: [] }, todos: [linked],
+    sessions: { mac_1: [{ machine_id: "mac_1", session_id: "s1", title: "", cwd: "/code", state: "idle", status: "idle", updated_at: "2026-12-14T01:00:00Z", turn_error: "Not logged in · Please run /login" }] },
+  });
+  act(() => root.render(<RolePipelineMiniRail todo={linked} />));
+  expect(host.querySelector('[data-mini-stage="0"]')?.getAttribute("data-mini-stage-stopped")).toBe("interrupted");
+  expect(host.querySelector('[data-mini-stage="0"]')?.textContent).toContain("!");
+  expect(host.querySelector("[data-role-pipeline-mini-stopped]")?.textContent).toBe("已中断");
+  Object.assign(getState(), { sessions: { mac_1: [{ machine_id: "mac_1", session_id: "s1", title: "", cwd: "/code", state: "working", status: "working", updated_at: "2026-12-14T01:00:00Z" }] } });
+  act(() => root.render(<RolePipelineMiniRail todo={{ ...linked }} />));
+  expect(host.querySelector("[data-role-pipeline-mini-stopped]")).toBeNull();
+  expect(host.querySelector('[data-mini-stage="0"]')?.textContent).toContain("●");
+  expect(api).not.toHaveBeenCalled();
+});
+
+it("draws compact verify seat pills from the summary projection", () => {
+  Object.assign(getState(), { assistant: { manager: "assistant", collaboration_roles: true, conversations: [] } });
+  const parallel = summary({ state: "running", rework_rounds: 0, last_finding: undefined, stages: [
+    { id: rolePipelineStageID("implement"), kind: "implement", role: collaborationRoleSlug("@dev"), done: true },
+    { id: rolePipelineStageID("review"), kind: "review", role: collaborationRoleSlug("@review"), current: true, verify_seats: [
+      { role: collaborationRoleSlug("@review"), state: "running" },
+      { role: collaborationRoleSlug("@qa"), state: "passed" },
+      { role: collaborationRoleSlug("@sec"), state: "failed" },
+    ] },
+  ] });
+  act(() => root.render(<RolePipelineMiniRail todo={todo(parallel)} />));
+  const pills = [...host.querySelectorAll("[data-verify-seat]")];
+  expect(pills.map((p) => p.getAttribute("data-verify-seat-state"))).toEqual(["running", "passed", "failed"]);
+  expect(host.querySelector("[data-role-pipeline-mini-seats]")?.textContent).toContain("@review");
+  expect(api).not.toHaveBeenCalled();
+});
+it("hides hot-swap while the current stage is a parallel verification group", () => {
+  Object.assign(getState(), { assistant: { manager: "assistant", collaboration_roles: true, conversations: [] } });
+  const parallel = summary({ state: "running", rework_rounds: 0, last_finding: undefined, current: 1, stages: [
+    { id: rolePipelineStageID("implement"), kind: "implement", role: collaborationRoleSlug("@dev"), done: true },
+    { id: rolePipelineStageID("review"), kind: "review", role: collaborationRoleSlug("@review"), current: true, verify_seats: [
+      { role: collaborationRoleSlug("@review"), state: "running" },
+      { role: collaborationRoleSlug("@qa"), state: "running" },
+    ] },
+  ] });
+  act(() => root.render(<RolePipelineMiniRail todo={todo(parallel)} />));
+  expect(host.querySelector<HTMLButtonElement>("[data-role-pipeline-mini-swap]")?.disabled).toBe(true);
+  expect(host.querySelectorAll("[data-verify-seat]")).toHaveLength(2);
+});

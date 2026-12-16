@@ -70,6 +70,9 @@ func isolateNodeTestHome() (string, func()) {
 	return home, func() { _ = os.RemoveAll(home) }
 }
 
+// Set by the Unix external-adapter helper when it stages one copied test binary; empty on Windows and when unused.
+var externalAdapterStageDir string
+
 func TestMain(m *testing.M) {
 	if len(os.Args) == 2 && os.Args[1] == "readonly-reports-mcp-test" {
 		os.Exit(runReadonlyReportsMCP())
@@ -82,6 +85,9 @@ func TestMain(m *testing.M) {
 		if code, ran = runPartitioned(); !ran {
 			code = nodeTestMain(m)
 		}
+	}
+	if externalAdapterStageDir != "" {
+		_ = os.RemoveAll(externalAdapterStageDir)
 	}
 	cleanupHome()
 	os.Exit(code)

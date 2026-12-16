@@ -2988,7 +2988,7 @@ func (c *Component) DeliverScheduleFailure(ctx context.Context, t Task, run Sche
 			return false, errors.New("the failure notice could not be kept for its supervisor")
 		}
 	}
-	// the lock screen does not name a task whose push says something sensitive (usage.go, scene 4)
+	// the lock screen does not name a task whose push says something sensitive (sceneuse, scene 4)
 	if c.host.ExitRedact(ctx, name+"\n"+body, run.SessionID, t.Space) {
 		name, _ = c.host.RedactedNotice(ctx, l, t.Space)
 		title = i18n.T(l, "assistant-schedule.run_failed", i18n.Args{"name": name})
@@ -3146,7 +3146,7 @@ func (s *Component) TellWaitingSkipRun(ctx context.Context, t Task, m assistantw
 	}
 	l := s.host.Lang(ctx)
 	name := t.LabelIn(l)
-	// the lock screen does not name a task whose name says something sensitive (usage.go, scene 4)
+	// the lock screen does not name a task whose name says something sensitive (sceneuse, scene 4)
 	if s.host.ExitRedact(ctx, name, t.RunSessionID, t.Space) {
 		name, _ = s.host.RedactedNotice(ctx, l, t.Space)
 	}

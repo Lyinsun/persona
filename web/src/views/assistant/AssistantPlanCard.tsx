@@ -1,6 +1,7 @@
-import { lazy, Suspense, useId, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
+import { lazy, Suspense, useId, useMemo, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
 import { ApiError } from "../../lib/api";
 import {
+  conversationHeaders,
   useFeed,
   type PlanStartOptions,
   type PlanTask,
@@ -8,7 +9,13 @@ import {
   type TaskWorkspace,
 } from "../../lib/feed";
 import { dismissPlan, startPlan } from "../../lib/feed-actions";
-import { planEditsOf, planEditsToSend, planUltracodeToSend } from "../../lib/plan-edits";
+import { isAutoMachineValue, planEditsOf, planEditsToSend, planUltracodeToSend } from "../../lib/plan-edits";
+import {
+  buildTaskRecommendRequest,
+  formatRecommendationSummary,
+  resolveAutoMachineName,
+  usePlacementRecommend,
+} from "../../lib/placement-recommend";
 import { openTask } from "../../lib/handoff";
 import { openLink } from "../../lib/links";
 import { navigate } from "../../lib/router";
@@ -70,7 +77,12 @@ const ultracodeBlockedNow = (machine: string) => Boolean(machineStartBlocked(get
  *  without asking anyway, so there is nothing to remember. */
 export function rememberScope(tasks: PlanTask[], machines: Machine[]): string {
   const places = [...new Set(tasks.filter((task) => !task.readonly).map((task) =>
-    t("assistant-tasks.plan_remember_place", { machine: machines.find((m) => m.id === task.machine)?.name ?? task.machine, directory: task.cwd })))];
+    t("assistant-tasks.plan_remember_place", {
+      machine: isAutoMachineValue(task.machine)
+        ? t("assistant-tasks.plan_machine_auto")
+        : (machines.find((m) => m.id === task.machine)?.name ?? task.machine),
+      directory: task.cwd,
+    })))];
   return places.length ? t("assistant-tasks.plan_remember", { places: formatList(places) }) : "";
 }
 
@@ -438,7 +450,19 @@ export function PlanCardView({ plan, remember, scheduleGrant, editing, ultraChoi
         return (
           <div key={i} data-plan-task={i} className="flex min-w-0 flex-col gap-2 rounded-control bg-inset px-3 py-2.5">
             <div className={cx(c.isPreSkipped && "opacity-70")}>
-              <PlanTaskRow n={i + 1} task={tTask} numbered={plan.tasks.length > 1} numberClass={numberClass} ultra={blocked && planOffersUltracode(tTask) ? { on: ultracode[i], blocked: blocked[i], usesDefault: !ultracode[i] && tTask.ultracode === undefined } : undefined} busy={busy} onUltra={(on) => setUltraChoice((ch) => ({ ...ch, [i]: on }))} />
+              <PlanTaskRow
+                n={i + 1}
+                planId={plan.id}
+                taskIndex={i}
+                conversation={plan.conversation}
+                open={plan.state === "open"}
+                task={tTask}
+                numbered={plan.tasks.length > 1}
+                numberClass={numberClass}
+                ultra={blocked && planOffersUltracode(tTask) ? { on: ultracode[i], blocked: blocked[i], usesDefault: !ultracode[i] && tTask.ultracode === undefined } : undefined}
+                busy={busy}
+                onUltra={(on) => setUltraChoice((ch) => ({ ...ch, [i]: on }))}
+              />
               {!tTask.readonly && c.willStart && (
                 <Suspense fallback={null}>
                   <PlanPipelineChoice manager={planManager} value={pipelineChoice[i] ?? tTask.role_pipeline}
@@ -654,9 +678,53 @@ function planDispatchReason(dispatch: PlanTask["dispatch"]): string {
   }
 }
 
-function PlanTaskRow({ n, task, numbered, numberClass, ultra, busy, onUltra }: { n: number; task: PlanTask; numbered: boolean; numberClass: string; ultra?: { on: boolean; blocked: string; usesDefault: boolean }; busy?: boolean; onUltra: (on: boolean) => void }) {
+function PlanTaskRow({ n, planId, taskIndex, conversation, open, task, numbered, numberClass, ultra, busy, onUltra }: { n: number; planId: string; taskIndex: number; conversation: string; open: boolean; task: PlanTask; numbered: boolean; numberClass: string; ultra?: { on: boolean; blocked: string; usesDefault: boolean }; busy?: boolean; onUltra: (on: boolean) => void }) {
   const machines = useStore((s) => s.machines);
-  const machine = machines.find((m) => m.id === task.machine)?.name ?? task.machine;
+  const autoMode = isAutoMachineValue(task.machine);
+  const recommendActive = open && autoMode;
+  const recommendReq = useMemo(
+    () => (recommendActive ? buildTaskRecommendRequest(planId, taskIndex, task, true) : null),
+    [recommendActive, planId, taskIndex, task],
+  );
+  const recommendHeaders = useMemo(() => conversationHeaders(conversation), [conversation]);
+  const recommend = usePlacementRecommend(recommendReq, { enabled: recommendActive, headers: recommendHeaders });
+  const recData = recommend.data;
+  const autoName = recData
+    ? resolveAutoMachineName(recData.auto_machine_id, recData.auto_machine_name, recData.recommendations, machines)
+    : "";
+  const machine = autoMode
+    ? (autoName ? t("assistant-tasks.plan_machine_auto_recommended", { name: autoName }) : t("assistant-tasks.plan_machine_auto"))
+    : (machines.find((m) => m.id === task.machine)?.name ?? task.machine);
+
+  let placementNote = "";
+  let placementTone: "muted" | "warn" = "muted";
+  if (open) {
+    if (recData?.pinned_local) {
+      const pinText = !recData.pinned_reason || recData.pinned_reason === "require_hub"
+        ? t("assistant-tasks.plan_machine_pinned_hub")
+        : t("assistant-tasks.plan_machine_pinned_local", { reason: recData.pinned_reason });
+      placementNote = [pinText, recData.auto_reason.trim()].filter(Boolean).join(" · ");
+    } else if (autoMode) {
+      if (recommend.status === "loading") {
+        placementNote = t("assistant-tasks.plan_machine_checking");
+      } else if (recData) {
+        if (recData.auto_machine_id) {
+          const autoRec = recData.recommendations.find((r) => r.machine_id === recData.auto_machine_id);
+          const detail = recData.auto_reason.trim() || formatRecommendationSummary(autoRec);
+          if (recData.hub_fallback) {
+            placementTone = "warn";
+            placementNote = detail || t("assistant-tasks.plan_machine_hub_fallback", { name: autoName });
+          } else {
+            placementNote = detail;
+          }
+        } else {
+          placementTone = "warn";
+          placementNote = t("assistant-tasks.plan_machine_no_match");
+        }
+      }
+    }
+  }
+
   // its launcher by the provider's display name, the startup ID in the chip's tooltip (#5029): the providers of the
   // assistant the chat belongs to, else the current one's
   const chatManager = useLinkManager();
@@ -666,7 +734,7 @@ function PlanTaskRow({ n, task, numbered, numberClass, ultra, busy, onUltra }: {
   const names = useProviderNames(chatManager ?? chosen ?? "", Boolean(launcherId && launcherId !== "claude"));
   const launcher = launcherId ? namedLauncher(launcherId, names) : null;
   const chips: { icon: IconName; text: string; title?: string }[] = [
-    { icon: "machine", text: machine },
+    { icon: "machine", text: machine, title: placementNote || undefined },
     { icon: "folder", text: task.cwd.split("/").filter(Boolean).at(-1) ?? task.cwd },
     // an explicit model wins over the preset's (resolved at the start, with the profile in use then); a launcher of its own
     // is said with it: a different one runs instead of the preset's
@@ -690,6 +758,15 @@ function PlanTaskRow({ n, task, numbered, numberClass, ultra, busy, onUltra }: {
         </span>
         {ultra && <UltracodeChip on={ultra.on} blocked={ultra.blocked} usesDefault={ultra.usesDefault} disabled={busy} onChange={onUltra} />}
       </div>
+      {placementNote && (
+        <div
+          data-testid="plan-task-placement"
+          data-placement-tone={placementTone}
+          className={cx("text-label [overflow-wrap:anywhere]", placementTone === "warn" ? "text-orange" : "text-ink-3")}
+        >
+          {placementNote}
+        </div>
+      )}
       {/* it is asked for where it can't run: say it starts without */}
       {ultra?.blocked && ultra.on && <div className="text-label text-orange">{t("ultracode.plan_blocked", { reason: ultra.blocked })}</div>}
       {task.why && <div className="text-label text-ink-2">{task.why}</div>}

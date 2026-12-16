@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
+	"github.com/nwverse/persona/server/internal/assistant/supervisepure"
 	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -201,7 +202,7 @@ func TestScheduledTodoAskWaitsForTheFloor(t *testing.T) {
 	if cur, _ = s.todoNow(todo.ID); second.NoProgress != 2 || cur.Supervision.State == reviewNeedsUser {
 		t.Fatalf("a 90-minute task went to the owner after two short windows: %+v %+v", second, cur.Supervision)
 	}
-	if spinAfter(90) != 135*time.Minute || s.scheduleAskAfter(cur) != 135*time.Minute {
+	if supervisepure.SpinAfter(90) != 135*time.Minute || s.scheduleAskAfter(cur) != 135*time.Minute {
 		t.Fatalf("the floor is not the no_progress signal's: %v", s.scheduleAskAfter(cur))
 	}
 	// 136 minutes without progress.

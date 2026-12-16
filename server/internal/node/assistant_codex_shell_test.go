@@ -73,6 +73,7 @@ func TestCodexShellZsh(t *testing.T) {
 }
 
 func TestCodexShellBashFallback(t *testing.T) {
+	skipPOSIXOnWindows(t, "the codex launcher in a bash login shell")
 	bash, err := exec.LookPath("bash")
 	if err != nil {
 		t.Skip("bash is not installed")

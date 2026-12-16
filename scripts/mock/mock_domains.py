@@ -132,6 +132,7 @@ DOMAINS = [
     "watches_mock",  # Watching for You: list, pause, resume and delete (/api/v1/assistant/watches…, #21594), MOCK_WATCHES
     "usage_models_mock",  # Resources › usage from a hub before By model (#23284), MOCK_USAGE_MODELS=none
     "usage_today_mock",  # Resources › today's usage: no pace (MOCK_PACE=none) and a fixed hour (MOCK_USAGE_HOUR) (#23628)
+    "usage_windows_mock",  # Resources › quotas: a large account pool (MOCK_USAGE=pool, #32560)
     "answered_via_mock",  # answered cards saying where each was answered, in the card history (#22663), MOCK_ANSWERED_VIA
     "turn_changes_mock",  # the Changed files card's switch, GET / PUT /api/v1/agents/turn-changes/settings (#23287), MOCK_TURN_CHANGES
     "message_pictures_mock",  # a message of yours with n pictures, drawn as one block (#23286), MOCK_MESSAGE_PICTURES

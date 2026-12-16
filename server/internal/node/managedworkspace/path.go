@@ -60,13 +60,23 @@ func SamePath(a, b string) bool {
 	return err == nil && os.SameFile(sa, sb)
 }
 
+// GitPath is a path Git printed (`rev-parse --show-toplevel`, `worktree list`)
+// in the host's native form. Git for Windows prints C:/… with forward slashes,
+// which never equals the node's C:\… and which NoLinks refuses as unclean
+// (#21550, #32967); elsewhere it is the path as printed. "" stays "".
+func GitPath(p string) string {
+	if p = strings.TrimSpace(p); p == "" {
+		return ""
+	}
+	return filepath.Clean(filepath.FromSlash(p))
+}
+
 // StillListed reports whether `git worktree list --porcelain` still
-// names path, a checkout whose directory may already be gone. Git for Windows
-// lists paths with forward slashes, so a listed path is compared in native
-// form; nothing else about it is relaxed (#21550).
+// names path, a checkout whose directory may already be gone. A listed path
+// is compared in native form (GitPath); nothing else about it is relaxed.
 func StillListed(fields []string, path string) bool {
 	return slices.ContainsFunc(fields, func(field string) bool {
 		listed, ok := strings.CutPrefix(strings.TrimSpace(field), "worktree ")
-		return ok && listed != "" && filepath.Clean(filepath.FromSlash(listed)) == path
+		return ok && listed != "" && GitPath(listed) == path
 	})
 }

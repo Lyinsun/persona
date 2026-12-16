@@ -5,7 +5,7 @@
 // from /personas and the choice stays this browser's. The picker UI lives in PersonaPicker.tsx so it stays off the cold first screen.
 import { useEffect, useSyncExternalStore } from "react";
 import { api, ApiError, errorText } from "../../lib/api";
-import { signURL } from "../../lib/url-sign";
+import { signURL } from "../../lib/url-sign-reads";
 import { afterFirstMessages } from "../../lib/first-screen-gate";
 import {
   BUILTIN_PERSONA, isBuiltinPersona, localized, lookPackages, normalizePersonaChoice, personaFileURL,

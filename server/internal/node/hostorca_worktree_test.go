@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -494,14 +495,14 @@ func TestOrcaWorktreeDirectoryWorkspaceByItsID(t *testing.T) {
 // A real worktree whose path holds "::workspace:" in an earlier folder is still a real worktree: its id is
 // "<repo id>::<path>", with no "::workspace:<uuid>" after the path Orca returned, and it is the task's (#13391 review).
 func TestOrcaWorktreeWithWorkspaceInItsPathIsARealWorktree(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows refuses a colon in a folder name, so no path there holds \"::workspace:\" (#33029)")
+	}
 	w := orcaWorktreeNode(t)
 	w.dir = mkdir(t, filepath.Join(w.home, "a::workspace:b", "proj"))
-	res, err := w.create(t, "feat-q")
-	if err != nil {
+	if res, err := w.create(t, "feat-q"); err != nil {
 		t.Fatalf("a real worktree was refused: %v", err)
-	}
-	dest := filepath.Join(w.dir, "feat-q")
-	if res["workspace_id"] != "repo1::"+dest || res["path"] != dest || res["branch"] != "feat-q" {
+	} else if dest := filepath.Join(w.dir, "feat-q"); res["workspace_id"] != "repo1::"+dest || res["path"] != dest || res["branch"] != "feat-q" {
 		t.Errorf("create = %v", res)
 	}
 }

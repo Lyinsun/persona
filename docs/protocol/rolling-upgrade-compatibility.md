@@ -646,6 +646,17 @@ reads each binding's alias as the name of its runtime or direct API, its Base UR
 and a bare name as `{protocol}`, and never writes `bindings` again. Older computers and `personad launch <alias>` keep
 seeing one managed launcher per runtime and direct API (the channel's `aliases`, read-only), named as before.
 
+### Channel runtime settings and alias views
+
+A channel save takes `runtime_settings` (docs/assistant/execution-spec.md "Runtime settings"), and every launcher view
+carries `channel` for a channel's alias.
+
+| Combination | Behavior |
+| --- | --- |
+| Older client, new hub | It sends no `runtime_settings`: every stored setting stays, including the tuning of launchers folded in before. Its `bindings` keep the settings of their slots, as they kept a folded launcher's. It ignores `channel`, `runtime_settings` and `removed_models` in what it reads. A model list it saves without a model the owner removed keeps that model removed. |
+| New client, older hub | `GET /launchers` has no `channel`, so the Web shows an alias as before and the hub's refusal of its edit (`err_alias_read_only`) still offers the way to the channel. The channel view lists no `runtime_settings`, so the editor shows no Claude Code section; the Models section works, and a refresh may bring back a model the owner removed. |
+| New hub rolled back to an older one | The older hub reads alias names without the fields it does not know (the subagent model and its force, the tier models, max context, the `[1m]` opt-out), so its aliases start without them, and its first channel change writes the catalog back without them or `discovery_removed`; a refresh there brings removed models back. The default model, effort, small model, compact window and arguments stay. Set the others again after rolling forward, or roll back to a channel ledger point saved before the rollback. |
+
 ### Extension event scopes (#19435)
 
 `agent.needs_you` and `agent.finished` now need `agents.attention` or `agents.read`, and `inbox.changed` needs

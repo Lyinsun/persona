@@ -114,8 +114,8 @@ func (s *Service) approveParkWatch(ctx context.Context, ask parkWatchAsk, w *par
 	}
 	reviewer := s.parkWatchReviewer(ctx, ask)
 	// Finding a pending card and raising a new one is one step: two asks of the same command never raise two cards.
-	s.parkWatchAsking.Lock()
-	defer s.parkWatchAsking.Unlock()
+	s.supervise.parkWatchAsking.Lock()
+	defer s.supervise.parkWatchAsking.Unlock()
 	s.questions.mu.Lock()
 	pending, own := "", false
 	for id, q := range s.questions.m {

@@ -1,10 +1,7 @@
 package node
 
 import (
-	"encoding/base64"
-
 	"os"
-
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -64,29 +61,6 @@ func herdrTakes(argv []string) bool {
 		strings.IndexFunc(argv[0], func(r rune) bool {
 			return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_' || r == '-' || r == '.')
 		}) < 0
-}
-
-func decodedResume(t *testing.T, argv []string) string {
-	t.Helper()
-	if len(argv) != 4 || argv[0] != "." || argv[1] != powerShellTestBash || argv[2] != "-ic" {
-		t.Fatalf("resume_argv = %q, want . <Git Bash> -ic <source>", argv)
-	}
-	b64, ok := strings.CutPrefix(argv[3], ". <(base64 -d <<< ")
-	b64, ok2 := strings.CutSuffix(b64, ")")
-	if !ok || !ok2 {
-		t.Fatalf("source = %q", argv[3])
-	}
-	cmd, err := base64.StdEncoding.DecodeString(b64)
-	if err != nil {
-		t.Fatalf("base64 %q: %v", b64, err)
-	}
-	return string(cmd)
-}
-
-func windowsResumeCmd() string {
-	direct := strings.Replace(r3MainDirect, shellQuote(`C:\node dir`+"/mcp.json"), shellQuote(filepath.Join(`C:\node dir`, "mcp.json")), 1)
-	return "unset " + strings.Join(agentUnsetNames(), " ") + ` && PERSONA_HOME='C:'\\'node dir' ` + agentMarkEnv + " " +
-		strings.Replace(direct, "--session-id ", "--resume ", 1)
 }
 
 func TestHerdrRestoreOutsideWindowsIgnoresDefaultShell(t *testing.T) {

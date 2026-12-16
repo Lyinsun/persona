@@ -35,6 +35,7 @@ func TestAssistantRunnerHostingAndResume(t *testing.T) {
 	}
 	t.Cleanup(func() { os.RemoveAll(dir) })
 	f.n.dir = dir
+	writeNodeClaudeSettings(t, f.n.dir, f.n.bin)
 	writeScript(t, filepath.Join(os.Getenv("HOME"), "bin", "claude"), "#!/bin/sh\necho 'fixture runner stderr error' >&2\n"+fakeCLI, 0700)
 	id := newUUID()
 	p, err := f.n.spawnClaude(id, t.TempDir(), "claude", false, false, cliExec())
@@ -246,6 +247,7 @@ func TestAssistantRunnerReclaimsWhatAnEarlierNodeLeft(t *testing.T) {
 		t.Run(left, func(t *testing.T) {
 			f := cliTestBash(t)
 			f.n.dir = shortTempDir(t) // its runners' unix socket paths stay short (macOS)
+			writeNodeClaudeSettings(t, f.n.dir, f.n.bin)
 			writeScript(t, filepath.Join(os.Getenv("HOME"), "bin", "claude"), "#!/bin/sh\n"+fakeCLI, 0700)
 			id := newUUID()
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)

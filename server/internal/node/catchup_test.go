@@ -3,6 +3,7 @@ package node
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -72,6 +73,20 @@ func withHub(t *testing.T, n *Node) *hubEnd {
 	go func() { _ = n.peer.Serve(ctx, h2nR) }()
 	t.Cleanup(func() { cancel(); _ = n2hW.Close(); _ = h2nW.Close() })
 	return end
+}
+
+// skipPOSIXOnWindows skips, on Windows, a test of what a macOS or Linux node does with a POSIX shell: bash or zsh as
+// the login shell, launchers that are scripts on PATH found by their #! line and executable bit. A Windows node runs
+// launchers, model lists and probes in PowerShell 7 and finds programs by PATHEXT, so the test has nothing to check
+// there, and its fixtures are POSIX scripts that PowerShell would hand to Windows' "Choose an app" dialog (#32726). A
+// bare bash found on PATH may be WSL's System32\bash.exe there, which runs in a Linux distro, and Git Bash splits a
+// script on its command line by its own rules. A test of a fake CLI the node merely runs writes the fake with fakeexe
+// instead, and runs on Windows too.
+func skipPOSIXOnWindows(t testing.TB, what string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skipf("%s: macOS and Linux only, a Windows node runs PowerShell (#32726)", what)
+	}
 }
 
 // shortTempDir is a temporary directory under /tmp, short enough for the Unix sockets a runner binds under it
@@ -158,7 +173,25 @@ func testNode(t testing.TB) (*Node, string) {
 	if err := os.MkdirAll(n.dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	writeNodeClaudeSettings(t, n.dir, n.bin)
 	return n, home
+}
+
+// writeNodeClaudeSettings writes the claude- and assistant-settings.json a running node generates (not the hooks
+// plugins, which change how a start loads hooks). A Windows Claude start reads them for its PowerShell policy (#32725).
+func writeNodeClaudeSettings(t testing.TB, dir, bin string) {
+	if runtime.GOOS != "windows" {
+		return
+	}
+	files, err := generatedFiles(bin, dir, true)
+	for _, f := range files {
+		if err == nil && strings.HasSuffix(f.Group, "-settings.json") {
+			err = errors.Join(os.MkdirAll(dir, 0o700), os.WriteFile(filepath.Join(dir, f.Rel), f.Content, 0o600))
+		}
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
 }
 
 // testNodeBeforePrepareHome is testNode with no state directory made in home yet: its data directory is the one

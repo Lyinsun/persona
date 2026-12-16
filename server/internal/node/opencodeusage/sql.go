@@ -85,6 +85,47 @@ func SessionDirsSQL(table string, ids []string) string {
 	return `SELECT id, coalesce(directory, '') AS directory FROM ` + table + ` WHERE id IN ('` + strings.Join(ids, "', '") + `')`
 }
 
+const (
+	// LocalBatchMaxSessions caps the number of sessions queried in one sqlite3 call.
+	LocalBatchMaxSessions = 64
+	// LocalBatchMaxSQLBytes caps LocalBatchSQL byte length well under Windows'
+	// 32,767-UTF-16-unit CreateProcess command-line limit when passed via argv.
+	LocalBatchMaxSQLBytes = 12 << 10
+)
+
+// LocalBatches splits ids into contiguous batches whose LocalBatchSQL fits within
+// LocalBatchMaxSessions and LocalBatchMaxSQLBytes.
+func LocalBatches(ids []string, startMS, endMS int64) [][]string {
+	return LocalBatchesWithLimits(ids, startMS, endMS, LocalBatchMaxSessions, LocalBatchMaxSQLBytes)
+}
+
+// LocalBatchesWithLimits splits ids into contiguous batches respecting both session
+// count and SQL byte length caps (always emitting at least one session per batch).
+func LocalBatchesWithLimits(ids []string, startMS, endMS int64, maxSessions, maxSQLBytes int) [][]string {
+	if len(ids) == 0 {
+		return nil
+	}
+	if maxSessions <= 0 {
+		maxSessions = LocalBatchMaxSessions
+	}
+	if maxSQLBytes <= 0 {
+		maxSQLBytes = LocalBatchMaxSQLBytes
+	}
+	var out [][]string
+	for start := 0; start < len(ids); {
+		end := start + 1
+		for end < len(ids) && end-start < maxSessions {
+			if len(LocalBatchSQL(ids[start:end+1], startMS, endMS)) > maxSQLBytes {
+				break
+			}
+			end++
+		}
+		out = append(out, ids[start:end])
+		start = end
+	}
+	return out
+}
+
 // LocalBatchSQL selects in-window steps plus at most one metered predecessor before startMS per session.
 func LocalBatchSQL(batch []string, startMS, endMS int64) string {
 	parts := make([]string, 0, 1+len(batch))

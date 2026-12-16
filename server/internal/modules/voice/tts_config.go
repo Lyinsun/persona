@@ -34,6 +34,7 @@ type TTSEndpoint struct {
 	model        string
 	defaultVoice string
 	sampleRate   int
+	noLanguage   bool
 	key          string
 }
 
@@ -55,6 +56,9 @@ func (e TTSEndpoint) DefaultVoice() string { return e.defaultVoice }
 // SampleRate is the configured fallback PCM sample rate in Hz (8000–48000, or 0 when unset).
 func (e TTSEndpoint) SampleRate() int { return e.sampleRate }
 
+// SendLanguage reports whether speech requests should carry the optional reply language hint (default true).
+func (e TTSEndpoint) SendLanguage() bool { return !e.noLanguage }
+
 // Key is the optional Bearer token sent to the TTS endpoint (empty when unset).
 func (e TTSEndpoint) Key() string { return e.key }
 
@@ -72,7 +76,7 @@ func (c *Config) TTS() TTSEndpoint {
 	if strings.TrimSpace(c.TTSURL) == "" {
 		return TTSEndpoint{}
 	}
-	ep, _ := resolveTTS(c.TTSURL, c.TTSModel, c.TTSDefaultVoice, c.TTSSampleRate, c.TTSKey)
+	ep, _ := resolveTTS(c.TTSURL, c.TTSModel, c.TTSDefaultVoice, c.TTSSampleRate, c.TTSSendLanguage, c.TTSKey)
 	return ep
 }
 
@@ -123,7 +127,7 @@ func validTTSModel(s string) bool {
 	return true
 }
 
-func resolveTTS(rawURL, rawModel, rawDefaultVoice string, sampleRate int, key string) (TTSEndpoint, []string) {
+func resolveTTS(rawURL, rawModel, rawDefaultVoice string, sampleRate int, sendLanguage *bool, key string) (TTSEndpoint, []string) {
 	rawURL = strings.TrimSpace(rawURL)
 	rawModel = strings.TrimSpace(rawModel)
 	rawDefaultVoice = strings.TrimSpace(rawDefaultVoice)
@@ -154,12 +158,14 @@ func resolveTTS(rawURL, rawModel, rawDefaultVoice string, sampleRate int, key st
 	if model == "" {
 		model = DefaultTTSModel
 	}
+	noLanguage := sendLanguage != nil && !*sendLanguage
 	return TTSEndpoint{
 		speechURL:    speechURL,
 		voicesURL:    voicesURL,
 		model:        model,
 		defaultVoice: rawDefaultVoice,
 		sampleRate:   sampleRate,
+		noLanguage:   noLanguage,
 		key:          key,
 	}, warnings
 }
@@ -172,7 +178,7 @@ func (c *Config) validateTTS() {
 	c.TTSDefaultVoice = strings.TrimSpace(c.TTSDefaultVoice)
 	c.TTSKey = strings.TrimSpace(c.TTSKey)
 
-	ep, warnings := resolveTTS(c.TTSURL, c.TTSModel, c.TTSDefaultVoice, c.TTSSampleRate, c.TTSKey)
+	ep, warnings := resolveTTS(c.TTSURL, c.TTSModel, c.TTSDefaultVoice, c.TTSSampleRate, c.TTSSendLanguage, c.TTSKey)
 	c.Warnings = append(c.Warnings, warnings...)
 	if slices.Contains(warnings, WarnTTSModel) {
 		c.TTSModel = ""

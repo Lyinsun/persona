@@ -108,7 +108,7 @@ function Elapsed({ since }: { since: number }) {
 /** Full turn status capsule loaded lazily off the first screen via TurnStatusCapsule. */
 export function TurnStatusCapsuleBody({
   mode, phase, label, tone = phase === "working" ? "warm" : "neutral", shimmer = true, meta, metaDivider = false, metaOpen = Boolean(meta),
-  metaYields = false, disclosure, opens = false, open = false, onClick, title, liveGroup, breathSignal = 0, iconOverride, surfaceOverride, className,
+  metaYields = false, disclosure, trailing, opens = false, open = false, onClick, title, liveGroup, breathSignal = 0, iconOverride, surfaceOverride, className,
 }: TurnStatusCapsuleProps) {
   const storedIcon = useTurnLoadingIcon();
   const storedSurface = useTurnLoadingSurface();
@@ -177,6 +177,7 @@ export function TurnStatusCapsuleBody({
           <span className="flex min-w-0 items-center overflow-hidden">{disclosure}</span>
         </span>
       )}
+      {trailing}
     </>
   );
 

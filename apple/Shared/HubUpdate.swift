@@ -354,9 +354,14 @@ nonisolated struct HubUpdateStatus: Codable, Equatable, Sendable {
     var working: Bool {
         ["resolving", "building", "applying_backup", "backing_up", "downloading", "waiting_idle", "installing", "restarting", "confirming"].contains(state)
     }
-    /// Hard blocks forbid installation completely (no skip or confirmation override).
+    /// A hard block, recovery lock, or unrecognized future risk value forbids installation and can never be confirmed away.
     var isHardBlocked: Bool {
-        upgrade?.risk == .hardBlock || upgrade?.attempt?.phase == "recovery_blocked"
+        if upgrade?.attempt?.phase == "recovery_blocked" { return true }
+        switch upgrade?.risk {
+        case .hardBlock: return true
+        case .unknown(let raw): return !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        case .clientCompatWarning, nil: return false
+        }
     }
     /// Client compatibility warning pauses automatic installation and requires explicit manual confirmation.
     var hasClientCompatWarning: Bool {

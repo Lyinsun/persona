@@ -1,10 +1,11 @@
-import { useEffect, useId, useState, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { t } from "../../i18n";
 import { addAgyProfile, isValidAgyProfileID, isValidAgyProfileName, loadAgyProfiles, type AgyProfilesResponse, type AgyProfileView } from "../../lib/agy-profiles";
 import { errorText } from "../../lib/api";
 import { Button, copyText, Dialog, Switch } from "../../ui/atoms";
 
-export function AgyProfileWizard({ mid, initialProfile, onChange, onClose }: {
+export function AgyProfileWizard({ mid, machineName = mid, initialProfile, onChange, onClose }: {
+  machineName?: string;
   mid: string;
   initialProfile?: AgyProfileView;
   onChange: (profiles: AgyProfilesResponse) => void;
@@ -17,10 +18,20 @@ export function AgyProfileWizard({ mid, initialProfile, onChange, onClose }: {
   const [busy, setBusy] = useState(false);
   const [headless, setHeadless] = useState(false);
   const [failure, setFailure] = useState("");
+  const activeMid = useRef(mid);
+  const request = useRef(0);
   const valid = isValidAgyProfileID(id) && isValidAgyProfileName(name.trim());
   const verified = profile?.signed_in === true;
   const command = headless ? profile?.headless_login_command : profile?.login_command;
   const pendingId = verified ? undefined : profile?.id;
+
+  useEffect(() => {
+    activeMid.current = mid;
+    return () => {
+      activeMid.current = "";
+      request.current++;
+    };
+  }, [mid]);
 
   useEffect(() => {
     if (!pendingId) return;
@@ -51,24 +62,28 @@ export function AgyProfileWizard({ mid, initialProfile, onChange, onClose }: {
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (!valid || busy) return;
+    const token = ++request.current;
     setBusy(true);
     setFailure("");
     try {
       const profiles = await addAgyProfile(mid, { id, display_name: name.trim() || undefined });
+      if (token !== request.current || mid !== activeMid.current) return;
       const created = profiles.profiles?.find((entry) => entry.id === id);
       if (!created) throw new Error(t("agy-profile-login.missing_profile"));
       setProfile(created);
       onChange(profiles);
     } catch (error) {
+      if (token !== request.current || mid !== activeMid.current) return;
       setFailure(errorText(error));
     } finally {
-      setBusy(false);
+      if (token === request.current && mid === activeMid.current) setBusy(false);
     }
   }
 
-  const title = verified ? t("agy-profile-login.verify") : profile ? t("agy-profile-login.sign_in") : t("agy-profile-login.identify");
+  const title = verified ? t("agy-profile-login.verify") : profile ? t("agy-profile-login.sign_in") : t("agy-profile-login.identify", { machine: machineName });
   return (
     <Dialog open onClose={() => { if (!busy) onClose(); }} title={title}>
+      {!profile && <p className="mb-3 text-meta text-ink-2">{t("agy-profile-login.isolation")}</p>}
       {verified ? (
         <div className="space-y-3">
           <p role="status" className="text-meta text-green">{t("agy-profile-login.ready", { launcher: profile?.launcher || `agy@${id}` })}</p>

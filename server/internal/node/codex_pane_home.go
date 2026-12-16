@@ -219,12 +219,11 @@ func (n *Node) codexPaneIdentity(a host.Agent, bound string, waiting bool, taken
 }
 
 func (n *Node) readCodexPane(q codexPaneQuery, a host.Agent, taken map[string]host.Agent) codexPaneMatch {
-	id := q.reported
-	var path string
+	id, path, rewritten := q.reported, "", false
 	if id != "" {
 		id, path = mainThreadRollout(q.home, id)
 		if nextID, nextPath, ancestors := n.followCodexRewrite(q, a, id, path, taken); len(ancestors) > 0 {
-			id, path = nextID, nextPath
+			id, path, rewritten = nextID, nextPath, true
 			if _, match, ok := codexTitleName(a.Title); ok && codexrewrite.MatchesAncestorTitle(ancestors, match,
 				func(t string) string { return threadTitle(q.home, t) },
 				func(t string, m func(string) bool) bool { return threadFormerlyNamed(q.home, t, m) }) {
@@ -233,7 +232,7 @@ func (n *Node) readCodexPane(q codexPaneQuery, a host.Agent, taken map[string]ho
 		}
 		// A rename can leave the former title on screen. When another thread
 		// still uses that name, neither title lookup should take its rollout.
-		if _, match, ok := codexTitleName(a.Title); ok && path != "" && id == q.reported &&
+		if _, match, ok := codexTitleName(a.Title); ok && path != "" && (id == q.reported || rewritten) &&
 			threadFormerlyNamed(q.home, id, match) && (q.hook == "" || q.hook == n.codexPublicID(q.home, id)) {
 			a.Title = ""
 		}

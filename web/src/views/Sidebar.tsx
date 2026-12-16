@@ -775,6 +775,7 @@ function SidebarDefault({ route, onSearch, onNewAgent, onNavigate, workspaceActi
             title={<span className={SECTION_TITLE}>{t("sidebar.persona_chats")}</span>}
             folded={personaFolded}
             onToggle={togglePersona}
+            chevronOnHover={convPlacement.actions.includes(NAV_CONVERSATION_DISPLAY)}
             // the main chat, first and pinned: never folded away with the other chats
             pinned={!narrow && (
               <div className="mb-1">

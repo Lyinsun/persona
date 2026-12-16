@@ -6,7 +6,7 @@
 // `fetchWithAuth` into rev-keyed in-memory `blob:` URLs lets state switches and remounts render synchronously without
 // network refetches or flicker while keeping the hub's signed-URL `no-store` boundary intact (#31673).
 import { credentialOwner, getToken, onCredentialChange } from "../../lib/api";
-import { fetchWithAuth, isHubApiURL } from "../../lib/url-sign";
+import { fetchWithAuth, isHubApiURL } from "../../lib/url-sign-reads";
 
 const MAX_FACE_CACHE = 128;
 

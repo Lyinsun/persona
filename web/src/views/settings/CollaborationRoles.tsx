@@ -3,6 +3,7 @@ import { t } from "../../i18n";
 import { collaborationAgentName } from "../../lib/agent-kind";
 import { ApiError, credentialOwner, errorText, getToken, invalidateInFlightGets, subscribeCredentialOwner } from "../../lib/api";
 import { roleDelegationMode, roleFallbackPolicy } from "../../lib/collaboration-roles";
+import { COLLABORATION_ROLES_SETTINGS_ANCHOR } from "../../lib/settings-href";
 import { lazyPage } from "../../lib/lazy-page";
 import type { ModelProvider } from "../../lib/model-config";
 import { resolvedModelDisplay, resolvedProviderDisplay } from "../../lib/model-config-execution";
@@ -141,7 +142,7 @@ function RolesForOwner({ manager, owner, providers, refresh, onChanged, onDispat
   }
 
   return (
-    <section data-testid="collaboration-roles-card" aria-label={t("settings-collaborationroles.title")} className="mb-4 rounded-card bg-surface px-3.5 py-3 shadow-card">
+    <section id={COLLABORATION_ROLES_SETTINGS_ANCHOR} data-testid="collaboration-roles-card" aria-label={t("settings-collaborationroles.title")} className="mb-4 scroll-mt-4 rounded-card bg-surface px-3.5 py-3 shadow-card">
       <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
         <h3 className="text-label font-semibold text-ink">{t("settings-collaborationroles.title")}</h3>
       </div>

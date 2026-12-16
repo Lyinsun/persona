@@ -52,6 +52,9 @@ func (g ScopedGrant) eligible() bool {
 func (g ScopedGrant) extensionID() string {
 	return strings.TrimSuffix(strings.TrimPrefix(g.key, "extension."), ".enabled")
 }
+
+// A root grant spans steps in the same conversation only. A different
+// worker session needs its own approval even when it shares the root.
 func (g ScopedGrant) matches(r grantRecord) bool {
 	return r.Machine == g.caller.MachineID() && r.Conversation == g.caller.SessionID() && r.TodoID == g.todo && r.Installation == g.installation &&
 		slices.Equal(r.AllowedTools, []string{g.tool}) && slices.Equal(r.AllowedKeys, []string{g.key})
@@ -202,4 +205,22 @@ func (e *Engine) RetireTodo(st SettingStore, id string) {
 	if err := e.RevokeTodo(ctx, st, id); err != nil {
 		slog.WarnContext(ctx, "Could not revoke closed task grants")
 	}
+}
+
+// MatterRoot resolves the complete ancestry. Missing or circular links must never
+// turn a scoped permission into a conversation-wide grant.
+func MatterRoot(id string, parent func(string) (string, bool)) (string, bool) {
+	seen := map[string]bool{}
+	for id != "" && !seen[id] {
+		seen[id] = true
+		next, ok := parent(id)
+		if !ok {
+			return "", false
+		}
+		if next == "" {
+			return id, true
+		}
+		id = next
+	}
+	return "", false
 }

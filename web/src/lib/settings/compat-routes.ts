@@ -59,7 +59,7 @@ const ANCHORED_CATEGORIES = {
     "recent-chats", "directions-max-visible", "directions-order", "sidebar-time-sort", "sidebar-usage", "sidebar-usage-alert", "usage",
   ],
   "interface-layout": ["interface-layout"],
-  notifications: ["messages-entry", "messages-sources", "messages-collab", "messages-collab-lark", "messages-collab-lark-template", "messages-agents", "system", "notify-system", "notify-quiet", "done", "extension-alerts"],
+  notifications: ["messages-entry", "messages-sources", "messages-collab", "messages-collab-lark", "messages-collab-lark-template", "messages-agents", "system", "notify-system", "notify-quiet", "done", "attention-decay", "extension-alerts"],
   shortcuts: ["shortcuts-all", "shortcuts-terminal"],
   assistant: ["avatar", "managers"],
   memory: ["knows", "memory-dreaming", "standing-memory", "direction-notes", "task-lessons"],

@@ -26,7 +26,7 @@ func TestMCPLegacyBytes(t *testing.T) {
 		t.Fatal(err)
 	}
 	// These tools were introduced after the legacy inventory was frozen.
-	newTools := []string{"decision_record", "decisions_query", "space_state_update", "lark_image", "ask_user_withdraw", "conversations_switch", "health_strength", "file_transfer", "a2a_read", "page", "model_profile_capture", "model_profile_deactivate", "model_profile_clear", "model_probe", "launcher_import", "external_sources_read", "external_sources_write", "watch_source", "bot_group_reply", "todo_split", "todo_merge", "todo_external_run", "todo_evidence_add", "browser_fetch_download", "mail_move", "orca_bot_list", "orca_bot_read", "orca_bot_send", "agent_modes", "kb_agent_search", "kb_agent_read", "cloud_hosts", "cloud_host_action", "rulebook_read", "schedule_run_quiet", "owner_messages", "todo_visual", "home_terminal_read"}
+	newTools := []string{"bgjob_register", "bgjob_update", "bgjob_status", "bgjob_ack", "decision_record", "decisions_query", "space_state_update", "lark_image", "ask_user_withdraw", "conversations_switch", "health_strength", "file_transfer", "a2a_read", "page", "model_profile_capture", "model_profile_deactivate", "model_profile_clear", "model_probe", "launcher_import", "external_sources_read", "external_sources_write", "watch_source", "bot_group_reply", "todo_split", "todo_merge", "todo_external_run", "todo_evidence_add", "browser_fetch_download", "mail_move", "orca_bot_list", "orca_bot_read", "orca_bot_send", "agent_modes", "kb_agent_search", "kb_agent_read", "cloud_hosts", "cloud_host_action", "rulebook_read", "schedule_run_quiet", "owner_messages", "todo_visual", "home_terminal_read"}
 	newTools = append(newTools, personalTodoTools...)
 	newTools = append(newTools, taskKernelTools...)
 	newTools = append(newTools, workspaceConfigTools...)
@@ -39,7 +39,9 @@ func TestMCPLegacyBytes(t *testing.T) {
 	// MCP protocol folding meta-tools (#23568): synthesized by personad mcp, their definitions live under
 	// mcp/fold/ and are loaded like every other MCP prompt.
 	newTools = append(newTools, "persona_tools_search", "persona_tool_call")
-	newTools = append(newTools, "remain_silent", "change_look", "avatar_expression", "task_dispatch", "agent_send_advanced", "space_local_review", "meeting_artifacts", "meeting_read_doc", "channel_reply")
+	// The voice model's quick read-only tools and the bound conversation's controls (#33179).
+	newTools = append(newTools, "voice_kb_get", "voice_todo_list", "voice_schedule_list", "voice_get_status", "voice_stop_target", "voice_answer_card")
+	newTools = append(newTools, "remain_silent", "change_look", "avatar_expression", "task_dispatch", "agent_send_advanced", "space_local_review", "meeting_artifacts", "meeting_read_doc", "channel_reply", "workspace_fork")
 	for _, name := range newTools {
 		if _, exists := expected[name]; exists {
 			t.Fatalf("%s is not a legacy tool", name)
@@ -57,6 +59,10 @@ func TestMCPLegacyBytes(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestMCPWorkspaceForkGoldens(t *testing.T) {
+	checkMCPLanguageGolden(t, "testdata/mcp_workspace_fork.json", "workspace_fork")
 }
 
 func TestMCPScheduleRunQuietGoldens(t *testing.T) {
@@ -397,5 +403,32 @@ func TestRoleDispatchToolLocalization(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestMCPBackgroundJobGoldens(t *testing.T) {
+	for _, name := range []string{"bgjob_register", "bgjob_update", "bgjob_status", "bgjob_ack"} {
+		t.Run(name, func(t *testing.T) { checkMCPLanguageGolden(t, "testdata/mcp_"+name+".json", name) })
+	}
+}
+
+func TestSuperviseBackgroundJobsGolden(t *testing.T) {
+	var entries []SuperviseEntry
+	for _, kind := range []string{"bg_job_alert", "bg_job_escalated", "bg_job_completed"} {
+		entries = append(entries, SuperviseEntry{Title: "Import", Kind: kind, Detail: "Job status"})
+	}
+	got := RenderSupervise(Supervise{Entries: entries, PromptContextDedup: true})
+	if in := ParseInjected(got); in == nil || in.State != "supervise" {
+		t.Fatal("job digest was not recognized")
+	}
+	got = strings.TrimSpace(got) + "\n"
+	const path = "testdata/supervise_bgjob.golden"
+	if os.Getenv("UPDATE_GOLDEN") == "1" {
+		if err := os.WriteFile(path, []byte(got), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if want, err := os.ReadFile(path); err != nil || string(want) != got {
+		t.Fatalf("supervision golden: %q", got)
 	}
 }

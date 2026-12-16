@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import patch
@@ -366,6 +367,47 @@ if args == ['tool', 'dist', 'list']:
                 self.fail("helper exited before " + path.name)
             time.sleep(.01)
         self.fail("timed out waiting for a pid in " + path.name)
+
+    def test_cancellation_is_not_swallowed_while_waiting_for_a_child(self):
+        # interrupt() unwinds by raising from the signal handler and ignores any
+        # later signal, so code that catches OSError must not see the exception:
+        # selectors drop an InterruptedError while run() reads a child's output
+        # on every Python, and so does Python 3.15's kqueue wait on macOS (#30000).
+        handlers = {s: signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM)}
+        self.addCleanup(lambda: [signal.signal(s, h) for s, h in handlers.items()])
+        main = threading.main_thread().ident
+        for output in (True, False):
+            with self.subTest(output=output):
+                ready = self.root / f"ready-{output}"
+                child = self.tool(f"linger-{output}", f'''import os, pathlib, signal, time
+signal.signal(signal.SIGINT, lambda *_: os._exit(0))
+pathlib.Path({str(ready)!r} + ".tmp").write_text(str(os.getpid()))
+os.replace({str(ready)!r} + ".tmp", {str(ready)!r})
+time.sleep(5)
+''')
+
+                def cancel():
+                    deadline = time.monotonic() + 5
+                    while not ready.exists() and time.monotonic() < deadline:
+                        time.sleep(.01)
+                    time.sleep(.2)  # Past Popen's deferred cancellation and into the wait.
+                    signal.pthread_kill(main, signal.SIGINT)
+
+                for s in handlers:
+                    signal.signal(s, webdev.interrupt)
+                sender = threading.Thread(target=cancel)
+                started = time.monotonic()
+                sender.start()
+                try:
+                    with self.assertRaises(Exception) as caught:
+                        webdev.run([child], output=output)
+                finally:
+                    sender.join()
+                self.assertLess(time.monotonic() - started, 4, "cancellation waited for the child to exit")
+                self.assertNotIsInstance(caught.exception, OSError, "code that catches OSError would swallow it")
+                self.assertEqual(webdev.backup_failure_reason(caught.exception), "interrupted")
+                with self.assertRaises(ProcessLookupError):
+                    os.killpg(int(ready.read_text()), 0)
 
     def test_cancellation_resumes_writers_and_reaps_child_group(self):
         for phase, cancel_signal in (("quiesce", signal.SIGINT), ("dump", signal.SIGTERM),
@@ -877,8 +919,8 @@ pathlib.Path({str(resumed)!r}).touch()
         def interrupt(*args):
             self.assertEqual((self.root / "events").read_text().splitlines(), ["pause", "resume"] * 2)
             self.assertFalse((store / "coordination-pending.json").exists())
-            raise InterruptedError()
-        with patch.object(webdev, "archive_programs", interrupt), self.assertRaises(InterruptedError):
+            raise webdev.Cancelled()
+        with patch.object(webdev, "archive_programs", interrupt), self.assertRaises(webdev.Cancelled):
             webdev.snapshot(request)
         self.assertEqual(list(store.glob("snapshot-*")), [store / first["id"]])
         self.assertFalse(list(store.glob(".incomplete-*")))

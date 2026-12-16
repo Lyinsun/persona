@@ -649,6 +649,7 @@ describe("a decision in the Needs you tray", () => {
     let release!: () => void;
     postGate = new Promise<void>((done) => { release = done; });
     openWrite();
+    await vi.dynamicImportSettled();
     const input = row().querySelector<HTMLTextAreaElement>("[data-decision-reply] textarea")!;
     expect(input).not.toBeNull();
     expect(document.activeElement).toBe(input);
@@ -693,6 +694,7 @@ describe("a decision in the Needs you tray", () => {
     let release!: () => void;
     postGate = new Promise<void>((done) => { release = done; });
     openWrite();
+    await vi.dynamicImportSettled();
     const input = row().querySelector<HTMLTextAreaElement>("[data-decision-reply] textarea")!;
     act(() => {
       input.focus();
@@ -779,6 +781,7 @@ describe("a decision in the Needs you tray", () => {
     status = 502;
     refusal = { code: "send_in_doubt", delivered: "unknown", error: "Delivery uncertain" };
     openWrite();
+    await vi.dynamicImportSettled();
     const input = row().querySelector<HTMLTextAreaElement>("[data-decision-reply] textarea")!;
     act(() => {
       Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(input, "Check staging first.");
@@ -832,6 +835,7 @@ describe("a decision in the Needs you tray", () => {
     ));
 
     openWrite();
+    await vi.dynamicImportSettled();
     const input1 = host.querySelector<HTMLTextAreaElement>("[data-decision-reply] textarea")!;
     act(() => {
       Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(input1, "Round 1 reply");

@@ -749,7 +749,8 @@ describe("a model error's Fix it", () => {
   // the four dimensions' last working setup (POST …/model/restore): on the card of a chat whose pick the hub keeps
   it("restores the last working setup from the card, and says so when there is none", async () => {
     await showChat(chat({ turn_error_code: "model_route", model_pick: { launcher: "relay", model: "haiku" } }));
-    pickAnswer = () => json({ ok: true, model_pick: { launcher: "claude", model: "opus", effort: "high", runtime: "claude", channel: "native:claude" } });
+    const spec = { model: "opus", effort: "high", runtime: "claude", channel: "native:claude" };
+    pickAnswer = () => json({ ok: true, last_good: { spec, machine: mid() }, model_pick: { launcher: "claude", ...spec } });
     await act(async () => button(t("chat-modelpill.restore_last_good"))!.click());
     await act(async () => vi.dynamicImportSettled());
     await flush();
@@ -765,6 +766,41 @@ describe("a model error's Fix it", () => {
     Object.assign(getState(), { features: ["typed_models"] });
     await showChat(chat({ turn_error_code: "model_route" }));
     expect(button(t("chat-modelpill.restore_last_good"))).toBeUndefined();
+  });
+
+  it.each([["native:agy", "agy"], ["shell:agy@work", "agy@work"]])("binds %s to the verified computer and conversation epoch", async (channel, launcher) => {
+    await showChat(chat({ turn_error_code: "model_route", launcher, agent: "agy", execution_machine_id: "target" }));
+    const spec = { runtime: "agy", channel, model: "gemini", effort: "high" };
+    pickAnswer = () => json({ last_good: { machine: "target", spec } });
+    await act(async () => button(t("chat-modelpill.restore_last_good"))!.click());
+    await act(async () => vi.dynamicImportSettled());
+    await flush();
+    expect(calls.find(call => call.url.endsWith("/c1/switch"))?.body).toMatchObject({
+      ...spec, launcher, machine_id: "target", source_machine_id: mid(), expected_epoch: 4,
+    });
+    expect(calls.some(call => call.url.endsWith("/model/restore"))).toBe(false);
+  });
+
+  it("stops when a different client replaces the verified record during preparation", async () => {
+    await showChat(chat({ turn_error_code: "model_route", launcher: "agy", agent: "agy" }));
+    let reads = 0;
+    pickAnswer = () => json({ last_good: { machine: ++reads === 1 ? mid() : "other", spec: { channel: "native:agy", model: "gemini" } } });
+    await act(async () => button(t("chat-modelpill.restore_last_good"))!.click());
+    await act(async () => vi.dynamicImportSettled());
+    await flush();
+    expect(reads).toBeGreaterThanOrEqual(2);
+    expect(toast).toHaveBeenCalledWith(t("agy-profiles.choose", { machine: mid() }), "info");
+    expect(calls.some(call => call.url.endsWith("/model/restore") || call.url.endsWith("/switch"))).toBe(false);
+  });
+
+  it.each(["another-machine", ""])("does not restore a namesake AGY account from a different or unknown machine (%s)", async machine => {
+    await showChat(chat({ turn_error_code: "model_route", launcher: "agy@work", agent: "agy" }));
+    pickAnswer = () => json({ last_good: { machine, spec: { runtime: "agy", channel: "shell:agy@work", model: "gemini" } } });
+    await act(async () => button(t("chat-modelpill.restore_last_good"))!.click());
+    await act(async () => vi.dynamicImportSettled());
+    await flush();
+    expect(calls.some(call => call.url.endsWith("/model/restore"))).toBe(false);
+    expect(toast).toHaveBeenCalledWith(t("agy-profiles.choose", { machine: mid() }), "info");
   });
 });
 
@@ -1031,6 +1067,39 @@ it("never fetches /launchers/execution:... models or quota when a session holds 
   });
   await flush();
   expect(calls.some((c) => c.url.includes("/launchers/execution"))).toBe(false);
+});
+
+it("renders the neutral direct API globe mark and display_name when the selected provider exists only in info.unavailable", async () => {
+  defaultSetup = { provider: "opencode", model: "gpt-5.4", effort: "" };
+  mainSetup = { provider: "opencode", model: "gpt-5.4", effort: "" };
+  const original = fetch;
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url.includes("/launchers?purpose=assistant") && !url.includes("purpose=assistant.main") && !url.includes("purpose=assistant.supervise")) {
+      return json({
+        launchers: [{ name: "claude", source: "builtin" }],
+        default: defaultSetup,
+        unavailable: [
+          { name: "opencode", display_name: "OpenCode Direct", kind: "api", agent: "", api: "chat", code: "api_protocol", reason: "Chat Completions API" },
+        ],
+      });
+    }
+    return original(input, init);
+  }));
+
+  await show(chat());
+  expect(pill().querySelector("[data-pill-engine]")?.getAttribute("data-pill-engine")).toBe("api");
+  expect(pill().querySelector("[data-agent-mark]")?.getAttribute("data-agent-mark")).toBe("api");
+  expect(pill().querySelector('[data-agent-mark="api"] svg')).not.toBeNull();
+  expect(pill().title).toContain("OpenCode Direct");
+  expect(pill().title).not.toContain("Claude Code");
+  expect(pill().textContent).toContain("GPT-5.4");
+
+  await show(undefined);
+  expect(pill().querySelector("[data-pill-engine]")?.getAttribute("data-pill-engine")).toBe("api");
+  expect(pill().querySelector("[data-agent-mark]")?.getAttribute("data-agent-mark")).toBe("api");
+  expect(pill().title).toContain("OpenCode Direct");
+  expect(pill().title).not.toContain("Claude Code");
 });
 
 describe("the model pill on a cold main conversation", () => {

@@ -187,6 +187,7 @@ func unlistedChats(p Plan, anchors []history.HistoryAnchor) []history.HistoryCha
 		if a.Chat == "" || listed[a.Chat] {
 			continue
 		}
+		listed[a.Chat] = true
 		added = append(added, history.HistoryChat{ID: a.Chat, Kind: Unlisted, Source: filed})
 	}
 	return added

@@ -208,8 +208,11 @@ func TestSpeakersEditRoute(t *testing.T) {
 		"rev": 1, "ops": []map[string]any{{"op": "name", "id": "s1", "name": "Ada"}},
 	}, http.StatusConflict), "not_meeting")
 
-	// Bad JSON / unknown op / multiline name / over 100 runes / unknown speaker -> 400.
+	// Malformed JSON and a valid JSON string in place of an edit both fail.
 	m.do("POST", speakersPath(speakerRecID), "", "{bad json", http.StatusBadRequest)
+	m.do("POST", speakersPath(speakerRecID), "", `"not an edit"`, http.StatusBadRequest)
+
+	// Unknown op / multiline name / over 100 runes / unknown speaker -> 400.
 	m.do("POST", speakersPath(speakerRecID), "", map[string]any{
 		"rev": 1, "ops": []map[string]any{{"op": "bogus", "id": "s1"}},
 	}, http.StatusBadRequest)

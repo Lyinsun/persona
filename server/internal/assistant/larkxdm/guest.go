@@ -45,6 +45,8 @@ type record struct {
 	Mode          string    `json:"mode"`
 	Review        string    `json:"review,omitempty"`
 	OnReviewError string    `json:"on_review_error,omitempty"`
+	ReadOnly      bool      `json:"readonly_tools,omitempty"`
+	VisitorRules  string    `json:"visitor_rules,omitempty"`
 	Revision      string    `json:"revision,omitempty"`
 	DecisionID    string    `json:"decision_id,omitempty"`
 	Question      string    `json:"question,omitempty"`
@@ -144,7 +146,8 @@ func (s *Service) Start(ctx context.Context, turn assistantwire.LarkxDMGuestTurn
 		idleHours = 24
 	}
 	if rec == nil || rec.SessionID == "" || time.Since(rec.At) > time.Duration(idleHours)*time.Hour ||
-		turn.WorkspaceRevision != "" || rec.WorkspaceRevision != "" {
+		turn.WorkspaceRevision != "" || rec.WorkspaceRevision != "" || turn.ReadOnlyTools != rec.ReadOnly {
+		// The process's --allowedTools is fixed at start, so a change of the read-only tier needs a new session.
 		rec = &record{Key: k, ChatID: chatID, SenderID: senderID, SessionID: h.NewSessionID()}
 		b.records[k] = rec
 	}
@@ -152,6 +155,8 @@ func (s *Service) Start(ctx context.Context, turn assistantwire.LarkxDMGuestTurn
 	rec.RequestID, rec.State, rec.Mode = requestID, stateAsked, turn.Mode
 	rec.Started = false
 	rec.Review, rec.OnReviewError = turn.Review, turn.OnReviewError
+	rec.ReadOnly = turn.ReadOnlyTools
+	rec.VisitorRules = strings.TrimSpace(turn.VisitorRules)
 	rec.WorkspaceRevision = turn.WorkspaceRevision
 	rec.WorkspaceFailures = 0
 	rec.WorkspaceCalls, rec.WorkspaceBytes = 0, 0
@@ -181,15 +186,21 @@ func (s *Service) Start(ctx context.Context, turn assistantwire.LarkxDMGuestTurn
 		return err
 	}
 	workspace := turn.WorkspaceRevision != ""
+	// A per-visitor rule text wins over the global owner note; empty means fall back to the global note.
+	ownerNote := turn.OwnerNote
+	if rules := strings.TrimSpace(turn.VisitorRules); rules != "" {
+		ownerNote = rules
+	}
 	prompt := prompts.RenderLarkxDMGuestTurn(prompts.LarkxDMGuestTurn{Owner: h.Owner(ctx),
 		Language: answerlang.Of(h.Locale(ctx)), Max: turn.MaxAnswer, Sender: "visitor", RequestID: requestID,
 		Question: turn.Question, Empty: emptyQuestion(turn.Question), Projects: ref.projects,
-		Memories: ref.memories, Published: ref.published, OwnerNote: turn.OwnerNote,
+		Memories: ref.memories, Published: ref.published, OwnerNote: ownerNote,
+		ReadOnlyTools: turn.ReadOnlyTools, ReadOnlyToolNames: ReadOnlyToolNames,
 		Workspace: workspace, WorkspaceTools: turn.WorkspaceTools})
 	if isNew {
-		if workspace {
-			researchTools := append([]string{ReplyTool}, turn.WorkspaceTools...)
-			err = h.StartResearchGuest(ctx, machine, session, k, prompt, researchTools, models.PurposeLarkxGuest)
+		tools := StartToolNames(turn.ReadOnlyTools, turn.WorkspaceTools)
+		if len(tools) > 1 || workspace || turn.ReadOnlyTools {
+			err = h.StartResearchGuest(ctx, machine, session, k, prompt, tools, models.PurposeLarkxGuest)
 		} else {
 			err = h.StartGuest(ctx, machine, session, k, prompt)
 		}

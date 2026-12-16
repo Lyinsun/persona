@@ -166,6 +166,21 @@ extension AppModel {
         #endif
     }
 
+    /// A card can arrive while offline. Check it once, then persist the exact decision before the hub can claim the ID.
+    private func pendingDelivery(_ key: SessionKey, _ msg: PendingMessage) async -> FollowUpDelivery {
+        let store = chat(key)
+        let index = store.pending.firstIndex { $0.id == msg.id }
+        if let index, let saved = store.pending[index].delivery { return saved }
+        let delivery = FollowUpDelivery(steer: msg.steer.flatMap { followUpSteer(key, text: msg.text, choice: $0) },
+                                        launcher: assistantLaunchers[key], model: assistantModels[key])
+        if let index, msg.steer != nil {
+            store.pending[index].delivery = delivery
+            writeOutbox()
+            await CacheWrites.drain()
+        }
+        return delivery
+    }
+
     /// Sends a pending message, telling apart why it failed: a draft on the computer (an alert offers to clear it), an
     /// open dialog, a failure after typing began (it may have arrived; a retry with the same id cannot double it), or
     /// no answer at all (no network, the hub out of reach, a timeout): then it waits and goes again by itself, which
@@ -211,7 +226,7 @@ extension AppModel {
             // The message's id is its op id too (docs/protocol/protocol.md「Operation receipts」): however often it arrives, the hub
             // types it once. Through a short drop (a hub restart) it keeps trying with that id instead of going to
             // the outbox's clock; once the drop's grace is over the outbox takes it (flushOutbox).
-            let launcher = assistantLaunchers[key], model = assistantModels[key]
+            let delivery = await pendingDelivery(key, msg)
             #if os(iOS)
             let holds = !session.assistant && msg.requiredEffort == nil && canManageHeld(key.group)
             #else
@@ -219,9 +234,9 @@ extension AppModel {
             #endif
             let effectiveClearDraft = clearDraft ?? msg.editClearDraft
             let reply = try await OpRetry.untilDelivered(keepTrying: { socket?.takesWrites == true }) {
-                try await api.sendReply(key, text: msg.text, images: msg.images, launcher: launcher, model: model,
+                try await api.sendReply(key, text: msg.text, images: msg.images, launcher: delivery.launcher, model: delivery.model,
                                         clientMsgID: msg.id.uuidString, clearDraft: effectiveClearDraft, via: msg.via, opID: msg.id,
-                                        holdsAgentMessages: holds, waitForEffort: session.agent == "claude",
+                                        holdsAgentMessages: holds, waitForEffort: session.agent == "claude", steer: delivery.steer,
                                         editGroupID: msg.editGroupID, reuseImagesFromItemID: msg.reuseImagesFromItemID)
             }
             if reply.kept {

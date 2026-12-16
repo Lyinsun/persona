@@ -9,6 +9,7 @@ export type StartBlockerCode =
   | "machine_missing"
   | "machine_offline"
   | "loading_models"
+  | "account_required"
   | "preset_unavailable"
   | "preset_needs_models"
   | "preset_catalog_failed"
@@ -41,6 +42,7 @@ export interface StartBlockerInput {
   hasPickedMachine: boolean;
   targetOnline: boolean;
   loadingModels: boolean;
+  accountRequired?: boolean;
   presetUnavailable: boolean;
   presetNeedsModels: boolean;
   presetCatalogFailed: boolean;
@@ -120,6 +122,7 @@ export function firstStartBlocker(input: StartBlockerInput): StartBlocker | null
   if (input.loadingModels) {
     return { code: "loading_models", key: "newagent.start_blocked_loading_models", tone: "muted", transient: true };
   }
+  if (input.accountRequired) return { code: "account_required", key: "agy-profiles.choose", tone: "info" };
   if (input.presetUnavailable) {
     return { code: "preset_unavailable", key: "newagent.start_blocked_preset_unavailable", tone: "error" };
   }

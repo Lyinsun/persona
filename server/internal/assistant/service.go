@@ -16,8 +16,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"golang.org/x/sync/singleflight"
-
 	"github.com/nwverse/persona/server/internal/ai"
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/agentnaming"
@@ -25,6 +23,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/askround"
 	"github.com/nwverse/persona/server/internal/assistant/asktimeout"
 	"github.com/nwverse/persona/server/internal/assistant/autopull"
+	"github.com/nwverse/persona/server/internal/assistant/bgjob"
 	"github.com/nwverse/persona/server/internal/assistant/briefingadapt"
 	"github.com/nwverse/persona/server/internal/assistant/commandgate"
 	"github.com/nwverse/persona/server/internal/assistant/convproject"
@@ -66,6 +65,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/secondopinionadapt"
 	"github.com/nwverse/persona/server/internal/assistant/sessionauth"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
+	"github.com/nwverse/persona/server/internal/assistant/setuproutes"
 	"github.com/nwverse/persona/server/internal/assistant/supervisequeue"
 	"github.com/nwverse/persona/server/internal/assistant/todo/categories"
 	"github.com/nwverse/persona/server/internal/assistant/todo/statestore"
@@ -92,13 +92,13 @@ import (
 	"github.com/nwverse/persona/server/internal/remoteimage"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/secretkey"
+	"golang.org/x/sync/singleflight"
 )
 
 // Options are what a Service runs with.
 type Options struct {
 	Hub Hub
-	// Store is read on every use: nil, or a func returning nil, means no database (unit tests); the state then lives
-	// in memory only.
+	// Store is read on every use: nil, or a func returning nil, means no database (unit tests); state stays in memory only.
 	Store func() Store
 	Logf  func(format string, args ...any)
 	// KB is the knowledge base it keeps (kb.go); nil: none.
@@ -163,8 +163,7 @@ type Service struct {
 	parkWatchSweep        sync.Mutex
 	agentWaitSweep        sync.Mutex
 	agentWaitWg           sync.WaitGroup
-	agentWaitWakeLocks    sync.Map   // todoID + NUL + review time: one delivery attempt per wait round
-	parkWatchAsking       sync.Mutex // one watch approval card per computer and command (approveParkWatch)
+	agentWaitWakeLocks    sync.Map // todoID + NUL + review time: one delivery attempt per wait round
 	criterionObservations criterionObservationBook
 
 	toolVisibility        toolVisibilityBook
@@ -249,7 +248,7 @@ type Service struct {
 	clubAgents clubAgentRuns
 	// trackKindsExt supplies declarative domain-space kinds from enabled extensions.
 	trackKindsExt domainTrackKinds
-	// extOwners keeps the extensions the user marked as their own for the profile (extension_trust.go).
+	// extOwners keeps the extensions the user marked as their own for the profile (internal/assistant/infoaccess).
 	extOwners extensionOwnerCache
 	// startDefaultsFor answers a task start's defaults from the extension layer (start_defaults.go); nil: no defaults.
 	startDefaultsFor func(ctx context.Context, facts StartFacts) (StartDefaults, bool, error)
@@ -424,7 +423,6 @@ type Service struct {
 	avail            availBook                     // availability_wire.go: the rounds the manager saw, and the component
 	quiet            quietBook                     // quiet.go
 	supervise        superviseBook                 // supervise_signals.go
-	progress         progressBook                  // supervise_progress.go
 	stuck            stuckBook                     // stuck_watch.go
 	preempt          preemptBook                   // owner_preempt.go
 	tbriefs          taskBriefBook                 // task_brief.go
@@ -626,8 +624,7 @@ var _ Handler = (*Service)(nil)
 
 // New makes the assistant; nothing runs until the hub calls it.
 func New(o Options) *Service {
-	// What the modules row switches off with another (modapi.ImpliedOff), whoever built the list: ReadModuleSwitch's
-	// Off has added it already, a caller that names ids itself has not.
+	// What the modules row switches off with another (modapi.ImpliedOff): ReadModuleSwitch's Off has added it already, a caller that names ids itself has not.
 	o.ModulesOff = modapi.WithImpliedOff(o.ModulesOff)
 	s := &Service{moduleSwitch: moduleswitch.Off(o.ModulesOff...), hub: o.Hub, logf: o.Logf, epoch: randomHex(8), tasks: newTasksState(), born: time.Now(),
 		devs: o.Devices, trustSrc: o.Trust, agentDirs: o.AgentDirs, herdrSessions: o.HerdrSessions, orcaChats: o.OrcaChats, id: o.ID, build: o.Build, repositoryConfig: o.RepositoryConfig,
@@ -724,6 +721,7 @@ func New(o Options) *Service {
 	s.entries().Routes()
 	s.skillImportRoutes()
 	s.readiness().Routes()
+	setuproutes.Routes(s, s.managerIdentity(), s.settingsChanged)
 	s.availability().AvailabilityRoutes()
 	s.handle(assistantwire.RouteHandoffLatency, handoffstats.Handler(s.location, func() any { return s.workDB() }, s.handoffsPending))
 	s.interactiveTurnWake = make(chan struct{}, 2)
@@ -778,7 +776,8 @@ func New(o Options) *Service {
 	s.recOpts.now, s.recOpts.after = o.RecordingFeedNow, o.RecordingFeedAfter
 	s.lark.timings, s.lark.lists = maps.Clone(o.LarkTimings), maps.Clone(o.LarkTimingLists)
 	s.loadRecording()
-	s.knowledge.LoadUI()                           // the knowledge history import's module (knowledge/knowledge_ui.go)
+	s.knowledge.LoadUI() // the knowledge history import's module (knowledge/knowledge_ui.go)
+	reg.Register(bgjob.New(s, s.knowledge))
 	reg.Register(knowledge.NewModule(s.knowledge)) // the knowledge base's entries, through its own Kernel
 	s.searchIndex().Routes()
 	s.durableHistory().Routes()
@@ -1117,9 +1116,7 @@ func (s *Service) call(ctx context.Context, device, method string, params, out a
 		}
 		// Interactive Claude Code (#10058) is part of what a process runs: every send and warm carries it, or the node
 		// restarts a conversation between the two kinds as messages without it come.
-		if _, set := p["claude_interactive"]; !set && s.claudeInteractive(ctx) {
-			p["claude_interactive"] = true
-		}
+		settings.PutInteractivePolicies(s.claudeInteractive(ctx), settings.SubmitConfirmOn(s.settings(ctx).TUISubmitConfirm), p)
 	}
 	if p, ok := params.(map[string]any); ok && models.StartScopeMethods[method] {
 		// A Persona-managed provider out of this computer's scope does not run there (models_launchers_scope.go).
@@ -1416,7 +1413,7 @@ func (s *Service) pushResult(ctx context.Context, n Notification) (NotifyResult,
 // callerRecordsNotification reports card sources whose pushResult caller writes its own richer notification record.
 func callerRecordsNotification(src string) bool {
 	switch src {
-	case cardScheduleFailed, cardScheduleRecovered, cardScheduleSkipped, cardScheduleStreak, cardScheduleLimitRetry:
+	case cardKBHistory, cardScheduleFailed, cardScheduleRecovered, cardScheduleSkipped, cardScheduleStreak, cardScheduleLimitRetry:
 		return true
 	default:
 		return false

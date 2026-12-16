@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"os"
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
@@ -49,10 +50,14 @@ func serveHTTP(handle func(string, http.HandlerFunc), store func() Store) {
 			if found {
 				controls.current.Store(&settings)
 			} else {
+				// Without a saved document the strategies fall back to the legacy environment gates. Report what they
+				// resolve so a client echoing this snapshot into a full PUT cannot turn those switches off by accident.
 				controls.current.Store(nil)
+				settings = legacySettingsFromEnv(os.Getenv)
 			}
 		} else {
 			controls.current.Store(nil)
+			settings = legacySettingsFromEnv(os.Getenv)
 		}
 		apierr.WriteJSON(w, settings)
 	})

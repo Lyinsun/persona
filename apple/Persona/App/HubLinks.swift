@@ -1,7 +1,7 @@
 import Foundation
 import Observation
-#if os(iOS)
 import PersonaModuleAPI
+#if os(iOS)
 import UIKit
 #endif
 import PersonaWire
@@ -31,17 +31,27 @@ final class HubLink: Identifiable {
     @ObservationIgnored let agentsDisplay: AgentsDisplayStore
     /// The last good workspace snapshot for this group's @ menus; replaced, never accumulated, and dropped with the link.
     @ObservationIgnored let workspaceMentions = MentionWorkspaceCache()
-    #if os(iOS)
-    static var placementScope: AppleUIPlacementScope { UIDevice.current.userInterfaceIdiom == .pad ? .iPad : .iPhone }
+    static var placementScope: AppleUIPlacementScope {
+        #if os(iOS)
+        UIDevice.current.userInterfaceIdiom == .pad ? .iPad : .iPhone
+        #else
+        // The shared regular-width host uses the existing macos:regular contract.
+        .mac
+        #endif
+    }
 
-    @ObservationIgnored lazy var uiPlacements = UIPlacementReader(
-        scope: Self.placementScope, region: ConversationHeaderPlacement.region,
-        additionalRegions: [MessageFooterPlacement.region, ComposerActionPlacement.region,
-                            MessageProcessBlock.registration(on: Self.placementScope)]
-            + (Self.placementScope == .iPhone ? [PhoneTabPlacement.region] : [])
-            + SecondaryPlacementRegion.registrations(on: Self.placementScope)
-    )
+    @ObservationIgnored lazy var uiPlacements = Self.placementReader(for: Self.placementScope)
     private var placementsCredential: String?
+
+    static func placementReader(for placementScope: AppleUIPlacementScope) -> UIPlacementReader {
+        UIPlacementReader(
+            scope: placementScope, region: ConversationHeaderPlacement.region,
+            additionalRegions: [MessageProcessBlock.registration(on: placementScope)]
+                + (placementScope == .mac ? [] : [MessageFooterPlacement.region, ComposerActionPlacement.region])
+                + (placementScope == .iPhone ? [PhoneTabPlacement.region] : [])
+                + SecondaryPlacementRegion.registrations(on: placementScope)
+        )
+    }
 
     var uiPlacementProjection: UIPlacementProjection? {
         placementsCredential == config.token ? uiPlacements.projection : nil
@@ -81,6 +91,7 @@ final class HubLink: Identifiable {
         return client
     }
 
+    #if os(iOS)
     private(set) var questionReads: ChatQuestionReads?
     @ObservationIgnored private var questionReadPairings: [QuestionReadPairing] = []
 
@@ -126,8 +137,8 @@ final class HubLink: Identifiable {
         live.usesSessionList = true
         #if os(iOS)
         live.usesExtensionUIStream = true
-        live.usesUIPlacements = true
         #endif
+        live.usesUIPlacements = true
     }
 
     /// The hub requests go to: the one the socket is on.
@@ -207,9 +218,7 @@ final class HubLink: Identifiable {
         let f = Set(hello.features)
         let changed = f != features
         if changed { features = f }
-        #if os(iOS)
         receiveUIPlacementsHello(hello)
-        #endif
         // The sources are read again when the hub's features change (a source coming or going changes `messaging`), or
         // while none is known; not on every reconnect.
         if changed || messagingSources.isEmpty { Task { await refreshMessagingSources() } }
@@ -220,7 +229,6 @@ final class HubLink: Identifiable {
     }
 }
 
-#if os(iOS)
 extension APIClient {
     func requestUIPlacements(_ patch: UIPlacementPatch? = nil, hello: UIPlacementHello? = nil,
                              privateManager: UIPlacementManagerID? = nil) async throws -> Data {
@@ -234,7 +242,6 @@ extension APIClient {
         }
     }
 }
-#endif
 
 extension AppModel {
     #if os(iOS)

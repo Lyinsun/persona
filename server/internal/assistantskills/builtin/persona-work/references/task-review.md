@@ -22,7 +22,8 @@
 ## `rework`
 
 - `note` holds concrete instructions for the Agent, in the owner's language.
-- `rework_kind`: `external_input` (review, conflict or owner input; skips the cap of 2 stalled rounds), `substantive_new` (the prior issue is fixed and a new defect appeared; resets the stalled cap), `repeated_error` or `low_roi_edge` (default; cap of 2 stalled rounds). There are at most 10 rounds in total.
+- `rework_kind`: `external_input` for external review, conflict or owner scope changes (skips the stalled cap); `substantive_new` for a new issue after progress (resets stalled count); `repeated_error`, `low_roi_edge` or omission count toward the stalled cap. At most 10 rounds total.
+- With `substantive_new`, set `quality_defect: true` for an unmet existing criterion or a worker-introduced defect. It counts toward model escalation. Use `needs_user` for pending approval.
 
 ## `needs_user`
 

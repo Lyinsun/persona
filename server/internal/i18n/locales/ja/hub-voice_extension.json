@@ -16,6 +16,8 @@
   "manifest_tts_model_title": "TTS モデル",
   "manifest_tts_sample_rate_description": "TTS エンドポイントがサンプルレートヘッダーを返さない場合の省略可能な PCM サンプルレート（8000〜48000 Hz）",
   "manifest_tts_sample_rate_title": "TTS サンプルレート",
+  "manifest_tts_send_language_description": "オン（既定）にすると、外部 TTS リクエストに任意の返答言語ヒント（ja や zh など）を添え、漢字だけの語句も正しい読み方で発話します。オフにすると送信しません。TTS エンドポイントを設定している場合のみ有効です",
+  "manifest_tts_send_language_title": "TTS に返答言語を送信",
   "manifest_tts_url_description": "省略可能な OpenAI 互換ストリーミング TTS アドレス（http:// または https://、ベース URL または完全な …/v1/audio/speech）。空の場合はリアルタイムサービスの声をそのまま使います",
   "manifest_tts_url_title": "TTS エンドポイント",
   "manifest_avatar_url_title": "アバターサービス",

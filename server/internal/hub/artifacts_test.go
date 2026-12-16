@@ -1837,11 +1837,11 @@ func TestArtifactsSingleOwnerAutoBindAndAssistantUnpublish(t *testing.T) {
 		MachineID:      "mac-solo",
 		ConversationID: "conv-solo",
 		Interactive:    true,
-		Title:          "Solo Page",
 		Files:          []assistantwire.ArtifactFileEntry{{Path: "index.html", SHA256: hHex, SizeBytes: int64(len(htmlBytes)), ContentType: "text/html; charset=utf-8"}},
+		Title:          strings.Repeat("页", 67), Summary: strings.Repeat("摘", 334), // 201 and 1002 bytes: each cap ends inside a character
 	})
-	if err != nil {
-		t.Fatalf("single-owner auto-bind draft submit failed: %v", err)
+	if err != nil || draftRes.Title != strings.Repeat("页", 66) || draftRes.Summary != strings.Repeat("摘", 333) {
+		t.Fatalf("single-owner auto-bind draft submit = (%d-byte title, %d-byte summary, %v), want both cut at a character", len(draftRes.Title), len(draftRes.Summary), err)
 	}
 	audits, err := store.ManagerOwnerBindingAudits(ctx, issuer, assistantwire.AssistantID)
 	if err != nil || len(audits) != 1 || audits[0].Administrator != db.ManagerBindingActorAuto {
@@ -1916,7 +1916,7 @@ func TestArtifactsSingleOwnerAutoBindAndAssistantUnpublish(t *testing.T) {
 
 	// 5. Interactive unpublish from originating conversation succeeds and immediately disables public URL.
 	unpubRes, err := h.busArtifactsUnpublish(ctx, mgrConn, assistantwire.ArtifactUnpublishParams{
-		ArtifactID: assistantwire.ArtifactID(pOut.Artifact.ArtifactID), MachineID: "mac-solo", ConversationID: "conv-solo", Interactive: true, Reason: "Owner asked to remove",
+		ArtifactID: assistantwire.ArtifactID(pOut.Artifact.ArtifactID), MachineID: "mac-solo", ConversationID: "conv-solo", Interactive: true, Reason: strings.Repeat("撤", 167), // 501 bytes
 	})
 	if err != nil || !unpubRes.Unpublished || unpubRes.Status != assistantwire.ArtifactStatusRevoked {
 		t.Fatalf("originating unpublish = (%+v, %v)", unpubRes, err)
@@ -2326,12 +2326,12 @@ func TestArtifactsOwnerUploadNewVersionInPlace(t *testing.T) {
 		t.Fatalf("public site after v2 = %d %q", w.Code, w.Body.String())
 	}
 
-	// 3. Upload v3 in place via binary ZIP upload with target_artifact_id.
+	// 3. Upload v3 in place via binary ZIP upload with target_artifact_id, titled 67 CJK characters (201 bytes).
 	zipBytes := makeZip(map[string]string{
 		"index.html": "<!doctype html><html><body>Version 3 ZIP<script src=\"./app.js\"></script></body></html>",
 		"app.js":     "console.log('v3');",
 	})
-	d3 := doReq("app.example.com", http.MethodPost, "/api/v1/artifact-drafts?title=Release+Notes+v3&target_artifact_id="+artV1.Artifact.ArtifactID, tokA, "application/zip", zipBytes)
+	d3 := doReq("app.example.com", http.MethodPost, "/api/v1/artifact-drafts?title="+strings.Repeat("%E9%A1%B5", 67)+"&target_artifact_id="+artV1.Artifact.ArtifactID, tokA, "application/zip", zipBytes)
 	if d3.Code != http.StatusCreated {
 		t.Fatalf("v3 binary ZIP draft = %d %s", d3.Code, d3.Body.String())
 	}
@@ -2348,8 +2348,8 @@ func TestArtifactsOwnerUploadNewVersionInPlace(t *testing.T) {
 	}
 	var artV3 artifactSingleResponse
 	_ = json.Unmarshal(p3.Body.Bytes(), &artV3)
-	if artV3.Artifact.URL != origURL || artV3.Artifact.CurrentVersion != 3 {
-		t.Fatalf("v3 url=%q ver=%d, want %q v3", artV3.Artifact.URL, artV3.Artifact.CurrentVersion, origURL)
+	if artV3.Artifact.URL != origURL || artV3.Artifact.CurrentVersion != 3 || artV3.Artifact.Title != strings.Repeat("页", 66) {
+		t.Fatalf("v3 url=%q ver=%d title=%q, want %q v3 and 66 characters", artV3.Artifact.URL, artV3.Artifact.CurrentVersion, artV3.Artifact.Title, origURL)
 	}
 	if w := doReq("pages.example.com", http.MethodGet, sitePath+"app.js", "", "", nil); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "v3") {
 		t.Fatalf("public zip asset after v3 = %d %q", w.Code, w.Body.String())

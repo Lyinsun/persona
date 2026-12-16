@@ -31,7 +31,8 @@ import { timelineHighlightsLabsSource } from "../../lib/labs-timeline-highlights
 import { mainContextMenuLabsSource } from "../../lib/labs-main-context-menu";
 import { normalizeVisualAnswersDensity, visualAnswersLabsSource } from "../../lib/labs-visual-answers";
 import { healthStrengthAtlasLabsSource } from "../../lib/labs-health-strength-atlas";
-import { useChosenManager, useKnownDefault, useShownManager } from "../../lib/manager-choice";
+import { useChosenManager, useKnownDefault, useShownManager, sameManager } from "../../lib/manager-choice";
+import { MODEL_ROLES_FEATURE } from "../../lib/model-profiles";
 import { useStore } from "../../lib/store";
 import { WORKSPACE_LABS_ID, workspaceLabsSource } from "../../lib/labs-workspace";
 import { SELECTION_MENU_LABS_ID, selectionMenuLabsSource } from "../../lib/labs-selection-menu";
@@ -225,7 +226,10 @@ function CollaborationWorkspaceLab({ manager, fresh }: { manager: string; fresh:
     if (!known) return undefined;
     return (state.fields[field]?.pending ?? doc.values[field]) === true;
   };
-  const on = WORKSPACE_FIELDS.filter((field) => valueOf(field) === true).length;
+  const fields = doc?.groups.flatMap((group) => group.fields) ?? [];
+  const supportedFields = WORKSPACE_FIELDS.filter((field) =>
+    fields.some((f) => f.id === field && f.kind === "toggle" && !f.read_only && !f.disabled_reason));
+  const on = supportedFields.filter((field) => valueOf(field) === true).length;
   const turn = (value: boolean) => WORKSPACE_FIELDS.filter((field) => !!ctl?.canWrite(field) && valueOf(field) !== value);
   const setAll = (value: boolean) => {
     if (!ctl) return;
@@ -237,10 +241,15 @@ function CollaborationWorkspaceLab({ manager, fresh }: { manager: string; fresh:
   };
   const canEnable = turn(true);
   const canDisable = turn(false);
-  const rolesOn = valueOf("collaboration_roles") === true;
+  const rolesOn = supportedFields.includes("collaboration_roles") && valueOf("collaboration_roles") === true;
+  // The editor only draws when the hub offers model roles for the selected assistant (ModelConfiguration's gate).
+  const rolesReachable = useStore(({ features, assistant }) =>
+    features.includes(MODEL_ROLES_FEATURE)
+    && assistant?.collaboration_roles === true
+    && sameManager(assistant.manager, manager));
   const status = on === 0
     ? t("settings-labs.collaboration_workspace_status_off")
-    : t("settings-labs.collaboration_workspace_status", { count: on });
+    : t("settings-labs.collaboration_workspace_status", { count: on, total: supportedFields.length });
   if (!ctl) return <Group><div className="px-4 py-3"><Loading /></div></Group>;
   return (
     <ConfigurationFormView
@@ -264,7 +273,7 @@ function CollaborationWorkspaceLab({ manager, fresh }: { manager: string; fresh:
           </div>
         </div>
       )}
-      afterFields={rolesOn ? <CollaborationRolesLink manager={manager} /> : null}
+      afterFields={rolesOn && rolesReachable ? <CollaborationRolesLink manager={manager} /> : null}
     />
   );
 }

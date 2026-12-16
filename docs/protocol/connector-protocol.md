@@ -327,6 +327,12 @@ Messages have the `archive.changes` shape (see `mentioned` below) and are filed 
   - **Unreadable**: a conversation the account can no longer read (it left, the group was dissolved, the source answers
     not found) is `{unreadable: true}` with no messages. It is permanent and the caller does not
     count it as a failure. A search may still find messages in it (`history.anchors`, `message`).
+    The optional top-level boolean `cached_anchors_allowed` on an unreadable `archive.history` response applies
+    only to that response. Set it to `true` only when no visibility restriction applies to cached search hits for
+    this account and conversation. Omit it or set it to `false` if restrictions apply or visibility is uncertain.
+    The importer may reuse hits from a completed search only with explicit permission, subject to the approved
+    rules and cutoff. Otherwise it requires fresh hits from a conversation-scoped search. Errors, pacing signals
+    and current or prior deferrals block recovery. Neither `local_only` nor `fill` grants permission.
 - **`history.anchors`** (optional, for a source that can search): the messages the owner sent (`mine`) or was mentioned
   in (`mention`) between `since` and `until`, in one conversation (`chat`) or all of them; `cursor` is the previous
   answer's `next`. The caller reads the page around each (`archive.history` with `around: position`), instead of the

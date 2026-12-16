@@ -15,7 +15,9 @@ import { chooseManager, MANAGER_HEADER, resetManagerChoice, setRosterDefault } f
 import { HEALTH_DASHBOARD_KEY } from "../../lib/labs-health-dashboard";
 import { HEALTH_WORKSPACE_KEY } from "../../lib/labs-health-workspace";
 import { resetRoster } from "../../lib/managers";
-import { reset as resetStore } from "../../lib/store";
+import { MODEL_ROLES_FEATURE } from "../../lib/model-profiles";
+import { COLLABORATION_ROLES_SETTINGS_ANCHOR } from "../../lib/settings-href";
+import { getState, reset as resetStore } from "../../lib/store";
 import { LabsDialog, LabsSettings, type LabsModule } from "./Labs";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -401,20 +403,20 @@ describe("Settings › Labs", () => {
       expect(toggle("worktree_build_cache").getAttribute("aria-checked")).toBe("false");
 
       await click(toggle("collaboration_roles"));
-      expect(status()).toBe(t("settings-labs.collaboration_workspace_status", { count: 1 }));
+      expect(status()).toBe(t("settings-labs.collaboration_workspace_status", { count: 1, total: 3 }));
       expect(previewValue("collaboration_roles")).toBe("on");
       expect(previewValue("workspace_checkpoint_rewind")).toBe("off");
       expect(previewValue("worktree_build_cache")).toBe("off");
       expect(currentOption("collaboration_roles")).toBe("after");
       expect(currentOption("workspace_checkpoint_rewind")).toBe("before");
       await click(toggle("workspace_checkpoint_rewind"));
-      expect(status()).toBe(t("settings-labs.collaboration_workspace_status", { count: 2 }));
+      expect(status()).toBe(t("settings-labs.collaboration_workspace_status", { count: 2, total: 3 }));
       expect(previewValue("collaboration_roles")).toBe("on");
       expect(previewValue("workspace_checkpoint_rewind")).toBe("on");
       expect(previewValue("worktree_build_cache")).toBe("off");
       expect(currentOption("workspace_checkpoint_rewind")).toBe("after");
       await click(toggle("worktree_build_cache"));
-      expect(status()).toBe(t("settings-labs.collaboration_workspace_status", { count: 3 }));
+      expect(status()).toBe(t("settings-labs.collaboration_workspace_status", { count: 3, total: 3 }));
       expect(previewValue("worktree_build_cache")).toBe("on");
       expect(currentOption("worktree_build_cache")).toBe("after");
       expect(writes).toEqual([
@@ -452,7 +454,7 @@ describe("Settings › Labs", () => {
         .map((field) => workspace().querySelector(`[data-settings-preview="${field}"]`)?.getAttribute("data-preview-value"));
       expect(disable.disabled).toBe(true);
       await click(enable);
-      expect(status()).toBe(t("settings-labs.collaboration_workspace_status", { count: 3 }));
+      expect(status()).toBe(t("settings-labs.collaboration_workspace_status", { count: 3, total: 3 }));
       expect(previewValues()).toEqual(["on", "on", "on"]);
       expect(enable.disabled).toBe(true);
       await click(disable);
@@ -493,7 +495,7 @@ describe("Settings › Labs", () => {
       const enable = workspace().querySelector<HTMLButtonElement>("[data-collaboration-workspace-enable]")!;
       act(() => enable.click());
       expect(workspace().querySelector("[data-collaboration-workspace-status]")?.textContent)
-        .toBe(t("settings-labs.collaboration_workspace_status", { count: 3 }));
+        .toBe(t("settings-labs.collaboration_workspace_status", { count: 3, total: 3 }));
       expect(["collaboration_roles", "workspace_checkpoint_rewind", "worktree_build_cache"].map(previewValue))
         .toEqual(["on", "on", "on"]);
       expect(enable.disabled).toBe(true);
@@ -529,13 +531,18 @@ describe("Settings › Labs", () => {
       const cache = workspace().querySelector<HTMLElement>('[data-configuration-field="worktree_build_cache"]')!;
       expect(cache.textContent).toContain(t("settings-labs.worktree_build_cache_unsupported"));
       expect(cache.querySelector<HTMLButtonElement>('[role="switch"]')?.disabled).toBe(true);
-      await click(workspace().querySelector<HTMLButtonElement>("[data-collaboration-workspace-enable]")!);
+      const enable = workspace().querySelector<HTMLButtonElement>("[data-collaboration-workspace-enable]")!;
+      expect(enable.textContent).toContain(t("settings-labs.collaboration_workspace_enable_all"));
+      await click(enable);
       expect(workspace().querySelector("[data-collaboration-workspace-status]")?.textContent)
-        .toBe(t("settings-labs.collaboration_workspace_status", { count: 2 }));
+        .toBe(t("settings-labs.collaboration_workspace_status", { count: 2, total: 2 }));
       expect(writes).toEqual([{
         collaboration_roles: true, expected_collaboration_roles: false,
         workspace_checkpoint_rewind: true, expected_workspace_checkpoint_rewind: false,
       }]);
+      await click(workspace().querySelector<HTMLButtonElement>('[data-configuration-field="collaboration_roles"] [role="switch"]')!);
+      expect(workspace().querySelector("[data-collaboration-workspace-status]")?.textContent)
+        .toBe(t("settings-labs.collaboration_workspace_status", { count: 1, total: 2 }));
     } finally {
       act(() => chooseManager(null));
     }
@@ -552,14 +559,56 @@ describe("Settings › Labs", () => {
     });
     history.replaceState(null, "", "/");
     chooseManager("example");
+    await settle();
+    Object.assign(getState(), {
+      features: [MODEL_ROLES_FEATURE],
+      labsSeen: undefined,
+      assistant: { manager: "example", machine_id: "example", conversations: [], collaboration_roles: true },
+    });
     try {
       await render();
       const workspace = () => host.querySelector<HTMLElement>('[data-configuration="assistant-collaboration-workspace"]')!;
       const link = () => workspace().querySelector<HTMLAnchorElement>("[data-collaboration-roles-link]");
-      expect(link()?.getAttribute("href")).toBe("/settings?tab=models&manager=example&view=uses#settings-collaboration-roles");
+      expect(link()?.getAttribute("href"))
+        .toBe(`/settings?tab=models&manager=example&view=uses#${COLLABORATION_ROLES_SETTINGS_ANCHOR}`);
       expect(link()?.textContent).toContain(t("settings-labs.collaboration_workspace_manage_roles"));
       await click(workspace().querySelector<HTMLButtonElement>('[data-configuration-field="collaboration_roles"] [role="switch"]')!);
       expect(link()).toBeNull();
+    } finally {
+      act(() => chooseManager(null));
+    }
+  });
+
+  it.each([
+    ["the hub does not offer model roles", [], true, "example", false],
+    ["the feature is offered for the selected assistant", [MODEL_ROLES_FEATURE], true, "example", true],
+    ["the store assistant has roles off", [MODEL_ROLES_FEATURE], false, "example", false],
+    ["the store assistant belongs to another manager", [MODEL_ROLES_FEATURE], true, "other", false],
+  ] as const)("gates the collaboration roles link when %s", async (_case, features, collaborationRoles, assistantManager, shown) => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith("/api/v1/managers")) return Response.json(EXAMPLE_ROSTER);
+      if (url.endsWith("/api/v1/assistant")) {
+        return Response.json({ manager: "example", collaboration_roles: true, workspace_checkpoint_rewind: false, worktree_build_cache: false });
+      }
+      return new Response("{}", { status: 404 });
+    });
+    chooseManager("example");
+    await settle();
+    Object.assign(getState(), {
+      features: [...features],
+      labsSeen: undefined,
+      assistant: { manager: assistantManager, machine_id: "example", conversations: [], collaboration_roles: collaborationRoles },
+    });
+    try {
+      await render();
+      const link = host.querySelector<HTMLAnchorElement>("[data-collaboration-roles-link]");
+      if (shown) {
+        expect(link?.getAttribute("href"))
+          .toBe(`/settings?tab=models&manager=example&view=uses#${COLLABORATION_ROLES_SETTINGS_ANCHOR}`);
+      } else {
+        expect(link).toBeNull();
+      }
     } finally {
       act(() => chooseManager(null));
     }

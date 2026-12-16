@@ -229,7 +229,7 @@ func TestBackendWorkspacePreparesUnderCaseVariantBase(t *testing.T) {
 		if r.State != "ready" || r.Error != nil {
 			t.Fatal(r)
 		}
-		top := strings.TrimSpace(workspaceGit(t, r.Repositories[0].Path, "rev-parse", "--show-toplevel"))
+		top := managedworkspace.GitPath(workspaceGit(t, r.Repositories[0].Path, "rev-parse", "--show-toplevel"))
 		if top != r.Repositories[0].Path {
 			t.Fatalf("Git top level %q differs from the planned path %q", top, r.Repositories[0].Path)
 		}

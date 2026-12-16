@@ -63,12 +63,14 @@ func (n *Node) changeAgyProfiles(method string, change assistantwire.AgyProfileC
 		if change.PoolMode.CrossAccount() && !change.ConfirmNonIsolated {
 			return agyProfilesRefusal("confirmation_required", "Confirm the risks of cross-account scheduling.")
 		}
+	} else if !validAgyProfileID(string(change.ID)) {
+		return agyProfilesRefusal("invalid_request", "Invalid Antigravity profile ID or display name.")
 	}
 	switch method {
 	case assistantwire.AgyProfilesAddRPC:
 		return AddAgyProfile(n.home, string(change.ID), agyProfileLabel(change.DisplayName), 0)
 	case assistantwire.AgyProfilesPatchRPC:
-		return patchAgyProfiles(n.home, change)
+		return patchAgyProfiles(n.home, change, n.drainAgyProfile)
 	case assistantwire.AgyProfilesDeleteRPC:
 		return removeAgyProfile(n.home, string(change.ID), n.drainAgyProfile, clearAgyProfileSignInAndIndex)
 	default:
@@ -108,7 +110,7 @@ func agyProfileLabel(label *string) string {
 	return strings.TrimSpace(*label)
 }
 
-func patchAgyProfiles(home string, change assistantwire.AgyProfileChange) error {
+func patchAgyProfiles(home string, change assistantwire.AgyProfileChange, drain func(string) error) error {
 	root, err := openAgyProfileRegistry(home, change.PoolMode != "")
 	if err != nil {
 		return err
@@ -136,7 +138,13 @@ func patchAgyProfiles(home string, change assistantwire.AgyProfileChange) error 
 	if change.Enabled != proto.BoolUnset {
 		profiles[idx].Enabled = change.Enabled == proto.BoolTrue
 	}
-	return writeAgyProfiles(root, profiles)
+	if err := writeAgyProfiles(root, profiles); err != nil {
+		return err
+	}
+	if change.Enabled == proto.BoolFalse && drain != nil {
+		return drain(string(change.ID))
+	}
+	return nil
 }
 
 func (n *Node) agyProfilesView() (assistantwire.AgyProfiles, error) {

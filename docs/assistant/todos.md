@@ -531,7 +531,11 @@ before reuse and does not keep an incomplete read. When changing the list projec
 input or time boundary in `server/internal/assistant/todo_list_cache.go`, or do not cache the affected response.
 The manager aggregates lookup and retention outcomes under fixed labels such as `revision`, `view`, `deadline`,
 `input`, `store`, `incomplete`, `size` and `changed`, counts evictions, and logs at most one `todo list cache`
-summary per minute. The labels and numeric counts never contain query values, to-do ids, version hashes or errors.
+summary per minute. `lookup_revision` is the total revision count; `lookup_revision_rows`,
+`lookup_revision_categories` and `lookup_revision_both` break that total down by the counter that changed, and
+sum to it. Requests that bypass the cache contribute `skip_extension`, `skip_readonly`, `skip_other_role` or
+`skip_unversioned`; a window with only bypasses still emits a summary. The labels and numeric counts never contain
+raw roles, query values, extension or to-do ids, version hashes or errors.
 
 Dependency readiness uses to-do completion, required acceptance, bound PR observations, and explicit blocker resolution.
 Legacy `unlock_stage`, `unlock_contracts`, and stage-blocker conditions remain readable as context. An approved `after`

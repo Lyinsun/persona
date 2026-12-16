@@ -546,7 +546,7 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 	if withDefaults { // only what the task left open, after the fit, which may itself have filled some in
 		s.applyStartExtras(ctx, t, caller, facts, defaults, fit.Agent, params, presetNote)
 	}
-	defaultGoal := s.applyStartGoal(t, defaults, withDefaults, fit.Agent, defaultGoalRefusedOn(m, params, fit), params)
+	defaultGoal := s.applyStartGoal(ctx, t, defaults, withDefaults, fit.Agent, defaultGoalRefusedOn(m, params, fit), params)
 	if t.MachinePolicy == machineFixed || (t.Tier != "" && !t.startFilled.Preset) {
 		launcher := s.models().StartLauncher(ctx, t.Launcher)
 		r, bad := s.models().LauncherUnusableNow(ctx, m.ID, launcher)
@@ -640,7 +640,7 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 	}
 	slim := t.Role != roleLeader && s.promptWorkerSlimOn(ctx)
 	current, ok := s.todoNow(t.TodoID)
-	investigation := t.MultiIssueReport || ok && current.Supervision != nil && current.Supervision.Investigation != nil
+	investigation := t.Readonly || t.MultiIssueReport || ok && current.Supervision != nil && current.Supervision.Investigation != nil
 	var rules []string
 	if investigation && !slim {
 		rules = append(rules, prompts.RenderTaskInvestigation())

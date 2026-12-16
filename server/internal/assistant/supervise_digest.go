@@ -4,6 +4,12 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/nwverse/persona/server/internal/assistant/bgjob"
 	"github.com/nwverse/persona/server/internal/assistant/codereview"
 	"github.com/nwverse/persona/server/internal/assistant/delivered"
 	"github.com/nwverse/persona/server/internal/assistant/deliveryverify"
@@ -12,10 +18,6 @@ import (
 	"github.com/nwverse/persona/server/internal/closeout"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
-	"maps"
-	"slices"
-	"strings"
-	"time"
 )
 
 // ---- the supervision message ----
@@ -437,7 +439,7 @@ func (s *Service) sendDigestLocked(ctx context.Context) {
 // for handover (#5420). An unavailable assigned leader likewise keeps its queue instead of moving work to main.
 func (s *Service) routeTo(ctx context.Context, here Settings, g superviseSignal, there func(string) bool) string {
 	to := s.digestTarget(ctx, here, g)
-	if (g.Kind == sigAgentSendReplies || g.TaskResultID != "") && g.To != "" {
+	if (g.BgJob != nil || g.Kind == sigAgentSendReplies || g.TaskResultID != "") && g.To != "" {
 		return to // retain an unavailable sender's wake independently of its to-do's route
 	}
 	if t, ok := s.todoNow(g.Todo); ok && t.Supervision != nil && t.Supervision.assigned() &&
@@ -1029,6 +1031,9 @@ func (s *Service) digestEntryChecked(ctx context.Context, g superviseSignal, web
 // digestEntryForCurrentSignal checks whether a signal still applies independently of a delivery pause.
 // A transient store failure returns retry=true so the signal is retained.
 func (s *Service) digestEntryForCurrentSignal(ctx context.Context, g superviseSignal, web string) (prompts.SuperviseEntry, bool, bool) {
+	if g.BgJob != nil {
+		return bgjob.DigestEntry(ctx, s, *g.BgJob, g.Kind, g.To, web)
+	}
 	if g.TaskResultID != "" {
 		if current, err := s.taskResultSignalCurrent(ctx, g); !current || err != nil {
 			return prompts.SuperviseEntry{}, false, err != nil
@@ -1173,6 +1178,10 @@ func (s *Service) digestEntry(ctx context.Context, g superviseSignal, web string
 // digestEntryRecheck is digestEntry, allowing an already-tried queued sigDecisionReply whose queue admission set
 // ToldAt to be rechecked for open-round validity before retrying under its original OnceID (#12567).
 func (s *Service) digestEntryRecheck(ctx context.Context, g superviseSignal, web string, triedQueued bool) (prompts.SuperviseEntry, bool) {
+	if g.BgJob != nil {
+		e, ok, _ := bgjob.DigestEntry(ctx, s, *g.BgJob, g.Kind, g.To, web)
+		return e, ok
+	}
 	if g.todoV2Wake() {
 		e, ok, _ := s.todoV2WakeDigestEntry(ctx, g, web)
 		return e, ok

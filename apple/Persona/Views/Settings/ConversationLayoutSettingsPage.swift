@@ -108,6 +108,7 @@ private enum PublicLayoutGroup: String {
         let id: UIPlacementID
         let title: LocalizedStringResource
         let defaultVisibility: UIPlacementVisibility
+        var fixedPosition = false
     }
 
     func actions(on scope: AppleUIPlacementScope) -> [Action] {
@@ -117,9 +118,14 @@ private enum PublicLayoutGroup: String {
                 Action(id: $0.id, title: $0.title, defaultVisibility: $0.defaultVisibility(on: scope))
             }
         case .messages:
-            MessageFooterPlacement.allCases.map { Action(id: $0.id, title: $0.title, defaultVisibility: .more) }
+            MessageFooterPlacement.allCases.map {
+                Action(id: $0.id, title: $0.title, defaultVisibility: $0.nativeVisibility, fixedPosition: $0 == .selectMessages)
+            }
         case .composer:
-            ComposerActionPlacement.allCases.map { Action(id: $0.id, title: $0.title, defaultVisibility: $0.defaultVisibility) }
+            ComposerActionPlacement.allCases.map {
+                Action(id: $0.id, title: $0.title, defaultVisibility: $0.nativeVisibility,
+                       fixedPosition: $0.fixedPosition != nil)
+            }
         case .phoneTabs:
             [Action(id: PhoneTabPlacement.messages, title: "Messages [Quote Views 4da199]", defaultVisibility: MessagesPreference.shared.shows ? .pinned : .hidden)]
         }
@@ -142,7 +148,7 @@ private struct PublicLayoutSettings: View {
                 ForEach(group.actions(on: HubLink.placementScope)) { action in
                     LayoutPlacementRow(title: String(localized: action.title), id: action.id, reader: reader,
                                        defaultVisibility: action.defaultVisibility, region: group.region,
-                                       showsDeviceChoice: group != .header,
+                                       showsDeviceChoice: group != .header, fixedPosition: action.fixedPosition,
                                        isCurrent: { model.hub?.uiPlacementEditor === reader })
                 }
             }
@@ -326,6 +332,7 @@ struct LayoutPlacementRow: View {
     let defaultVisibility: UIPlacementVisibility
     var region: UIPlacementRegionID? = nil
     var showsDeviceChoice = false
+    var fixedPosition = false
     var showsNativeDefault = false
     var isCurrent: () -> Bool = { true }
 
@@ -336,13 +343,15 @@ struct LayoutPlacementRow: View {
         let current = native ? Text("Default") : state(value)
         Menu {
             ForEach(editor?.visibilities ?? [], id: \.self) { visibility in
-                Button {
-                    edit(.setVisibility(visibility))
-                } label: {
-                    if !native && visibility == value {
-                        Label { label(visibility) } icon: { ThemedIcon(Theme.Icon.done) }
-                    } else {
-                        label(visibility)
+                if !fixedPosition || visibility == defaultVisibility || visibility == .hidden {
+                    Button {
+                        edit(.setVisibility(visibility))
+                    } label: {
+                        if !native && visibility == value {
+                            Label { label(visibility) } icon: { ThemedIcon(Theme.Icon.done) }
+                        } else {
+                            label(visibility)
+                        }
                     }
                 }
             }
@@ -454,6 +463,7 @@ private extension MessageFooterPlacement {
         case .rewindConversation: "Rewind Chat Only"
         case .rewindCode: "Rewind Code and Chat"
         case .delete: "Delete"
+        case .selectMessages: "Select Messages [Message Menu]"
         }
     }
 }
@@ -468,6 +478,15 @@ private extension ComposerActionPlacement {
         case .attachLocal: "Browse Files"
         case .referenceFile: "Mention a File"
         case .referenceSession: "Mention a Session"
+        case .referenceKnowledge: "Knowledge Note…"
+        case .referenceTodo: "To-do…"
+        case .referenceInbox: "Inbox Item…"
+        case .camera: "Take Photo [Chat View 6e3a10]"
+        case .scanDocument: "Scan Document"
+        case .glassesPhoto: "Glasses Photo"
+        case .extensionPrompts: "Extension Prompts"
+        case .voiceCall: "Voice Chat"
+        case .pinConversationModel: "Keep this model when switching all models"
         }
     }
 }

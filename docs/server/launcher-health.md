@@ -174,7 +174,8 @@ It clears when a start with that launcher on that computer works (any of the sta
 local sign-in, nothing broken, so it is never `failing`, never repaired and never alerted. It is **unavailable** only while
 an explicit sign-in check found it signed out within the last hour (`LauncherHealth.SignedOut`, `HealthSignedOutTrust`):
 the node's zero-model sign-in pre-check (`claude auth status --json`, Codex's login status, Antigravity's token file; a
-check's `not_logged_in` flag) or a start the node refused by code (`claude_not_logged_in`, `codex_not_logged_in`). The
+check's `not_logged_in` flag; Codex's login status only for an OpenAI model provider, since it knows nothing of a custom
+provider's `env_key` or `auth` command, #32720) or a start the node refused by code (`claude_not_logged_in`, `codex_not_logged_in`). The
 check's time is kept with the records (`signed_out` in the stored book), never on the wire. A `not_logged_in` read off
 an error's words alone (a turn's or a start's "Not logged in · Please run /login", an older node's check) hides nothing
 and keeps no work off the channel until such a check confirms it, and a check that cannot tell (a timeout, a CLI too old

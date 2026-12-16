@@ -5,9 +5,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/testkit/fakeexe"
 )
 
 // fakeClaudeHome puts a fake claude on PATH, run through the interactive zsh the assistant starts in.
@@ -29,7 +32,8 @@ const fakeClaudeSignedIn = `case " $* " in *" auth status "*) echo '{"loggedIn":
 // fakeClaudeHomeBash uses the assistant's production bash fallback for a regression that must execute without zsh.
 func fakeClaudeHomeBash(t *testing.T, script string) {
 	t.Helper()
-	if _, err := exec.LookPath("bash"); err != nil {
+	// bash is the login shell where zsh is missing; a Windows node runs PowerShell, and a bare bash there is WSL's.
+	if _, err := exec.LookPath("bash"); err != nil && runtime.GOOS != "windows" {
 		t.Fatalf("no bash: %v", err)
 	}
 	fakeClaudeHomeFiles(t, script)
@@ -47,9 +51,7 @@ func fakeClaudeHomeFiles(t *testing.T, script string) {
 	if err := os.MkdirAll(bin, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\n"+script), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	fakeexe.WriteMode(t, filepath.Join(bin, "claude"), "#!/bin/sh\n"+script, 0o700) // claude.exe on Windows (#32726)
 	_ = os.WriteFile(filepath.Join(home, ".zshrc"), nil, 0o600)
 	// The launcher's zsh is a login shell on macOS (shellFlagFor), and /etc/zprofile's path_helper puts /etc/paths and
 	// /etc/paths.d ahead of the PATH below: Homebrew's /opt/homebrew/bin among them, so a claude installed there would
@@ -73,7 +75,11 @@ func fakeClaudeHomeFiles(t *testing.T, script string) {
 	}
 	t.Setenv("HOME", home)
 	t.Setenv("ZDOTDIR", home)
-	t.Setenv("PATH", bin+":/usr/bin:/bin")
+	path := bin + string(os.PathListSeparator) + "/usr/bin" + string(os.PathListSeparator) + "/bin"
+	if runtime.GOOS == "windows" {
+		path = bin // PowerShell starts claude.exe from here; Windows has no /usr/bin
+	}
+	t.Setenv("PATH", path)
 	// The launcher assertions are about what the launcher declares, not what the developer's own shell exports (a
 	// gateway of its own included: tool search follows it, #10365, and resumeModelOf follows claudeModelVars).
 	for _, k := range append([]string{"CLAUDE_CODE_AUTO_COMPACT_WINDOW", "CLAUDE_CODE_MAX_CONTEXT_TOKENS", "ENABLE_TOOL_SEARCH", "ANTHROPIC_BASE_URL"}, claudeModelVars...) {

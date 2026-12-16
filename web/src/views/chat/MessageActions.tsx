@@ -285,6 +285,7 @@ export function MessageActions({
   const canFork = Boolean(itemId && chat?.fork && !itemId.startsWith("line") && itemId.includes("#"));
   const canRewindHere = Boolean(isUser && messageId && !chat?.viewingHistory && chat?.rewind && ((editText ?? text).trim() || (imageOnly && chat.rewind.editInPlace)));
   const canRewindCode = Boolean(canRewindHere && chat?.rewind && chat.rewind.code !== false && !(chat.rewind.assistant ?? chat.assistant));
+  const canRewindFork = Boolean(canRewindHere && messageId && chat?.draftKey && chat.rewind?.checkpointFork);
   const canShareImage = Boolean(chat?.shareImage && pick && !imageOnly && text.trim());
   const canSaveAsPrompt = Boolean(isUser && chat?.canCompose && !chat?.viewingHistory && text.trim());
   const canScrollToTop = Boolean(!side && !isUser && corner);
@@ -333,6 +334,7 @@ export function MessageActions({
             || (id === "core/message.select-text" && canSelectText)
             || (id === "core/message.rewind-conversation" && canRewindHere)
             || (id === "core/message.rewind-code" && canRewindCode)
+            || (id === "core/message.rewind-fork" && canRewindFork)
             || (id === "core/message.delete" && Boolean(onDelete))
           ) {
             pinnedSide.push({ kind: "extra", placementId: id });
@@ -368,6 +370,7 @@ export function MessageActions({
         || (canRewindHere && (
           footerPlacements.visibility["core/message.rewind-conversation"] === "more"
           || (canRewindCode && footerPlacements.visibility["core/message.rewind-code"] === "more")
+          || (canRewindFork && footerPlacements.visibility["core/message.rewind-fork"] === "more")
         ))
         || (pinSource && !imageOnly && text.trim() && messageMoreVisibility(footerPlacements, "core/message.read-side-threads", "side") !== "hidden"),
       )

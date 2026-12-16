@@ -157,6 +157,26 @@ const key = (el: Element, k: string, init: KeyboardEventInit = {}) =>
   });
 const flyout = () => document.body.querySelector<HTMLElement>("[data-model-flyout]");
 const search = () => document.body.querySelector<HTMLInputElement>("[data-model-panel] input")!;
+
+it("expands a cooling product and keeps the account and model reasons separate", async () => {
+  const model = { id: "gemini", name: "Gemini", efforts: [] };
+  const work = { id: "agy@work", name: "Work", engine: "agy", models: [model] };
+  const cooling = { ...work, id: "agy", unavailable: "Cooling", unavailableUntil: new Date(Date.now() + 60_000).toISOString(),
+    models: [{ ...model, unavailable: t("ui-modelpanel.quota_pending") }] };
+  await open({ providers: [claude(), cooling, work], state: { current: { provider: "agy", model: "gemini" }, recommended: [] } });
+  const parent = launcher("agy");
+  expect(parent.disabled).toBe(false);
+  act(() => parent.click());
+  expect(parent.getAttribute("aria-expanded")).toBe("false");
+  act(() => parent.click());
+  expect(parent.getAttribute("aria-expanded")).toBe("true");
+  const account = document.querySelector('[data-agy-account="agy"]')!;
+  expect(account.textContent).toContain("Cooling");
+  expect(account.textContent).toContain(t("ui-modelpanel.quota_pending"));
+  act(() => document.querySelector<HTMLButtonElement>('[data-agy-account="agy@work"]')!.click());
+  expect(rows().some(item => item.dataset.panelRow === "model:agy@work\ngemini" && !item.hasAttribute("aria-disabled"))).toBe(true);
+});
+
 function type(el: HTMLInputElement, value: string) {
   const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
   act(() => {

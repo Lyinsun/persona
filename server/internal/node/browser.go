@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/extension"
+	"github.com/nwverse/persona/server/internal/node/displays"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -314,7 +315,7 @@ func browserStatus(ctx context.Context) proto.Browser {
 		b.Note = browserNote(b, b.Note)
 	}
 	b.ScreenSharing = screenSharing(ctx)
-	b.Displays = screenDisplays(ctx, b.ScreenSharing)
+	b.Displays = displays.ScreenDisplays(ctx, b.ScreenSharing)
 	b.ScreenVideo = screenVideoStatus(ctx) // #3954: nil until advertiseScreenVideo
 	b.ScreenInput = screenInputStatus(ctx) // #7775: nil without Persona Input
 	b.PhoneScreen = phoneScreenStatus(ctx) // #9314: nil without a Persona Input that has it

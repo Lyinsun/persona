@@ -14,6 +14,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/node/managedworkspace"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -119,15 +120,15 @@ func requireCommit(ctx context.Context, repo worktreeRepo) error {
 		Message: i18n.T(i18n.From(ctx), "worktree-composer.no_commits", i18n.Args{"path": repo.root})}
 }
 
-// repoAt is the repository dir is in: its root, the branch checked out there and its name (a linked worktree is named
-// for its repository).
+// repoAt is the repository dir is in: its root (native form: Git for Windows prints C:/…, #32967), the branch checked
+// out there and its name (a linked worktree is named for its repository).
 func repoAt(ctx context.Context, dir string) (worktreeRepo, error) {
 	var repo worktreeRepo
 	root, err := git(ctx, dir, "rev-parse", "--show-toplevel")
-	if err != nil || strings.TrimSpace(root) == "" {
+	if root = managedworkspace.GitPath(root); err != nil || root == "" {
 		return repo, composerError(ctx, "not_git_workspace")
 	}
-	repo.root = strings.TrimSpace(root)
+	repo.root = root
 	// "" on a detached HEAD
 	if b, err := git(ctx, repo.root, "branch", "--show-current"); err == nil {
 		repo.branch = strings.TrimSpace(b)
@@ -143,10 +144,10 @@ func repoAt(ctx context.Context, dir string) (worktreeRepo, error) {
 		if c = filepath.Clean(c); filepath.Base(c) == ".git" {
 			mainRoot := filepath.Dir(c)
 			repo.name = filepath.Base(mainRoot) // a linked worktree is named for its repository
-			if mainRoot != filepath.Clean(repo.root) {
+			if mainRoot != repo.root {
 				repo.mainRoot = mainRoot
 			}
-		} else if c != filepath.Clean(repo.root) {
+		} else if c != repo.root {
 			repo.name = strings.TrimSuffix(filepath.Base(c), ".git") // a bare repository
 		}
 	}

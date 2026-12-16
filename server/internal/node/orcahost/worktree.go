@@ -10,6 +10,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/node/managedworkspace"
 	"github.com/nwverse/persona/server/internal/orcart"
 )
 
@@ -234,7 +235,8 @@ func isUUID(s string) bool {
 	return true
 }
 
-// branchCheckedOutAt is the worktree of dir's repository that has branch checked out, "" when none does.
+// BranchCheckedOutAt is the worktree of dir's repository that has branch checked out, "" when none does, in the
+// host's native form (Git for Windows lists C:/…, #32967).
 func BranchCheckedOutAt(ctx context.Context, dir, branch string, git func(context.Context, string, ...string) (string, error)) (string, error) {
 	out, err := git(ctx, dir, "worktree", "list", "--porcelain")
 	if err != nil {
@@ -243,7 +245,7 @@ func BranchCheckedOutAt(ctx context.Context, dir, branch string, git func(contex
 	var at string
 	for _, line := range strings.Split(out, "\n") {
 		if p, ok := strings.CutPrefix(line, "worktree "); ok {
-			at = p
+			at = managedworkspace.GitPath(p)
 		} else if line == "branch refs/heads/"+branch {
 			return at, nil
 		}

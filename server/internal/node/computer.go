@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/node/displays"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -84,7 +85,7 @@ func computerStatus(ctx context.Context) proto.Computer {
 		c.Desktop = parseConsole(string(out), os.Getuid())
 	}
 	c.ScreenSharing = screenSharing(ctx)
-	c.Displays = screenDisplays(ctx, c.ScreenSharing)
+	c.Displays = displays.ScreenDisplays(ctx, c.ScreenSharing)
 	c.ScreenVideo = screenVideoStatus(ctx) // #3954: nil until advertiseScreenVideo
 	c.ScreenInput = screenInputStatus(ctx) // #7775: nil without Persona Input
 	c.PhoneScreen = phoneScreenStatus(ctx) // #9314: nil without a Persona Input that has it

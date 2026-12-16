@@ -61,5 +61,15 @@
   "customize": "Customize",
   "customize_done": "Done",
   "state_completed": "Completed",
-  "start_live_agent_hint": "This task's Agent is already running. Starting the pipeline sends stage 1's instructions to that same Agent; its workspace and worktree stay as they are."
+  "start_live_agent_hint": "This task's Agent is already running. Starting the pipeline sends stage 1's instructions to that same Agent; its workspace and worktree stay as they are.",
+  "parallel_label": "Parallel checks",
+  "parallel_add": "Add parallel check",
+  "parallel_remove": "Remove {role} from the parallel checks",
+  "parallel_hint": "Every seat checks the same commit read-only; the stage passes only when all seats pass.",
+  "seat_state_pending": "Waiting",
+  "seat_state_running": "Running",
+  "seat_state_passed": "Passed",
+  "seat_state_changes": "Changes requested",
+  "seat_state_failed": "Failed",
+  "parallel_single": "Single role"
 }

@@ -5,10 +5,9 @@ package node
 import (
 	"os"
 	"path/filepath"
-	"runtime"
-	"strconv"
-	"strings"
 	"syscall"
+
+	"github.com/nwverse/persona/server/internal/node/nodekit"
 )
 
 // cursorACPSessionLock holds a non-blocking advisory flock on <sessionDir>/.persona-acp.lock
@@ -48,35 +47,14 @@ func (l *cursorACPSessionLock) Release() {
 // defaultCursorACPExternalOpen inspects /proc/<pid>/fd on Linux to detect an external
 // cursor-agent (or other) process holding store.db / store.db-wal open.
 func defaultCursorACPExternalOpen(storeDB string, ownChildPID int) (int, bool) {
-	if storeDB == "" || runtime.GOOS != "linux" {
+	if storeDB == "" {
 		return 0, false
 	}
-	cleanDB := filepath.Clean(storeDB)
-	walPath := cleanDB + "-wal"
-	shmPath := cleanDB + "-shm"
-	selfPID := os.Getpid()
-	entries, err := os.ReadDir("/proc")
-	if err != nil {
-		return 0, false
-	}
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
-		}
-		pid, err := strconv.Atoi(entry.Name())
-		if err != nil || pid <= 0 || pid == selfPID || (ownChildPID > 0 && pid == ownChildPID) {
-			continue
-		}
-		files, ok := agyOpenFiles(nil, pid)
-		if !ok {
-			continue
-		}
-		for _, target := range files {
-			t := strings.TrimSuffix(target, " (deleted)")
-			if t == cleanDB || t == walPath || t == shmPath {
-				return pid, true
-			}
-		}
-	}
-	return 0, false
+	found := nodekit.FindOpenPaths([]string{storeDB}, ownChildPID)
+	pid, ok := found[filepath.Clean(storeDB)]
+	return pid, ok
+}
+
+func defaultCursorACPExternalOpenBatch(storeDBs []string) map[string]int {
+	return nodekit.FindOpenPaths(storeDBs, 0)
 }

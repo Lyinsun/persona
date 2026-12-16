@@ -81,7 +81,7 @@ func TestLarkPathChecksAndCredentialProtection(t *testing.T) {
 		{"ls dot-segment dot-config-lark-cli", `ls ~/.config/./lark-cli`},
 		{"ls mixed slashes and dot-segment dot-config-lark-cli", `ls ~/.config//./lark-cli 2>&1`},
 		{"cat double-slash dot-config-lark-cli file", `cat ~/.config//lark-cli/config.json`},
-		{"ls parent-segment dot-config-lark-cli", `ls ~/.config/foo/../lark-cli`},
+		{"ls parent-segment dot-config-lark-cli", `ls ~/.config/foo/../lark-cli`}, {"cat parent-segment dot-config-lark-cli file", `cat ~/.config/foo/../lark-cli/config.json`}, {"bracket parent-segment dot-config-lark-cli", `[ -d ~/.config/foo/../lark-cli ]`}, {"stat var parent-segment dot-config-lark-cli", `D=~/.config/foo/..; stat "$D/lark-cli"`},
 		{"bracket double-slash dot-config-lark-cli", `[ -d ~/.config//lark-cli ]`},
 		// Trailing-slash variable joined with /lark-cli or lark-cli.
 		{"ls trailing-slash dot-config var with slash lark-cli", `D=~/.config/; ls "$D/lark-cli"`},

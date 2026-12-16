@@ -20,6 +20,7 @@ import (
 	"unicode"
 
 	"github.com/nwverse/persona/server/internal/assistantskills"
+	"github.com/nwverse/persona/server/internal/node/codexdesktop"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -129,16 +130,33 @@ func isCodexAppLauncher(name string) bool {
 }
 
 // withCodexAppLauncher is list with the Codex App's launcher after it, on a computer whose App runs for this node's
-// Codex home (its bus accepts connections) and where a Codex CLI to start chats with is found; added reports whether it was.
+// Codex home and where a Codex CLI to start chats with is found; added reports whether it was.
 // A launcher of the login shell's with its name is left as it is: that one runs.
 func (n *Node) withCodexAppLauncher(list []proto.Launcher) (out []proto.Launcher, added bool) {
-	if n.sessionScope != nil || !codexDesktopAvailable(n.codexHome()) || slices.ContainsFunc(list, func(l proto.Launcher) bool { return l.Name == codexAppLauncher }) {
+	if n.sessionScope != nil || slices.ContainsFunc(list, func(l proto.Launcher) bool { return l.Name == codexAppLauncher }) {
 		return list, false
 	}
-	if _, err := codexAppCLI(); err != nil {
+	if _, _, err := codexAppStartCLI(n.codexHome()); err != nil {
 		return list, false
 	}
 	return append(slices.Clone(list), proto.Launcher{Name: codexAppLauncher, Source: codexAppSource, Agent: "codex", DisplayName: "Codex App"}), true
+}
+
+// Use the same installation to seed and queue a Windows chat. An older CLI
+// under LocalAppData may still be present after the packaged app updates.
+func codexAppStartCLI(home string) (cli string, windowsQueue bool, err error) {
+	if runtime.GOOS == "windows" && !codexDesktopBusAvailable(home) {
+		cli = codexDesktopQueueCLI(home)
+		if cli == "" {
+			return "", false, errors.New("no Codex Desktop queue for this profile")
+		}
+		return cli, true, nil
+	}
+	if runtime.GOOS != "windows" && !codexDesktopAvailable(home) {
+		return "", false, errors.New("Codex Desktop is unavailable")
+	}
+	cli, err = codexAppCLI()
+	return cli, false, err
 }
 
 // startInCodexApp starts a new chat in the Codex App for a start with its launcher; handled false for any other start
@@ -173,13 +191,13 @@ func (n *Node) newCodexAppChat(ctx context.Context, p runtimeStartParams, nameHi
 		return nil, refusal("codex_needs_prompt", "在 Codex App 里新开对话需要第一条消息，这次没有发送。", nil)
 	}
 	model, effort := strings.TrimSpace(p.Model), strings.TrimSpace(p.Effort)
-	if (model != "" || effort != "") && !codexDesktopBusAvailable(home) {
+	if (model != "" || effort != "") && runtime.GOOS != "windows" && !codexDesktopBusAvailable(home) {
 		return nil, codexDesktopUnavailable(ctx)
 	}
 	if model != "" && !proto.ValidModelID(model) {
 		return nil, fmt.Errorf("invalid model %q", model)
 	}
-	cli, err := codexAppCLI()
+	cli, winQueue, err := codexAppStartCLI(home)
 	if err != nil {
 		return nil, fmt.Errorf("没找到 Codex（codex 命令），不能在 Codex App 里新开对话：%v", err)
 	}
@@ -195,7 +213,12 @@ func (n *Node) newCodexAppChat(ctx context.Context, p runtimeStartParams, nameHi
 		}
 	}
 	var thread string
-	if projectID == "" {
+	if winQueue && (model != "" || effort != "") {
+		thread, err = seedCodexAppWithSettings(ctx, cli, home, dir, title, projectID, model, effort)
+		if err == nil {
+			err = verifyCodexSeedSettings(ctx, home, thread, model, effort)
+		}
+	} else if projectID == "" {
 		thread, err = seedCodexAppChat(ctx, cli, home, dir, title)
 	} else {
 		thread, err = seedCodexAppChatInProject(ctx, cli, home, dir, title, projectID)
@@ -211,8 +234,11 @@ func (n *Node) newCodexAppChat(ctx context.Context, p runtimeStartParams, nameHi
 	}
 	s := &proto.Session{SessionID: n.codexPublicID(home, thread), Cwd: dir, Title: title, Agent: "codex",
 		Launcher: codexAppLauncher, Status: proto.StatusIdle, StartedByPersona: true, UpdatedAt: time.Now().UTC()}
-	n.state.put(s.SessionID, sessionState{Launcher: codexAppLauncher, Cwd: dir, StartedAt: s.UpdatedAt,
-		DesktopPendingModel: model, DesktopPendingEffort: effort})
+	initial := sessionState{Launcher: codexAppLauncher, Cwd: dir, StartedAt: s.UpdatedAt}
+	if !winQueue || err != nil {
+		initial.DesktopPendingModel, initial.DesktopPendingEffort = model, effort
+	}
+	n.state.put(s.SessionID, initial)
 	if backend != nil {
 		if receiptErr := backend.executor.recordLaunchSession(s.SessionID); receiptErr != nil {
 			return nil, receiptErr
@@ -352,6 +378,25 @@ func startCodexAppChat(ctx context.Context, cli, home, dir, title string) (strin
 }
 
 func startCodexAppChatInProject(ctx context.Context, cli, home, dir, title, projectID string) (string, error) {
+	return seedCodexAppWithSettings(ctx, cli, home, dir, title, projectID, "", "")
+}
+
+// The sidebar cache may predate this thread. A queue cannot correct the model
+// after delivery, so verify the saved selection before sending the first turn.
+func verifyCodexSeedSettings(ctx context.Context, home, thread, model, effort string) error {
+	if !rolloutUUID(thread) {
+		return errors.New("invalid desktop thread ID")
+	}
+	rows, err := readCodexThreads(ctx, codexAppDBPath(home), "archived = 0 AND id = '"+thread+"'")
+	if err != nil {
+		return fmt.Errorf("read Codex Desktop settings: %w", err)
+	}
+	saved, ok := rows[thread]
+	return codexdesktop.CheckSettings(ok, model, effort, saved.Model, saved.Effort)
+}
+
+// Apply settings only while creating a new thread, before the desktop owns it.
+func seedCodexAppWithSettings(ctx context.Context, cli, home, dir, title, projectID, model, effort string) (string, error) {
 	thread := ""
 	err := withCodexAppServer(ctx, cli, home, dir, func(call codexAppCall) error {
 		params := map[string]any{"cwd": dir}
@@ -386,7 +431,20 @@ func startCodexAppChatInProject(ctx context.Context, cli, home, dir, title, proj
 			return errors.New("thread/start: no valid thread")
 		}
 		thread = started.Thread.ID
-		return call("thread/name/set", map[string]any{"threadId": thread, "name": title}, nil)
+		if err := call("thread/name/set", map[string]any{"threadId": thread, "name": title}, nil); err != nil {
+			return err
+		}
+		if model == "" && effort == "" {
+			return nil
+		}
+		settings := map[string]any{"threadId": thread}
+		if model != "" {
+			settings["model"] = model
+		}
+		if effort != "" {
+			settings["effort"] = effort
+		}
+		return call("thread/settings/update", settings, nil)
 	})
 	return thread, err
 }

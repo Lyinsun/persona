@@ -669,7 +669,7 @@ func (n *Node) spawnClaudeWith(id, cwd, launcher string, resume, spare bool, rou
 			interactive := n.assistantCLICommand(shell, launcher, cwd, itself, tuiArgs(full), env)
 			printCmd := n.assistantCLICommand(shell, launcher, cwd, itself, full, env)
 			cmd, tuiLine = n.assistantTUICommand(tuiSpec{Session: id, Cwd: cwd, Resume: resume, AcceptBypass: tuiMode == proto.ModeBypass,
-				ConfigDirs: slices.Compact(append([]string{envValue(env, "CLAUDE_CONFIG_DIR")}, n.claudeConfigDirs()...))}, interactive, printCmd)
+				ConfigDirs: slices.Compact(append([]string{envValue(env, "CLAUDE_CONFIG_DIR")}, n.claudeConfigDirs()...)), SubmitConfirm: execution.TUISubmitConfirm}, interactive, printCmd)
 		}
 	}
 	cmd, err = n.confineClaudeStart(writePolicy, cwd, cmd)

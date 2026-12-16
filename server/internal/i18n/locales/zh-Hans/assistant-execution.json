@@ -33,6 +33,7 @@
   "reason_not_assistant_capable": "{machine} 上的「{runtime}」不能用于 Persona 助手对话。",
   "reason_not_assistant_capable_general": "「{runtime}」不能用于 Persona 助手对话。",
   "err_channel_runs_nothing": "没有哪个运行时能用渠道「{channel}」提供的协议（{offers}），它也没有直连 API 端点。",
+  "err_channel_runtime_unknown": "渠道“{channel}”不运行 {runtime}。请选择它运行的运行时，或为它添加 {runtime} 使用的协议。",
   "err_rotate_manual": "渠道「{channel}」的密钥是手动填写的，不是从密钥提供方读取的，没有可重新读取的来源。请直接填写新密钥替换。",
   "err_pool_role": "更改执行能力池需要完整权限。",
   "err_pools_off": "执行能力池已关闭。要使用能力池，请开启 execution-pools 模块。",

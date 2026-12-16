@@ -515,6 +515,76 @@ public nonisolated struct RolePipelineSummarySwap: Codable, Hashable, Sendable {
     }
 }
 
+/// One parallel verification seat's state: pending (not started), running (its read-only Agent works), passed,
+/// changes (blocking findings), or failed (could not start or timed out).
+/// A value this app does not know decodes to .unknown with the raw value, and encodes back as it came.
+public nonisolated enum RolePipelineSeatState: Codable, Hashable, Sendable {
+    case pending
+    case running
+    case passed
+    case changes
+    case failed
+    /// A value this app does not know, kept as it came.
+    case unknown(String)
+
+    public static let all: [RolePipelineSeatState] = [.pending, .running, .passed, .changes, .failed]
+
+    public init(rawValue: String) {
+        switch rawValue {
+        case "pending": self = .pending
+        case "running": self = .running
+        case "passed": self = .passed
+        case "changes": self = .changes
+        case "failed": self = .failed
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    public var rawValue: String {
+        switch self {
+        case .pending: "pending"
+        case .running: "running"
+        case .passed: "passed"
+        case .changes: "changes"
+        case .failed: "failed"
+        case .unknown(let raw): raw
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self.init(rawValue: raw)
+        if case .unknown = self { TaskCoreWireDefects.unknownEnum?("RolePipelineSeatState", raw) }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
+    }
+}
+
+/// One read-only seat of a parallel verification group, projected compactly on the task list.
+public nonisolated struct RolePipelineSummarySeat: Codable, Hashable, Sendable {
+    public var role: CollaborationRoleSlug
+    public var state: RolePipelineSeatState
+
+    public init(role: CollaborationRoleSlug = CollaborationRoleSlug(""), state: RolePipelineSeatState = .unknown("")) {
+        self.role = role
+        self.state = state
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case role
+        case state
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.role = try c.decode(CollaborationRoleSlug.self, forKey: .role)
+        self.state = try c.decode(RolePipelineSeatState.self, forKey: .state)
+    }
+}
+
 public nonisolated struct RolePipelineSummaryStage: Codable, Hashable, Sendable {
     public var id: RolePipelineStageID
     public var kind: RolePipelineStageKind
@@ -523,8 +593,11 @@ public nonisolated struct RolePipelineSummaryStage: Codable, Hashable, Sendable 
     public var done: Bool?
     public var current: Bool?
     public var sentBack: Bool?
+    /// The parallel verification seats' roles and live states while the stage runs a verification group; absent on a
+    /// single-role stage.
+    public var verifySeats: [RolePipelineSummarySeat]?
 
-    public init(id: RolePipelineStageID = RolePipelineStageID(""), kind: RolePipelineStageKind = .unknown(""), role: CollaborationRoleSlug = CollaborationRoleSlug(""), runtime: String? = nil, done: Bool? = nil, current: Bool? = nil, sentBack: Bool? = nil) {
+    public init(id: RolePipelineStageID = RolePipelineStageID(""), kind: RolePipelineStageKind = .unknown(""), role: CollaborationRoleSlug = CollaborationRoleSlug(""), runtime: String? = nil, done: Bool? = nil, current: Bool? = nil, sentBack: Bool? = nil, verifySeats: [RolePipelineSummarySeat]? = nil) {
         self.id = id
         self.kind = kind
         self.role = role
@@ -532,6 +605,7 @@ public nonisolated struct RolePipelineSummaryStage: Codable, Hashable, Sendable 
         self.done = done
         self.current = current
         self.sentBack = sentBack
+        self.verifySeats = verifySeats
     }
 
     enum CodingKeys: String, CodingKey {
@@ -542,6 +616,7 @@ public nonisolated struct RolePipelineSummaryStage: Codable, Hashable, Sendable 
         case done
         case current
         case sentBack = "sent_back"
+        case verifySeats = "verify_seats"
     }
 
     public init(from decoder: Decoder) throws {
@@ -553,6 +628,7 @@ public nonisolated struct RolePipelineSummaryStage: Codable, Hashable, Sendable 
         self.done = try c.decodeIfPresent(Bool.self, forKey: .done)
         self.current = try c.decodeIfPresent(Bool.self, forKey: .current)
         self.sentBack = try c.decodeIfPresent(Bool.self, forKey: .sentBack)
+        self.verifySeats = try c.decodeIfPresent([RolePipelineSummarySeat].self, forKey: .verifySeats)
     }
 }
 

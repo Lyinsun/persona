@@ -8,8 +8,9 @@
 import { createContext, Suspense, useContext, useEffect, useRef, type ReactNode } from "react";
 import { useNativeState, type NativeLocal } from "./native-state";
 import { onDemand } from "../../lib/on-demand";
+import { mediaMatches, NARROW } from "../../lib/viewport";
 import { lazyPage } from "../../lib/lazy-page";
-import { openLink } from "../../lib/links";
+import { openLink as openExternalLink } from "../../lib/links";
 import { useLinkManager } from "../../lib/manager-choice";
 import { useGraphNarrowLab } from "../../lib/labs";
 import { blocks, initials, isHttps, numberProblem, percent, toneOf } from "../../lib/extension-ui-presentation";
@@ -90,7 +91,7 @@ export interface ViewHandlers extends V6Handlers {
   setValue: (name: string, v: string) => void;
   /** The id of the action under way ("" none). */
   busy: string;
-  onPress: (a: UIAction, destructive?: boolean) => void;
+  onPress: (a: UIAction, destructive?: boolean, picked?: () => void) => void;
   onChoose: (item: UIItem, value: string) => void;
   /** A section's "Load more" (by scrolling to it or pressing it). */
   onMore?: (more: UIMore) => void;
@@ -113,6 +114,8 @@ export interface ViewHandlers extends V6Handlers {
   nativeAvailable?: () => boolean;
   nativeFetch?: (a: UIAction, values?: Record<string, string>) => Promise<import("../../lib/extension-ui").UIActionResult | null>;
   local?: NativeLocal;
+  /** A file or navigation item was picked in a split view's side pane. */
+  onPicked?: () => void;
   /** Native-only vocabulary supplement; undefined delegates to the unchanged legacy drawing. */
   renderItem?: (item: UIItem, handlers: ViewHandlers) => ReactNode | undefined;
   /** An assistant card's html component (#4215): drawn only by a caller that runs it; extensions never pass this. */
@@ -173,7 +176,7 @@ function sideLabel(sections: UISection[], model: UIView["model"]): string {
 
 /**
  * A split view (UI version 4): wide, the side pane's sections in a column at the start that stays in view, the rest
- * beside it; narrow, the side pane folds into a bar on top that opens in place (and closes once a file is picked).
+ * beside it; narrow, the side pane folds into a bar on top that opens in place (and closes once a file or navigation item is picked).
  */
 function SplitSections({ view, ...handlers }: ViewHandlers & { view: UIView }) {
   const sections = view.sections.map((section, index) => ({ section, index }))
@@ -182,12 +185,17 @@ function SplitSections({ view, ...handlers }: ViewHandlers & { view: UIView }) {
   const main = sections.filter(({ section }) => section.pane !== "side");
   const [open, setOpen] = useNativeState(handlers.local, "side-open", false);
   const label = sideLabel(side.map(({ section }) => section), handlers.model);
-  const picked = () => setOpen(false);
+  const toggleRef = useRef<HTMLButtonElement>(null);
+  const picked = () => {
+    if (open && mediaMatches(NARROW)) toggleRef.current?.focus({ preventScroll: true });
+    setOpen(false);
+  };
   return (
     <div className="flex flex-col gap-4 lg:grid lg:grid-cols-[minmax(240px,300px)_minmax(0,1fr)] lg:items-start lg:gap-5">
       {side.length > 0 && (
         <aside aria-label={label} className="min-w-0 lg:sticky lg:top-4 lg:max-h-[calc(100dvh-8rem)] lg:overflow-y-auto lg:rounded-card lg:bg-surface lg:shadow-card">
           <button
+            ref={toggleRef}
             type="button"
             onClick={() => setOpen((o) => !o)}
             aria-expanded={open}
@@ -223,8 +231,6 @@ interface SectionProps extends ViewHandlers {
   bare?: boolean;
   /** UI version 8: in a card of a columns view (ViewBody8.tsx draws the card and the title): no card of its own. */
   card?: boolean;
-  /** A file was picked in the side pane. */
-  onPicked?: () => void;
 }
 
 /** The components drawn as cards of their own, one under another, not inside the section's card. */
@@ -481,6 +487,10 @@ function Item(props: Omit<SectionProps, "section" | "embedded" | "onMore" | "bar
 function NativeItem({ item: it, compact, unified, values, setValue, busy, onPress, onChoose, canPress, chosen, locked, onAct, onPicked, draft, composerDraft, local, nativeFetch, nativeAvailable, renderHtml, model, onModelChange, exportMode, readOnly, ...v6 }: Omit<SectionProps, "section" | "embedded" | "onMore" | "bare"> & { item: UIItem }) {
   const manager = useLinkManager();
   const pressable = (a: UIAction) => (canPress ? canPress(a) : true);
+  const openLink = (url: string, title?: string, targetManager?: string) => {
+    openExternalLink(url, title, targetManager);
+    onPicked?.();
+  };
   const tiles = { glyphs: ROW_ICON, busy, onPress, canPress, ...v6 };
   const code = { act: onAct ?? ((a: UIAction) => onPress(a)), busy: locked ? busy || "stream-locked" : busy, reveal: revealDiff, local, fetch: nativeFetch, canFetch: nativeAvailable };
   switch (it.type) {
@@ -596,7 +606,7 @@ function NativeItem({ item: it, compact, unified, values, setValue, busy, onPres
       );
     }
     case "row":
-      return <Row item={it} busy={busy} onPress={onPress} pressable={pressable} chosen={chosen} h={v6} />;
+      return <Row item={it} busy={busy} onPress={onPress} pressable={pressable} chosen={chosen} onPicked={onPicked} h={v6} />;
     case "button":
       return (
         <div className={unified ? "p-v14-action-row" : "px-4 py-2.5"}>
@@ -612,7 +622,7 @@ function NativeItem({ item: it, compact, unified, values, setValue, busy, onPres
           target="_blank"
           rel="noreferrer noopener"
           onClick={(e) => {
-            if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey) return;
+            if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
             e.preventDefault();
             openLink(it.url!, it.title, manager);
           }}
@@ -893,8 +903,15 @@ function RowLead({ item, onImageFailed }: { item: UIItem; onImageFailed?: () => 
  * action. UI version 6: a switch or a stepper at its end (a slider on a line under it), and its extra actions in a
  * menu (right click, a long press, the … button). The control and the … sit beside the row's button, never in it.
  */
-function Row({ item: it, busy, onPress, pressable, chosen, h }: { item: UIItem; busy: string; onPress: ViewHandlers["onPress"]; pressable: (a: UIAction) => boolean; chosen?: string; h: V6Handlers }) {
-  const menu = useRowMenu(it.actions, ROW_ICON, onPress, !busy);
+function Row({ item: it, busy, onPress: press, pressable, chosen, onPicked, h }: { item: UIItem; busy: string; onPress: ViewHandlers["onPress"]; pressable: (a: UIAction) => boolean; chosen?: string; onPicked?: () => void; h: V6Handlers }) {
+  const menu = useRowMenu(it.actions, ROW_ICON, press, !busy);
+  const onPress = onPicked
+    ? (action: UIAction) => {
+        if (busy || !pressable(action)) return;
+        press(action);
+        onPicked();
+      }
+    : press;
   const pinned = usePinnedCardLook();
   const c = it.control;
   const slider = c?.kind === "slider";

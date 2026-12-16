@@ -9,6 +9,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/relaypriority"
 	"github.com/nwverse/persona/server/internal/channel"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -187,20 +188,20 @@ func (a channelAdmission) run(s *Service) {
 		}
 	}
 	delivery := channelDelivery{store: a.store, sequence: a.seq, key: a.reservation.key}
+	backoff := relaypriority.NewIdleBackoff(5*time.Second, 30*time.Second)
 	for ctx.Err() == nil {
 		if err := s.deliverChannelAdmission(ctx, &delivery); err == nil {
 			return
 		} else if errors.Is(err, errChannelAdmissionChanged) {
+			backoff.Reset()
 			continue // check the row immediately after a concurrent unbind or checkpoint
 		} else {
 			s.logf("channels: deliver admission %d: %v", a.seq, err)
 		}
-		timer := time.NewTimer(5 * time.Second)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-		case <-timer.C:
+		if !backoff.Wait(ctx, nil) {
+			return
 		}
+		backoff.Next(false)
 	}
 }
 

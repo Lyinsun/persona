@@ -1,9 +1,12 @@
 package shellread
 
 import (
-	"regexp"
 	"strings"
+
+	"github.com/nwverse/persona/server/internal/lazyre"
 )
+
+var awkSafePrintRe = lazyre.New(`^(?:NR *(?:==|!=|<=|>=|<|>) *[0-9]+ *)?\{ *print +(?:\$(?:[0-9]+|NF)|NR|NF)(?: *, *(?:\$(?:[0-9]+|NF)|NR|NF))* *;? *\}$`)
 
 // StreamFilter accepts only projections over stdin. No file operands, programs,
 // module imports, environment lookups or options taking external inputs.
@@ -11,26 +14,516 @@ func StreamFilter(w []string) bool {
 	if len(w) == 0 {
 		return false
 	}
-	match := func(pattern, value string) bool { ok, _ := regexp.MatchString("^("+pattern+")$", value); return ok }
 	a := w[1:]
 	switch w[0] {
 	case "cat":
-		return len(a) == 0
+		return stdinCat(a)
 	case "wc":
-		return len(a) == 0 || len(a) == 1 && match("-[clwm]+", a[0])
-	case "head", "tail":
-		return len(a) == 0 || len(a) == 2 && a[0] == "-n" && match("[0-9]+", a[1]) || len(a) == 1 && match("-n?[0-9]+", a[0])
+		return stdinWC(a)
+	case "head":
+		return stdinHeadTail(a, false)
+	case "tail":
+		return stdinHeadTail(a, true)
 	case "grep", "egrep", "fgrep", "rg":
-		for len(a) > 1 && match("-[iqvncFEw]+", a[0]) {
-			a = a[1:]
-		}
-		return len(a) == 1 && a[0] != "" && !strings.HasPrefix(a[0], "-")
+		return stdinGrep(a)
 	case "jq":
 		return stdinJq(a)
 	case "sed":
-		return len(a) == 2 && a[0] == "-n" && match("([0-9]+(,([0-9]+|[$]))?)?[pq]", a[1])
+		return stdinSed(a)
 	case "awk":
-		return len(a) == 1 && match("\\{ *print +[$][0-9]+( *, *[$][0-9]+)* *\\}", a[0])
+		return stdinAwk(a)
 	}
 	return false
+}
+
+func allShortIn(arg, allowed string) bool {
+	if len(arg) < 2 || arg[0] != '-' || arg[1] == '-' {
+		return false
+	}
+	for i := 1; i < len(arg); i++ {
+		if strings.IndexByte(allowed, arg[i]) < 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func stdinCat(args []string) bool {
+	for _, a := range args {
+		if allShortIn(a, "nbsvetETA") {
+			continue
+		}
+		switch a {
+		case "--number", "--number-nonblank", "--squeeze-blank",
+			"--show-ends", "--show-tabs", "--show-nonprinting", "--show-all":
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func stdinWC(args []string) bool {
+	for _, a := range args {
+		if allShortIn(a, "clwmL") {
+			continue
+		}
+		switch a {
+		case "--bytes", "--lines", "--words", "--chars", "--max-line-length":
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func validHeadTailCount(v string, isTail bool) bool {
+	if isTail && strings.HasPrefix(v, "+") {
+		return digits(v[1:])
+	}
+	return digits(v)
+}
+
+func stdinHeadTail(args []string, isTail bool) bool {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch a {
+		case "-q", "--quiet", "--silent":
+			continue
+		case "-n", "-c", "--lines", "--bytes":
+			if i+1 >= len(args) || !validHeadTailCount(args[i+1], isTail) {
+				return false
+			}
+			i++
+			continue
+		}
+		if v, ok := strings.CutPrefix(a, "-n"); ok && validHeadTailCount(v, isTail) {
+			continue
+		}
+		if v, ok := strings.CutPrefix(a, "-c"); ok && validHeadTailCount(v, isTail) {
+			continue
+		}
+		if v, ok := strings.CutPrefix(a, "--lines="); ok && validHeadTailCount(v, isTail) {
+			continue
+		}
+		if v, ok := strings.CutPrefix(a, "--bytes="); ok && validHeadTailCount(v, isTail) {
+			continue
+		}
+		if strings.HasPrefix(a, "-") && len(a) > 1 && digits(a[1:]) {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func stdinGrep(args []string) bool {
+	const shortBool = "iqvncFEwohxsLl"
+	readVal := func(i int, val string, inline bool) (int, string, bool) {
+		if inline {
+			return i, val, val != ""
+		}
+		if i+1 >= len(args) {
+			return i, "", false
+		}
+		return i + 1, args[i+1], args[i+1] != ""
+	}
+	afterEnd, patternSeen := false, false
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if !afterEnd && a == "--" {
+			afterEnd = true
+			continue
+		}
+		if !afterEnd && strings.HasPrefix(a, "--") {
+			flag, val, inline := strings.Cut(a, "=")
+			switch flag {
+			case "--ignore-case", "--invert-match", "--line-number", "--count",
+				"--files-with-matches", "--quiet", "--silent", "--extended-regexp",
+				"--fixed-strings", "--word-regexp", "--line-regexp", "--only-matching",
+				"--no-filename", "--with-filename":
+				if inline {
+					return false
+				}
+			case "--color":
+				if !inline || (val != "never" && val != "auto") {
+					return false
+				}
+			case "--regexp":
+				var ok bool
+				if i, _, ok = readVal(i, val, inline); !ok {
+					return false
+				}
+				patternSeen = true
+			case "--max-count", "--after-context", "--before-context", "--context":
+				var ok bool
+				if i, val, ok = readVal(i, val, inline); !ok || !digits(val) {
+					return false
+				}
+			default:
+				return false
+			}
+			continue
+		}
+		if !afterEnd && strings.HasPrefix(a, "-") && len(a) > 1 {
+			for j := 1; j < len(a); j++ {
+				ch := a[j]
+				switch ch {
+				case 'e', 'm', 'A', 'B', 'C':
+					val := a[j+1:]
+					var ok bool
+					if i, val, ok = readVal(i, val, val != ""); !ok || (ch != 'e' && !digits(val)) {
+						return false
+					}
+					if ch == 'e' {
+						patternSeen = true
+					}
+					j = len(a)
+				default:
+					if strings.IndexByte(shortBool, ch) < 0 {
+						return false
+					}
+				}
+			}
+			continue
+		}
+		if patternSeen || a == "" {
+			return false
+		}
+		patternSeen = true
+	}
+	return patternSeen
+}
+
+func stdinAwk(args []string) bool {
+	if len(args) == 0 {
+		return false
+	}
+	if args[0] == "-F" {
+		if len(args) != 3 || args[1] == "" || strings.ContainsRune(args[1], 0) {
+			return false
+		}
+		args = args[2:]
+	} else if strings.HasPrefix(args[0], "-F") && len(args[0]) > 2 {
+		if strings.ContainsRune(args[0][2:], 0) {
+			return false
+		}
+		args = args[1:]
+	}
+	return len(args) == 1 && awkSafePrintRe.MatchString(args[0])
+}
+
+func stdinSed(args []string) bool {
+	var scripts []string
+	hasE := false
+	seenPos := false
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if !seenPos && strings.HasPrefix(a, "--") {
+			flag, val, inline := strings.Cut(a, "=")
+			switch flag {
+			case "--quiet", "--silent", "--regexp-extended", "--unbuffered":
+				if inline {
+					return false
+				}
+			case "--expression":
+				if !inline {
+					if i+1 >= len(args) {
+						return false
+					}
+					i++
+					val = args[i]
+				}
+				hasE = true
+				scripts = append(scripts, val)
+			default:
+				return false
+			}
+			continue
+		}
+		if !seenPos && strings.HasPrefix(a, "-") && len(a) > 1 {
+			for j := 1; j < len(a); j++ {
+				switch a[j] {
+				case 'n', 'E', 'r', 'u':
+				case 'e':
+					val := a[j+1:]
+					if val == "" {
+						if i+1 >= len(args) {
+							return false
+						}
+						i++
+						val = args[i]
+					}
+					hasE = true
+					scripts = append(scripts, val)
+					j = len(a)
+				default:
+					return false
+				}
+			}
+			continue
+		}
+		if seenPos || hasE {
+			return false
+		}
+		seenPos = true
+		scripts = append(scripts, a)
+	}
+	if len(scripts) == 0 {
+		return false
+	}
+	for _, sc := range scripts {
+		if !isSafeSedFilterScript(sc) {
+			return false
+		}
+	}
+	return true
+}
+
+func isSafeSedFilterScript(s string) bool {
+	if strings.ContainsAny(s, "\r\n\x00") {
+		return false
+	}
+	skipWS := func(i int) int {
+		for i < len(s) && (s[i] == ' ' || s[i] == '\t') {
+			i++
+		}
+		return i
+	}
+	scanBracket := func(start int, delim byte) (int, bool) {
+		j := start + 1
+		if j < len(s) && s[j] == '^' {
+			j++
+		}
+		if j < len(s) && s[j] == ']' {
+			j++
+		}
+		for j < len(s) {
+			switch s[j] {
+			case '\\':
+				if j+1 >= len(s) || s[j+1] == ']' || s[j+1] == delim {
+					return len(s), false
+				}
+				j += 2
+			case '[':
+				if j+1 < len(s) && (s[j+1] == ':' || s[j+1] == '.' || s[j+1] == '=') {
+					if s[j+1] != ':' {
+						return len(s), false
+					}
+					j += 2
+					body := j
+					closed := false
+					for j+1 < len(s) {
+						if s[j] == ':' && s[j+1] == ']' {
+							switch s[body:j] {
+							case "alnum", "alpha", "blank", "cntrl", "digit", "graph",
+								"lower", "print", "punct", "space", "upper", "xdigit":
+							default:
+								return len(s), false
+							}
+							j += 2
+							closed = true
+							break
+						}
+						if s[j] < 'a' || s[j] > 'z' {
+							return len(s), false
+						}
+						j++
+					}
+					if !closed {
+						return len(s), false
+					}
+					continue
+				}
+				j++
+			case ']':
+				return j + 1, true
+			default:
+				j++
+			}
+		}
+		return len(s), false
+	}
+	scanSection := func(start int, delim byte, regex bool) (int, bool) {
+		for i := start; i < len(s); i++ {
+			switch s[i] {
+			case '\\':
+				if i+1 >= len(s) {
+					return len(s), false
+				}
+				i++
+			case '[':
+				if regex {
+					next, ok := scanBracket(i, delim)
+					if !ok {
+						return len(s), false
+					}
+					i = next - 1
+				} else if s[i] == delim {
+					return i + 1, true
+				}
+			default:
+				if s[i] == delim {
+					return i + 1, true
+				}
+			}
+		}
+		return len(s), false
+	}
+	scanAddr := func(i int) (int, bool) {
+		if i >= len(s) {
+			return i, false
+		}
+		switch {
+		case s[i] >= '0' && s[i] <= '9':
+			for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+				i++
+			}
+			if i < len(s) && s[i] == '~' {
+				i++
+				if i >= len(s) || s[i] < '0' || s[i] > '9' {
+					return i, false
+				}
+				for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+					i++
+				}
+			}
+			return i, true
+		case s[i] == '$':
+			return i + 1, true
+		case s[i] == '/':
+			next, ok := scanSection(i+1, '/', true)
+			if !ok {
+				return len(s), false
+			}
+			for next < len(s) && (s[next] == 'I' || s[next] == 'M') {
+				next++
+			}
+			return next, true
+		case s[i] == '\\':
+			if i+1 >= len(s) || strings.IndexByte("|#@:,", s[i+1]) < 0 {
+				return len(s), false
+			}
+			next, ok := scanSection(i+2, s[i+1], true)
+			if !ok {
+				return len(s), false
+			}
+			for next < len(s) && (s[next] == 'I' || s[next] == 'M') {
+				next++
+			}
+			return next, true
+		default:
+			return i, false
+		}
+	}
+
+	depth, cmdCount := 0, 0
+	for i := 0; i < len(s); {
+		for i < len(s) && (s[i] == ' ' || s[i] == '\t' || s[i] == ';') {
+			i++
+		}
+		if i >= len(s) {
+			break
+		}
+		if s[i] == '}' {
+			if depth == 0 {
+				return false
+			}
+			depth--
+			i++
+			continue
+		}
+		hasAddr := false
+		if next, ok := scanAddr(i); ok {
+			hasAddr = true
+			i = skipWS(next)
+			if i < len(s) && s[i] == ',' {
+				i = skipWS(i + 1)
+				if i < len(s) && (s[i] == '+' || s[i] == '~') {
+					i++
+					if i >= len(s) || s[i] < '0' || s[i] > '9' {
+						return false
+					}
+					for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+						i++
+					}
+				} else if next2, ok := scanAddr(i); ok {
+					i = next2
+				} else {
+					return false
+				}
+			}
+		} else if s[i] == '/' || s[i] == '\\' {
+			return false
+		}
+		i = skipWS(i)
+		if i < len(s) && s[i] == '!' {
+			if !hasAddr {
+				return false
+			}
+			i = skipWS(i + 1)
+		}
+		if i >= len(s) {
+			return false
+		}
+		switch s[i] {
+		case '{':
+			depth++
+			i++
+		case 'p', 'P', 'd', 'D', 'q', 'Q', '=', 'n', 'N', 'h', 'H', 'g', 'G', 'x', 'z':
+			cmdCount++
+			i = skipWS(i + 1)
+			if i < len(s) && s[i] != ';' && s[i] != '}' {
+				return false
+			}
+		case 's':
+			if i+1 >= len(s) || strings.IndexByte("/|#@:,", s[i+1]) < 0 {
+				return false
+			}
+			delim := s[i+1]
+			next, ok := scanSection(i+2, delim, true)
+			if !ok {
+				return false
+			}
+			next, ok = scanSection(next, delim, false)
+			if !ok {
+				return false
+			}
+			i = next
+			for i < len(s) {
+				c := s[i]
+				if c == 'g' || c == 'i' || c == 'I' || c == 'm' || c == 'M' || c == 'p' || (c >= '0' && c <= '9') {
+					i++
+					continue
+				}
+				break
+			}
+			cmdCount++
+			i = skipWS(i)
+			if i < len(s) && s[i] != ';' && s[i] != '}' {
+				return false
+			}
+		case 'y':
+			if i+1 >= len(s) || strings.IndexByte("/|#@:,", s[i+1]) < 0 {
+				return false
+			}
+			delim := s[i+1]
+			next, ok := scanSection(i+2, delim, false)
+			if !ok {
+				return false
+			}
+			next, ok = scanSection(next, delim, false)
+			if !ok {
+				return false
+			}
+			cmdCount++
+			i = skipWS(next)
+			if i < len(s) && s[i] != ';' && s[i] != '}' {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return depth == 0 && cmdCount > 0
 }

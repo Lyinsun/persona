@@ -11,6 +11,8 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+
+	"github.com/nwverse/persona/server/internal/node/managedworkspace"
 )
 
 // processCwdsIn is shared by automatic reclaim and the legacy path adapter.
@@ -26,7 +28,7 @@ func processCwdInside(ctx context.Context, dir string) (bool, error) {
 	case "darwin":
 		cwds, err = lsofCwds(ctx)
 	case "linux":
-		cwds, err = procCwds()
+		cwds, err = managedworkspace.ProcCwds()
 	default:
 		return false, errors.New("no process listing on " + runtime.GOOS)
 	}
@@ -73,46 +75,4 @@ func parseLsofCwds(out []byte, self int) []string {
 		}
 	}
 	return cwds
-}
-
-// procCwds checks visible processes, including all readable processes of the
-// signed-in user. A same-user process whose cwd cannot be read is unknown.
-func procCwds() ([]string, error) {
-	entries, err := os.ReadDir("/proc")
-	if err != nil {
-		return nil, err
-	}
-	self := strconv.Itoa(os.Getpid())
-	uid := strconv.Itoa(os.Geteuid())
-	var cwds []string
-	var incomplete error
-	for _, e := range entries {
-		if _, err := strconv.Atoi(e.Name()); err != nil || e.Name() == self {
-			continue
-		}
-		pid := filepath.Join("/proc", e.Name())
-		cwd, err := os.Readlink(filepath.Join(pid, "cwd"))
-		if err == nil {
-			cwds = append(cwds, cwd)
-		} else if !errors.Is(err, os.ErrNotExist) {
-			if !errors.Is(err, os.ErrPermission) {
-				incomplete = err
-				continue
-			}
-			status, readErr := os.ReadFile(filepath.Join(pid, "status"))
-			if errors.Is(readErr, os.ErrNotExist) {
-				continue
-			}
-			if readErr != nil {
-				incomplete = readErr
-				continue
-			}
-			_, uidLine, found := strings.Cut(string(status), "\nUid:")
-			fields := strings.Fields(strings.SplitN(uidLine, "\n", 2)[0])
-			if !found || len(fields) < 2 || fields[0] == uid || fields[1] == uid {
-				incomplete = err
-			}
-		}
-	}
-	return cwds, incomplete
 }

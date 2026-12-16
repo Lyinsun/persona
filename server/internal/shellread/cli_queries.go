@@ -469,10 +469,40 @@ func TreeReads(w []string) bool {
 	if len(w) == 0 || w[0] != "tree" {
 		return false
 	}
+	afterEnd := false
 	for i := 1; i < len(w); i++ {
-		if w[i] == "-L" && i+1 < len(w) && digits(w[i+1]) {
+		if afterEnd {
+			continue
+		}
+		if w[i] == "--" {
+			afterEnd = true
+			continue
+		}
+		if w[i] == "-L" {
+			if i+1 >= len(w) || !digits(w[i+1]) {
+				return false
+			}
 			i++
 			continue
+		}
+		if v, ok := strings.CutPrefix(w[i], "-L"); ok && digits(v) {
+			continue
+		}
+		if w[i] == "-I" || w[i] == "-P" {
+			if i+1 >= len(w) || w[i+1] == "" || strings.HasPrefix(w[i+1], "-") {
+				return false
+			}
+			i++
+			continue
+		}
+		if strings.HasPrefix(w[i], "--") {
+			switch w[i] {
+			case "--dirsfirst", "--filesfirst", "--noreport", "--gitignore", "--prune",
+				"--si", "--du", "--ignore-case", "--matchdirs":
+				continue
+			default:
+				return false
+			}
 		}
 		if strings.HasPrefix(w[i], "-") && !treeFlag.MatchString(w[i]) {
 			return false

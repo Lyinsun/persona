@@ -63,19 +63,21 @@ func SuppressesCopies(res assistantwire.NotifyResult) bool {
 }
 
 // Missed is why no device took the notice res answers for, "" when one did or the hub did not say (a hub before it
-// reported devices: counted as before, an interruption).
+// reported devices: counted as before, an interruption). A notice the hub deliberately suppressed is missed whatever
+// its device count says: a hold that still reports devices, or a hold or delivery drop from a hub that reports no
+// device count at all, never interrupted the owner (SuppressesCopies), so it is never counted as one.
 func Missed(res assistantwire.NotifyResult) string {
 	switch {
 	case res.Queued:
 		return MissedHubAway
-	case res.Devices != nil && *res.Devices > 0:
-		return ""
-	case res.Reason == ReasonMuted || res.Reason == ReasonNotifyCooldown:
-		return res.Reason
-	case res.Devices == nil:
-		return ""
 	case res.Held:
 		return MissedHeld
+	case res.Reason == ReasonMuted || res.Reason == ReasonNotifyCooldown:
+		return res.Reason
+	case res.Devices != nil && *res.Devices > 0:
+		return ""
+	case res.Devices == nil:
+		return ""
 	case res.Kept > 0:
 		return MissedKept
 	case res.Reason == MissedFiltered:

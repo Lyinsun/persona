@@ -324,7 +324,7 @@ func TestScanPortsLeavesOutAgentBehindAWrapper(t *testing.T) {
 		// Only the wrapper is reported. Resolve the Agent from the process tree before listing sockets.
 		for _, cmd := range []string{"agy", "codex", "traex", "omp", "claude", "2.1.330"} {
 			procs := map[int]proc{wrapper: {cmd: "bwrap"}, agent: {ppid: wrapper, cmd: cmd}, server: {ppid: agent, cmd: "node"}}
-			found, err := scanListeners(context.Background(), procs, map[string][]int{"pane": {wrapper}}, nil, lsofListeners)
+			found, err := scanListeners(context.Background(), procs, map[string][]int{"pane": {wrapper}}, nil, defaultOSListeners)
 			if err != nil || slices.ContainsFunc(found["pane"], func(l listener) bool { return l.port == port }) != child {
 				t.Errorf("%s child=%t: listeners = %v, %v", cmd, child, found, err)
 			}

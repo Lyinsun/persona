@@ -1215,9 +1215,11 @@ func (m *Machine) onEvent(event string, params json.RawMessage) {
 	if event == "hook.event" && m.spooled.repeat(params) {
 		return // replayed twice by a resident node (spooldedupe.go)
 	}
+	var patchedList []proto.Session
+	var patchedRaws []string
 	patched := false
 	if event == nodeproto.EventSessionsPatch { // the rows that changed: taken as the whole list they make (session_list_patch.go)
-		full, ask := m.listBase.apply(params)
+		full, list, raws, ask := m.listBase.apply(params)
 		if full == nil {
 			if ask {
 				m.d.logf("[%s] a sessions.patch did not apply to the last list: asking the node for its whole list", m.cfg.ID)
@@ -1225,7 +1227,7 @@ func (m *Machine) onEvent(event string, params json.RawMessage) {
 			}
 			return
 		}
-		event, params, patched = "sessions.changed", full, true
+		event, params, patched, patchedList, patchedRaws = "sessions.changed", full, true, list, raws
 	}
 	m.noteClosed(event, params)
 	switch event {
@@ -1247,7 +1249,15 @@ func (m *Machine) onEvent(event string, params json.RawMessage) {
 	case "sessions.changed":
 		m.sessionsEventMu.Lock()
 		defer m.sessionsEventMu.Unlock() // held through OnEvent and forward below
-		if list, raws, ok := m.decodeSessions(params); !ok {
+		var list []proto.Session
+		var raws []string
+		var ok bool
+		if patched && patchedList != nil {
+			list, raws, ok = patchedList, patchedRaws, true
+		} else {
+			list, raws, ok = m.decodeSessions(params)
+		}
+		if !ok {
 			m.listBase.forget()
 		} else {
 			m.listBase.take(list, raws, patched)

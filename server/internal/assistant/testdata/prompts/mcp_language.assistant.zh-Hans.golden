@@ -3908,7 +3908,7 @@
   },
   {
     "name": "task_review",
-    "description": "Review criteria/findings/scope; evidence.wake_on for replies. Park external waits with evidence.watch. Avoid Monitor/sleep polling. Rules: persona-work references/task-review.md. needs_user also needs prior_decision (or none) and new_context. 方案/建议：开落地子待办或发卡问是否落地。",
+    "description": "Review tasks. Use evidence.wake_on for replies. Rules: persona-work references/task-review.md. 方案/建议：开落地子待办或发卡问是否落地。",
     "input_schema": {
       "type": "object",
       "required": [
@@ -3930,7 +3930,8 @@
                 "type": "string"
               },
               "url": {
-                "type": "string"
+                "type": "string",
+                "description": "A public http(s) URL, or an absolute .md/.markdown/.txt report path (or file:// URL) strictly inside the manager scratch directory, the configured artifact root or the owner .scratch directory. The hub copies such a report into task-private storage and turns it into a rendered report page; out-of-root, missing or unsupported paths are rejected instead of dropped."
               }
             }
           }
@@ -4007,6 +4008,10 @@
             "repeated_error",
             "low_roi_edge"
           ]
+        },
+        "quality_defect": {
+          "type": "boolean",
+          "description": "For substantive_new: unmet existing criterion or worker-caused defect."
         },
         "checks": {
           "type": "array",
@@ -4134,7 +4139,7 @@
         },
         "until": {
           "type": "string",
-          "description": "duration/RFC3339"
+          "description": "Up to 14 days. For a later date use waiting_on=date and evidence.target with the owner decision ID matching the RFC3339 date."
         },
         "recheck_url_if_approval_required": {
           "type": "string",
@@ -5967,6 +5972,158 @@
           "type": "string"
         },
         "label": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "defer_loading": true
+  },
+  {
+    "name": "bgjob_register",
+    "description": "Monitor one history import for this supervisor. Shadow records observations silently. Use a short title without secrets.",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "title",
+        "probe_kind",
+        "probe_target",
+        "probe_spec"
+      ],
+      "properties": {
+        "probe_kind": {
+          "type": "string",
+          "enum": [
+            "builtin"
+          ]
+        },
+        "probe_target": {
+          "type": "string",
+          "enum": [
+            "kb_history"
+          ]
+        },
+        "probe_spec": {
+          "type": "object",
+          "required": [
+            "source"
+          ],
+          "properties": {
+            "source": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        "title": {
+          "type": "string"
+        },
+        "todo_id": {
+          "type": "string"
+        },
+        "poll_interval_sec": {
+          "type": "integer"
+        },
+        "step_timeout_sec": {
+          "type": "integer"
+        },
+        "max_rest_sec": {
+          "type": "integer"
+        },
+        "escalate_after_sec": {
+          "type": "integer"
+        },
+        "require_cursor_move": {
+          "type": "boolean"
+        },
+        "shadow": {
+          "type": "boolean"
+        },
+        "enabled": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "defer_loading": true
+  },
+  {
+    "name": "bgjob_update",
+    "description": "Change monitoring for your job. Set shadow false to notify or enabled false to stop monitoring.",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "job_id"
+      ],
+      "properties": {
+        "job_id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "todo_id": {
+          "type": "string"
+        },
+        "poll_interval_sec": {
+          "type": "integer"
+        },
+        "step_timeout_sec": {
+          "type": "integer"
+        },
+        "max_rest_sec": {
+          "type": "integer"
+        },
+        "escalate_after_sec": {
+          "type": "integer"
+        },
+        "require_cursor_move": {
+          "type": "boolean"
+        },
+        "shadow": {
+          "type": "boolean"
+        },
+        "enabled": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "defer_loading": true
+  },
+  {
+    "name": "bgjob_status",
+    "description": "Read one job or list your jobs and incidents.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "job_id": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "defer_loading": true
+  },
+  {
+    "name": "bgjob_ack",
+    "description": "Acknowledge your current incident, or snooze until an RFC 3339 time within 24 hours.",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "job_id"
+      ],
+      "properties": {
+        "job_id": {
+          "type": "string"
+        },
+        "incident_seq": {
+          "type": "integer"
+        },
+        "until": {
+          "type": "string"
+        },
+        "note": {
           "type": "string"
         }
       },

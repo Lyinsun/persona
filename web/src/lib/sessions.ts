@@ -3,7 +3,7 @@ import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { credentialOwner, errorText } from "./api";
 import { CompleteSessions } from "./complete-sessions";
 import { afterFirstMessages, isMainFirstScreenPending } from "./first-screen-gate";
-import { heldOnlyNeeds } from "./attention";
+import { heldOnlyNeeds } from "./attention-reads";
 import { supervisorHeldOnly } from "./supervisor-held";
 import { activityOf, backgroundWaiting, stateOf } from "./format";
 import { legacyAgentViews } from "./legacy-agent-view";

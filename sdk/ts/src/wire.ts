@@ -7851,6 +7851,11 @@ export interface ConnectorHistoryPage {
   more?: boolean;
   unreadable?: boolean;
   /**
+   * On an unreadable page only, true certifies that no visibility or exclusion policy restricts reuse of cached
+   * search hits for this account and chat. Omit or return false when restricted or uncertain.
+   */
+  cached_anchors_allowed?: boolean;
+  /**
    * The range cannot be read in the current history mode; the caller keeps its cursor and does not mark the
    * conversation done.
    */

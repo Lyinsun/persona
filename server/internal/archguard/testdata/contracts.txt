@@ -8,12 +8,14 @@ extensions/imessage/reader/internal/wire
 extensions/lark/botcodec/internal/wire
 extensions/lark/larkauth/internal/wire
 extensions/lark/syncalgo/internal/wire
+extensions/knowledge-history/bgjobwire
 extensions/mail/internal/wire
 internal/agentviewwire
 internal/aiwire
 internal/assistant/askround/askroundwire
 internal/assistant/todo/timeline/timelinewire
 internal/assistantwire
+internal/bgjobwire
 internal/buswire
 internal/changelogwire
 internal/cliwire

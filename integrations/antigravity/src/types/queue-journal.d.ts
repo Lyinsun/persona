@@ -25,6 +25,7 @@ declare module "*/runtime-sdk/lib/queue-journal.js" {
     replace(id: string, before: Input<Marker>[], after: Input<Marker>[]): void;
     dispatch(id: string, input: Input<Marker>, marker: Marker): void;
     confirm(id: string, matches: Map<Input<Marker>, Echo>): Input<Marker>[] | undefined;
+    amend(id: string, updates: Map<string, Echo>): Input<Marker>[] | undefined;
     state(id: string): QueueState<Marker, Echo> | undefined;
     unavailable(id: string): boolean;
     clear(id: string): void;

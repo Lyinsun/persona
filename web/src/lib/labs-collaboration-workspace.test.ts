@@ -4,6 +4,7 @@ import { api, ApiError } from "./api";
 import { parseDocument } from "./configuration/contract";
 import { collaborationRolesSettingsHref, collaborationWorkspaceLabsSource } from "./labs-collaboration-workspace";
 import { MANAGER_HEADER } from "./manager-choice";
+import { COLLABORATION_ROLES_SETTINGS_ANCHOR } from "./settings-href";
 import { onHubEvent, patchAssistant } from "./store";
 
 const { selection } = vi.hoisted(() => ({ selection: { manager: "work" } }));
@@ -169,7 +170,8 @@ it("refreshes only on settings events for its assistant", () => {
   expect(changed).toHaveBeenCalledTimes(1);
 });
 
-it("links to the collaboration roles card on the Models uses page", () => {
-  expect(collaborationRolesSettingsHref("work"))
-    .toBe("/settings?tab=models&manager=work&view=uses#settings-collaboration-roles");
+it("links to the collaboration roles editor anchor on the Models uses page", () => {
+  const href = collaborationRolesSettingsHref("work");
+  expect(href).toBe(`/settings?tab=models&manager=work&view=uses#${COLLABORATION_ROLES_SETTINGS_ANCHOR}`);
+  expect(COLLABORATION_ROLES_SETTINGS_ANCHOR).toBe("settings-collaboration-roles");
 });

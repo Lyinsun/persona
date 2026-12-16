@@ -17,7 +17,7 @@ import { ChatContext, type ChatContextValue } from "./chat-context";
 import { forgetExpanded } from "./expanded";
 import { planCardStep } from "../../lib/work-groups";
 import { useEscapeClose } from "../../ui/overlay";
-import { latestPlan, usePlanClosed, withSessionPlan } from "./latest-plan";
+import { hasPlanCallInSegments, latestPlan, usePlanClosed, withSessionPlan } from "./latest-plan";
 import { PlanCard, PlanPill } from "./PlanCard";
 import { SegmentView } from "./SegmentView";
 
@@ -461,6 +461,51 @@ describe("latestPlan", () => {
       // a plan the hub sent is used as it is
       const hub = latestPlan([stepsSeg("a", [task("c", "TaskUpdate", ab)])]);
       expect(withSessionPlan(hub, info)).toBe(hub);
+    });
+
+    it("falls back to Session.plan when the plan call scrolled off the loaded tail or arrived live, but respects explicit clears", () => {
+      const info: PlanInfo = {
+        done: 1, total: 3, current: "Fixing",
+        items: [{ text: "A", status: "done" }, { text: "B", status: "in_progress" }, { text: "C", status: "pending" }],
+      };
+      // 1. Long single turn whose opening user prompt and update_steps scrolled off the tail window (hasMore=true, no user boundary).
+      const tailNoUser = [stepsSeg("tail", [])];
+      expect(hasPlanCallInSegments(tailNoUser)).toBe(false);
+      const fromTail = withSessionPlan(latestPlan(tailNoUser), info, { segs: tailNoUser, hasMore: true, working: false });
+      expect(fromTail).toEqual({
+        id: "session-plan", session: true, superseded: false, done: 1, total: 3, step: 2,
+        todos: [{ content: "A", status: "completed" }, { content: "B", status: "in_progress" }, { content: "C", status: "pending" }],
+      });
+
+      // 2. Earlier turn's plan scrolled off turns=2, followed by a user follow-up: un-superseded while working, superseded once idle.
+      const tailWithUser = [plain("follow-up", user("u2"))];
+      expect(withSessionPlan(latestPlan(tailWithUser), info, { segs: tailWithUser, hasMore: true, working: true }))
+        .toMatchObject({ id: "session-plan", superseded: false, done: 1, total: 3 });
+      expect(withSessionPlan(latestPlan(tailWithUser), info, { segs: tailWithUser, hasMore: true, working: false }))
+        .toMatchObject({ id: "session-plan", superseded: true, done: 1, total: 3 });
+
+      // 3. Brand-new live turn where Session.plan arrived before the TodoWrite item (hasMore=false, working=true).
+      const liveFirstTurn = [plain("turn1", user("u1"))];
+      const fromLive = withSessionPlan(latestPlan(liveFirstTurn), info, { segs: liveFirstTurn, hasMore: false, working: true });
+      expect(fromLive).toMatchObject({ id: "session-plan", superseded: false, done: 1, total: 3 });
+
+      // 4. Explicit clear to < 2 items in the loaded tail MUST NOT resurrect Session.plan.
+      const cleared = [stepsSeg("a", [task("d", "TaskUpdate", plan(item("1", "A", "completed")))], user("u1"))];
+      expect(hasPlanCallInSegments(cleared)).toBe(true);
+      expect(withSessionPlan(latestPlan(cleared), info, { segs: cleared, hasMore: true, working: true })).toBeUndefined();
+
+      // 5. Completed Session.plan never re-triggers the pill.
+      const finished: PlanInfo = {
+        done: 2, total: 2,
+        items: [{ text: "A", status: "done" }, { text: "B", status: "done" }],
+      };
+      expect(withSessionPlan(undefined, finished, { segs: tailNoUser, hasMore: true, working: true })).toBeUndefined();
+
+      // 6. Superseded transcript plan with in-progress step stays visible while working on a follow-up, then stays superseded at rest.
+      const sup = latestPlan([planSeg("a", user("u1")), plain("b", user("u2"))]);
+      expect(sup?.superseded).toBe(true);
+      expect(withSessionPlan(sup, undefined, { working: true })?.superseded).toBe(false);
+      expect(withSessionPlan(sup, undefined, { working: false })?.superseded).toBe(true);
     });
   });
 });

@@ -76,7 +76,7 @@ func (h autofreshHost) ExecutionNow(machine string, row proto.Session, c *db.Log
 }
 
 func (h autofreshHost) HasPendingMainInteraction(machine string, sid string) bool {
-	return h.s.hasPendingMainInteraction(machine, sid)
+	return h.s.autoCompact().HasPendingInteraction(machine, sid)
 }
 
 func (autofreshHost) HistoryTimeout() time.Duration { return historyTimeout }

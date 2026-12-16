@@ -20,9 +20,22 @@ export interface MainChatFoldSwitches {
   pushGrading?: boolean;
 }
 
+export interface LeaderChatFoldSwitches {
+  isLeader?: boolean;
+  /** `AssistantInfo.main_background_folded` is not off (lib/background-fold.ts). */
+  foldBackground?: boolean;
+  /** User switched the leader conversation to expand the full activity log. */
+  fullLog?: boolean;
+}
+
 /** Full-caliber folding runs only in the main conversation with both switches on; anything else keeps the old rules. */
 export function foldsMainChatBackground(s: MainChatFoldSwitches): boolean {
   return s.isMain === true && s.foldBackground === true && s.pushGrading === true;
+}
+
+/** Direction leader conversations fold routine automated rounds inline in Focused view while background folding is on. */
+export function foldsLeaderChatBackground(s: LeaderChatFoldSwitches): boolean {
+  return s.isLeader === true && s.foldBackground === true && s.fullLog !== true;
 }
 
 /** A receipt as JSON, tolerating a runtime's leading timestamp headers (`{` … `}` taken as written). */
@@ -135,14 +148,20 @@ export function ownerVisibleBackgroundRound({ items, source }: BackgroundRound):
 
 /** The category this round folds under; undefined (fail-visible) keeps it: an unknown source, an owner signal, an
  *  unmarked legacy reminder, or a notice that is not done. */
-export function backgroundFoldCategory(round: BackgroundRound): BackgroundFoldCategory | undefined {
+export function backgroundFoldCategory(round: BackgroundRound, opts?: { leaderFocused?: boolean }): BackgroundFoldCategory | undefined {
   const { items, source, results } = round;
   if (!items.length || ownerVisibleBackgroundRound(round) || ownerSignal(items, results)) return undefined;
   const input = items.find((it) => it.role === "user" && it.kind === "text"), injected = input ? injectedOf(input) : null;
   if (source?.kind === "supervision" || !source && injected?.state === "supervise") return "supervision";
   if (source?.kind === "conversation") return "conversation";
-  // Only a run delivered as "asked" (or one that ended quietly) is safe: unmarked may be the owner's reminder.
-  if (source?.kind === "patrol" || source?.kind === "followup") return source.push === "asked" || quietScheduledRun(items, results) ? "patrol" : undefined;
+  // Only a run delivered as "asked" (or one that ended quietly) is safe in main chat; unmarked may be the owner's reminder.
+  // In a leader conversation's Focused view, routine patrols and titled scheduled followups also fold; own-work
+  // continuations and untitled followups stay visible.
+  if (source?.kind === "patrol" || source?.kind === "followup") {
+    if (injected?.state === "limit_continue" || injected?.state === "limit_fallback" || injected?.state === "wake") return undefined;
+    if (opts?.leaderFocused && source.kind === "followup" && !source.title?.trim()) return undefined;
+    return opts?.leaderFocused || source.push === "asked" || quietScheduledRun(items, results) ? "patrol" : undefined;
+  }
   if (source?.kind === "scheduled_task") return "scheduled_task";
   if (injected?.kind === "extension_event") return injected.state === "info" ? "extension" : undefined;
   if (injected?.kind === "task_notice") return injected.state === "done" ? "notice" : undefined;

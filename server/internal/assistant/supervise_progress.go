@@ -2,15 +2,14 @@ package assistant
 
 import (
 	"cmp"
-	"fmt"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/supervisepure"
 	taskprojection "github.com/nwverse/persona/server/internal/assistant/task/projection"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/transcript"
 )
 
 // The no_progress signal (#10089): a supervised task's agent keeps its session moving, so `stalled` never comes, but
@@ -27,16 +26,13 @@ import (
 // is a wait, or as a repeated neutral read. A different neutral read is kept out of the denominator. A call is a wait
 // when its activity is waiting (sleep, until, while, wait, ScheduleWakeup, Monitor, background output), checking CI,
 // a GitHub read after an open delivery PR exists or when the same line repeats, or when it says the same as an earlier
-// call of the stretch. The signal comes for a working agent once the stretch is spinAfter old, the hub saw at least
+// call of the stretch. The signal comes for a working agent once the stretch is supervisepure.SpinAfter old, the hub saw at least
 // superviseSpinCalls calls in it, at least four in five were waits, and the latest one is recent (an agent that went
 // silent is `stalled`'s).
 //
 // The watch is in memory: after a manager restart a stretch starts over, so the signal can come later, never sooner.
 
 var (
-	// superviseSpinMin is the least time with no progress, only waits, that counts as spinning (or 1.5× what the task
-	// should take).
-	superviseSpinMin = 30 * time.Minute
 	// superviseSpinCalls is the least number of tool calls the hub must have seen in the stretch.
 	superviseSpinCalls = 4
 	// supervisePostPRSpin is the shorter no-progress window once an open delivery PR is in hand or was created.
@@ -47,11 +43,6 @@ var (
 
 // spinLines bounds the activity lines a stretch remembers; a line past it counts as a new one.
 const spinLines = 64
-
-// spinAfter is how long a task that should take expect minutes may go with only waits before its supervisor hears of it.
-func spinAfter(expect int) time.Duration {
-	return max(superviseSpinMin, time.Duration(expect)*time.Minute*3/2)
-}
 
 // spinWatch is what the hub saw of one agent since its last progress.
 type spinWatch struct {
@@ -68,128 +59,8 @@ type spinWatch struct {
 	postPR     bool   // an open delivery PR was created or is associated with the task
 	postPRTask string // the task whose open PR postPR describes; empty until a task binds it
 	bgSeen     bool   // background work was observed at least once
-	bg         bgProgressSnap
+	bg         supervisepure.BgProgressSnap
 	step       int // the latest step its reports named
-}
-
-type workflowProgressSnap struct {
-	status        proto.WorkflowStatus
-	running       bool
-	phase         proto.WorkflowPhase
-	phaseIndex    int
-	agentsStarted int
-	agentsDone    int
-	agentsFailed  int
-	calls         int
-	updatedAt     time.Time
-	endedAt       time.Time
-}
-
-type subagentProgressSnap struct {
-	running   bool
-	steps     int
-	updatedAt time.Time
-}
-
-type bgProgressSnap struct {
-	workflows map[string]workflowProgressSnap
-	subagents map[string]subagentProgressSnap
-	tasks     map[string]time.Time
-}
-
-func workflowSnapKey(w proto.Workflow, idx int) string {
-	return cmp.Or(string(w.RunID), string(w.TaskID), string(w.ToolUseID), w.Name, fmt.Sprintf("idx:%d", idx))
-}
-
-func workflowSnapshot(w proto.Workflow) workflowProgressSnap {
-	updated := w.UpdatedAt
-	for _, a := range w.Agents {
-		if a.StartedAt.After(updated) {
-			updated = a.StartedAt
-		}
-		if a.UpdatedAt.After(updated) {
-			updated = a.UpdatedAt
-		}
-		if !a.EndedAt.IsZero() && a.EndedAt.After(updated) {
-			updated = a.EndedAt
-		}
-	}
-	var ended time.Time
-	if !w.EndedAt.IsZero() {
-		ended = w.EndedAt
-	}
-	return workflowProgressSnap{status: w.Status, running: taskprojection.WorkflowRunning(w), phase: w.Phase, phaseIndex: w.PhaseIndex,
-		agentsStarted: w.AgentsStarted, agentsDone: w.AgentsDone, agentsFailed: w.AgentsFailed, calls: w.Calls, updatedAt: updated,
-		endedAt: ended}
-}
-
-func backgroundProgressSnapshot(c proto.Session) bgProgressSnap {
-	var snap bgProgressSnap
-	if len(c.Workflows) > 0 {
-		snap.workflows = make(map[string]workflowProgressSnap, len(c.Workflows))
-		for i, w := range c.Workflows {
-			snap.workflows[workflowSnapKey(w, i)] = workflowSnapshot(w)
-		}
-	}
-	if len(c.Subagents) > 0 {
-		snap.subagents = make(map[string]subagentProgressSnap, len(c.Subagents))
-		for i, a := range c.Subagents {
-			key := cmp.Or(a.ID, a.SessionID, a.ToolUseID, fmt.Sprintf("idx:%d", i))
-			snap.subagents[key] = subagentProgressSnap{running: a.Running, steps: a.Steps, updatedAt: a.UpdatedAt}
-		}
-	}
-	i := 0
-	for t := range c.BlockingBackground() {
-		if snap.tasks == nil {
-			snap.tasks = make(map[string]time.Time)
-		}
-		key := cmp.Or(string(t.ID), string(t.RunID))
-		if key == "" {
-			// Index only the blocking tasks so starting or stopping a daemon
-			// cannot make an anonymous command look new.
-			key = fmt.Sprintf("%s:%s:%s:%d", t.Kind, t.Command, t.Description, i)
-		}
-		snap.tasks[key] = t.StartedAt
-		i++
-	}
-	return snap
-}
-
-func backgroundProgressed(prev, cur bgProgressSnap) bool {
-	for k, w := range cur.workflows {
-		p, ok := prev.workflows[k]
-		if !ok {
-			if w.running || w.status != proto.WorkflowStalled {
-				return true
-			}
-			continue
-		}
-		if w.phase != p.phase || w.phaseIndex > p.phaseIndex || w.agentsStarted > p.agentsStarted ||
-			w.agentsDone > p.agentsDone || w.agentsFailed > p.agentsFailed || w.calls > p.calls ||
-			w.updatedAt.After(p.updatedAt) || w.endedAt.After(p.endedAt) ||
-			(p.running && !w.running && w.status != proto.WorkflowStalled) {
-			return true
-		}
-	}
-	for k, a := range cur.subagents {
-		p, ok := prev.subagents[k]
-		if !ok {
-			if a.running {
-				return true
-			}
-			continue
-		}
-		if a.steps > p.steps || a.updatedAt.After(p.updatedAt) {
-			return true
-		}
-	}
-	for k, started := range cur.tasks {
-		prevStarted, ok := prev.tasks[k]
-		if !ok || started.After(prevStarted) {
-			return true
-		}
-	}
-	return false
 }
 
 func (w *spinWatch) restart(now time.Time) {
@@ -215,49 +86,13 @@ func (b *progressBook) watchLocked(k [2]string, now time.Time) *spinWatch {
 	return w
 }
 
-// activity kinds, for the watch
-const (
-	callNeutral = iota
-	callWait
-	callProgress
-)
-
-var (
-	waitActivities = []string{"act_waiting", "act_waiting_task", "act_ci"}
-	// act_pr_create is deliberately not progress: a failed or dry-run create has no PR identity and must not reset the
-	// ordinary window. A recorded open delivery PR changes later reads to waits through bindPostPR.
-	progressActivities = []string{"act_edit", "act_write", "act_commit", "act_push", "act_pr_merge", "act_release", "act_deploy", "act_test", "act_build"}
-)
-
-func activityKey(line string) string {
-	key, _ := transcript.ActivityKey(line)
-	if key == "" {
-		if verb, _, ok := strings.Cut(line, " "); ok {
-			key, _ = transcript.ActivityKey(verb)
-		}
-	}
-	return key
-}
-
-// activityCall is what kind of call an activity line (transcript.Activity) says: its fixed line, or its verb.
-func activityCall(line string) int {
-	key := activityKey(line)
-	switch {
-	case slices.Contains(waitActivities, key):
-		return callWait
-	case slices.Contains(progressActivities, key):
-		return callProgress
-	}
-	return callNeutral
-}
-
 // observeProgress takes in what c shows now: a plan that moved, background workflow/subagent/task progress,
 // and a tool call not seen yet.
 func (s *Service) observeProgress(c proto.Session, now time.Time) {
 	if c.SessionID == "" || c.Assistant {
 		return
 	}
-	b := &s.progress
+	b := &s.supervise.progress
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	w := b.watchLocked([2]string{c.MachineID, c.SessionID}, now)
@@ -271,7 +106,7 @@ func (s *Service) observeProgressForTask(t Todo, c proto.Session, now time.Time)
 	if c.SessionID == "" || c.Assistant {
 		return
 	}
-	b := &s.progress
+	b := &s.supervise.progress
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	w := b.watchLocked([2]string{c.MachineID, c.SessionID}, now)
@@ -287,8 +122,8 @@ func (w *spinWatch) observe(c proto.Session, now time.Time) {
 		}
 		w.plan, w.planDone, w.planCur = true, p.Done, p.Current
 	}
-	curBG := backgroundProgressSnapshot(c)
-	if w.bgSeen && backgroundProgressed(w.bg, curBG) {
+	curBG := supervisepure.BackgroundProgressSnapshot(c, taskprojection.WorkflowRunning)
+	if w.bgSeen && supervisepure.BackgroundProgressed(w.bg, curBG) {
 		w.restart(now)
 	}
 	w.bgSeen, w.bg = true, curBG
@@ -297,20 +132,20 @@ func (w *spinWatch) observe(c proto.Session, now time.Time) {
 	}
 	w.lastCall = *c.ActivityAt
 	line := strings.TrimSpace(c.Activity)
-	switch kind := activityCall(line); {
-	case kind == callProgress:
+	switch kind := supervisepure.ActivityCall(line); {
+	case kind == supervisepure.CallProgress:
 		w.restart(now)
 	default:
-		key := activityKey(line)
-		if key == "act_github_read" && (w.postPR || w.lines[line] > 0) || kind == callNeutral && w.postPR {
-			kind = callWait
+		key := supervisepure.ActivityKey(line)
+		if key == "act_github_read" && (w.postPR || w.lines[line] > 0) || kind == supervisepure.CallNeutral && w.postPR {
+			kind = supervisepure.CallWait
 		}
-		if kind == callNeutral && w.lines[line] == 0 {
+		if kind == supervisepure.CallNeutral && w.lines[line] == 0 {
 			w.noteLine(line)
 			return
 		}
 		w.calls++
-		if kind == callWait || w.lines[line] > 0 {
+		if kind == supervisepure.CallWait || w.lines[line] > 0 {
 			w.waits++
 		}
 		w.noteLine(line)
@@ -330,7 +165,7 @@ func (s *Service) lastProgressAt(machine, session string) time.Time {
 	if session == "" {
 		return time.Time{}
 	}
-	b := &s.progress
+	b := &s.supervise.progress
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if w := b.m[[2]string{machine, session}]; w != nil {
@@ -344,7 +179,7 @@ func (s *Service) progressMade(machine, session string, now time.Time) {
 	if session == "" {
 		return
 	}
-	b := &s.progress
+	b := &s.supervise.progress
 	b.mu.Lock()
 	b.watchLocked([2]string{machine, session}, now).restart(now)
 	b.mu.Unlock()
@@ -355,7 +190,7 @@ func (s *Service) progressReported(machine, session string, evidence, step int, 
 	if session == "" {
 		return
 	}
-	b := &s.progress
+	b := &s.supervise.progress
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	w := b.watchLocked([2]string{machine, session}, now)
@@ -373,7 +208,7 @@ func (s *Service) progressSessions(d DeviceSessions, now time.Time) {
 	for _, c := range d.Sessions {
 		listed[c.SessionID] = true
 	}
-	b := &s.progress
+	b := &s.supervise.progress
 	b.mu.Lock()
 	for k, w := range b.m {
 		if k[0] == d.MachineID && !listed[k[1]] || now.Sub(w.seen) > superviseSpinIdle {
@@ -398,7 +233,7 @@ func (s *Service) noProgressSignal(t Todo, c proto.Session, now time.Time) (supe
 	if t.Supervision == nil || c.Assistant || c.State != proto.StateWorking {
 		return superviseSignal{}, false
 	}
-	b := &s.progress
+	b := &s.supervise.progress
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	w := b.watchLocked([2]string{c.MachineID, c.SessionID}, now)
@@ -408,7 +243,7 @@ func (s *Service) noProgressSignal(t Todo, c proto.Session, now time.Time) (supe
 		return superviseSignal{}, false
 	}
 	expect := t.Supervision.ExpectMinutes
-	after := spinAfter(expect)
+	after := supervisepure.SpinAfter(expect)
 	if w.postPR {
 		after = supervisePostPRSpin
 	}
@@ -448,7 +283,7 @@ func openDeliveryPR(t Todo) bool {
 
 // noProgressHolds: g's stretch is still the one its agent is in (no progress came while it waited to go out).
 func (s *Service) noProgressHolds(g superviseSignal) bool {
-	b := &s.progress
+	b := &s.supervise.progress
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	w := b.m[[2]string{g.Machine, g.Session}]

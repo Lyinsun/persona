@@ -287,6 +287,7 @@ Both Apple lanes need XcodeGen and rsync. The regular lane needs macOS 26 and Xc
 Xcode 26.3 on macOS 15, or set `DEVELOPER_DIR` to a newer local Xcode with the same 18.6 simulator image.
 Local scripts fail on missing required tools rather than claim success. They do not deploy or publish.
 Python suites write a fake tool with `scripts/test/fake_exe.py`'s `write()`, not as a `#!` file and a chmod: on Windows it makes a program that Python and Git Bash both start (a launcher built once with the .NET Framework's `csc.exe`, part of Windows), elsewhere the same script as before (#32687).
+Go tests write one with `fakeexe.Write` (`server/internal/testkit/fakeexe`): on Windows a program that Go, PowerShell and Git Bash start (a Go launcher built once with the go tool, running the script in Git Bash's `sh`), so no test hands PowerShell an extensionless script, which opens Windows' "Choose an app" dialog (#32726); elsewhere the script itself.
 Android also needs NDK `29.0.14206865` and the pinned Rust `aarch64-linux-android` / `x86_64-linux-android` targets to package
 `:core:rustcore-android` (its setup, ABI/size report and owned-device fixture replay: `android/core/rustcore-android/README.md`).
 The retired native-Mac offline-test entitlement preparation was removed with that target. iOS keeps its shipping entitlements and local ad-hoc test signing; no legacy profile-stripping helper is run.
@@ -2740,7 +2741,7 @@ iOS shell and regular-width card inputs retain their original tree: single-lineâ
 
 ### Performance UI tests for every page (the previous tracker's #5730)
 
-`./scripts/app/perf-test.sh [launch|agents|assistant|composer|inbox|settings|machines|sidebar â€¦]` runs with an optimized Debug build, an independent mock per suite and a shared simulator lock. Point `PERF_SIM` at an existing dedicated simulator; `PERF_ONLY=PerfMachinesTests/testMachineDetailScroll` runs a single case; use `PERF_SKIP_BUILD=1` only after confirming DerivedData matches the current source. Both compilation and execution go through `xcode-slot`; the script refuses to overwrite an existing output directory.
+`./scripts/app/perf-test.sh [launch|agents|assistant|composer|inbox|settings|machines|quotas|sidebar â€¦]` runs with an optimized Debug build, an independent mock per suite and a shared simulator lock. Point `PERF_SIM` at an existing dedicated simulator; `PERF_ONLY=PerfMachinesTests/testMachineDetailScroll` runs a single case; use `PERF_SKIP_BUILD=1` only after confirming DerivedData matches the current source. Both compilation and execution go through `xcode-slot`; the script refuses to overwrite an existing output directory.
 
 | Test file (`apple/PersonaUITests/`) | Entry points and main navigation |
 | --- | --- |
@@ -2750,6 +2751,7 @@ iOS shell and regular-width card inputs retain their original tree: single-lineâ
 | `PerfInboxTests.swift` | Inbox scroll/search/idle under live pushes, Lark and mail detail round trips, group chat/topic/thread/message pages |
 | `PerfSettingsTests.swift` | Settings scroll and push/pop, extensions/market/details/search, scheduled tasks and run history |
 | `PerfMachinesTests.swift` | Machines grid, detail push/pop, full-history scroll, point scrubbing and range switching, idle under live pushes on both pages and metric polling |
+| `PerfQuotasTests.swift` | Resources â€º Subscription Quotas with `MOCK_USAGE=pool MOCK_USAGE_ACCOUNTS=300`, idle across countdown ticks and a verified scroll glide |
 
 `PerfTestCase.swift` centralizes `launchPinned()`, pairing, handling simulator system prompts, raw frame attachments and the measurement entry points. Performance tests that need a mock are skipped in ordinary UI test runs; a skip does not count as a successful measurement. The current list covers the main scenarios in this review pass and does not mean every Settings leaf page of the App already has its own performance measurement.
 

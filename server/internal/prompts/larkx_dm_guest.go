@@ -19,10 +19,13 @@ type LarkxDMGuestTurn struct {
 	// Workspace marks a scoped read-only research request: the guest receives the listed workspace_* tools.
 	Workspace      bool
 	WorkspaceTools []string
-	Projects       []LarkxDMGuestSource
-	Memories       []LarkxDMGuestSource
-	Published      []LarkxDMGuestSource
-	OwnerNote      string
+	// ReadOnlyTools marks the standard read-only hub tool tier (KB/task/todo/agent reads).
+	ReadOnlyTools     bool
+	ReadOnlyToolNames []string
+	Projects          []LarkxDMGuestSource
+	Memories          []LarkxDMGuestSource
+	Published         []LarkxDMGuestSource
+	OwnerNote         string
 }
 
 // HasContext tells the template whether any owner-selected material exists.

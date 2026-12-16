@@ -549,8 +549,7 @@ platform compiles cannot hide a violation (`TestModuleGuardsSeeEveryBuild` prove
   through the kernel, never imported. Each module directory has a `module.json` whose id is the directory's name.
   Known exceptions are debt in `testdata/module_services.txt`, which only shrinks (a stale line fails): `<module id>
   <core package>` for any of the module's files, `<module id> (test) <core package>` for its tests only, no wildcards.
-  Recording still uses the knowledge base's storage handle (`recording internal/kb`). The assistant, hub and extension
-  host are never listed.
+  The list is empty. The assistant, hub and extension host are never listed.
 - **`TestLibrariesAreLeaves`**: the leaf libraries (`testdata/libraries.txt`) are the core's packages a module may use
   that hold no state and own no feature (localization, the extension SDK, small helpers). Each depends only on the
   standard library, third-party packages, the contracts and the other libraries, so a module that uses one reaches no
@@ -709,7 +708,7 @@ manifest declares `feature: module.recording`, which the kernel announces while 
 - **The host is the surface to shrink**: about 75 methods (`recordinghost.Host`: settings rows, conversations and
   their origins, guests, the computers, pushes and channels, to-dos, models, the transcription choice, tracks). Each
   group becomes a narrower port as the core serves one.
-- **Shared with the core**: the knowledge base (`recording internal/kb`, above), the transcription job's socket
+- **Shared with the core**: the knowledge base (through `recordingwire` interfaces), the transcription job's socket
   (`server/internal/transcribejob`, a leaf library the core's transcription for extensions uses too) and the meeting
   transcription choice, which stays in the core (`meeting_transcription_settings.go`, the extension host's
   `transcription` point).
@@ -719,8 +718,9 @@ manifest declares `feature: module.recording`, which the kernel announces while 
   tuning knob of the code that builds the manager, never a user setting, read from no settings, `hub.json` or route.
   `Layer.Wait` ends the live hub runs and waits for the module's background work; the manager calls it when it stops
   (`kbEnd`).
-- **Tests**: the module's own tests run on a fake core (`fakecore_test.go`, with the assistant's fake hub ported as
-  `fakehub_test.go` and a real knowledge base on the test's directory); the core's tests of how the module meets the
+- **Tests**: the module's own tests use a fake core (`fakecore_test.go`), a fake hub (`fakehub_test.go`) and an
+  in-memory knowledge base (`memory_kb_test.go`). Storage integration tests use the real knowledge base in
+  `internal/modules/all`. The core's tests of how the module meets the
   rest of the manager (day-recap pushes over the channels, the evening facts, `kb_get`, the fleet's attendee facts,
   meeting turns against tool calls, hub transcription end to end) stay in `internal/assistant` and skip without the
   module (`needsRecordingModule`).

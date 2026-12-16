@@ -12,6 +12,7 @@ import (
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/node/larkgateport"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/shellcmd"
 	"mvdan.cc/sh/v3/syntax"
 )
 
@@ -4091,9 +4092,9 @@ func (n *Node) inboxCheckGo(args []string, baseCwd string) bool {
 // inboxReadOnlyPathAllowed is Layer 3: every explicit path operand, path-taking flag value, and implicit search
 // directory must pass lark-cli config checks, inboxSecretPathDeniedWithMode (which resolves symlinks before lexical
 // clean and blocks sensitive ancestors in recursive mode), readGuarded, searchCovers (when recursive), and
-// isInboxExtraForbiddenReadPath.
+// isInboxExtraForbiddenReadPath. A word the host's filepath misreads (Windows: /proc, /c/Users) is never joined to baseCwd.
 func (n *Node) inboxReadOnlyPathAllowed(arg, baseCwd string, recursive bool) bool {
-	if arg == "" || arg != strings.TrimSpace(arg) || strings.ContainsRune(arg, 0) || truncatedCommandNoteRe.MatchString(arg) {
+	if arg == "" || arg != strings.TrimSpace(arg) || strings.ContainsRune(arg, 0) || truncatedCommandNoteRe.MatchString(arg) || shellcmd.HostMisreads(arg) {
 		return false
 	}
 	// Reject @response-file operands (e.g. GNU binutils strings @list) and file: URIs fail-closed.
@@ -4101,10 +4102,7 @@ func (n *Node) inboxReadOnlyPathAllowed(arg, baseCwd string, recursive bool) boo
 		return false
 	}
 	// Reject ~otheruser syntax; allow "~" and "~/..." only when home is known.
-	if strings.HasPrefix(arg, "~") && arg != "~" && !strings.HasPrefix(arg, "~/") {
-		return false
-	}
-	if strings.HasPrefix(arg, "~") && n.home == "" {
+	if strings.HasPrefix(arg, "~") && (n.home == "" || arg != "~" && !strings.HasPrefix(arg, "~/")) {
 		return false
 	}
 	if larkMentionsConfigPath(arg) {

@@ -237,6 +237,15 @@ func navigationInputLine(seq int, line []byte, meta *Meta) []proto.Item {
 }
 
 func codexNavigationInput(seq int, line []byte, meta *Meta) []proto.Item {
+	if len(bytes.TrimSpace(line)) == 0 {
+		return nil
+	}
+	if !bytes.Contains(line, []byte("item_completed")) &&
+		!bytes.Contains(line, []byte("history_mutation")) &&
+		!bytes.Contains(line, []byte("task_started")) &&
+		!bytes.Contains(line, []byte(`\u`)) {
+		return nil
+	}
 	// Keep the duplicate-ID state across compacted records without decoding their tool bodies.
 	var h struct {
 		Type    string `json:"type"`
@@ -249,7 +258,7 @@ func codexNavigationInput(seq int, line []byte, meta *Meta) []proto.Item {
 			} `json:"item"`
 		} `json:"payload"`
 	}
-	if len(bytes.TrimSpace(line)) == 0 || unmarshalLine(line, &h) != nil {
+	if unmarshalLine(line, &h) != nil {
 		return nil
 	}
 	if h.Type == "history_mutation" || h.Type == "event_msg" && h.Payload.Type == "task_started" {

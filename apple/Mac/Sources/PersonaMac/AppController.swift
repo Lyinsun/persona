@@ -38,7 +38,7 @@ final class AppController {
     private var sidebarTreeRefreshPending = false
     private var sidebarPagesRead: Task<Void, Never>?
     private var sidebarAssistantRead: Task<Void, Never>?
-    private var sidebarAssistant: ConversationSidebar.AssistantRoster?
+    private(set) var sidebarAssistant: ConversationSidebar.AssistantRoster?
     private(set) var sessionTerminalPlacement: UIPlacementVisibility = .pinned
     private var placementHello: UIPlacementHello?
     private var promptManagerRead: Task<Void, Never>?

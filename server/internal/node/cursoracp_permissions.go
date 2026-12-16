@@ -273,7 +273,7 @@ func cursorACPSearchInWorkspaceSafe(toolInput json.RawMessage, cwd, home string)
 
 func resolveCursorACPPath(rawPath, cwd, home string) string {
 	p := strings.TrimSpace(rawPath)
-	if p == "" || truncatedCommandNoteRe.MatchString(p) {
+	if p == "" || truncatedCommandNoteRe.MatchString(p) || shellcmd.HostMisreads(p) { // Windows: /c/Users is not under cwd
 		return ""
 	}
 	p = proto.ExpandHome(p, home)

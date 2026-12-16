@@ -65,7 +65,10 @@ the computers (catalog, pull, scope, per-computer keys) keeps working unchanged.
 (`alias_names`): the names of an older save's bindings and of the launchers folded into it stay. Settings shows them
 read-only as the channel's `aliases`. Aliases are never stored as launchers (`persistedLaunchers`), and the launcher
 routes refuse to edit or delete one on its own (`err_alias_read_only`): it is changed through its channel. A managed
-launcher carries `channel` when it is an alias.
+launcher carries `channel` when it is an alias, both as computers read it (`proto.ManagedLauncher`) and in every
+launcher view Settings reads (`GET /api/v1/launchers`, `GET /api/v1/launchers/{name}`, the answers of the launcher
+writes): Settings › Models shows an alias row read-only, with no Edit or Delete, and its note opens the channel's
+editor, where the alias's own settings are ("Runtime settings").
 
 In the pickers that list launchers one row each (`GET /api/v1/machines/{mid}/launchers`: the iPhone's native picker, the
 web's provider rows), an alias's `display_name` is `<runtime> · <channel>` (`Codex · Team Gateway`), the channel's display
@@ -82,6 +85,26 @@ three protocols in one save, and every name they had keeps working. Each folded 
 alias every computer reads, so an older computer starts the runtime exactly as before; a later save whose name for
 the slot carries no tuning (an older client's binding) keeps it. The tuning never decides which runtimes run. A save that leaves no runtime and no direct API
 on the channel is refused (`err_channel_runs_nothing`).
+
+### Runtime settings
+
+Audience: people who run Claude Code or another Agent through a gateway they added as a channel (Settings › Models ›
+Connections, advanced). Each runtime and direct API a channel runs keeps its own launch settings on its alias name
+(`ChannelAliasName`), and its alias carries them to every computer as a launcher's own fields would
+(`StoredChannel.Alias`): the default `model` and `effort`, `small_model`, `subagent_model` and `subagent_force`, the
+model of each Claude Code tier (`opus_model`, `sonnet_model`, `haiku_model`, `fable_model`), `compact_window`,
+`max_context`, `disable_one_million_suffix` and `args`. A channel's view lists them as `runtime_settings`, one entry per
+runtime or direct API that runs on it (`{runtime | api, alias, …}`, naming only the fields that are set).
+
+A save may send `runtime_settings` to change them. Each entry names one slot the channel runs, once
+(`err_channel_runtime_unknown` for a runtime it does not run), and changes only the fields it names: a field left out
+keeps what is stored, and `""`, `0`, `false` or `[]` clears it. A save that sends no `runtime_settings` (every older
+client) changes none. A value that changes is checked as a launcher's own is, with the same words: model ids, a
+thinking level the runtime takes, windows of 0 or more, at most 32 arguments that each start with `-`, and no launch
+arguments, small or subagent model on a direct API. A value sent back as stored is never refused. Settings sends only
+the fields the owner changed (`web/src/lib/channel-runtime.ts`). The settings named by a save win over those of a
+launcher the same save folds in. Like every channel change they stop nothing that runs: a new session, and each running
+one's next start, use them (the alias's `proc_rev` moves on).
 
 An older client may still send `bindings`; a channel stored with them is read the same way: each binding's alias
 becomes the alias name of its runtime or API, its Base URL its protocol's endpoint address, a direct API binding marks
@@ -184,7 +207,13 @@ are experimental bridges. Effort suffixes expand `{id}` and `{level}`. Models re
 `ChannelSupply.models`; `ModelPolicy` describes how this one list is used, rather than duplicating the list.
 
 A successful complete fetch merges into `models` and records `model_policy.discovered_at`. Existing configured fields
-are manual overrides; later edits remain owned by the user even if they once matched discovery. Capability objects,
+are manual overrides; later edits remain owned by the user even if they once matched discovery. Settings edits the list
+itself (tick or remove a model, add an ID, set a model's context window, thinking levels and default level); a save
+checks a model it adds or changes as a discovery bounds it (a context window and output limit of 0 or more, at most 16
+levels of at most 32 bytes, each once and none empty), and a model sent back as stored passes as it is. A discovered model
+the owner removes stays out on later refreshes, and an extension's syncs, while the upstream lists it: the channel's
+read-only `removed_models` lists it for Settings to offer back, and a save that lists it again brings it back. One the
+upstream stops listing is forgotten. Capability objects,
 edges and effort mappings are whole-field overrides because their wire representation has no per-value presence bits.
 Unlisted manual models remain available. The previous upstream snapshot and field ownership stay private to the
 stored channel and rollback ledger. Failures leave the saved list, timestamp and revision unchanged. Concurrent saves
@@ -337,7 +366,7 @@ on it.
 | Route | Body / answer |
 |---|---|
 | `GET /api/v1/execution/channels` | `ChannelCatalogView {revision, channels: [ChannelConfig], rollbacks: [ChannelRevision]}`, never a key or headers (`has_key`, `has_headers`) |
-| `PUT /api/v1/execution/channels/{name}` | `ChannelConfig` plus optional `revision` (409 when the catalog moved on); `{ok, channel, revision}`. `api_key` is the key itself, `api_key_reference` a reference read once ("Channel credentials"). Full role. |
+| `PUT /api/v1/execution/channels/{name}` | `ChannelConfig` plus optional `revision` (409 when the catalog moved on); `{ok, channel, revision}`. `api_key` is the key itself, `api_key_reference` a reference read once ("Channel credentials"); `runtime_settings` changes only the slots and fields it names ("Runtime settings"). Full role. |
 | `DELETE /api/v1/execution/channels/{name}?revision=` | `{ok, revision}`; 404 for an unknown channel. Full role. |
 | `POST /api/v1/execution/channels/rollback` | `{revision?}`; `{ok, revision}`; 404 with no such point. Full role. |
 | `POST /api/v1/execution/channels/{name}/refresh-models` | `{revision?}`; `{ok, revision, discovery}` (`discovery`: what the refresh kept, "Model discovery"). Full role; 404 if absent, 409 if stale, 400 on discovery failure with the old list kept. More models than the channel's limit is not a failure. |

@@ -7,7 +7,7 @@ import { isProgramError } from "../../lib/network-failure";
 import { sessionLoadError } from "../../lib/session-link";
 import { getState, listenSession, markConversationDeleted, send, type ItemsEvent } from "../../lib/store";
 import { afterPull, afterPush, FRESH_TALLY, newestItemAt, notLive as tallyNotLive, RevWatch, shouldPull, type StaleTally } from "../../lib/stale-page";
-import { insideFold, isUserInput, mergeItems, segments, withoutFolded } from "../../lib/turns";
+import { foldsNeedingBoundaryRecovery, insideFold, isUserInput, mergeItems, segments, withoutFolded } from "../../lib/turns";
 import { isEcho, type Sent } from "../../lib/echo";
 import { chosenManager } from "../../lib/manager-choice";
 import { discardFeedCache, discardMemoryPage, feedCacheScope, readFeedCache, readMemoryPage, writeFeedCache, writeMemoryPage, type FeedCache } from "../../lib/feed-cache";
@@ -56,6 +56,7 @@ const MAX_OVERLAP_FRAMES = 64;
 const MAX_OVERLAP_ITEMS = 2048;
 const MAX_OVERLAP_BYTES = 256 * 1024;
 const FOLLOWING_WINDOW_ITEMS = 128;
+const MAX_BOUNDARY_FOLD_RECOVERIES = 8;
 
 function overlapBytes(value: unknown, limit: number, depth = 0): number {
   if (typeof value === "string") return 8 + 2 * value.length;
@@ -412,7 +413,9 @@ export function useTranscript(mid: string, sid: string, opts: {
   const generation = useRef(0);
   const earlierInFlight = useRef<EarlierRead | null>(null);
   const expanded = useRef(new Map<string, NonNullable<Item["fold"]> & { seq: number }>());
+  const autoExpandedFolds = useRef(new Set<string>());
   const foldReads = useRef(new Set<Promise<ItemsPage>>());
+  const foldControllers = useRef(new Set<AbortController>());
   const rewrite = useRef<(history?: string) => void>(() => {}); // the effect's cache invalidation, shared with older-page reads below
   // The back-off after a failed older page: when loadEarlier may ask again, and how long the last wait was.
   const earlierRetryAt = useRef(0);
@@ -450,6 +453,9 @@ export function useTranscript(mid: string, sid: string, opts: {
   const invalidateHistoryReads = useCallback((clearExpanded = true) => {
     generation.current++;
     foldReads.current.clear();
+    for (const controller of foldControllers.current) controller.abort();
+    foldControllers.current.clear();
+    autoExpandedFolds.current.clear();
     if (clearExpanded) expanded.current.clear();
     const earlier = earlierInFlight.current;
     earlierInFlight.current = null;
@@ -621,6 +627,7 @@ export function useTranscript(mid: string, sid: string, opts: {
     history.current = seed?.history ?? "";
     clearFloor.current = seed?.clearFloorSeq;
     expandedClear.current = false;
+    autoExpandedFolds.current.clear();
     beforeClearCursor.current = undefined;
     setBeforeClear(false);
     setNotLive(false);
@@ -2125,22 +2132,28 @@ export function useTranscript(mid: string, sid: string, opts: {
       if (replacing.current) return false;
       if (!fold.fold) return true;
       const gen = generation.current;
+      const controller = new AbortController();
+      foldControllers.current.add(controller);
       let from = fold.seq;
       const out: Item[] = [];
       let complete = false;
-      for (let n = 0; n < 20; n++) {
-        const include = clearFloor.current !== undefined && fold.seq <= clearFloor.current ? "&include_before_clear=1" : "";
-        const read = api<ItemsPage>(`${sessionPath(mid, sid)}/items?from_seq=${from}&through_seq=${fold.fold.through_seq}&lazy_images=1${include}`);
-        foldReads.current.add(read);
-        const p = await read.finally(() => foldReads.current.delete(read));
-        if (gen !== generation.current) return false;
-        const batch = p.items ?? [];
-        out.push(...batch);
-        if (!p.more || !batch.length) {
-          complete = !p.more;
-          break;
+      try {
+        for (let n = 0; n < 20; n++) {
+          const include = clearFloor.current !== undefined && fold.seq <= clearFloor.current ? "&include_before_clear=1" : "";
+          const read = api<ItemsPage>(`${sessionPath(mid, sid)}/items?from_seq=${from}&through_seq=${fold.fold.through_seq}&lazy_images=1${include}`, { signal: controller.signal });
+          foldReads.current.add(read);
+          const p = await read.finally(() => foldReads.current.delete(read));
+          if (gen !== generation.current) return false;
+          const batch = p.items ?? [];
+          out.push(...batch);
+          if (!p.more || !batch.length) {
+            complete = !p.more;
+            break;
+          }
+          from = batch[batch.length - 1].seq + 1;
         }
-        from = batch[batch.length - 1].seq + 1;
+      } finally {
+        foldControllers.current.delete(controller);
       }
       // from_seq..through_seq is line-granular, so boundary lines can carry blocks of an adjacent fold (#13859).
       const expandedItems = out.filter((i) => insideFold(i, fold));
@@ -2156,6 +2169,22 @@ export function useTranscript(mid: string, sid: string, opts: {
     },
     [mid, sid, apply],
   );
+
+  // Silently recover folds that span a real user follow-up boundary or hide a prior user-facing reply before a
+  // follow-up on reload (#32887). This only populates transcript items; work drawers stay collapsed by default (Rule 2).
+  useEffect(() => {
+    if (!anchored || isReplacing || !items.length) return;
+    if (autoExpandedFolds.current.size >= MAX_BOUNDARY_FOLD_RECOVERIES) return;
+    const candidates = foldsNeedingBoundaryRecovery(items);
+    if (!candidates.length) return;
+    for (const fold of candidates) {
+      if (autoExpandedFolds.current.size >= MAX_BOUNDARY_FOLD_RECOVERIES) break;
+      const key = `${fold.id}:${fold.seq}:${fold.fold?.through_seq ?? ""}:${fold.fold?.through_id ?? ""}`;
+      if (autoExpandedFolds.current.has(key)) continue;
+      autoExpandedFolds.current.add(key);
+      void expandFold(fold).catch(() => {});
+    }
+  }, [items, anchored, isReplacing, expandFold]);
 
   return { items, history: history.current, clearFloorSeq: clearFloor.current, beforeClear, applyClear, replaceEpoch, reconcileEpoch, pageEpoch, liveUpdatedAfterPage, replacing: isReplacing, loading, firstRead, onFirstVisibleItems, partial, error, pageError, pageErrorKind, anchored, retrying, autoRetryPending, hasMore, loadingEarlier, earlierPage,
     loadEarlier, expandFold, streaming, streamEnded: streamEndedThrough !== undefined, streamEndedThrough, notLive, reloading, tailBranches, reload: () => { void reread.current(false); }, refresh: () => reread.current(true) };

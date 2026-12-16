@@ -17,6 +17,7 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/runtimepkg"
+	"github.com/nwverse/persona/server/internal/testkit/fakeexe"
 )
 
 // The bridge is written out once per version, and older versions go.
@@ -54,10 +55,8 @@ func TestPaseoBridgeIsWrittenOut(t *testing.T) {
 func TestPaseoBridgeJSRuntime(t *testing.T) {
 	t.Setenv("ELECTRON_RUN_AS_NODE", "1") // as under an Electron host, such as an editor's extension host
 	dir := t.TempDir()
-	fake := func(name, version string) string {
-		p := filepath.Join(dir, name)
-		_ = os.WriteFile(p, []byte(fmt.Sprintf("#!/bin/sh\nif [ \"$ELECTRON_RUN_AS_NODE\" != \"${WANT_ELECTRON:-}\" ]; then exit 3; fi\nprintf %s\n", version)), 0o755)
-		return p
+	fake := func(name, version string) string { // <name>.exe on Windows (#32726)
+		return fakeexe.Write(t, filepath.Join(dir, name), fmt.Sprintf("#!/bin/sh\nif [ \"$ELECTRON_RUN_AS_NODE\" != \"${WANT_ELECTRON:-}\" ]; then exit 3; fi\nprintf %s\n", version))
 	}
 	old := fake("node-old", "16.20.0")
 	t.Setenv("PERSONA_NODEJS", old)

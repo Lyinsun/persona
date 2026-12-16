@@ -80,3 +80,20 @@ func TestUIHostAnswersFromTheComponent(t *testing.T) {
 		t.Fatalf("the source's chats were asked with %+v", asked)
 	}
 }
+
+func TestSupervisedJobsHistoryDisabled(t *testing.T) {
+	c := newKBService(t, newFakeHub())
+	if jobs := c.JobSnapshots(t.Context()); len(jobs) != 1 || jobs[0].State != "unavailable" {
+		t.Fatal(jobs)
+	}
+	h := knowledgeUIHost{c}
+	h.JobWake("archive")
+	select {
+	case source := <-c.JobWakes():
+		if source != "archive" {
+			t.Fatal(source)
+		}
+	default:
+		t.Fatal("stop hint was lost")
+	}
+}

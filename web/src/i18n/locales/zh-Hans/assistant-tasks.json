@@ -304,5 +304,15 @@
   "tray_wrapup": "收尾",
   "tray_empty_wrapup": "暂无要收尾的事",
   "tray_inbox": "收件箱",
-  "list_separator": "、"
+  "list_separator": "、",
+  "plan_machine_auto": "自动选机",
+  "plan_machine_auto_recommended": "自动选机 · {name}",
+  "plan_machine_checking": "正在检查电脑余量…",
+  "plan_machine_hub_fallback": "暂无其他可用电脑在线，将回退到 {name}。",
+  "plan_machine_no_match": "当前没有在线电脑满足全部条件，可点「编辑」手动指定。",
+  "plan_machine_pinned_hub": "此任务固定在运行 Persona 的本机执行。",
+  "plan_machine_pinned_local": "已固定在当前电脑执行（{reason}）。",
+  "placement_headroom_memory": "可用内存 {free}",
+  "placement_headroom_active": "运行中 {count} 个",
+  "placement_headroom_load": "负载 {load}/{cores} 核"
 }

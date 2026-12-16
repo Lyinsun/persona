@@ -13,6 +13,11 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
+// permIs says fi has the permission bits want, where a FileInfo carries real ones (osproc.PosixFileMode, #33026).
+func permIs(fi os.FileInfo, want os.FileMode) bool {
+	return !osproc.PosixFileMode || fi.Mode().Perm() == want
+}
+
 func readWriteBoundaryRecord(t *testing.T, dir string) (writeBoundarySeed, bool) {
 	t.Helper()
 	info, err := os.Stat(writeBoundarySeedPath(dir))

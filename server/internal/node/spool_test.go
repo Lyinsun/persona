@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/nodeclient"
+	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
@@ -410,14 +411,12 @@ func TestSpoolFaults(t *testing.T) {
 	}
 
 	// 2. Unreadable / permission denied file
-	if os.Getuid() != 0 { // skip if running as root
+	if osproc.PosixFileMode && os.Getuid() != 0 { // root reads a 0o000 file; so does Windows, where it is only read-only
 		unreadable := filepath.Join(dir, "unreadable.jsonl")
 		if err := os.WriteFile(unreadable, []byte(`{"id":"e1"}`), 0o000); err != nil {
 			t.Fatal(err)
 		}
-		spUnreadable := openSpool(unreadable)
-		_, _, err = spUnreadable.loadLocked()
-		if err == nil {
+		if _, _, err := openSpool(unreadable).loadLocked(); err == nil {
 			t.Fatal("expected permission error on unreadable file, got nil")
 		}
 	}

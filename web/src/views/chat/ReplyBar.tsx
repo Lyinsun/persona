@@ -197,6 +197,7 @@ export function rewindActions(
     /** This chat's checkpoint for the message, when the Labs switch is on and the node has one. */
     checkpoint?: { turn: number; changed: number } | null;
     checkpointKey?: string;
+    checkpointFork?: (turn: number) => void;
     run: Rewind["run"];
   } | undefined,
 ): Action[] {
@@ -227,6 +228,22 @@ export function rewindActions(
       return rewind.run(messageId, text, "code_and_conversation");
     },
   };
+  const confirm = () => {
+    if (checkpoint && rewind.checkpointFork) void rewind.checkpointFork(checkpoint.turn);
+  };
+  const forkChoice =
+    // forks the checkpoint into an isolated worktree and starts a candidate session
+    checkpoint && rewind.checkpointFork
+      ? {
+        key: "rewind-fork",
+        label: t("rewind.fork_from_checkpoint"),
+        ...(checkpoint.changed
+          ? { detail: t("rewind.checkpoint_detail", { turn: checkpoint.turn, files: checkpoint.changed }) }
+          : { detail: t("rewind.checkpoint_detail_empty", { turn: checkpoint.turn }) }),
+        inline: true,
+        onSelect: confirm,
+      }
+      : null;
   return [
     // rewind submenu for the current message
     {
@@ -246,6 +263,7 @@ export function rewindActions(
           onSelect: go("conversation"),
         },
         ...(canCode ? [codeChoice] : []),
+        ...(forkChoice ? [forkChoice] : []),
       ],
     },
   ];
@@ -547,13 +565,14 @@ export function MessageMenu({ anchor, onClose, primary: actions, itemId, text, r
         assistant: rewind.assistant ?? chat?.assistant,
         allowImageOnly: Boolean(imageOnly && rewind.editInPlace),
         checkpoint: messageId && chat?.draftKey ? checkpointInSession(chat.draftKey, messageId) : null,
-        checkpointKey: chat?.draftKey, run: rewind.run,
+        checkpointKey: chat?.draftKey, checkpointFork: rewind.checkpointFork, run: rewind.run,
       },
     )[0];
     const rewindChildPlacement = (key: string): MessageFooterEntryID | undefined =>
       key === "rewind-conversation" ? "core/message.rewind-conversation"
         : key === "rewind-code" ? "core/message.rewind-code"
-          : undefined;
+          : key === "rewind-fork" ? "core/message.rewind-fork"
+            : undefined;
     const rewindChildren = (Array.isArray(rewindBase?.children) ? rewindBase.children : [])
       .filter((child) => {
         const pid = rewindChildPlacement(child.key);
@@ -567,7 +586,7 @@ export function MessageMenu({ anchor, onClose, primary: actions, itemId, text, r
     const managedOrdered: Action[] = [];
     let rewindEmitted = false;
     for (const id of orderIds) {
-      if (id === "core/message.rewind-conversation" || id === "core/message.rewind-code") {
+      if (id === "core/message.rewind-conversation" || id === "core/message.rewind-code" || id === "core/message.rewind-fork") {
         if (rewindSubmenu && !rewindEmitted) {
           managedOrdered.push(rewindSubmenu);
           rewindEmitted = true;
@@ -600,7 +619,7 @@ export function MessageMenu({ anchor, onClose, primary: actions, itemId, text, r
       ...forkActions,
       ...replyActions,
       ...rewindActions(messageId, rewindText, rewind && { block: rewindBlock, code: rewind.code, assistant: rewind.assistant ?? chat?.assistant, allowImageOnly: Boolean(imageOnly && rewind.editInPlace),
-        checkpoint: messageId && chat?.draftKey ? checkpointInSession(chat.draftKey, messageId) : null, checkpointKey: chat?.draftKey, run: rewind.run }),
+        checkpoint: messageId && chat?.draftKey ? checkpointInSession(chat.draftKey, messageId) : null, checkpointKey: chat?.draftKey, checkpointFork: rewind.checkpointFork, run: rewind.run }),
       ...saveActions,
       ...delActions,
     ];
@@ -669,7 +688,7 @@ export function SideBarExtraButton({
   const shareAction = shareImageActions(chat, pick, text, imageOnly)[0];
   const saveAction = isUser && chat?.canCompose && !chat?.viewingHistory ? savePromptActions(text)[0] : undefined;
   const delAction = deleteActions(onDelete)[0];
-  const isRewind = id === "core/message.rewind-conversation" || id === "core/message.rewind-code";
+  const isRewind = id === "core/message.rewind-conversation" || id === "core/message.rewind-code" || id === "core/message.rewind-fork";
   const rewind = isRewind && isUser && !chat?.viewingHistory ? chat?.rewind : undefined;
   const liveBlock = useWhileOpen(rewind?.block, isRewind, "");
   const rewindBlock = retiredSegment ? "retired_segment" : beforeCompact ? "before_compact" : liveBlock;
@@ -731,6 +750,28 @@ export function SideBarExtraButton({
         className="flex size-6 items-center justify-center rounded-chip text-ink-3 transition-colors hover:bg-hover-2 hover:text-ink-2 disabled:opacity-50"
       >
         <Icon name="undo" size={14} />
+      </button>
+    );
+  }
+  if (id === "core/message.rewind-fork") {
+    const checkpoint = messageId && chat?.draftKey ? checkpointInSession(chat.draftKey, messageId) : null;
+    if (!checkpoint || !rewind?.checkpointFork || !messageId) return null;
+    const label = t("rewind.fork_from_checkpoint");
+    const confirm = () => {
+      rewind.checkpointFork?.(checkpoint.turn);
+    };
+    return (
+      // projected checkpoint-fork shortcut on the message bubble
+      <button
+        type="button"
+        data-ui-placement={id}
+        aria-label={label}
+        title={rewindBlockText || label}
+        disabled={Boolean(rewindBlockText)}
+        onClick={confirm}
+        className="flex size-6 items-center justify-center rounded-chip text-ink-3 transition-colors hover:bg-hover-2 hover:text-ink-2 disabled:opacity-50"
+      >
+        <Icon name="fork" size={14} />
       </button>
     );
   }
@@ -962,6 +1003,7 @@ export function TouchReplyBar({ text = "", copy, menuOpen, onMore, ts, itemId, i
       case "core/message.scroll-to-top":
       case "core/message.rewind-conversation":
       case "core/message.rewind-code":
+      case "core/message.rewind-fork":
         return null;
     }
   };
@@ -1179,6 +1221,7 @@ export function ReplyBar({ text, copy, plain, ts, itemId, isUser, pick, more: ac
       case "core/message.scroll-to-top":
       case "core/message.rewind-conversation":
       case "core/message.rewind-code":
+      case "core/message.rewind-fork":
         return null;
     }
   };

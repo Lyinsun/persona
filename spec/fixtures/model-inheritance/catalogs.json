@@ -203,6 +203,25 @@
           "provider": "launcher.shared"
         },
         "fields": ["provider", "model", "effort", "permission_mode"],
+        "group": "Agents",
+        "id": "larkx.guest",
+        "kind": "launcher",
+        "launch": "headless",
+        "machine_id": "server",
+        "name": "Private-chat guest research",
+        "override": {},
+        "parent": "assistant",
+        "provider_ids": ["launcher.screening", "launcher.claude"],
+        "revision": 0
+      },
+      {
+        "category_id": "assistant",
+        "effective": {
+          "model": "gemini-pro-orchestrator",
+          "orchestrator": {"executor": "gemini-executor", "planner": "gemini-planner"},
+          "provider": "launcher.shared"
+        },
+        "fields": ["provider", "model", "effort", "permission_mode"],
         "group": "Main chat",
         "id": "assistant.supervise",
         "kind": "launcher",
@@ -620,6 +639,32 @@
         "parent": "assistant",
         "provider_ids": ["launcher.screening", "launcher.claude"],
         "revision": 3
+      },
+      {
+        "category_id": "assistant",
+        "effective": {
+          "model": "gemini-pro-orchestrator",
+          "orchestrator": {"executor": "gemini-executor", "planner": "gemini-planner"},
+          "provider": "launcher.shared"
+        },
+        "fields": ["provider", "model", "effort", "permission_mode"],
+        "group": "Agents",
+        "id": "larkx.guest",
+        "inheritance": {
+          "kind": "child",
+          "model_state": "inherited",
+          "overridden_fields": [],
+          "parent_id": "assistant",
+          "root_id": "assistant"
+        },
+        "kind": "launcher",
+        "launch": "headless",
+        "machine_id": "server",
+        "name": "Private-chat guest research",
+        "override": {},
+        "parent": "assistant",
+        "provider_ids": ["launcher.screening", "launcher.claude"],
+        "revision": 0
       },
       {
         "category_id": "assistant",

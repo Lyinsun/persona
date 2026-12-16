@@ -148,7 +148,19 @@ func (h knowledgeHost) TaskLessonRoutes(engine func(http.ResponseWriter, *http.R
 // HistoryNotice pushes the knowledge history import's notice to the owner (knowledgeuihost.Host's Notify), counted
 // as the import's card.
 func (h knowledgeHost) HistoryNotice(ctx context.Context, title, body string) {
-	h.s.push(withCard(ctx, cardKBHistory), Notification{Subtitle: "Persona", Title: title, Body: body})
+	// Keep the request visible in the notification log even when the hub
+	// holds the push or cannot accept it.
+	id := "ntf_" + randomHex(8)
+	res, err := h.s.pushResult(withCard(ctx, cardKBHistory), Notification{
+		ID: id, Subtitle: "Persona", Title: title, Body: body, Level: "P1", Link: deeplink.Knowledge(""),
+	})
+	var reason string
+	if err != nil {
+		reason = err.Error()
+	}
+	h.s.recordNotification(ctx, notificationEntry{id: id, kind: assistantwire.NotificationKindNotifyUser,
+		source: cardKBHistory, title: title, body: body, pushLevel: "P1", needsOwner: true,
+		held: res.Held, heldReason: res.Reason, deliveryFailed: err != nil, deliveryReason: reason})
 }
 
 func (h knowledgeHost) OutageNotice(ctx context.Context, id, title, body string) error {

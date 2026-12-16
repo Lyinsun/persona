@@ -8,22 +8,35 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 )
 
 // Lookup reasons are fixed labels: never put a query, id, version hash or error text in them.
 const (
-	LookupHit        = "hit"
-	LookupCold       = "cold"
-	LookupRevision   = "revision"
-	LookupView       = "view"
-	LookupDeadline   = "deadline"
-	LookupInput      = "input"
-	LookupIncomplete = "incomplete"
-	LookupStore      = "store"
-	LookupStoreError = "store_error"
-	LookupCanceled   = "canceled"
-	LookupUnknown    = "unknown"
+	LookupHit                = "hit"
+	LookupCold               = "cold"
+	LookupRevision           = "revision"
+	LookupRevisionRows       = "revision_rows"
+	LookupRevisionCategories = "revision_categories"
+	LookupRevisionBoth       = "revision_both"
+	LookupView               = "view"
+	LookupDeadline           = "deadline"
+	LookupInput              = "input"
+	LookupIncomplete         = "incomplete"
+	LookupStore              = "store"
+	LookupStoreError         = "store_error"
+	LookupCanceled           = "canceled"
+	LookupUnknown            = "unknown"
+)
+
+// Bypass reasons name the fixed classes that never enter lookup or retention accounting.
+const (
+	SkipExtension   = "extension"
+	SkipReadOnly    = "readonly"
+	SkipOtherRole   = "other_role"
+	SkipUnversioned = "unversioned"
+	SkipUnknown     = "unknown"
 )
 
 // Retention outcomes for a rebuilt response. Empty means the first checks allowed it; BuildStoreReason finishes the
@@ -42,6 +55,11 @@ const (
 	StoreUnknown    = "unknown"
 )
 
+// SourceStore reads the global source-row fingerprint used by cache validation.
+type SourceStore interface {
+	TodoListSourceVersion(context.Context) (string, error)
+}
+
 // Version is the global revision, pushed-view generation and source-version fingerprint a list was built from.
 // Its fields stay private; only the cache compares them. Store hashes are diagnostic-free and never logged.
 type Version struct {
@@ -54,13 +72,30 @@ func NewVersion(rows, categories, view uint64, store string) Version {
 	return Version{rows: rows, categories: categories, view: view, store: store}
 }
 
+// CacheSkipReason classifies a request that must build without entering the response cache. Role values are not
+// logged: every non-full role other than extension and read-only shares the fixed other_role bucket.
+func CacheSkipReason(role string, extensionScoped, versioned bool) string {
+	switch {
+	case extensionScoped || role == "extension":
+		return SkipExtension
+	case role == "readonly":
+		return SkipReadOnly
+	case role != "" && role != "full":
+		return SkipOtherRole
+	case !versioned:
+		return SkipUnversioned
+	default:
+		return ""
+	}
+}
+
 // CheapVersionReason classifies the entry absence and the two in-process guards read before any input check.
 func CheapVersionReason(present bool, cached, latest Version) string {
 	if !present {
 		return LookupCold
 	}
-	if cached.rows != latest.rows || cached.categories != latest.categories {
-		return LookupRevision
+	if reason := revisionReason(cached.rows != latest.rows, cached.categories != latest.categories); reason != "" {
+		return reason
 	}
 	if cached.view != latest.view {
 		return LookupView
@@ -75,14 +110,13 @@ func CurrentLookupReason(storeErr bool, cached, current, latest Version, context
 		return LookupStoreError
 	}
 	if cached != current {
-		switch {
-		case cached.rows != current.rows || cached.categories != current.categories:
-			return LookupRevision
-		case cached.view != current.view:
-			return LookupView
-		default:
-			return LookupStore
+		if reason := revisionReason(cached.rows != current.rows, cached.categories != current.categories); reason != "" {
+			return reason
 		}
+		if cached.view != current.view {
+			return LookupView
+		}
+		return LookupStore
 	}
 	if !contextCurrent {
 		return LookupCanceled
@@ -90,13 +124,26 @@ func CurrentLookupReason(storeErr bool, cached, current, latest Version, context
 	if !deadlineCurrent {
 		return LookupDeadline
 	}
-	if current.rows != latest.rows || current.categories != latest.categories {
-		return LookupRevision
+	if reason := revisionReason(current.rows != latest.rows, current.categories != latest.categories); reason != "" {
+		return reason
 	}
 	if current.view != latest.view {
 		return LookupView
 	}
 	return ""
+}
+
+func revisionReason(rows, categories bool) string {
+	switch {
+	case rows && categories:
+		return LookupRevisionBoth
+	case rows:
+		return LookupRevisionRows
+	case categories:
+		return LookupRevisionCategories
+	default:
+		return ""
+	}
 }
 
 type inputsKey struct{}
@@ -204,24 +251,31 @@ func BuildStoreReason(versionErr, unchanged, deadlineCurrent bool) string {
 	}
 }
 
-// CacheStats accumulates fixed-label counters. The caller serializes Record and Evict with the response-cache lock.
+// CacheStats accumulates fixed-label counters. Its own mutex lets cache misses, retained responses and early
+// bypasses share one once-per-minute summary; callers may hold the response-cache lock while calling it.
 type CacheStats struct {
+	mu        sync.Mutex
 	next      time.Time
 	lookups   map[string]uint64
 	stores    map[string]uint64
+	skips     map[string]uint64
 	evictions uint64
 }
 
 // Evict counts one oldest entry removed by the existing entry/byte bounds.
-func (stats *CacheStats) Evict() { stats.evictions++ }
+func (stats *CacheStats) Evict() {
+	stats.mu.Lock()
+	defer stats.mu.Unlock()
+	stats.evictions++
+}
 
 // Record adds one request outcome and returns at most one summary per minute. The returned line contains only fixed
 // labels and numbers, so it is safe for the manager log. Unknown values collapse to "unknown" rather than becoming a
 // new label, so a future call site cannot leak request text or create unbounded cardinality.
 func (stats *CacheStats) Record(now time.Time, lookup, store string) string {
-	if stats.next.IsZero() {
-		stats.next = now.Add(time.Minute)
-	}
+	stats.mu.Lock()
+	defer stats.mu.Unlock()
+	stats.beginWindowLocked(now)
 	lookup = boundedLookupReason(lookup)
 	store = boundedStoreReason(store)
 	if lookup != "" {
@@ -229,6 +283,11 @@ func (stats *CacheStats) Record(now time.Time, lookup, store string) string {
 			stats.lookups = make(map[string]uint64)
 		}
 		stats.lookups[lookup]++
+		switch lookup {
+		case LookupRevisionRows, LookupRevisionCategories, LookupRevisionBoth:
+			// Keep the original aggregate while the detail labels identify which revision counter changed.
+			stats.lookups[LookupRevision]++
+		}
 	}
 	if store != "" {
 		if stats.stores == nil {
@@ -236,6 +295,31 @@ func (stats *CacheStats) Record(now time.Time, lookup, store string) string {
 		}
 		stats.stores[store]++
 	}
+	return stats.flushLocked(now)
+}
+
+// RecordSkip adds one request that bypassed lookup and retention accounting.
+func (stats *CacheStats) RecordSkip(now time.Time, reason string) string {
+	stats.mu.Lock()
+	defer stats.mu.Unlock()
+	stats.beginWindowLocked(now)
+	reason = boundedSkipReason(reason)
+	if reason != "" {
+		if stats.skips == nil {
+			stats.skips = make(map[string]uint64)
+		}
+		stats.skips[reason]++
+	}
+	return stats.flushLocked(now)
+}
+
+func (stats *CacheStats) beginWindowLocked(now time.Time) {
+	if stats.next.IsZero() {
+		stats.next = now.Add(time.Minute)
+	}
+}
+
+func (stats *CacheStats) flushLocked(now time.Time) string {
 	if now.Before(stats.next) {
 		return ""
 	}
@@ -248,11 +332,15 @@ func (stats *CacheStats) Record(now time.Time, lookup, store string) string {
 	for _, name := range slices.Sorted(maps.Keys(stats.stores)) {
 		fmt.Fprintf(&line, " store_%s=%d", name, stats.stores[name])
 	}
+	for _, name := range slices.Sorted(maps.Keys(stats.skips)) {
+		fmt.Fprintf(&line, " skip_%s=%d", name, stats.skips[name])
+	}
 	if stats.evictions != 0 {
 		fmt.Fprintf(&line, " evictions=%d", stats.evictions)
 	}
 	stats.lookups = nil
 	stats.stores = nil
+	stats.skips = nil
 	stats.evictions = 0
 	return line.String()
 }
@@ -271,11 +359,20 @@ func ObservationRefreshDue(previous, next string, interval time.Duration) bool {
 
 func boundedLookupReason(reason string) string {
 	switch reason {
-	case "", LookupHit, LookupCold, LookupRevision, LookupView, LookupDeadline, LookupInput, LookupIncomplete,
-		LookupStore, LookupStoreError, LookupCanceled:
+	case "", LookupHit, LookupCold, LookupRevision, LookupRevisionRows, LookupRevisionCategories, LookupRevisionBoth,
+		LookupView, LookupDeadline, LookupInput, LookupIncomplete, LookupStore, LookupStoreError, LookupCanceled:
 		return reason
 	default:
 		return LookupUnknown
+	}
+}
+
+func boundedSkipReason(reason string) string {
+	switch reason {
+	case "", SkipExtension, SkipReadOnly, SkipOtherRole, SkipUnversioned:
+		return reason
+	default:
+		return SkipUnknown
 	}
 }
 

@@ -306,3 +306,25 @@ func (d *DB) checkWriterLeaseTx(ctx context.Context, tx pgx.Tx, l *ManagerWriter
 	}
 	return err
 }
+
+// writerTx carries the epoch captured before acquiring a connection. This lets
+// a task projection fence a caller-owned transaction (split, inbox import,
+// delegation) without a second pool acquire or locking unrelated reads.
+type writerTx struct {
+	pgx.Tx
+	db      *DB
+	lease   *ManagerWriterLease
+	checked bool
+}
+
+func checkProjectionWriter(ctx context.Context, tx pgx.Tx) error {
+	w, ok := tx.(*writerTx)
+	if !ok || w.checked {
+		return nil
+	}
+	if err := w.db.checkWriterLeaseTx(ctx, w.Tx, w.lease); err != nil {
+		return err
+	}
+	w.checked = true // FOR SHARE holds the lease row through commit.
+	return nil
+}

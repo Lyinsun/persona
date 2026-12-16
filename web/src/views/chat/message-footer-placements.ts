@@ -32,6 +32,7 @@ export const MESSAGE_FOOTER_ENTRY_IDS = [
   "core/message.use-as-context",
   "core/message.rewind-conversation",
   "core/message.rewind-code",
+  "core/message.rewind-fork",
   "core/message.delete",
 ] as const satisfies readonly WebUIPlacementEntryID[];
 
@@ -54,6 +55,7 @@ export const MESSAGE_FOOTER_DEFAULTS: Readonly<Record<MessageFooterEntryID, UIPl
   "core/message.use-as-context": "more",
   "core/message.rewind-conversation": "more",
   "core/message.rewind-code": "more",
+  "core/message.rewind-fork": "hidden",
   "core/message.delete": "more",
 };
 

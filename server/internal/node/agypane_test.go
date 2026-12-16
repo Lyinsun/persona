@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/url"
@@ -946,51 +947,50 @@ func TestAgyPaneKeepsCursorTerminalBehavior(t *testing.T) {
 	}
 }
 
-// TestAgySubagentDetection verifies parent transcript subagent-reference extraction;
-// probe and candidate-classification matrices live in internal/node/agypanebind.
+// TestAgySubagentDetection verifies parent extraction wiring, metadata tool_use_id, and fail-closed <parent>@<subUUID> reads.
 func TestAgySubagentDetection(t *testing.T) {
-	const (
-		parentID    = "11111111-2222-4333-8444-555555555555"
-		refInvoke   = "eeeeeeee-1111-4222-8333-444444444441"
-		refOutOrder = "eeeeeeee-1111-4222-8333-444444444442"
-		refTrunc    = "eeeeeeee-1111-4222-8333-444444444443"
-		refSendMsg  = "eeeeeeee-1111-4222-8333-444444444444"
-		refManage   = "eeeeeeee-1111-4222-8333-444444444445"
-		mentioned   = "ffffffff-1111-4222-8333-444444444441"
-		viewedFile  = "ffffffff-1111-4222-8333-444444444442"
-	)
-	root := t.TempDir()
-	parentTranscript := strings.Join([]string{
-		fmt.Sprintf(`{"step_index":0,"type":"USER_INPUT","source":"USER_EXPLICIT","content":"Investigate %s"}`, mentioned),
-		`{"step_index":1,"type":"PLANNER_RESPONSE","tool_calls":[{"name":"view_file","args":{"AbsolutePath":"notes.txt"}},{"name":"invoke_subagent","args":{"Prompt":"check"}}]}`,
-		fmt.Sprintf(`{"step_index":2,"type":"GENERIC","content":"contains %s"}`, viewedFile),
-		fmt.Sprintf(`{"step_index":3,"type":"GENERIC","content":"Subagent started: conversationId=%s"}`, refInvoke),
-		`{"step_index":4,"type":"PLANNER_RESPONSE","tool_calls":[{"name":"run_command","args":{"CommandLine":"sleep 5"}},{"name":"invoke_subagent","args":{"Prompt":"parallel"}}]}`,
-		fmt.Sprintf(`{"step_index":6,"type":"GENERIC","content":"conversationId: %s"}`, strings.ToUpper(refOutOrder)),
-		`{"step_index":7,"type":"PLANNER_RESPONSE","tool_calls":[{"name":"invoke_subagent","args":{"Prompt":"truncated"}}]}`,
-		`{"step_index":8,"type":"GENERIC","content":"truncated preview","truncated_fields":["content"]}`,
-		fmt.Sprintf(`{"step_index":9,"type":"PLANNER_RESPONSE","tool_calls":[{"name":"send_message","args":{"Recipient":%q,"Message":"hi"}},{"name":"manage_subagents","args":{"Action":"kill","ConversationIds":[%q]}}]}`, refSendMsg, refManage),
-	}, "\n") + "\n"
-	agyTestFile(t, root, parentID, parentTranscript)
-	step8Out := filepath.Join(root, "brain", parentID, ".system_generated", "steps", "8", "output.txt")
-	if err := os.MkdirAll(filepath.Dir(step8Out), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	agyTestWrite(t, step8Out, "Created At: 2026-11-01\nOutput:\nconversationId: "+refTrunc+"\n")
-
-	var n Node
+	const parentID, subConv, refTrunc, otherID = "11111111-2222-4333-8444-555555555555", "eeeeeeee-1111-4222-8333-444444444441", "eeeeeeee-1111-4222-8333-444444444443", "ffffffff-1111-4222-8333-444444444441"
+	n, f, home := herdrNode(t)
+	t.Setenv("ANTIGRAVITY_CLI_CONFIG_DIR", "")
+	root := n.agyDataRoot()
+	agyTestFile(t, root, parentID, fmt.Sprintf(`{"step_index":0,"type":"USER_INPUT","source":"USER_EXPLICIT","created_at":"2026-12-15T10:00:00Z","content":"Investigate %s"}`+"\n"+
+		`{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-15T10:00:01Z","tool_calls":[{"name":"invoke_subagent","args":{"Role":"Researcher"}}]}`+"\n"+
+		`{"step_index":2,"type":"GENERIC","created_at":"2026-12-15T10:00:02Z","content":"Subagent started: conversationId=%s"}`+"\n"+
+		`{"step_index":3,"type":"PLANNER_RESPONSE","tool_calls":[{"name":"invoke_subagent","args":{"Prompt":"truncated"}}]}`+"\n"+
+		`{"step_index":4,"type":"GENERIC","content":"truncated preview","truncated_fields":["content"]}`+"\n", otherID, subConv))
+	step4Out := filepath.Join(root, "brain", parentID, ".system_generated", "steps", "4", "output.txt")
+	_ = os.MkdirAll(filepath.Dir(step4Out), 0o700)
+	agyTestWrite(t, step4Out, "Created At: 2026-11-01\nOutput:\nconversationId: "+refTrunc+"\n")
+	agyTestFile(t, root, subConv, `{"step_index":0,"type":"PLANNER_RESPONSE","status":"DONE","model":"gemini-sub","content":"Findings ready"}`+"\n")
+	agyTestFile(t, root, otherID, `{"step_index":0,"type":"PLANNER_RESPONSE","status":"DONE","content":"Unrelated"}`+"\n")
 	info := n.agyParentSubagents(root, parentID)
-	if !info.hasInvoke {
-		t.Fatal("expected hasInvoke=true")
+	if !info.hasInvoke || !info.children[subConv] || !info.children[refTrunc] || info.children[otherID] {
+		t.Fatalf("agyParentSubagents = %+v", info)
 	}
-	for _, want := range []string{refInvoke, refOutOrder, refTrunc, refSendMsg, refManage} {
-		if !info.children[want] {
-			t.Errorf("missing child %s in %v", want, info.children)
-		}
+	if meta, ok := n.agyTranscriptMetaIn(root, parentID, time.Date(2026, 12, 15, 10, 5, 0, 0, time.UTC), agyTranscriptPath); !ok || len(meta.subagents) == 0 || !strings.HasPrefix(meta.subagents[0].ToolUseID, "call_2@") {
+		t.Fatalf("meta subagents missing tool_use_id: ok=%v subs=%+v", ok, meta.subagents)
 	}
-	for _, reject := range []string{mentioned, viewedFile} {
-		if info.children[reject] {
-			t.Errorf("unexpected non-subagent UUID %s in %v", reject, info.children)
+	compSubID := agyAgent + "-" + parentID + "@" + subConv
+	res, err, handled := n.agySubagentCall(context.Background(), "session.items", compSubID, json.RawMessage(`{}`))
+	if page, ok := res.(map[string]any); !handled || err != nil || !ok || len(page["items"].([]proto.Item)) == 0 {
+		t.Fatalf("companion session.items: handled=%v err=%v res=%#v", handled, err, res)
+	}
+	if infoRes, err, handled := n.agySubagentCall(context.Background(), "session.info", compSubID, json.RawMessage(`{}`)); !handled || err != nil || infoRes.(map[string]any)["model"] != "gemini-sub" {
+		t.Fatalf("companion session.info: handled=%v err=%v res=%#v", handled, err, infoRes)
+	}
+	var rpcErr *rpc.Error
+	if _, err, handled := n.agySubagentCall(context.Background(), "session.items", agyAgent+"-"+parentID+"@"+otherID, json.RawMessage(`{}`)); !handled || !errors.As(err, &rpcErr) || rpcErr.Code != codeNotFound {
+		t.Fatalf("unauthorized subagent: handled=%v err=%v", handled, err)
+	}
+	seedAgents(t, n, f, agyTestAgent(agyTestPane, home, parentID))
+	n.noteWorkAgent(context.Background(), n.hosts.Get(host.Herdr).(*herdrHost), agyTestPane, agyTestRow, home, agyAgent, agyAgent, "gemini-main", "", "")
+	assertAgyResumeReport(t, f, 0, "gemini-main", "", parentID)
+	if _, err, handled := n.agySubagentCall(context.Background(), "session.items", agyTestRow+"@"+subConv, json.RawMessage(`{}`)); !handled || err != nil {
+		t.Fatalf("pane session.items: handled=%v err=%v", handled, err)
+	}
+	for _, m := range []string{"session.items", "session.unwatch"} {
+		if _, err, handled := n.agySubagentCall(context.Background(), m, parentID+"@"+subConv, json.RawMessage(`{}`)); handled || err != nil {
+			t.Fatalf("non-agy %s: handled=%v err=%v", m, handled, err)
 		}
 	}
 }
@@ -1514,6 +1514,17 @@ func TestAgyPaneWatchRebuildInitialPushesInPlaceUpdate(t *testing.T) {
 	rewrittenHistory := rewrittenPage["history"].(string)
 	if batch := hub.spans()[1]; batch.history != rewrittenHistory || batch.history == baseHistory || batch.n != 0 || batch.fromSeq != baseSeq || batch.toSeq != baseSeq {
 		t.Fatalf("rebuild after rewrite span = %+v, want lightweight reset to %q", batch, rewrittenHistory)
+	}
+	agyTestCall(t, n, "session.unwatch", agyTestRow, nil)
+	agyTestCall(t, n, "session.watch", agyTestRow, map[string]any{"since_seq": baseSeq, "history": strings.Replace(rewrittenHistory, "context-resources-v3", "context-resources-v2", 1)})
+	waitFor(t, "stale client history emits reset", func() bool { return len(hub.spans()) >= 3 })
+	if batch := hub.spans()[2]; batch.history != rewrittenHistory || batch.n != 0 || batch.fromSeq != baseSeq || batch.toSeq != baseSeq {
+		t.Fatalf("stale client history span = %+v, want lightweight reset to %q", batch, rewrittenHistory)
+	}
+	agyTestCall(t, n, "session.unwatch", agyTestRow, nil)
+	agyTestCall(t, n, "session.watch", agyTestRow, map[string]any{"since_seq": baseSeq, "history": rewrittenHistory})
+	if got := hub.spans(); len(got) != 3 {
+		t.Fatalf("matching client history emitted extra spans: %+v", got)
 	}
 }
 

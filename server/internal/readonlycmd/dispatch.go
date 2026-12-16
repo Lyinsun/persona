@@ -90,7 +90,7 @@ func (policy scope) safeFind(args []string, cwd string) bool {
 			if depth < 0 {
 				return false
 			}
-		case "-print", "-print0", "-empty", "-a", "-o", "!":
+		case "-print", "-print0", "-empty", "-a", "-o", "!", "-not", "-prune":
 		case "-name", "-iname", "-path", "-ipath", "-type", "-mindepth", "-maxdepth":
 			if len(args) < 2 || strings.HasPrefix(args[1], "-") {
 				return false
@@ -128,14 +128,35 @@ func (policy scope) mask(name string) string {
 	if root == "" {
 		root = policy.rootHint
 	}
-	if !filepath.IsAbs(root) || !filepath.IsAbs(name) || !within(name, root) {
+	if !filepath.IsAbs(root) || !filepath.IsAbs(name) {
 		return name
 	}
-	prefix, tail, ok := strings.Cut(filepath.ToSlash(filepath.Clean(root)), "/.claude/worktrees/")
+	rootPrefix, tail, ok := strings.Cut(filepath.ToSlash(filepath.Clean(root)), "/.claude/worktrees/")
 	if !ok || tail == "" {
 		return name
 	}
-	return strings.Replace(filepath.ToSlash(name), prefix+"/.claude/worktrees/", prefix+"/worktrees/", 1)
+	slash := filepath.ToSlash(name)
+	if within(name, root) {
+		return strings.Replace(slash, rootPrefix+"/.claude/worktrees/", rootPrefix+"/worktrees/", 1)
+	}
+	if !policy.local() {
+		return name
+	}
+	// A lexical or aliased path (for example via /var -> /private/var on macOS or a
+	// symlinked workspace mount) may reach the same physical worktree root under a
+	// different prefix before symlink resolution.
+	namePrefix, _, hasWT := strings.Cut(slash, "/.claude/worktrees/")
+	if !hasWT {
+		return name
+	}
+	candRoot := filepath.FromSlash(namePrefix + "/.claude/worktrees/" + tail)
+	if !within(name, candRoot) {
+		return name
+	}
+	if resolved, ok := physicalPath(candRoot); ok && resolved == policy.root {
+		return strings.Replace(slash, namePrefix+"/.claude/worktrees/", namePrefix+"/worktrees/", 1)
+	}
+	return name
 }
 func EvaluateForDispatch(raw json.RawMessage, cwd string, external ExternalClassifier, stateDirs ...string) Verdict {
 	denied := Verdict{Code: "deny_protected_path", Subject: "Bash"}

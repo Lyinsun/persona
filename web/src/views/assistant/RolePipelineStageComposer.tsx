@@ -9,6 +9,7 @@ import { Button, cx, Loading } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 
 const MAX_STAGES = 6;
+const MAX_PARALLEL_ROLES = 4;
 
 const KIND_PROMPT: Record<RoleStageKind, string> = {
   investigate: "Investigate the task read-only, record the failing path and the smallest safe fix, and hand the findings on as an artifact.",
@@ -83,6 +84,19 @@ function ContractPills({ stage, role, onChange }: { stage: RolePipelineStage; ro
   );
 }
 
+type RoleOption = { role: string; name: string };
+
+function parallelCandidates(roles: readonly CollaborationRole[], seats: readonly string[]): CollaborationRole[] {
+  const seen = new Set<string>();
+  return roles.filter((r) => {
+    if (seats.includes(r.role) || seen.has(r.role)) return false;
+    const kind = r.capability ?? r.kind;
+    if (!(r.readonly || kind === "review" || kind === "verify" || r.default_contract?.verdict)) return false;
+    seen.add(r.role);
+    return true;
+  });
+}
+
 export default function RolePipelineStageComposer({
   manager, initial, onChange, onStart, busy = false, compact = false,
 }: {
@@ -134,6 +148,16 @@ export default function RolePipelineStageComposer({
   if (error) return <div role="alert" className="text-submeta text-red">{error}</div>;
   if (!roles) return <Loading />;
   const presets = pipelinePresets(roles);
+  const renderRoleOptions = (rows: readonly RoleOption[]) => rows.map((r) => (
+    <option key={r.role} value={r.role}>{r.role ? `${r.role} · ${r.name}` : r.name}</option>
+  ));
+  const singleOption = (label: string): RoleOption => ({ role: "", name: label });
+  const parallelSeats = (stage: RolePipelineStage) => (stage.parallel_roles?.length ?? 0) >= 2 ? stage.parallel_roles! : [stage.role];
+  const setParallel = (stage: RolePipelineStage, extras: string[]): RolePipelineStage => {
+    const cleaned = Array.from(new Set(extras.filter((s) => s && s !== stage.role))).slice(0, MAX_PARALLEL_ROLES - 1);
+    if (cleaned.length === 0) return { ...stage, readonly: true, worktree: false, parallel_roles: undefined };
+    return { ...stage, parallel_roles: [stage.role, ...cleaned], readonly: true, worktree: false };
+  };
   return (
     <div data-role-stage-composer className={cx("flex flex-col gap-2", compact && "gap-1.5")} >
       {presets.length > 0 && (
@@ -149,15 +173,28 @@ export default function RolePipelineStageComposer({
       <div className="flex flex-col gap-1.5">
         {stages.map((stage, i) => {
           const role = byRole.get(stage.role);
+          const seats = parallelSeats(stage);
+          const extras = seats.slice(1);
+          const parallelOptions = parallelCandidates(roles, seats);
           return (
             <div key={`${stage.id}-${i}`} data-composer-stage={i} className="flex min-w-0 flex-col gap-1 rounded-control bg-inset p-2">
               <div className="flex min-w-0 items-center gap-1.5">
                 <span className="w-4 shrink-0 text-center text-xs text-ink-3">{i + 1}</span>
                 <select aria-label={t("role-pipeline.composer_role")} value={stage.role} onChange={(e) => {
                   const r = byRole.get(e.target.value);
-                  if (r) update(i, { ...stageFromRole(r), id: stage.id });
+                  if (!r) return;
+                  const next = { ...stageFromRole(r), id: stage.id };
+                  if ((stage.parallel_roles?.length ?? 0) >= 2 && (next.kind === "review" || next.kind === "verify")) {
+                    const seats = Array.from(new Set([r.role, ...stage.parallel_roles!])).slice(0, MAX_PARALLEL_ROLES);
+                    if (seats.length >= 2) {
+                      next.parallel_roles = seats;
+                      next.readonly = true;
+                      next.worktree = false;
+                    }
+                  }
+                  update(i, next);
                 }} className="min-w-0 max-w-[45%] rounded-control border border-line bg-field px-1.5 py-0.5 text-xs text-ink">
-                  {roles.map((r) => <option key={r.role} value={r.role}>{r.role} · {r.name}</option>)}
+                  {renderRoleOptions(roles)}
                 </select>
                 <span className="min-w-0 flex-1 truncate text-xs text-ink-3">
                   {stage.kind}{role?.readonly ? ` · ${t("role-pipeline.readonly")}` : stage.worktree ? ` · ${t("role-pipeline.worktree")}` : ""}{role?.runtime ? ` · ${role.runtime}` : ""}
@@ -167,6 +204,33 @@ export default function RolePipelineStageComposer({
                 <button type="button" aria-label={t("role-pipeline.composer_remove")} disabled={stages.length === 1} onClick={() => setStages((cur) => cur.filter((_, j) => j !== i))} className="touch-hit text-ink-3 hover:text-red disabled:opacity-30"><Icon name="x" size={11} /></button>
               </div>
               <ContractPills stage={stage} role={role} onChange={(contract) => update(i, { ...stage, contract })} />
+              {(stage.kind === "review" || stage.kind === "verify") && (
+                <div data-composer-parallel className="flex min-w-0 flex-wrap items-center gap-1" title={t("role-pipeline.parallel_hint")}>
+                  <span className="text-xs text-ink-3">{t("role-pipeline.parallel_label")}</span>
+                  {extras.map((seat, slot) => (
+                    <select key={`${seat}-${slot}`} data-composer-parallel-seat={seat} aria-label={t("role-pipeline.parallel_remove", { role: seat })}
+                      value={seat}
+                      onChange={(e) => {
+                        const picked = e.target.value;
+                        if (!picked) {
+                          update(i, setParallel(stage, extras.filter((_, j) => j !== slot)));
+                          return;
+                        }
+                        update(i, setParallel(stage, extras.map((s, j) => j === slot ? picked : s)));
+                      }}
+                      className="min-w-0 max-w-[45%] rounded-control border border-line bg-field px-1.5 py-0.5 text-xs text-ink">
+                      {renderRoleOptions([singleOption(t("role-pipeline.parallel_single")), ...roles])}
+                    </select>
+                  ))}
+                  {seats.length < MAX_PARALLEL_ROLES && parallelOptions.length > 0 && (
+                    <select data-composer-parallel-add aria-label={t("role-pipeline.parallel_add")} value=""
+                      onChange={(e) => { if (e.target.value) update(i, setParallel(stage, [...extras, e.target.value])); }}
+                      className="min-w-0 max-w-[45%] rounded-control border border-line bg-field px-1.5 py-0.5 text-xs text-ink">
+                      {renderRoleOptions([singleOption(t("role-pipeline.parallel_add")), ...parallelOptions.map((r) => ({ role: r.role, name: r.name }))])}
+                    </select>
+                  )}
+                </div>
+              )}
             </div>
           );
         })}

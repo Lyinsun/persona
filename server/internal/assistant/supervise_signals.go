@@ -10,12 +10,14 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/bgjob"
 	"github.com/nwverse/persona/server/internal/assistant/codereview"
 	"github.com/nwverse/persona/server/internal/assistant/custody"
 	"github.com/nwverse/persona/server/internal/assistant/supervisequeue"
 	taskprojection "github.com/nwverse/persona/server/internal/assistant/task/projection"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	todoruntime "github.com/nwverse/persona/server/internal/assistant/todo/runtime"
+	"github.com/nwverse/persona/server/internal/bgjobwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -24,6 +26,8 @@ import (
 // ---- signals ----
 
 const (
+	sigBgJobAlert, sigBgJobEscalated, sigBgJobCompleted = bgjob.Alert, bgjob.Escalated, bgjob.Completed
+
 	sigReview        = "review"         // the work looks finished: review it
 	sigIdle          = "idle"           // its agents stopped, and the work is not finished
 	sigUnjudged      = "unjudged"       // its agents stopped, and the judge could not say whether the work is finished
@@ -138,6 +142,7 @@ type agentSendWakeTarget struct {
 // superviseSignal is one thing about one task the supervisor should know. Key names the stretch of state it is about:
 // the same signal with the same key is told once.
 type superviseSignal struct {
+	BgJob           *bgjobwire.Wake    `json:"bg_job,omitempty"`
 	RaisedBy        string             `json:"raised_by,omitempty"`
 	SpaceSlug       string             `json:"space_slug,omitempty"`
 	WakeDelivery    *stuckWakeDelivery `json:"wake_delivery,omitempty"`
@@ -338,7 +343,7 @@ func (g superviseSignal) id() string {
 	if g.Kind == sigPRConflict && g.PRURL != "" {
 		return g.Todo + "|" + g.Kind + "@" + g.PRURL
 	}
-	if g.Kind == sigRecovered && hasTodoDelivery(g) || g.Kind == sigOwnerWords {
+	if g.Kind == sigRecovered && hasTodoDelivery(g) || g.Kind == sigOwnerWords || g.Kind == sigBgJobAlert || g.Kind == sigBgJobEscalated || g.Kind == sigBgJobCompleted {
 		return g.Todo + "|" + g.Kind + "@" + g.Key
 	}
 	if g.Kind == sigPRMerged {
@@ -412,7 +417,7 @@ func (g superviseSignal) custodyClass() custody.Class {
 	case sigNeedsYou, sigAsk, sigEscalated, sigDecide, sigDecisionReply, sigParkDecided, sigOwnerCannot, sigRecheck,
 		sigUndecidable, sigDeliveryHold, sigAdmissionWait, sigCardlessWait, sigStuck, sigStuckEscalated, sigParkedDue,
 		sigParkContactDue, sigParkPRReviewDue, sigTodoReady, sigNeedsUserExternalInfo, sigOutageRecovery, sigOwnerPresent,
-		sigTopicFollowup, sigPRConflict, sigEstimateDue, sigOwnerWords:
+		sigTopicFollowup, sigPRConflict, sigEstimateDue, sigOwnerWords, sigBgJobAlert, sigBgJobEscalated, sigBgJobCompleted:
 		return custody.ClassDecision()
 	}
 	switch {
@@ -436,10 +441,12 @@ func (g superviseSignal) digestAtOnce() bool {
 }
 
 type superviseBook struct {
-	routingMu  sync.RWMutex // moves and card creation exclude routing/delivery; ordinary deliveries may run concurrently
-	mu         sync.Mutex
-	writeMu    sync.Mutex // one ledger write at a time (updateSupervision)
-	sentinelMu sync.Mutex // serializes read-modify-write of the #18675 sentinel recovery budget document
+	parkWatchAsking sync.Mutex   // serialize watch approval cards across reviews
+	progress        progressBook // progress watches have their own lock (supervise_progress.go)
+	routingMu       sync.RWMutex // moves and card creation exclude routing/delivery; ordinary deliveries may run concurrently
+	mu              sync.Mutex
+	writeMu         sync.Mutex // one ledger write at a time (updateSupervision)
+	sentinelMu      sync.Mutex // serializes read-modify-write of the #18675 sentinel recovery budget document
 	// sentinelMem is the process-memory fallback for the sentinel budget when the Service has no Store
 	// (storeless build). The published map is treated as immutable after publication: loadSentinelRecovery
 	// copies it under the atomic pointer and mutateSentinelDoc builds a new map and publishes it via save, so a
@@ -681,7 +688,7 @@ func (s *Service) supervisePendingDurably(list []superviseSignal) bool {
 		return false
 	}
 	for _, g := range list {
-		if cur, ok := r.st.SupervisePending[g.id()]; !ok || cur.Key != g.Key {
+		if cur, ok := r.st.SupervisePending[g.id()]; !ok || cur.Key != g.Key || !sameJobWake(cur, g) {
 			return false
 		}
 	}
@@ -692,7 +699,7 @@ func (s *Service) supervisePendingDurably(list []superviseSignal) bool {
 func ackSupervisePendingLocked(pending map[string]superviseSignal, list []superviseSignal) {
 	for _, g := range list {
 		if cur, ok := pending[g.id()]; ok {
-			if cur.Key == g.Key {
+			if cur.Key == g.Key && sameJobWake(cur, g) {
 				delete(pending, g.id())
 				continue
 			}
@@ -1347,7 +1354,7 @@ func (s *Service) queueSignalReplacing(old *superviseSignal, g superviseSignal) 
 	}
 	// Source-backed events need a durable receipt. Their fingerprints deduplicate delivery even
 	// after the digest has dequeued the signal and the source retries its cursor write.
-	sourceBacked := g.Kind == sigAcceptanceRecheck || g.Kind == sigInbox && g.Inbox != nil && g.Inbox.ToAgent == "unhandled" || g.PREventID != "" || g.inboxForwardFailed()
+	sourceBacked := g.BgJob != nil || g.Kind == sigAcceptanceRecheck || g.Kind == sigInbox && g.Inbox != nil && g.Inbox.ToAgent == "unhandled" || g.PREventID != "" || g.inboxForwardFailed()
 	if (b.sent[g.id()] == g.Key || b.taken[g.id()] == g.Key) && !sourceBacked && g.Key != "" {
 		b.mu.Unlock()
 		return false // told, or being told by the digest that took it (#17838)
@@ -1915,4 +1922,10 @@ func SetSuperviseTimings(gather, every, urgent time.Duration) (restore func()) {
 	g, e, u := superviseGather, superviseEvery, superviseUrgentEvery
 	superviseGather, superviseEvery, superviseUrgentEvery = gather, every, urgent
 	return func() { superviseGather, superviseEvery, superviseUrgentEvery = g, e, u }
+}
+
+// The outbox slot is stable across reminders. An older in-flight digest
+// must never acknowledge a replacement in that slot.
+func sameJobWake(a, b superviseSignal) bool {
+	return a.BgJob == b.BgJob || a.BgJob != nil && b.BgJob != nil && *a.BgJob == *b.BgJob
 }

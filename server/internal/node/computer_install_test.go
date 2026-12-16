@@ -90,6 +90,7 @@ func read(t *testing.T, path string) string {
 
 // Installed from the scripts on disk, its statistics off from the start, then asked for its permissions.
 func TestInstallCua(t *testing.T) {
+	skipPOSIXOnWindows(t, "Cua Driver's installer, a macOS bash script run by /bin/bash")
 	home := t.TempDir()
 	fakeInstaller(t, home, nil)
 	if err := startJob("install", installCua); err != nil {

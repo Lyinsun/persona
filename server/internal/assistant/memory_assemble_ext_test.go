@@ -71,7 +71,7 @@ func TestMemoryExtensionEntryUses(t *testing.T) {
 	}
 	old := s.memoryExtensionUses(ctx, false)
 	for _, e := range (memoryExtensionBatch{Entries: extQAEntries()}).assistantEntries() {
-		if u := old(e); u.Known || u.SourceTrack != entryTrackUnknown || !u.sensitive() {
+		if u := old(e); u.Known || u.SourceTrack != entryTrackUnknown || !u.Sensitive() {
 			t.Errorf("an older extension's %s = %+v, want no track, not known", e.ID, u)
 		}
 	}

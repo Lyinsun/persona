@@ -178,6 +178,10 @@ type conversation struct {
 	// that were over (completed) before such a word of theirs came.
 	signals bool
 	replied []string
+	// aec: the app said it records with echo cancellation (echo_cancellation: true at start or in audio_capabilities;
+	// absent is not said, and counts as neither this nor gate.echoes): the energy rule cuts in sooner and also on an
+	// upstream that signals (gate.go "Barging in", #33179).
+	aec bool
 	// reply is the model's reply under way (evReply's id) and replyVoiced whether audio of it came; silent are its last
 	// replies that were over without any: replies that only called a tool, whose user caption the measured service
 	// holds until that call's result (#5790).
@@ -221,6 +225,11 @@ type conversation struct {
 	// keeps the updates to it one at a time, in order.
 	faceTold   avatarTold
 	faceTellMu sync.Mutex
+	// snapTold is what the current upstream session of a bound call was told as it started, for the snapshot told
+	// again after a result (snapshot_refresh.go, #33179); snapOwed: a session whose service takes nothing in quietly
+	// (the live dialect) gets the new snapshot with its next commentary.
+	snapTold snapTold
+	snapOwed bool
 }
 
 type outFrame struct {
@@ -410,6 +419,7 @@ func (c *conversation) begin() error {
 	c.mu.Lock()
 	c.p, c.w, c.model, c.modelID = p, w, model, p.ID+"/"+model
 	c.gate.echoes = start.EchoCancellation != nil && !*start.EchoCancellation
+	c.aec = start.EchoCancellation != nil && *start.EchoCancellation
 	// Only a full device's call turns the user-speech gate off: another extension's call is held to it (docs/assistant/voice.md "Permissions").
 	// A meeting call keeps it on and has no Send Anyway (meeting.go): what it hands the room goes as the owner's words,
 	// so only what the owner just said in Talk (or typed) does, never anything kept for a later tap.

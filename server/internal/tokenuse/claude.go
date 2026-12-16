@@ -40,6 +40,16 @@ func ClaudeTokens(model string, u *ClaudeUsage, apiError bool) (t Tokens, fast, 
 // ClaudeReply reads a Claude Code transcript line as a reply's: its time, request id, model and usage. ok is false for
 // any other line and for a reply that counts none (ClaudeTokens). Sidechain lines read like any other.
 func ClaudeReply(line []byte) (ts time.Time, id, model string, t Tokens, fast, ok bool) {
+	if !bytes.Contains(line, usageMark) || !bytes.Contains(line, assistantMark) {
+		return time.Time{}, "", "", Tokens{}, false, false
+	}
+	if ts, id, model, t, fast, ok, handled := claudeReplyFast(line); handled {
+		return ts, id, model, t, fast, ok
+	}
+	return claudeReplySlow(line)
+}
+
+func claudeReplySlow(line []byte) (ts time.Time, id, model string, t Tokens, fast, ok bool) {
 	var e struct {
 		Type      string    `json:"type"`
 		Timestamp time.Time `json:"timestamp"`
@@ -55,6 +65,273 @@ func ClaudeReply(line []byte) (ts time.Time, id, model string, t Tokens, fast, o
 	}
 	t, fast, ok = ClaudeTokens(e.Message.Model, e.Message.Usage, e.APIError)
 	return e.Timestamp, e.Message.ID, e.Message.Model, t, fast, ok
+}
+
+func claudeReplyFast(line []byte) (ts time.Time, id, model string, t Tokens, fast, ok, handled bool) {
+	i, okObj := jsonEnterObject(line, 0)
+	if !okObj {
+		return time.Time{}, "", "", Tokens{}, false, false, false
+	}
+	var (
+		typeRaw  []byte
+		apiError bool
+		hasMsg   bool
+		idRaw    []byte
+		modelRaw []byte
+		hasUsage bool
+		usage    ClaudeUsage
+		hasCC    bool
+		cc1h     int64
+		speedRaw []byte
+	)
+	first := true
+	for {
+		key, next, more, okKey := jsonNextKey(line, i, &first)
+		if !okKey {
+			return time.Time{}, "", "", Tokens{}, false, false, false
+		}
+		i = next
+		if !more {
+			break
+		}
+		switch string(key) {
+		case "type":
+			raw, n, isNull, okRead := jsonReadPlainString(line, i)
+			if !okRead {
+				return time.Time{}, "", "", Tokens{}, false, false, false
+			}
+			i = n
+			if !isNull {
+				typeRaw = raw
+			}
+		case "timestamp":
+			raw, n, isNull, okRead := jsonReadPlainString(line, i)
+			if !okRead {
+				return time.Time{}, "", "", Tokens{}, false, false, false
+			}
+			i = n
+			if isNull {
+				ts = time.Time{}
+			} else {
+				parsed, okTS := parseRFC3339Fast(raw)
+				if !okTS {
+					return time.Time{}, "", "", Tokens{}, false, false, false
+				}
+				ts = parsed
+			}
+		case "isApiErrorMessage":
+			v, n, isNull, okRead := jsonReadBool(line, i)
+			if !okRead {
+				return time.Time{}, "", "", Tokens{}, false, false, false
+			}
+			i = n
+			if !isNull {
+				apiError = v
+			}
+		case "message":
+			if n, isNull := jsonIsNullAt(line, i); isNull {
+				i = n
+				hasMsg, hasUsage, hasCC = false, false, false
+				idRaw, modelRaw, speedRaw = nil, nil, nil
+				usage, cc1h = ClaudeUsage{}, 0
+				continue
+			}
+			var okMsg bool
+			i, okMsg = jsonEnterObject(line, i)
+			if !okMsg {
+				return time.Time{}, "", "", Tokens{}, false, false, false
+			}
+			hasMsg = true
+			mFirst := true
+			for {
+				mk, mn, mMore, okMK := jsonNextKey(line, i, &mFirst)
+				if !okMK {
+					return time.Time{}, "", "", Tokens{}, false, false, false
+				}
+				i = mn
+				if !mMore {
+					break
+				}
+				switch string(mk) {
+				case "id":
+					raw, n, isNull, okRead := jsonReadPlainString(line, i)
+					if !okRead {
+						return time.Time{}, "", "", Tokens{}, false, false, false
+					}
+					i = n
+					if !isNull {
+						idRaw = raw
+					}
+				case "model":
+					raw, n, isNull, okRead := jsonReadPlainString(line, i)
+					if !okRead {
+						return time.Time{}, "", "", Tokens{}, false, false, false
+					}
+					i = n
+					if !isNull {
+						modelRaw = raw
+					}
+				case "usage":
+					if n, isNull := jsonIsNullAt(line, i); isNull {
+						i = n
+						hasUsage, hasCC = false, false
+						usage, cc1h, speedRaw = ClaudeUsage{}, 0, nil
+						continue
+					}
+					n, okU := scanClaudeUsage(line, i, &usage, &hasCC, &cc1h, &speedRaw)
+					if !okU {
+						return time.Time{}, "", "", Tokens{}, false, false, false
+					}
+					i = n
+					hasUsage = true
+				default:
+					n, okSkip := jsonSkipValue(line, i)
+					if !okSkip {
+						return time.Time{}, "", "", Tokens{}, false, false, false
+					}
+					i = n
+				}
+			}
+		default:
+			n, okSkip := jsonSkipValue(line, i)
+			if !okSkip {
+				return time.Time{}, "", "", Tokens{}, false, false, false
+			}
+			i = n
+		}
+	}
+	if !jsonFinish(line, i) {
+		return time.Time{}, "", "", Tokens{}, false, false, false
+	}
+	if string(typeRaw) != "assistant" || !hasMsg {
+		return time.Time{}, "", "", Tokens{}, false, false, true
+	}
+	if !hasUsage || apiError || string(modelRaw) == "<synthetic>" {
+		return ts, string(idRaw), string(modelRaw), Tokens{}, false, false, true
+	}
+	t = Tokens{
+		Input:      usage.InputTokens,
+		Output:     usage.OutputTokens,
+		CacheRead:  usage.CacheReadInputTokens,
+		CacheWrite: usage.CacheCreationInputTokens,
+	}
+	if hasCC {
+		t.CacheWrite1h = cc1h
+	}
+	fast = string(speedRaw) == "fast"
+	ok = t.Input > 0 || t.Output > 0 || t.CacheRead > 0 || t.CacheWrite > 0
+	return ts, string(idRaw), string(modelRaw), t, fast, ok, true
+}
+
+func scanClaudeUsage(b []byte, i int, u *ClaudeUsage, hasCC *bool, cc1h *int64, speedRaw *[]byte) (int, bool) {
+	var ok bool
+	i, ok = jsonEnterObject(b, i)
+	if !ok {
+		return i, false
+	}
+	first := true
+	for {
+		key, next, more, okKey := jsonNextKey(b, i, &first)
+		if !okKey {
+			return next, false
+		}
+		i = next
+		if !more {
+			return i, true
+		}
+		switch string(key) {
+		case "input_tokens":
+			v, n, isNull, okRead := jsonReadInt64(b, i)
+			if !okRead {
+				return n, false
+			}
+			i = n
+			if !isNull {
+				u.InputTokens = v
+			}
+		case "cache_read_input_tokens":
+			v, n, isNull, okRead := jsonReadInt64(b, i)
+			if !okRead {
+				return n, false
+			}
+			i = n
+			if !isNull {
+				u.CacheReadInputTokens = v
+			}
+		case "cache_creation_input_tokens":
+			v, n, isNull, okRead := jsonReadInt64(b, i)
+			if !okRead {
+				return n, false
+			}
+			i = n
+			if !isNull {
+				u.CacheCreationInputTokens = v
+			}
+		case "output_tokens":
+			v, n, isNull, okRead := jsonReadInt64(b, i)
+			if !okRead {
+				return n, false
+			}
+			i = n
+			if !isNull {
+				u.OutputTokens = v
+			}
+		case "speed":
+			raw, n, isNull, okRead := jsonReadPlainString(b, i)
+			if !okRead {
+				return n, false
+			}
+			i = n
+			if !isNull {
+				*speedRaw = raw
+			}
+		case "cache_creation":
+			if n, isNull := jsonIsNullAt(b, i); isNull {
+				i = n
+				*hasCC = false
+				*cc1h = 0
+				continue
+			}
+			i, ok = jsonEnterObject(b, i)
+			if !ok {
+				return i, false
+			}
+			*hasCC = true
+			cFirst := true
+			for {
+				ck, cn, cMore, okCK := jsonNextKey(b, i, &cFirst)
+				if !okCK {
+					return cn, false
+				}
+				i = cn
+				if !cMore {
+					break
+				}
+				if string(ck) == "ephemeral_1h_input_tokens" {
+					v, n, isNull, okRead := jsonReadInt64(b, i)
+					if !okRead {
+						return n, false
+					}
+					i = n
+					if !isNull {
+						*cc1h = v
+					}
+				} else {
+					n, okSkip := jsonSkipValue(b, i)
+					if !okSkip {
+						return n, false
+					}
+					i = n
+				}
+			}
+		default:
+			n, okSkip := jsonSkipValue(b, i)
+			if !okSkip {
+				return n, false
+			}
+			i = n
+		}
+	}
 }
 
 // Request follows the request a run of Claude Code reply lines belongs to, so that each request counts once: a later

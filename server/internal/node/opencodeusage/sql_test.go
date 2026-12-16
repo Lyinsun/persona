@@ -1,6 +1,7 @@
 package opencodeusage_test
 
 import (
+	"fmt"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -58,5 +59,35 @@ func TestBackoffAndSessionIDValid(t *testing.T) {
 	}
 	if !opencodeusage.SessionIDValid("ses_abc-123") || opencodeusage.SessionIDValid("") || opencodeusage.SessionIDValid("ses'; DROP TABLE session;--") {
 		t.Fatal("SessionIDValid failed")
+	}
+}
+
+func TestLocalBatchesBoundSQLBytes(t *testing.T) {
+	ids := make([]string, 100)
+	for i := range ids {
+		ids[i] = fmt.Sprintf("ses_%024d", i)
+	}
+	batches := opencodeusage.LocalBatches(ids, 1_700_000_000_000, 1_700_086_400_000)
+	if len(batches) < 2 {
+		t.Fatalf("expected 100 sessions to split into multiple batches, got %d", len(batches))
+	}
+	var flat []string
+	for i, batch := range batches {
+		if len(batch) == 0 || len(batch) > opencodeusage.LocalBatchMaxSessions {
+			t.Fatalf("batch %d size %d out of range", i, len(batch))
+		}
+		sql := opencodeusage.LocalBatchSQL(batch, 1_700_000_000_000, 1_700_086_400_000)
+		if len(sql) > opencodeusage.LocalBatchMaxSQLBytes {
+			t.Fatalf("batch %d SQL len %d exceeds limit %d", i, len(sql), opencodeusage.LocalBatchMaxSQLBytes)
+		}
+		flat = append(flat, batch...)
+	}
+	if len(flat) != len(ids) {
+		t.Fatalf("flattened %d ids, want %d", len(flat), len(ids))
+	}
+	for i := range ids {
+		if flat[i] != ids[i] {
+			t.Fatalf("id[%d] = %q, want %q", i, flat[i], ids[i])
+		}
 	}
 }

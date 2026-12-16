@@ -150,7 +150,7 @@ func TestRemoteFetchSharedByWorkspaceAndMirrors(t *testing.T) {
 	if err := prepareRemoteFetchWorkspace(ctx, n, local); err != nil {
 		t.Fatal(err)
 	}
-	if data, err := os.ReadFile(filepath.Join(local.Plan.RootPath, "file.txt")); err != nil || string(data) != "base\n" {
+	if data, err := os.ReadFile(filepath.Join(local.Plan.RootPath, "file.txt")); err != nil || string(data) != workspaceGit(t, seed, "cat-file", "--filters", "HEAD:file.txt") { // "base\n" as Git checks it out here (core.autocrlf)
 		t.Fatalf("local mirror did not materialize the worktree: %q, %v", data, err)
 	}
 	localSource := seed

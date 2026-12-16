@@ -35,7 +35,7 @@ internal/assistant app-exported-record InboxFeedback #4512
 internal/assistant app-exported-record InboxProgress #4512
 internal/assistant app-exported-record TaskFollow #15068
 internal/assistant app-lifecycle-write 29
-internal/assistant app-named-primitive 22
+internal/assistant app-named-primitive 20
 internal/assistant/agentnaming app-exported-record 1
 internal/assistant/agentwait app-exported-record 1
 internal/assistant/archiverecovery app-exported-record 3
@@ -67,6 +67,8 @@ internal/assistant/repository app-exported-record 10
 internal/assistant/repositorystore app-exported-record 2
 internal/assistant/saved app-exported-record 8
 internal/assistant/saved app-named-primitive 1
+internal/assistant/sceneuse app-exported-record 1
+internal/assistant/sceneuse app-named-primitive 2
 internal/assistant/schedule app-exported-record 22
 internal/assistant/schedule app-named-primitive 1
 internal/assistant/sessionreview app-exported-record 1

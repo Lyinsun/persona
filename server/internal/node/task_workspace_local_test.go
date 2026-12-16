@@ -336,7 +336,7 @@ func TestLocalTaskWorkspaceFromLinkedWorktreeOfBareRepoWithWorktreeConfig(t *tes
 				t.Fatalf("prepare from bare repo with worktreeConfig failed: %+v", ready)
 			}
 			root := ready.Plan.RootPath
-			if got := strings.TrimSpace(workspaceGit(t, root, "rev-parse", "--show-toplevel")); got != root {
+			if got := managedworkspace.GitPath(workspaceGit(t, root, "rev-parse", "--show-toplevel")); got != root {
 				t.Fatalf("show-toplevel = %q, want %q", got, root)
 			}
 			if got := strings.TrimSpace(workspaceGit(t, root, "status", "--porcelain")); got != "" {

@@ -151,6 +151,13 @@ describe("an address that is no page (web usability audit item 42)", () => {
     }
   });
 
+  it("parses and serializes task report routes (#32747)", () => {
+    const route = parse("/report/t1/rpt_abc123", "manager=assistant");
+    expect(route).toEqual({ name: "report", todoId: "t1", reportId: "rpt_abc123", manager: "assistant" });
+    expect(routePath(route)).toBe("/report/t1/rpt_abc123?manager=assistant");
+    expect(parse("/report/t1/rpt_x")).toEqual({ name: "report", todoId: "t1", reportId: "rpt_x" });
+  });
+
   it("parses authorize-browser from path or hash fragment (#19490)", async () => {
     const { routePath } = await import("./router");
     expect(parse("/authorize-browser", "?request=req-1")).toEqual({ name: "authorize-browser", request: "req-1" });

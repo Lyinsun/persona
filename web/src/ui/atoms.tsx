@@ -215,6 +215,8 @@ export function Button({
   "aria-pressed"?: boolean;
   /** The id of what it shows or hides. */
   "aria-controls"?: string;
+  /** The id of text that describes this button to screen readers. */
+  "aria-describedby"?: string;
   /** A fuller name for screen readers, starting with the visible words, as "Show 2 more in Export". */
   "aria-label"?: string;
   /** The caller's own data-* attributes (a test's or a style's hook), kept on the button. */

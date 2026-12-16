@@ -217,7 +217,7 @@ func TestLedgerCardDecisionsAttachTaskProjectDirectionScopeAndTTL(t *testing.T) 
 	if !reflect.DeepEqual(got.Scope.Project, []string{"proj-alpha"}) {
 		t.Fatalf("Scope.Project = %v, want [proj-alpha]", got.Scope.Project)
 	}
-	wantExpires := createdAt.Add(cardDecisionDefaultTTL)
+	wantExpires := createdAt.Add(e.s.entrySources().DecisionTTLForTest())
 	if !got.ExpiresAt.Equal(wantExpires) {
 		t.Fatalf("ExpiresAt = %v, want %v", got.ExpiresAt, wantExpires)
 	}
@@ -254,10 +254,10 @@ func TestCardDecisionScopeAndMetaUnit(t *testing.T) {
 		{proto.Interaction{ID: "ix-3", MachineID: "server", SessionID: "conv_lead"}, []string{"天气-app"}, []string{"direction:conv_lead"}},
 	} {
 		c.ix.CreatedAt = createdAt
-		projects, tags, exp := s.cardDecisionScopeAndMeta(ctx, c.ix)
-		if !slices.Equal(projects, c.projects) || !exp.Equal(createdAt.Add(cardDecisionDefaultTTL)) ||
+		projects, tags, exp := s.entrySources().ScopeAndMetaForTest(ctx, c.ix)
+		if !slices.Equal(projects, c.projects) || !exp.Equal(createdAt.Add(s.entrySources().DecisionTTLForTest())) ||
 			slices.ContainsFunc(c.tags, func(tag string) bool { return !slices.Contains(tags, tag) }) {
-			t.Errorf("%s: meta = (%v, %v, %v), want projects %v, tags including %v, expiry %v", c.ix.ID, projects, tags, exp, c.projects, c.tags, createdAt.Add(cardDecisionDefaultTTL))
+			t.Errorf("%s: meta = (%v, %v, %v), want projects %v, tags including %v, expiry %v", c.ix.ID, projects, tags, exp, c.projects, c.tags, createdAt.Add(s.entrySources().DecisionTTLForTest()))
 		}
 	}
 }

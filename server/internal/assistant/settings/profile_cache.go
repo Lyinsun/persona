@@ -20,6 +20,8 @@ type ProfileCache[P any] struct {
 	pending      *int64 // revision before a group write whose acknowledgement was lost
 	at, pairedAt time.Time
 	writeGen     uint64
+	loading      chan struct{}
+	loadMark     profileReadMark[P]
 }
 
 type profileReadMark[P any] struct {
@@ -131,7 +133,8 @@ func (b *ProfileCache[P]) Reload(ctx context.Context, store func() platform.Stor
 
 func (b *ProfileCache[P]) Load(ctx context.Context, store func() platform.Store, withDigest func(P, *int) P, logf func(string, ...any)) (*P, bool) {
 	var firstGen uint64
-	for retry := false; ; retry = true {
+	var hasFirstGen, retry bool
+	for {
 		st := store()
 		b.mu.Lock()
 		if b.cached != nil && b.pending == nil && (st == nil || !retry && time.Since(b.at) < profileFresh) {
@@ -140,41 +143,79 @@ func (b *ProfileCache[P]) Load(ctx context.Context, store func() platform.Store,
 			return v, true
 		}
 		mark, pending := b.profileReadMark, b.pending
-		if !retry {
-			firstGen = mark.gen
+		if !hasFirstGen {
+			firstGen, hasFirstGen = mark.gen, true
 		}
-		b.mu.Unlock()
-		if pending != nil {
-			if err := WaitForWrite(ctx, st, ProfileKey, *pending); err != nil {
-				logf("assistant: wait for profile write: %v", err)
+		if !retry && b.loading != nil && b.loadMark == mark {
+			wait := b.loading
+			b.mu.Unlock()
+			select {
+			case <-wait:
+				continue
+			case <-ctx.Done():
 				return nil, false
 			}
 		}
-		var record P
-		started := time.Now()
-		digest, err := ReadProfile(ctx, st, &record)
-		if err != nil {
-			// A receipt may arrive after a newer shared-store SELECT. Always attempt the
-			// reread first. Only an outage can fall back to a fresh write confirmed since
-			// this GET began, never to an expired observation or an unconfirmed edit.
-			b.mu.Lock()
-			if ctx.Err() == nil && b.writeGen != firstGen && b.writeGen == b.gen && b.cached != nil && b.pending == nil && time.Since(b.at) < profileFresh {
-				v := b.cached
-				b.mu.Unlock()
-				return v, true
-			}
-			b.mu.Unlock()
-			logf("assistant: settings: %v", err)
-			return nil, false
+		done := make(chan struct{})
+		b.loading, b.loadMark = done, mark
+		b.mu.Unlock()
+		p, ok, repeat := b.loadOnce(ctx, st, mark, pending, firstGen, done, withDigest, logf)
+		if !repeat {
+			return p, ok
 		}
-		record = withDigest(record, digest)
-		if p, accepted := b.publishRead(mark, &record, started, false); accepted {
-			return p, true
+		retry = true
+	}
+}
+
+func (b *ProfileCache[P]) loadOnce(
+	ctx context.Context,
+	st platform.Store,
+	mark profileReadMark[P],
+	pending *int64,
+	firstGen uint64,
+	done chan struct{},
+	withDigest func(P, *int) P,
+	logf func(string, ...any),
+) (*P, bool, bool) {
+	defer func() {
+		b.mu.Lock()
+		if b.loading == done {
+			b.loading = nil
 		}
-		if ctx.Err() != nil {
-			return nil, false
+		b.mu.Unlock()
+		close(done)
+	}()
+	if pending != nil {
+		if err := WaitForWrite(ctx, st, ProfileKey, *pending); err != nil {
+			logf("assistant: wait for profile write: %v", err)
+			return nil, false, false
 		}
 	}
+	var record P
+	started := time.Now()
+	digest, err := ReadProfile(ctx, st, &record)
+	if err != nil {
+		// A receipt may arrive after a newer shared-store SELECT. Always attempt the
+		// reread first. Only an outage can fall back to a fresh write confirmed since
+		// this GET began, never to an expired observation or an unconfirmed edit.
+		b.mu.Lock()
+		if ctx.Err() == nil && b.writeGen != firstGen && b.writeGen == b.gen && b.cached != nil && b.pending == nil && time.Since(b.at) < profileFresh {
+			v := b.cached
+			b.mu.Unlock()
+			return v, true, false
+		}
+		b.mu.Unlock()
+		logf("assistant: settings: %v", err)
+		return nil, false, false
+	}
+	record = withDigest(record, digest)
+	if p, accepted := b.publishRead(mark, &record, started, false); accepted {
+		return p, true, false
+	}
+	if ctx.Err() != nil {
+		return nil, false, false
+	}
+	return nil, false, true
 }
 
 // Update requires the manager's profile change lock. No cache lock spans I/O or application callbacks.

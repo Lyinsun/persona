@@ -73,7 +73,7 @@ test('only the live buffer stays outside native checkpoint requests', async t =>
   await call('send', session, { assistant: true, text, context: [live, ...typed].join('\n\n') })
   await until('prompt completed', () => calls().some(entry => entry.ended === toAgyId(session)))
   const blocks = request('session/prompt', session).params.prompt
-  assert.deepEqual(blocks[0], { type: 'text', text })
+  assert.deepEqual(blocks[0], { type: 'text', text: `${text}\n` })
   assert.deepEqual(blocks.slice(1, -1).map(b => b.resource.text), typed)
   assert.ok(blocks.slice(1, -1).every(b => b.resource.uri === 'persona-context:///typed.txt'))
   assert.equal(blocks.at(-1).resource.uri, 'file:///.persona-snapshot')
@@ -118,6 +118,13 @@ test('plain Assistant snapshots are wrapped as resource content without changing
   assert.deepEqual(request('session/prompt', session).params.prompt, [
     { type: 'text', text },
     { type: 'resource', resource: { uri: 'file:///.persona-snapshot', mimeType: 'text/plain', text: '<persona-context>\nA note about /compact in another task.\n</persona-context>' } },
+  ])
+  const newlineText = '  Already newline terminated.\n'
+  await call('send', session, { assistant: true, text: newlineText, context: '  Follow-up snapshot.  ' })
+  await until('second prompt completed', () => calls().filter((entry) => entry.ended === toAgyId(session)).length === 2)
+  assert.deepEqual(request('session/prompt', session).params.prompt, [
+    { type: 'text', text: newlineText },
+    { type: 'resource', resource: { uri: 'file:///.persona-snapshot', mimeType: 'text/plain', text: '<persona-context>\nFollow-up snapshot.\n</persona-context>' } },
   ])
 })
 
@@ -774,7 +781,7 @@ test('prompt-order forwards opts (signal, cancelled, expectedProc, onSent) on ev
   ], opts)
   assert.equal(seen.length, 1)
   assert.deepEqual(seen[0].params.prompt.map((b) => b.type), ['text', 'resource'])
-  assert.equal(seen[0].params.prompt[0].text, '/plan ship it')
+  assert.equal(seen[0].params.prompt[0].text, '/plan ship it\n')
   assert.equal(seen[0].opts, opts)
   assert.equal(seen[0].opts?.signal, ac.signal)
   assert.equal(seen[0].opts?.cancelled, cancelled)
@@ -787,6 +794,55 @@ test('prompt-order forwards opts (signal, cancelled, expectedProc, onSent) on ev
   assert.equal(seen.length, 2)
   assert.equal(seen[1].opts, steerOpts)
   assert.equal(onSentCount, 2)
+})
+
+test('prompt-order ensures a trailing newline before reordered resource blocks only when needed', async () => {
+  const client = new AgyAcpClient({ bin: 'agy' })
+  const seen = []
+  client.call = (method, params) => {
+    seen.push(params.prompt)
+    return Promise.resolve({ stopReason: 'end_turn' })
+  }
+  const resource = { type: 'resource', resource: { uri: 'persona-context:///snapshot.txt', mimeType: 'text/plain', text: '<persona-context>\nctx\n</persona-context>' } }
+
+  // Reordered workflow command without trailing newline gets one before trailing resource.
+  await client.prompt('sess-1', [resource, { type: 'text', text: ' \t/boost fix the race' }])
+  assert.deepEqual(seen[0], [{ type: 'text', text: '/boost fix the race\n' }, resource])
+
+  // Existing trailing newline is preserved without adding a duplicate.
+  await client.prompt('sess-2', [resource, { type: 'text', text: '  /goal ship it\n' }])
+  assert.deepEqual(seen[1], [{ type: 'text', text: '/goal ship it\n' }, resource])
+
+  // Workflow command with no resource block keeps text untouched (only leading whitespace stripped).
+  await client.prompt('sess-3', [{ type: 'text', text: '  /plan solo' }])
+  assert.deepEqual(seen[2], [{ type: 'text', text: '/plan solo' }])
+
+  // When an image sits between the moved text block and trailing resource, the moved text block still gets a newline.
+  const img = { type: 'image', mimeType: 'image/png', data: PNG }
+  await client.prompt('sess-4', [resource, { type: 'text', text: '  /boost body' }, img])
+  assert.deepEqual(seen[3], [
+    { type: 'text', text: '/boost body\n' },
+    img,
+    resource,
+  ])
+
+  // When a refused-image notice sits last before the trailing resource, that notice gets the newline.
+  const notice = { type: 'text', text: '[1 attached picture was incomplete or damaged and not sent; tell the user and go on without it]' }
+  await client.prompt('sess-5', [resource, { type: 'text', text: '  /boost body' }, img, notice])
+  assert.deepEqual(seen[4], [
+    { type: 'text', text: '/boost body' },
+    img,
+    { type: 'text', text: `${notice.text}\n` },
+    resource,
+  ])
+
+  // Whole-file snapshot resource (file:///.persona-snapshot) needs no extra newline on the moved text block.
+  const fileResource = { type: 'resource', resource: { uri: 'file:///.persona-snapshot', mimeType: 'text/plain', text: '<persona-context>\nctx\n</persona-context>' } }
+  await client.prompt('sess-6', [fileResource, { type: 'text', text: '  /boost body' }])
+  assert.deepEqual(seen[5], [
+    { type: 'text', text: '/boost body' },
+    fileResource,
+  ])
 })
 
 test('prompt-order does not promote workflow commands or strip whitespace for inbox or guest workers', async () => {

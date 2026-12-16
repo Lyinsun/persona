@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -113,6 +114,7 @@ func reviewLines(n int, word string) string {
 }
 
 func TestGitReviewUncommitted(t *testing.T) {
+	tab := map[bool]string{false: "tab\tx.txt", true: "tab x.txt"}[runtime.GOOS == "windows"] // Git quotes a tab C-style; Windows refuses one in a name (#33029)
 	r := newReviewRepo(t, map[string]string{
 		"app.go":      "package app\n\nfunc A() {}\n\nfunc B() {}\n",
 		"old.txt":     reviewLines(12, "moved"),
@@ -120,7 +122,7 @@ func TestGitReviewUncommitted(t *testing.T) {
 		"logo.png":    "\x89PNG\r\n\x1a\n\x00\x00",
 		"docs/a b.md": "spaces\n",
 		"日本.txt":      "一\n",
-		"tab\tx.txt":  "tab\n",
+		tab:           "tab\n",
 	})
 	r.write("app.go", "package app\n\nfunc A() { println() }\n\nfunc B() {}\n")
 	r.git("add", "app.go")
@@ -130,7 +132,7 @@ func TestGitReviewUncommitted(t *testing.T) {
 	r.write("logo.png", "\x89PNG\r\n\x1a\n\x00\x01")
 	r.write("docs/a b.md", "spaces, edited\n")
 	r.write("日本.txt", "二\n")
-	r.write("tab\tx.txt", "tab, edited\n")
+	r.write(tab, "tab, edited\n")
 	r.write("fresh/new.ts", "export const a = 1\nexport const b = 2") // untracked, no newline at the end
 	r.write("fresh/empty.txt", "")
 
@@ -139,7 +141,7 @@ func TestGitReviewUncommitted(t *testing.T) {
 	if res.Base.Hash != head || res.Head == nil || res.Head.Hash != head || res.Head.Branch != "main" || res.Scope != "uncommitted" {
 		t.Fatalf("base %+v head %+v", res.Base, res.Head)
 	}
-	want := []string{"app.go", "docs/a b.md", "fresh/empty.txt", "fresh/new.ts", "gone.txt", "logo.png", "new.txt", "tab\tx.txt", "日本.txt"}
+	want := []string{"app.go", "docs/a b.md", "fresh/empty.txt", "fresh/new.ts", "gone.txt", "logo.png", "new.txt", tab, "日本.txt"}
 	if got := pathsOf(res); !slices.Equal(got, want) {
 		t.Fatalf("files %q, want %q", got, want)
 	}
@@ -160,13 +162,12 @@ func TestGitReviewUncommitted(t *testing.T) {
 	if f := fileOf(t, res, "logo.png"); !f.Binary || len(f.Hunks) != 0 || f.Big {
 		t.Fatalf("binary %+v", f)
 	}
-	for _, p := range []string{"docs/a b.md", "日本.txt", "tab\tx.txt"} {
+	for _, p := range []string{"docs/a b.md", "日本.txt", tab} {
 		if f := fileOf(t, res, p); len(f.Hunks) != 1 || f.Added != 1 || f.Deleted != 1 || f.Big {
 			t.Fatalf("%q %+v", p, f)
 		}
 	}
-	nw := fileOf(t, res, "fresh/new.ts")
-	if !nw.Untracked || nw.Status != "added" || nw.Added != 2 || len(nw.Hunks) != 1 ||
+	if nw := fileOf(t, res, "fresh/new.ts"); !nw.Untracked || nw.Status != "added" || nw.Added != 2 || len(nw.Hunks) != 1 ||
 		!slices.Equal(nw.Hunks[0].Lines, []string{"+export const a = 1", "+export const b = 2", `\ No newline at end of file`}) {
 		t.Fatalf("untracked %+v", nw)
 	}
@@ -176,11 +177,9 @@ func TestGitReviewUncommitted(t *testing.T) {
 
 	// the same through the RPC, from a folder inside the repository
 	params, _ := json.Marshal(map[string]any{"cwd": filepath.Join(r.dir, "docs"), "scope": "uncommitted"})
-	out, err := r.node.handle(context.Background(), "git.review", params)
-	if err != nil {
+	if out, err := r.node.handle(context.Background(), "git.review", params); err != nil {
 		t.Fatal(err)
-	}
-	if got := pathsOf(out.(*proto.GitReview)); !slices.Equal(got, want) {
+	} else if got := pathsOf(out.(*proto.GitReview)); !slices.Equal(got, want) {
 		t.Fatalf("from docs/: %q", got)
 	}
 	// a clean tree has nothing to review

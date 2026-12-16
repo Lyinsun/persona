@@ -33,6 +33,7 @@
   "reason_not_assistant_capable": "{machine} の「{runtime}」は Persona アシスタント会話では使えません。",
   "reason_not_assistant_capable_general": "「{runtime}」は Persona アシスタント会話では使えません。",
   "err_channel_runs_nothing": "チャネル「{channel}」が提供するプロトコル（{offers}）で通信できるランタイムがなく、直接 API のエンドポイントもありません。",
+  "err_channel_runtime_unknown": "チャネル「{channel}」は {runtime} を実行しません。実行するランタイムを選ぶか、{runtime} が使うプロトコルを追加してください。",
   "err_rotate_manual": "チャネル「{channel}」のキーは手入力されたもので、シークレットプロバイダーから読み取ったものではないため、読み直す元がありません。新しいキーを入力して置き換えてください。",
   "err_pool_role": "実行プールの変更にはフルアクセスが必要です。",
   "err_pools_off": "実行プールはオフです。プールを使うには execution-pools モジュールをオンにしてください。",

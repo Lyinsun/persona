@@ -1103,11 +1103,19 @@ func parseLine(seq int, line []byte, meta *Meta) []proto.Item {
 					}
 					continue
 				}
-				it := mk(i, "assistant", proto.KindText)
-				it.Text = clip(b.Text)
-				it.Narration = e.Message.StopReason == "tool_use" && !e.IsAPIErrorMessage
-				meta.said(b.Text, e.Timestamp)
-				out = append(out, it)
+				clean, vizRefs := SplitVisualizations(b.Text)
+				if clean != "" || len(vizRefs) == 0 {
+					it := mk(i, "assistant", proto.KindText)
+					it.Text = clip(clean)
+					it.Narration = e.Message.StopReason == "tool_use" && !e.IsAPIErrorMessage
+					meta.said(clean, e.Timestamp)
+					out = append(out, it)
+				}
+				for k, ref := range vizRefs {
+					v := mk(i*100+k+1, "assistant", proto.KindVisualization)
+					v.Visualization = &proto.Visualization{Path: ref.Path, Mode: ref.Mode, Title: ref.Title}
+					out = append(out, v)
+				}
 			case "thinking":
 				if strings.TrimSpace(b.Thinking) == "" {
 					continue

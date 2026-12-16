@@ -17,6 +17,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/herdr"
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/managedworkspace"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -141,16 +142,11 @@ func (n *Node) worktreeStatusOn(ctx context.Context, kind, cwd string, rt *runti
 	if dir == "" || !filepath.IsAbs(dir) {
 		return st, nil
 	}
-	top, err := git(ctx, dir, "rev-parse", "--show-toplevel")
-	if err != nil || strings.TrimSpace(top) == "" {
-		return st, nil
-	}
-	st.Path = strings.TrimSpace(top)
-	repo, err := repoAt(ctx, st.Path)
+	repo, err := repoAt(ctx, dir) // its root is git's top level, in native form
 	if err != nil {
 		return st, nil
 	}
-	st.Branch = repo.branch
+	st.Path, st.Branch = repo.root, repo.branch
 	var h host.Host
 	if runtime {
 		st.Checkouts = n.runtimeCheckoutsOf(ctx, rt, st.Path) // the runtime's folder ("" when it cannot say)
@@ -187,7 +183,7 @@ func (n *Node) worktreeStatusOn(ctx context.Context, kind, cwd string, rt *runti
 	if out, err := git(ctx, st.Path, "worktree", "list", "--porcelain"); err == nil {
 		for _, line := range strings.Split(out, "\n") {
 			if p, ok := strings.CutPrefix(line, "worktree "); ok {
-				st.Root = strings.TrimSpace(p)
+				st.Root = managedworkspace.GitPath(p)
 				break
 			}
 		}

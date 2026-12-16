@@ -193,9 +193,17 @@ func (m *recordingModule) request(method, path, role string, data []byte) *httpt
 
 func (m *recordingModule) do(method, path, role string, body any, want int) map[string]any {
 	m.t.Helper()
-	raw, err := json.Marshal(body)
-	if err != nil {
-		m.t.Fatal(err)
+	var raw []byte
+	switch b := body.(type) {
+	case nil:
+	case string:
+		raw = []byte(b) // Send malformed JSON verbatim, as in the module fixture.
+	default:
+		var err error
+		raw, err = json.Marshal(b)
+		if err != nil {
+			m.t.Fatal(err)
+		}
 	}
 	w := m.request(method, path, role, raw)
 	if w.Code != want {

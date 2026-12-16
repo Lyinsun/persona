@@ -221,6 +221,7 @@ func TestAgentCommandByShell(t *testing.T) {
 // directory and none of the assistant's variables, and the shell is not left with PERSONA_HOME. A shell that is not
 // installed is skipped.
 func TestAgentStartInRealShellsHasTheNodesDirectoryOnly(t *testing.T) {
+	skipPOSIXOnWindows(t, "bash, zsh, sh and dash as the pane shell with POSIX rc files")
 	posixDefs := "ccf() { claude --model from-function \"$@\"; }\nalias ccv='claude --model from-alias'\n"
 	for _, sh := range []struct{ name, rc string }{{"bash", ".bashrc"}, {"zsh", ".zshrc"}, {"sh", ""}, {"dash", ""}} {
 		t.Run(sh.name, func(t *testing.T) {

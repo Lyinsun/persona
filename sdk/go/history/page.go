@@ -105,6 +105,9 @@ type HistoryPage struct {
 	More bool `json:"more,omitempty"`
 	// Unreadable: the account can no longer read this conversation. Permanent: skip it.
 	Unreadable bool `json:"unreadable,omitempty"`
+	// CachedAnchorsAllowed certifies that no visibility or exclusion policy restricts
+	// cached search hits for this account and chat on this unreadable response only.
+	CachedAnchorsAllowed bool `json:"cached_anchors_allowed,omitempty"`
 	// Deferred: this conversation cannot be read further in the source's current read mode. The caller keeps its
 	// cursor and does not count the conversation done. DeferredReason is a stable machine code such as "local_gap".
 	Deferred       bool   `json:"deferred,omitempty"`

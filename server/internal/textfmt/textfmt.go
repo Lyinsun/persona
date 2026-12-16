@@ -47,6 +47,20 @@ func ClipBytes(s string, maxBytes int) string {
 	return strings.TrimSpace(s[:n]) + "…"
 }
 
+// CutBytes is s in at most maxBytes bytes, cut at a rune boundary and without an ellipsis, for a field stored under a
+// byte cap: a cut that split a rune would leave bytes Postgres refuses as invalid UTF-8. A string that fits comes back
+// as it is, without a copy; a budget of 0 or less leaves nothing.
+func CutBytes(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	cut := max(maxBytes, 0)
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
+}
+
 // Cut is s cut to its first n runes, without an ellipsis; a string of at most n runes comes back as it is, without a
 // copy.
 func Cut(s string, n int) string { return textfmt.Cut(s, n) }

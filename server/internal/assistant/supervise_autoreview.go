@@ -11,6 +11,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/codereview"
 	"github.com/nwverse/persona/server/internal/assistant/launch/launchadapt"
 	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistant/rolepipeline"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -199,7 +200,7 @@ func (s *Service) autoReviewBegin(ctx context.Context, t Todo, work time.Time, r
 		return true, ""
 	}
 	if s.rolePipelineOn(ctx) {
-		if p, err := s.loadRolePipeline(ctx, t.ID); err == nil && rolePipelineHasVerdictStage(p) {
+		if p, err := s.loadRolePipeline(ctx, t.ID); err == nil && rolepipeline.HasVerdictStage(p) {
 			return false, "handled by collaboration role pipeline"
 		}
 	}

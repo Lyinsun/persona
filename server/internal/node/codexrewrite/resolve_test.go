@@ -223,3 +223,21 @@ func TestMatchesAncestorTitle(t *testing.T) {
 		t.Fatal("unrelated title matched ancestor")
 	}
 }
+
+func TestPathWithinAnyForOSWindowsCaseInsensitive(t *testing.T) {
+	homes := []string{`C:\Users\Dev\.codex`}
+	cases := []struct {
+		path string
+		want bool
+	}{
+		{`c:\users\dev\.codex\sessions\2026\rollout.jsonl`, true},
+		{`\\?\c:\Users\DEV\.codex\sessions\rollout.jsonl`, true},
+		{`C:/Users/Dev/.codex/sessions/rollout.jsonl`, true},
+		{`C:\Users\Dev\.codex-other\sessions\rollout.jsonl`, false},
+	}
+	for _, tc := range cases {
+		if got := pathWithinAnyForOS(tc.path, homes, "windows"); got != tc.want {
+			t.Fatalf("pathWithinAnyForOS(%q) = %v, want %v", tc.path, got, tc.want)
+		}
+	}
+}

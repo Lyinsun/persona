@@ -333,6 +333,7 @@ func richLauncherView() LauncherView {
 		Definitions: map[string]string{"server": "gw() { curl ... }"},
 		Details:     map[string]proto.LauncherDetail{"server": {Auth: "api_key"}},
 		Pi:          true,
+		Channel:     "relaygate",
 	}
 }
 

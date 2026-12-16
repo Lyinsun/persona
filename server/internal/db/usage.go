@@ -161,20 +161,34 @@ func (d *DB) RollupUsageHours(ctx context.Context, before time.Time) (int64, err
 }
 
 // rollupUsage moves the rows of step from before before (rounded down to step to) into rows of step to.
+// Literal step predicates for 60 and 600 ensure pgx generic plans match the partial indexes
+// machine_usage_minutes (WHERE step = 60) and machine_usage_rolled (WHERE step = 600).
 func (d *DB) rollupUsage(ctx context.Context, from, to int, before time.Time) (int64, error) {
-	tag, err := d.pool.Exec(ctx, `WITH moved AS (
-			DELETE FROM machine_usage WHERE step = $2 AND ts < to_timestamp($1) RETURNING *
-		)
+	cutoff := before.Truncate(time.Duration(to) * time.Second).Unix()
+	const tail = `
 		INSERT INTO machine_usage AS u (machine_id, ts, step, model, launcher, agent, dir, input, cache_write, cache_read,
 			output, requests, directions)
-		SELECT machine_id, date_bin(make_interval(secs => $3), ts, timestamptz 'epoch'), $3, model, launcher, agent, dir,
+		SELECT machine_id, date_bin(make_interval(secs => $2), ts, timestamptz 'epoch'), $2, model, launcher, agent, dir,
 			sum(input), sum(cache_write), sum(cache_read), sum(output), sum(requests), usage_direction_sum(array_agg(directions))
 		FROM moved GROUP BY 1, 2, 4, 5, 6, 7
 		ON CONFLICT (machine_id, ts, step, model, launcher, agent, dir) DO UPDATE SET input = u.input + excluded.input,
 			cache_write = u.cache_write + excluded.cache_write, cache_read = u.cache_read + excluded.cache_read,
 			output = u.output + excluded.output, requests = u.requests + excluded.requests,
-			directions = usage_direction_sum(ARRAY[u.directions, excluded.directions])`,
-		before.Truncate(time.Duration(to)*time.Second).Unix(), from, to)
+			directions = usage_direction_sum(ARRAY[u.directions, excluded.directions])`
+	var query string
+	var args []any
+	switch from {
+	case UsageMinuteStep:
+		query = `WITH moved AS (DELETE FROM machine_usage WHERE step = 60 AND ts < to_timestamp($1) RETURNING *)` + tail
+		args = []any{cutoff, to}
+	case UsageRolledStep:
+		query = `WITH moved AS (DELETE FROM machine_usage WHERE step = 600 AND ts < to_timestamp($1) RETURNING *)` + tail
+		args = []any{cutoff, to}
+	default:
+		query = `WITH moved AS (DELETE FROM machine_usage WHERE step = $3 AND ts < to_timestamp($1) RETURNING *)` + tail
+		args = []any{cutoff, to, from}
+	}
+	tag, err := d.pool.Exec(ctx, query, args...)
 	if err != nil {
 		return 0, err
 	}

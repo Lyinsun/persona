@@ -180,8 +180,9 @@ func cursorACPUUIDFromID(sessionID string) (string, bool) {
 // cursorACPExternalOpen reports whether another OS process (other than our own process
 // or ownChildPID) currently holds storeDB open. Tests may replace this hook via setCursorACPExternalOpen.
 var (
-	cursorACPExternalOpenMu sync.RWMutex
-	cursorACPExternalOpenFn = defaultCursorACPExternalOpen
+	cursorACPExternalOpenMu     sync.RWMutex
+	cursorACPExternalOpenFn     = defaultCursorACPExternalOpen
+	cursorACPExternalOpenCustom bool
 )
 
 func checkCursorACPExternalOpen(storeDB string, ownChildPID int) (int, bool) {
@@ -191,14 +192,33 @@ func checkCursorACPExternalOpen(storeDB string, ownChildPID int) (int, bool) {
 	return fn(storeDB, ownChildPID)
 }
 
+func checkCursorACPExternalOpenBatch(storeDBs []string) map[string]int {
+	if len(storeDBs) == 0 {
+		return nil
+	}
+	cursorACPExternalOpenMu.RLock()
+	fn, custom := cursorACPExternalOpenFn, cursorACPExternalOpenCustom
+	cursorACPExternalOpenMu.RUnlock()
+	if !custom {
+		return defaultCursorACPExternalOpenBatch(storeDBs)
+	}
+	out := make(map[string]int, len(storeDBs))
+	for _, db := range storeDBs {
+		if pid, open := fn(db, 0); open {
+			out[filepath.Clean(db)] = pid
+		}
+	}
+	return out
+}
+
 func setCursorACPExternalOpen(fn func(string, int) (int, bool)) func() {
 	cursorACPExternalOpenMu.Lock()
-	prev := cursorACPExternalOpenFn
-	cursorACPExternalOpenFn = fn
+	prev, prevCustom := cursorACPExternalOpenFn, cursorACPExternalOpenCustom
+	cursorACPExternalOpenFn, cursorACPExternalOpenCustom = fn, true
 	cursorACPExternalOpenMu.Unlock()
 	return func() {
 		cursorACPExternalOpenMu.Lock()
-		cursorACPExternalOpenFn = prev
+		cursorACPExternalOpenFn, cursorACPExternalOpenCustom = prev, prevCustom
 		cursorACPExternalOpenMu.Unlock()
 	}
 }

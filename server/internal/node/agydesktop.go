@@ -63,6 +63,14 @@ func (n *Node) enrichAgyDesktopSession(s *proto.Session, runtimeRows []proto.Ses
 		meta, hasMeta = n.agyDesktopTranscriptMeta(conversation)
 	}
 
+	if hasMeta && meta.parentID != "" && !s.StartedByPersona && !strings.EqualFold(meta.parentID, conversation) {
+		s.IsSubagent = true
+		s.SetAgentIntroduced(true)
+		if s.ParentSessionID == "" {
+			s.ParentSessionID = agyDesktopPrefix + strings.ToLower(meta.parentID)
+		}
+	}
+
 	if needCwd {
 		if hasMeta && meta.cwd != "" {
 			s.Cwd = meta.cwd

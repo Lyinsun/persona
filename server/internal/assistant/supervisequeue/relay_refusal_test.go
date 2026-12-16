@@ -277,3 +277,43 @@ func TestRelayRefusalIsNotLookedFor(t *testing.T) {
 		}
 	}
 }
+
+func TestExplicitInDoubtCodesOverrideDeliveredNone(t *testing.T) {
+	for _, code := range []string{
+		assistantwire.CodeAssistantInDoubt,
+		assistantwire.CodeChannelSendInDoubt,
+		"delivery_unknown",
+	} {
+		for _, err := range []error{
+			&rpc.Error{Code: code, Message: "uncertain", Data: json.RawMessage(`{"delivered":"none"}`)},
+			fmt.Errorf("send: %w", &rpc.Error{Code: code, Message: "uncertain", Data: json.RawMessage(`{"delivered":"none"}`)}),
+		} {
+			if !ReplyInDoubt(err) {
+				t.Fatalf("expected ReplyInDoubt(%v) = true", err)
+			}
+			if !RelayInDoubt(err) {
+				t.Fatalf("expected RelayInDoubt(%v) = true", err)
+			}
+			failure := classifyRelayTestError(err)
+			if failure != FailureInDoubt {
+				t.Fatalf("ClassifyRelayFailure(%v) = %d, want FailureInDoubt (%d)", err, failure, FailureInDoubt)
+			}
+			if SendNotTaken(err, failure, code, assistantwire.CodeMachineOffline) {
+				t.Fatalf("SendNotTaken(%v, FailureInDoubt) = true, want false", err)
+			}
+		}
+	}
+
+	// Pre-start CodeDeadline with delivered:"none" stays a confirmed non-delivery (#32922).
+	prepTimeout := &rpc.Error{
+		Code:    devicewire.CodeDeadline,
+		Message: "prep",
+		Data:    json.RawMessage(`{"delivered":"none","retryable":true,"stage":"preparation_timeout"}`),
+	}
+	if ReplyInDoubt(prepTimeout) || RelayInDoubt(prepTimeout) {
+		t.Fatalf("expected CodeDeadline delivered=none not to be in doubt")
+	}
+	if failure := classifyRelayTestError(prepTimeout); failure != FailureBusy || !SendNotTaken(prepTimeout, failure, devicewire.CodeDeadline, assistantwire.CodeMachineOffline) {
+		t.Fatalf("CodeDeadline delivered=none: failure=%d notTaken=%v, want FailureBusy + true", failure, SendNotTaken(prepTimeout, failure, devicewire.CodeDeadline, assistantwire.CodeMachineOffline))
+	}
+}

@@ -136,7 +136,7 @@ func TestInstallKeepsEverythingElseAndNeverBlocks(t *testing.T) {
 		strings.Index(text, `"permissions"`) > strings.Index(text, `"model"`) {
 		t.Errorf("top-level order changed:\n%s", text)
 	}
-	if st, _ := os.Stat(path); st.Mode().Perm() != 0o640 {
+	if st, _ := os.Stat(path); !permIs(st, 0o640) {
 		t.Errorf("mode = %v", st.Mode().Perm())
 	}
 
@@ -241,7 +241,7 @@ func TestInstallIntoNewFileAndUninstallLeavesAnEmptyObject(t *testing.T) {
 	if len(settingsBackups(t, path)) != 0 {
 		t.Error("a backup of a file that was not there")
 	}
-	if st, _ := os.Stat(path); st.Mode().Perm() != 0o600 {
+	if st, _ := os.Stat(path); !permIs(st, 0o600) {
 		t.Errorf("new file mode = %v", st.Mode().Perm())
 	}
 	if _, err := uninstallGlobalHooks(path); err != nil {

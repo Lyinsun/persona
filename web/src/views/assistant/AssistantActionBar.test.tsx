@@ -46,6 +46,8 @@ let moreConversations: Session[];
 let assistantExtra: Record<string, unknown>;
 /** The conversation's tray in the feed answer (#25810): In progress's number is the manager's; undefined is a hub without trays. */
 let trayRunning: number | undefined;
+/** Finished as the manager sorts it, when a test has the tray carry it (#32793). */
+let trayFinished: unknown;
 let trayRev = 0;
 /** The manager sends the conversation a new tray with In progress at n (#25810): the next feed read carries it, a rev up. */
 async function hubRunning(n: number) {
@@ -70,11 +72,12 @@ beforeEach(async () => {
   moreConversations = [];
   assistantExtra = {};
   trayRunning = 1;
+  trayFinished = undefined;
   todo = { id: "tray-task", title: "Demo task", origin: conversation, plan_id: plan.id, created_at: at, updated_at: at, pr_url: "https://github.com/example/demo/pull/42", agents: [{ machine_id: "demo", session_id: "worker", linked_at: at }], supervision: { supervisor: conversation, progress: { kind: "progress", step: 2, steps: 5, text: "Run the checks", at } } };
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
     const path = String(url);
     if (init?.method && init.method !== "GET") writes.push(path);
-    const body = path.includes("/push/ln-mode") ? { enabled: false } : path.includes("/feed") ? { items: feed, plans: { [plan.id]: plan }, task_cards: [{ id: `plan:${plan.id}:0`, plan_id: plan.id, index: 0, todo_id: todo.id, at, updated_at: at, state: "accepted" }], ...(trayRunning === undefined ? {} : { tray: { epoch: "e1", rev: ++trayRev, as_of: 0, entries: { running: { n: trayRunning } } } }) } : path.includes("/todos") ? { todos: [todo, ...moreTodos] } : path.includes("/sessions") ? { sessions: [{ machine_id: "demo", session_id: "worker", title: "Demo agent", state: "working", status: "working", updated_at: at }, ...moreSessions] } : path.includes("/interactions") ? { interactions: moreInteractions } : /\/assistant(\?|$)/.test(path) && mainChat ? { machine_id: "demo", main: mainChat, conversations: moreConversations, ...assistantExtra } : {};
+    const body = path.includes("/push/ln-mode") ? { enabled: false } : path.includes("/feed") ? { items: feed, plans: { [plan.id]: plan }, task_cards: [{ id: `plan:${plan.id}:0`, plan_id: plan.id, index: 0, todo_id: todo.id, at, updated_at: at, state: "accepted" }], ...(trayRunning === undefined ? {} : { tray: { epoch: "e1", rev: ++trayRev, as_of: 0, entries: { running: { n: trayRunning }, ...(trayFinished ? { finished: trayFinished } : {}) } } }) } : path.includes("/todos") ? { todos: [todo, ...moreTodos] } : path.includes("/sessions") ? { sessions: [{ machine_id: "demo", session_id: "worker", title: "Demo agent", state: "working", status: "working", updated_at: at }, ...moreSessions] } : path.includes("/interactions") ? { interactions: moreInteractions } : /\/assistant(\?|$)/.test(path) && mainChat ? { machine_id: "demo", main: mainChat, conversations: moreConversations, ...assistantExtra } : {};
     return new Response(JSON.stringify(body), { headers: { "Content-Type": "application/json" } });
   }));
   await act(async () => {
@@ -958,6 +961,32 @@ describe("Assistant Needs you / In progress trays", () => {
     expect(rows().map((row) => row.dataset.taskSlot)).toEqual(["task:f-new", "task:f-seen"]);
     expect(rows().map((row) => row.querySelector("[data-task-status]")!.getAttribute("data-task-status"))).toEqual(["done", "done"]);
     expect(entry("finished").textContent).toBe(label.finished);
+  });
+
+  it("lists a task made long ago and closed today from the tray's Finished, reading its row the bounded list lacks (#32793)", async () => {
+    const done = (id: string, title: string, createdAt: string, doneAt: string): Todo => ({ id, title, origin: conversation, created_at: createdAt, updated_at: doneAt, done_at: doneAt, agents: [] });
+    // the list keeps only the newest closed to-dos by creation: the one made weeks ago is not in it
+    const long = done("f-long", "Update the setup guide", "2026-10-01T07:00:00Z", "2026-11-10T08:40:00Z");
+    moreTodos = [done("f-recent", "Rename the settings tab", "2026-11-09T07:00:00Z", "2026-11-10T08:30:00Z")];
+    trayFinished = { n: 2, rows: [{ key: "task:f-long", fresh: true }, { key: "task:f-recent", fresh: true }] };
+    const reads: string[] = [];
+    const answer = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (url, init) => {
+      if (!String(url).includes("/todos/f-long")) return answer(url, init);
+      reads.push(String(url));
+      return new Response(JSON.stringify({ todo: long }), { headers: { "Content-Type": "application/json" } });
+    });
+    await act(async () => {
+      await refreshTodos();
+      await loadFeed(conversation);
+    });
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+    expect(entry("finished").textContent).toBe(`${label.finished}2`);
+    act(() => entry("finished").click());
+    const rows = [...host.querySelectorAll<HTMLElement>("[data-tray-finished] [data-task-slot]")].map((row) => row.dataset.taskSlot);
+    expect(rows).toEqual(["task:f-long", "task:f-recent"]);
+    // one read by id, no wider list
+    expect(reads).toHaveLength(1);
   });
 
   it.each([

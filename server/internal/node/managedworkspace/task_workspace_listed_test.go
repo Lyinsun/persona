@@ -22,3 +22,23 @@ func TestWorkspaceStillListedReadsGitSpellingOfMissingCheckout(t *testing.T) {
 		t.Error("another checkout or an empty entry listed as this one")
 	}
 }
+
+// Git for Windows prints C:/… paths (rev-parse, worktree list); the node checks and compares them in native form
+// (#32967): the path as Git printed it reads as the checkout itself, passes NoLinks and is Listed.
+func TestGitPathReadsGitSpelling(t *testing.T) {
+	dir := t.TempDir()
+	for _, printed := range []string{dir, filepath.ToSlash(dir), filepath.ToSlash(dir) + "\n"} {
+		if got := GitPath(printed); got != dir {
+			t.Errorf("GitPath(%q) = %q, want %q", printed, got, dir)
+		}
+	}
+	if got := GitPath(" \n"); got != "" {
+		t.Errorf("GitPath of no output = %q", got)
+	}
+	if err := NoLinks(GitPath(filepath.ToSlash(dir))); err != nil {
+		t.Errorf("NoLinks refused Git's spelling of %s: %v", dir, err)
+	}
+	if !Listed([]string{"branch refs/heads/task/x", "worktree " + filepath.ToSlash(dir)}, dir) {
+		t.Errorf("%s not Listed in Git's spelling", dir)
+	}
+}

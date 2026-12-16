@@ -695,10 +695,16 @@ func clearRolloutCache(home string) {
 	rolloutCaches.Unlock()
 }
 
-// holdOpenPID runs a process that holds path open, as a Codex holds its rollout, and returns its pid (the
-// Windows tests have their own holdOpen, codex_desktop_windows_test.go).
+// windowsHoldOpen holds a file open from another process on Windows (set by codex_desktop_windows_test.go).
+var windowsHoldOpen func(t *testing.T, path string) int
+
+// holdOpenPID runs a process that holds path open, as a Codex holds its rollout, and returns its pid. On Windows, where
+// a child gets no extra files, it is holdOpen of codex_desktop_windows_test.go (windowsHoldOpen).
 func holdOpenPID(t *testing.T, path string) int {
 	t.Helper()
+	if windowsHoldOpen != nil {
+		return windowsHoldOpen(t, path)
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		t.Fatal(err)

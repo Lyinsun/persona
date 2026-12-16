@@ -37,14 +37,18 @@ struct ComposerQueuedTop: View {
                                            queued: queued, stripShown: true).strip
         if !queued.isEmpty || !sending.isEmpty {
             let relays = queued.dropFirst(own).map { QueuedRelay($0) }
+            let unconfirmedState = QueueUnconfirmedState(own: own, positions: session?.unconfirmedQueuedPositions ?? [])
             let sendsNow = session?.steersQueue == true
+            let showsSendNow = unconfirmedState.showsSendNow(sendsNow: sendsNow)
             let canDeliverRelays = model.canDeliverQueuedRelays(key)
             let deliveringRelays = model.deliveringRelays.contains(key)
-            let deliverInHeader = canDeliverRelays && !(sendsNow && own > 0)
+            let deliverInHeader = canDeliverRelays && !showsSendNow
             let photoMarks = chat.queuePhotoMarks
             let persona = model.assistantShownName
             let total = queued.count + sending.count
             let relayedCount = max(queued.count - own, 0)
+            let allUnconfirmed = unconfirmedState.showsAllUnconfirmedHeader(sendingCount: sending.count, relayedCount: relayedCount)
+            let previewIsUnconfirmed = unconfirmedState.firstOwnIsUnconfirmed
             let drawnCount = own + sending.count + (relayedCount > 0 ? (relayedExpanded ? relayedCount : 1) : 0)
             let preview = Self.collapsedPreview(queued: queued, own: own, sending: sending, photoMarks: photoMarks)
             let relayedSubtitle = preview == nil && relayedCount > 0 ? Self.collapsedRelayedSubtitle(relays: relays, count: relayedCount) : nil
@@ -54,8 +58,9 @@ struct ComposerQueuedTop: View {
                     total: total,
                     preview: preview,
                     relayedSubtitle: relayedSubtitle,
-                    own: own,
-                    sendsNow: sendsNow,
+                    allUnconfirmed: allUnconfirmed,
+                    previewIsUnconfirmed: previewIsUnconfirmed,
+                    showsSendNow: showsSendNow,
                     deliverInHeader: deliverInHeader,
                     deliveringRelays: deliveringRelays,
                     persona: persona
@@ -66,6 +71,7 @@ struct ComposerQueuedTop: View {
                             key: key,
                             queued: queued,
                             own: own,
+                            unconfirmed: unconfirmedState.positions,
                             relays: relays,
                             sending: sending,
                             photoMarks: photoMarks,
@@ -103,21 +109,29 @@ struct ComposerQueuedTop: View {
         }
     }
 
-    private func header(total: Int, preview: QueuedDraft?, relayedSubtitle: Text?, own: Int, sendsNow: Bool,
-                        deliverInHeader: Bool, deliveringRelays: Bool, persona: String) -> some View {
+    private func header(total: Int, preview: QueuedDraft?, relayedSubtitle: Text?, allUnconfirmed: Bool,
+                        previewIsUnconfirmed: Bool, showsSendNow: Bool, deliverInHeader: Bool,
+                        deliveringRelays: Bool, persona: String) -> some View {
         let layout = typeSize >= Theme.interfaceLargestTypeSize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: Theme.Space.xs))
             : AnyLayout(HStackLayout(spacing: Theme.Space.m))
         return layout {
-            toggleButton(total: total, preview: preview, relayedSubtitle: relayedSubtitle)
-            headerAction(own: own, sendsNow: sendsNow, deliverInHeader: deliverInHeader,
+            toggleButton(
+                total: total,
+                preview: preview,
+                relayedSubtitle: relayedSubtitle,
+                allUnconfirmed: allUnconfirmed,
+                previewIsUnconfirmed: previewIsUnconfirmed
+            )
+            headerAction(showsSendNow: showsSendNow, deliverInHeader: deliverInHeader,
                          deliveringRelays: deliveringRelays, persona: persona)
         }
         .padding(.horizontal, Theme.Space.xl)
         .padding(.vertical, Theme.Space.sm)
     }
 
-    private func toggleButton(total: Int, preview: QueuedDraft?, relayedSubtitle: Text?) -> some View {
+    private func toggleButton(total: Int, preview: QueuedDraft?, relayedSubtitle: Text?, allUnconfirmed: Bool,
+                              previewIsUnconfirmed: Bool) -> some View {
         Button {
             Haptics.tap()
             withAnimation(Theme.Motion.reduced ? nil : Theme.Motion.state) { expanded.toggle() }
@@ -126,17 +140,25 @@ struct ComposerQueuedTop: View {
                 HStack(spacing: Theme.Space.xs) {
                     ThemedIcon(Theme.Icon.time)
                         .font(Theme.Font.captionStrong)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(allUnconfirmed ? Theme.cautionText : .secondary)
                         .accessibilityHidden(true)
                     Text("\(total) queued [Queue Strip]")
                         .font(Theme.Font.captionStrong)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(allUnconfirmed ? Theme.cautionText : .secondary)
                         .monospacedDigit()
                         .lineLimit(1)
                     DisclosureChevron(open: expanded)
                         .font(Theme.Font.labelStrong)
                         .foregroundStyle(.tertiary)
                         .accessibilityHidden(true)
+                }
+                if !expanded, allUnconfirmed || previewIsUnconfirmed {
+                    Chip(
+                        text: String(localized: "Delivery unconfirmed [Queue Strip]"),
+                        look: .review(.caution),
+                        shrinks: true
+                    )
+                    .accessibilityIdentifier("queue-strip-unconfirmed")
                 }
                 if !expanded, let preview {
                     QueuedPreviewLine(draft: preview)
@@ -148,6 +170,12 @@ struct ComposerQueuedTop: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(typeSize >= Theme.interfaceLargestTypeSize ? 2 : 1)
                         .multilineTextAlignment(.leading)
+                } else if !expanded, allUnconfirmed {
+                    Text("Check the chat before sending again. [Queue Strip]")
+                        .font(Theme.Font.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(typeSize >= Theme.interfaceLargestTypeSize ? 2 : 1)
+                        .multilineTextAlignment(.leading)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -155,19 +183,21 @@ struct ComposerQueuedTop: View {
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(Text("\(total) queued [Queue Strip]"))
+        .accessibilityLabel(allUnconfirmed
+            ? Text("\(total) queued, delivery unconfirmed [Queue Strip]")
+            : Text("\(total) queued [Queue Strip]"))
         .accessibilityValue(expanded ? String(localized: "Expanded") : String(localized: "Collapsed"))
         .accessibilityIdentifier("queue-strip.toggle")
     }
 
     @ViewBuilder
-    private func headerAction(own: Int, sendsNow: Bool, deliverInHeader: Bool, deliveringRelays: Bool, persona: String) -> some View {
+    private func headerAction(showsSendNow: Bool, deliverInHeader: Bool, deliveringRelays: Bool, persona: String) -> some View {
         if busy || (deliverInHeader && deliveringRelays) {
             ProgressView()
                 .controlSize(.mini)
                 .tapTargetFrame()
                 .accessibilityLabel(deliverInHeader && deliveringRelays ? Text("Queuing… [Queue Strip]") : Text("Sending… [Queue Strip]"))
-        } else if sendsNow, own > 0 {
+        } else if showsSendNow {
             Button(action: sendNow) {
                 Text("Send Now [Queue Strip]")
                     .font(Theme.Font.captionStrong)

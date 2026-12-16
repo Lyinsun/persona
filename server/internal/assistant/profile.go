@@ -479,6 +479,7 @@ type Settings struct {
 	// subscription's 5-hour window lasts longer in interactive use; driving the interactive program from Persona may also
 	// be read as a different kind of use than it is, so it is the owner's opt-in.
 	ClaudeInteractive *bool `json:"claude_interactive,omitempty"`
+	TUISubmitConfirm  *bool `json:"tui_submit_confirm,omitempty"` // nil = dual-evidence submit confirmation on
 	// FollowDefaultsAcrossAgents: a conversation that follows the defaults is handed off to their launcher when they run
 	// another kind of agent (follow_handoff.go). nil is off (the default): it keeps its own agent.
 	FollowDefaultsAcrossAgents *bool `json:"follow_defaults_across_agents,omitempty"`

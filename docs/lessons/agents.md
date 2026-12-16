@@ -1375,6 +1375,15 @@ Quota can recover before the reported reset. Skipping every on-demand probe unti
 - Test method: start stdio `codex app-server` in a temporary `CODEX_HOME`; `thread/start` needs no login and calls no model, so it can test settings APIs. Don't touch live `~/.codex`.
   See `docs/integrations/codex.md` ("Thinking effort").
 
+## `codex login status` knows only OpenAI sign-ins (2026-12-15, #32720, codex-cli 0.177.4)
+
+- On a custom model provider whose key comes from its `env_key` or an `auth` command per request, there is no
+  `auth.json` and nothing to sign in to, yet `codex login status` prints `Not logged in` and exits 1. A sign-in
+  check that reads that exit as "signed out" hides a Codex that works, and its own recheck renews the verdict.
+- Read the effective `model_provider` first (system and user `config.toml`, the profile, `-c`): only OpenAI's, or a
+  provider with `requires_openai_auth = true`, is one `login status` speaks for. Anything else fails open to a check
+  that asks the model.
+
 ## A gateway's Codex catalog replaces Codex's own list, and `personad launch` is no shell `codex` (2026-11-16, #8797)
 
 - `model_catalog_url` in a Codex provider table makes that catalog the only list Codex has: no bundled fallback. A URL

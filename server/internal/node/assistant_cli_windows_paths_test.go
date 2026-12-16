@@ -27,32 +27,6 @@ func windowsScriptNode(t *testing.T, bin string, managed ...string) *Node {
 
 func slashed(path string) string { return strings.ReplaceAll(path, `\`, "/") }
 
-const wordsProbe = `words() { printf '%s\n' "$@"; }; words `
-
-func checkScriptWords(t *testing.T, script string, want ...string) {
-	t.Helper()
-	if strings.Contains(script, `\`) {
-		t.Fatalf("backslash in the Git Bash script: %s", script)
-	}
-	out, err := shellRun(t, wordsProbe+script)
-	if err != nil {
-		t.Fatalf("the shell rejected %s: %v\n%s", script, err, out)
-	}
-	if got := strings.Split(strings.TrimSuffix(out, "\n"), "\n"); !slices.Equal(got, want) {
-		t.Fatalf("the shell read %q, want %q (script %s)", got, want, script)
-	}
-}
-
-func icScript(t *testing.T, args []string) string {
-	t.Helper()
-	i := slices.Index(args, shellFlag(args[0]))
-	if i < 0 || i+2 >= len(args) || args[i+2] != "persona" {
-		t.Fatalf("not a -ic launch: %q", args)
-	}
-	prefix := "echo " + assistantShellReady + "; "
-	return strings.TrimPrefix(args[i+1], prefix)
-}
-
 func TestAssistantCLICommandWindowsPathsUseForwardSlashes(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skip("Windows native process boundary")

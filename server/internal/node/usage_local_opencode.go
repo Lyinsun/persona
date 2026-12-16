@@ -64,7 +64,7 @@ func opencodeAllowedRecords(ctx context.Context, db string, g *localUsageGuard, 
 	}
 	var records []tokenuse.Record
 	// Bound the command-line length and fetch only in-window steps plus at most one metered predecessor per session.
-	for batch := range slices.Chunk(ids, 64) {
+	for _, batch := range opencodeusage.LocalBatches(ids, startMS, endMS) {
 		var rows []struct {
 			opencodeRow
 			Directory string `json:"directory"`

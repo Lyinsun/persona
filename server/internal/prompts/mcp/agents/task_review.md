@@ -1,4 +1,4 @@
-Review criteria/findings/scope; evidence.wake_on for replies. Park external waits with evidence.watch. Avoid Monitor/sleep polling. Rules: persona-work references/task-review.md. needs_user also needs prior_decision (or none) and new_context.{{template "shared/proposal_follow_up" .}}{{template "shared/mcp_language" .}}
+Review tasks. Use evidence.wake_on for replies. Rules: persona-work references/task-review.md.{{template "shared/proposal_follow_up" .}}{{template "shared/mcp_language" .}}
 
 ```json
 {
@@ -19,7 +19,8 @@ Review criteria/findings/scope; evidence.wake_on for replies. Park external wait
             "type": "string"
           },
           "url": {
-            "type": "string"
+            "type": "string",
+            "description": "A public http(s) URL, or an absolute .md/.markdown/.txt report path (or file:// URL) strictly inside the manager scratch directory, the configured artifact root or the owner .scratch directory. The hub copies such a report into task-private storage and turns it into a rendered report page; out-of-root, missing or unsupported paths are rejected instead of dropped."
           }
         }
       }
@@ -60,6 +61,10 @@ Review criteria/findings/scope; evidence.wake_on for replies. Park external wait
     "rework_kind": {
       "type": "string",
       "enum": ["external_input", "substantive_new", "repeated_error", "low_roi_edge"]
+    },
+    "quality_defect": {
+      "type": "boolean",
+      "description": "For substantive_new: unmet existing criterion or worker-caused defect."
     },
     "checks": {
       "type": "array",
@@ -110,7 +115,7 @@ Review criteria/findings/scope; evidence.wake_on for replies. Park external wait
     },
     "until": {
       "type": "string",
-      "description": "duration/RFC3339"
+      "description": "Up to 14 days. For a later date use waiting_on=date and evidence.target with the owner decision ID matching the RFC3339 date."
     },
     "recheck_url_if_approval_required": {
       "type": "string",

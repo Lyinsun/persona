@@ -1141,11 +1141,11 @@ func ownCounts(index *sessionlist.Index, opts sessionlist.Options, own []string)
 func ownPage(index *sessionlist.Index, opts sessionlist.Options, own []string, page sessionlist.Page) (sessionlist.Page, error) {
 	keep := func(mid string) bool { return slices.Contains(own, mid) }
 	page.Sessions = slices.DeleteFunc(page.Sessions, func(v any) bool {
-		raw, _ := json.Marshal(v)
-		var s struct {
-			MachineID string `json:"machine_id"`
+		if row, ok := v.(proto.Session); ok {
+			return !keep(row.MachineID)
 		}
-		return json.Unmarshal(raw, &s) != nil || !keep(s.MachineID)
+		mid, ok := sessionlist.RowMachineID(v)
+		return !ok || !keep(mid)
 	})
 	page.Remove = slices.DeleteFunc(page.Remove, func(id string) bool {
 		var k [2]string

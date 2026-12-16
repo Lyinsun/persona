@@ -46,7 +46,7 @@ func (s *Component) notifyTerminalCooldown(ctx context.Context, key terminalCool
 		GateClass:  assistantwire.PushGateUrgent,
 		RelatedKey: "terminal_cooldown:" + key.Provider + ":" + key.Model,
 	}
-	s.host.Push(ctx, n)
+	s.host.Push(withCard(ctx, "terminal_cooldown"), n)
 }
 
 // openedAtUnix reads the current entry's opened time for the notification id; zero when absent.

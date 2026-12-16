@@ -14,7 +14,7 @@ type Host interface {
 	// candidate/effort, carrying the rework feedback as the handoff prompt. nextIndex is the strict ordered
 	// candidate position for action=next (-1 otherwise). A non-nil error means the continuation could not run
 	// (offline, unresolved approval, permission guard); the caller then falls back to the ordinary rework send.
-	ReworkContinuation(ctx context.Context, todoID, machine, launcher, model, effort, tier, prompt, action string, nextIndex, round int) error
+	ReworkContinuation(ctx context.Context, todoID, machine, launcher, model, effort, tier, prompt, action string, nextIndex, round int) (targetModel, targetEffort string, err error)
 	// ReworkEmit records the rework_escalated work event.
 	ReworkEmit(ctx context.Context, detail map[string]any)
 	// ReworkHandToOwner raises the owner decision for the top-action=owner case.
@@ -50,11 +50,12 @@ func Execute(ctx context.Context, h Host, cfg Config, in input, todoID, machine,
 			// No next candidate: the planner maps this to retry-top/owner; let the ordinary send handle retry.
 			return ActionRetry, false, nil
 		}
-		if e := h.ReworkContinuation(ctx, todoID, machine, launcher, model, nextEffort, tier, reworkText,
-			resolvedAction, idx, plan.Count); e != nil {
+		toModel, toEffort, e := h.ReworkContinuation(ctx, todoID, machine, launcher, model, nextEffort, tier, reworkText,
+			resolvedAction, idx, plan.Count)
+		if e != nil {
 			return action, false, e
 		}
-		h.ReworkEmit(ctx, EventDetail(todoID, tier, plan.Count, model, effort, resolvedAction, model, nextEffort, "rework_escalation"))
+		h.ReworkEmit(ctx, EventDetail(todoID, tier, plan.Count, model, effort, resolvedAction, toModel, toEffort, "rework_escalation"))
 		return resolvedAction, true, nil
 	default:
 		return action, false, nil

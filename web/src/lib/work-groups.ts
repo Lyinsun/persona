@@ -6,7 +6,7 @@
 
 import { t } from "../i18n";
 import { isChildSessionStep } from "./child-cards";
-import { collaborationReceipt, normalizeRoleHandle } from "./collaboration-roles";
+import { collaborationReceipt, normalizeRoleHandle } from "./collaboration-role-reads";
 import { readPersonaToolCall } from "./persona-tool-call";
 import type { PlanSnapshot } from "./plan-snapshot-wire";
 import { toolLabel, type Step } from "./turns";

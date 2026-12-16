@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/bgjobwire"
 	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/kb"
@@ -163,4 +164,20 @@ func (h knowledgeUIHost) ArchiveMedia(ctx context.Context, id, ref string) (conn
 	}
 	err := h.c.host.AppCall(ctx, assistantwire.AppConnectors, assistantwire.ConnectorsArchiveMedia, map[string]any{"id": id, "ref": ref}, &out)
 	return out.Media, err
+}
+
+func (h knowledgeUIHost) JobWake(source string) {
+	select {
+	case h.c.kb.history.jobWake <- source:
+	default:
+	}
+}
+func (c *Component) JobWakes() <-chan string { return c.kb.history.jobWake }
+func (c *Component) JobSnapshots(ctx context.Context) []bgjobwire.JobSnapshot {
+	ctx, done, _, ok := c.historyRun(ctx)
+	if !ok {
+		return []bgjobwire.JobSnapshot{{State: bgjobwire.StateUnavailable}}
+	}
+	defer done()
+	return c.ui.JobSnapshots(ctx)
 }

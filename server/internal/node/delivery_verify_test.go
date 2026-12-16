@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/repositorywire"
+	"github.com/nwverse/persona/server/internal/testkit/fakeexe"
 )
 
 const testDeliverySHA = "0123456789abcdef0123456789abcdef01234567"
@@ -227,6 +228,9 @@ func writeDeliveryScript(t *testing.T, dir, name, body string) string {
 		dir = resolved
 	}
 	path := filepath.Join(dir, name)
+	if strings.HasPrefix(body, "#!") {
+		return fakeexe.Write(t, path, body) // <name>.exe on Windows (#32726)
+	}
 	if err := os.WriteFile(path, []byte(body), 0o755); err != nil {
 		t.Fatal(err)
 	}

@@ -198,8 +198,7 @@ func TestTaskInstructionsClaudeFileRestoreAndHook(t *testing.T) {
 	if err != nil || string(raw) != rules {
 		t.Fatalf("policy=%q %v", raw, err)
 	}
-	info, _ := os.Stat(file)
-	if info.Mode().Perm() != 0600 {
+	if info, _ := os.Stat(file); !permIs(info, 0o600) {
 		t.Fatal(info.Mode())
 	}
 	n.state.put(startID, sessionState{TaskInstructions: rules, TaskInstructionFile: file, TaskInstructionChannel: "claude"})

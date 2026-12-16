@@ -24,21 +24,11 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// The direction tree (#4352, docs/assistant/unified-entry.md "The direction tree") shows open tasks and their Agents
-// under current directions, their originating conversations or the secretary. The sidebar, the To-dos page's
-// direction grouping and the Agents page's direction tree read this one tree
-// (GET /api/v1/assistant/directions/tree): no client works out the grouping or a task's state itself.
-//
-//   - Include the To-dos page's open tasks, including quiet tasks. A worker nested under its leader's Agent
-//     is only shown and counted through the leader. If the leader is absent, use supervisorAboveTask.
-//   - Each task has one display home. Keep current direction placement, then use an active originating conversation,
-//     with the secretary as the fallback.
-//   - Order rows by needs_you, review, stuck, working, waiting, planned. Queued tasks keep the planned bucket and carry
-//     the projection's queued reason so clients can distinguish them from work that has never been dispatched.
-//   - A direction's activity mark follows the working sessions under it, regardless of task state (#6626).
-//
-// The apps are told {"type":"directions"} whenever the tree's content changes (directionTreeSync), and read the tree
-// again then. Clients request conversation_homes=1 when they can render ordinary conversation groups.
+// The direction tree (#4352, docs/assistant/unified-entry.md "The direction tree") is the single grouping
+// and task-state projection for GET /api/v1/assistant/directions/tree: open tasks (including quiet tasks)
+// placed under current directions, active originating conversations (when conversation_homes=1), or the
+// secretary, ordered needs_you/review/stuck/working/waiting/planned with workers nested under their leader
+// Agent and activity following working sessions (#6626). Clients are notified via {"type":"directions"}.
 
 // The tree's task states, in the order a direction lists them.
 const (
@@ -52,12 +42,11 @@ const (
 
 var treeStates = []string{treeNeedsYou, treeReview, treeStuck, treeWorking, treeWaiting, treePlanned}
 
-// sourceSpawned: a to-do Agent linked because another Agent of the to-do spawned it (todo_sessions.go); its via is
-// "<machine>/<session>" of that Agent.
-const sourceSpawned = "spawned"
-
-// directionTreeSettle is how long a change waits for the rest before the tree is built again and compared.
-const directionTreeSettle = time.Second
+const (
+	sourceSpawned          = "spawned"   // to-do Agent spawned by another Agent of the to-do (via="<machine>/<session>")
+	directionTreeSettle    = time.Second // settle window before rebuilding and comparing the tree
+	directionTreeMaxBuilds = 2           // max rebuild attempts per read before serving the latest build and rescheduling
+)
 
 // directionTree is GET /api/v1/assistant/directions/tree.
 type directionTree struct {
@@ -154,20 +143,28 @@ func (s *Service) directionTreeRoutes() {
 			apierr.WriteJSON(w, s.directionTree(r.Context(), time.Now()).legacyProjection())
 			return
 		}
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		if result := s.directionTreeRead(r.Context()); result != nil {
-			body := result.legacy
-			if r.URL.Query().Get("conversation_homes") == "1" {
-				body = result.body
+		result := s.directionTreeRead(r.Context())
+		if result == nil {
+			err := r.Context().Err()
+			status := http.StatusServiceUnavailable
+			if errors.Is(err, context.DeadlineExceeded) {
+				status = http.StatusGatewayTimeout
+			} else if err == nil {
+				err = errors.New("direction tree unavailable")
 			}
-			_, _ = w.Write(body)
+			apierr.Write(w, status, err)
+			return
 		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		body := result.legacy
+		if r.URL.Query().Get("conversation_homes") == "1" {
+			body = result.body
+		}
+		_, _ = w.Write(body)
 	})
 }
 
-// directionTreeSoon schedules building the tree again and telling the apps when it changed, once the changes of the
-// next directionTreeSettle are in. Called when the snapshot is published (todos, titles, settings, the leaders), when a
-// to-do changes, and when the sessions of a machine a task's Agent is on change.
+// directionTreeSoon schedules a settled rebuild after snapshot, to-do, or session changes.
 func (s *Service) directionTreeSoon() {
 	b := &s.dtree
 	b.mu.Lock()
@@ -197,16 +194,14 @@ func (s *Service) directionTreeScheduleLocked() {
 	})
 }
 
-// directionTreeSessions: the sessions of machine d changed, or its computer went away (NodeDetached); the tree is built
-// again when that can change it: an open task's Agent is there, or a direction's session may be (directionSessionsOn).
+// directionTreeSessions schedules a rebuild when machine d can affect an open task or direction session.
 func (s *Service) directionTreeSessions(d DeviceSessions) {
 	if s.todoRunsOn(d.MachineID) || s.directionSessionsOn(context.Background(), d.MachineID, d.Sessions) {
 		s.directionTreeSoon()
 	}
 }
 
-// directionSessionsOn: a session that can appear on the display tree may be on machine: the tree last listed one
-// there, the owner filed one there, or a conversation spawned one in this list.
+// directionSessionsOn reports whether machine may hold a session visible on the display tree.
 func (s *Service) directionSessionsOn(ctx context.Context, machine string, list []proto.Session) bool {
 	machine = s.canonical(machine)
 	if s.directionTreeMachine(machine) {
@@ -250,8 +245,7 @@ func (s *Service) directionTreeMachine(machine string) bool {
 	return seen
 }
 
-// directionTreeSync builds the tree and tells the apps {"type":"directions"} when it is not the one they were last told
-// of. Nothing is told before the to-dos are loaded.
+// directionTreeSync rebuilds and broadcasts {"type":"directions"} when the digest changes after to-dos load.
 func (s *Service) directionTreeSync(ctx context.Context) {
 	b := &s.dtree
 	b.mu.Lock()
@@ -280,36 +274,50 @@ func (s *Service) directionTreeSync(ctx context.Context) {
 	}
 }
 
-// directionTreeRead shares the exact wire payload between reads and comparisons. A change that arrives during the
-// build invalidates that build, not the next one. The digest of the last broadcast is tracked separately.
+// directionTreeRead shares the wire payload between reads and syncs, bounding retries under continuous invalidations.
 func (s *Service) directionTreeRead(ctx context.Context) *directionTreeResult {
 	b := &s.dtree
 	if result := s.directionTreeCached(ctx); result != nil {
 		return result
 	}
+	b.mu.Lock()
+	wantGen := b.gen
+	b.mu.Unlock()
 	b.run.Lock()
 	defer b.run.Unlock()
-	for ctx.Err() == nil {
+	for attempt := 0; ctx.Err() == nil; attempt++ {
+		if result := s.directionTreeCached(ctx); result != nil {
+			return result
+		}
 		b.mu.Lock()
 		latest, gen := b.latest, b.gen
 		b.mu.Unlock()
-		if result := s.directionTreeCached(ctx); result != nil {
-			return result
+		if attempt == 0 && latest != nil && latest.gen >= wantGen && latest.gen != gen && s.directionTreeCurrent(ctx, latest, time.Now()) && ctx.Err() == nil {
+			return latest
 		}
 		result := s.buildDirectionTreeResult(ctx, time.Now(), gen)
 		if result == nil || ctx.Err() != nil {
 			return nil
 		}
 		b.mu.Lock()
-		if gen != b.gen || (!result.until.IsZero() && !time.Now().Before(result.until)) {
+		expired := !result.until.IsZero() && !time.Now().Before(result.until)
+		stale := gen != b.gen || expired
+		if stale && attempt+1 < directionTreeMaxBuilds {
 			b.mu.Unlock()
 			continue
 		}
-		b.latest = result
-		if latest != nil && latest.gen == gen && b.told && b.digest != result.digest {
+		if !stale {
+			b.latest = result
+			if latest != nil && latest.gen == gen && b.told && b.digest != result.digest {
+				s.directionTreeScheduleLocked()
+			}
+			s.directionTreeAtLocked(result.until)
+		} else {
+			if !expired && (b.latest == nil || result.gen > b.latest.gen) {
+				b.latest = result
+			}
 			s.directionTreeScheduleLocked()
 		}
-		s.directionTreeAtLocked(result.until)
 		b.mu.Unlock()
 		return result
 	}
@@ -372,8 +380,7 @@ func (s *Service) buildDirectionTreeResult(ctx context.Context, now time.Time, g
 	return &result
 }
 
-// legacyProjection preserves the display homes understood by clients that only render pinned directions and main.
-// Both representations come from one build, so they agree on the open tasks and the state of each Agent.
+// legacyProjection maps the tree to the pinned-directions + secretary shape from the same build.
 func (tree directionTree) legacyProjection() directionTree {
 	out := directionTree{Directions: slices.Clone(tree.Directions), SpaceSupervisors: tree.SpaceSupervisors}
 	for i := range out.Directions {
@@ -467,9 +474,7 @@ func (s *Service) directionTreeWake(ctx context.Context, now time.Time) (directi
 		groups, err = tb.directionSessionGroups(ctx, rules, origins, conversations, !scoped, look)
 	}
 	if err != nil {
-		// What places sessions could not be read for now: the sessions told last stay, rather than every direction
-		// losing its sessions until the next build, less those that follow a task now (rule 1) or are under one in
-		// this build's tasks (directionTreeSessionRows below).
+		// Keep last-known direction sessions when placement could not be read, minus current task followers.
 		s.logf("direction sessions: %v", err)
 		groups = tb.directionLastSessions(s.taskFollowers())
 		tb.result.partial = true
@@ -873,9 +878,7 @@ func newTreeBuild(s *Service, main string, leads []string, all []listedTodo, lis
 			tb.workerAt[id] = at
 		}
 	}
-	// A worker whose chain of leaders comes back to it is listed on its own, so nothing is lost in a loop. Each chain
-	// is walked over the nesting as it was before any is undone, so which tasks come out does not depend on the order
-	// they are looked at: every task in a loop, and only those (one leading into a loop stays nested).
+	// List tasks in leader cycles on their own deterministically; tasks leading into a cycle stay nested.
 	var loop []string
 	for _, id := range tb.open {
 		seen := map[string]bool{}
@@ -923,9 +926,7 @@ func (tb *treeBuild) isOpen(id string) bool {
 	return ok
 }
 
-// leaderOf is where worker task t is listed under a leader Agent: the open leader task whose active leader Agent its
-// supervisor names, else (a leader started again) the current leader Agent of the open leader task its worker row
-// names (leaderSupervisor's rule). False for any other task, and for a worker whose leader's task is not open.
+// leaderOf returns the open leader task and active leader Agent that nests worker t, if any.
 func (tb *treeBuild) leaderOf(t Todo) (treeAttach, bool) {
 	if t.Supervision == nil {
 		return treeAttach{}, false
@@ -998,10 +999,7 @@ func isUserCheck(t listedTodo) bool {
 	return t.DoneAt == nil && triageReviewState(t.Todo) == reviewUserCheck
 }
 
-// taskWaiting reports whether an open task with no actively running Agent is waiting on an external condition
-// (parked by supervision, PR merge/review, external event, person reply, scheduled date, or prerequisite/handoff)
-// rather than actively working. It follows todo/projection (TodoPhaseWaiting / TodoListSectionWaiting) so the
-// direction tree agrees with the To-dos board without overriding active runs or owner-action waits.
+// taskWaiting reports whether an open non-running task is waiting externally, matching todo/projection.
 func (tb *treeBuild) taskWaiting(t listedTodo, v assistantwire.TodoSummary, hasView, running bool) bool {
 	if running {
 		return false
@@ -1020,11 +1018,8 @@ func (tb *treeBuild) taskWaiting(t listedTodo, v assistantwire.TodoSummary, hasV
 	return t.Supervision.state(t.Todo) == reviewParked
 }
 
-// state is listed task t's state in the tree (first match wins). Needs you follows the authoritative to-do projection
-// (todo/projection), so sidebar direction counts, GET /api/v1/todos counts.needs_you, and main chat Needs you agree on
-// genuine owner-action items: supervisor-held (Delegating-only) cards, supervised failed starts and unescalated
-// interrupted runs, deferred can_wait decisions, user_check verification, and dismissed decisions all stay out of
-// needs_you. user_check sits in review (with counts.user_check) as the secondary "to verify" layer.
+// state returns listed task t's tree state (first match wins), following todo/projection for needs_you while
+// keeping user_check in review with counts.user_check.
 func (tb *treeBuild) state(t listedTodo) string {
 	return tb.stateWithRunning(t, treeRunning(tb.agents(t.ID, map[[2]string]bool{})))
 }

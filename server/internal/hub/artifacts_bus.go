@@ -16,6 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/textfmt"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
@@ -671,16 +672,12 @@ func (h *Hub) handleArtifactsDraftSubmit(ctx context.Context, caller artifactBus
 	if title == "" {
 		title = "Untitled page"
 	}
-	if len(title) > 200 {
-		title = title[:200]
-	}
+	title = textfmt.CutBytes(title, 200)
 	summary := strings.TrimSpace(p.Summary)
 	if summary == "" && target != nil {
 		summary = target.Summary
 	}
-	if len(summary) > 1000 {
-		summary = summary[:1000]
-	}
+	summary = textfmt.CutBytes(summary, 1000)
 	machineID := strings.TrimSpace(string(p.MachineID))
 	convID := strings.TrimSpace(string(p.ConversationID))
 	sourceMachineName := rowText(strings.TrimSpace(p.SourceMachineName), 128)

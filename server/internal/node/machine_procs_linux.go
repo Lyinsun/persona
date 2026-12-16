@@ -131,6 +131,9 @@ func mapSocketInodesToPID(ctx context.Context, wanted map[string]bool) map[strin
 				if wanted[inode] {
 					if _, exists := out[inode]; !exists {
 						out[inode] = pid
+						if len(out) == len(wanted) {
+							return out
+						}
 					}
 				}
 			}

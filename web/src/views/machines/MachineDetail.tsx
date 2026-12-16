@@ -84,6 +84,8 @@ import { ENGINE_HOSTS } from "../../lib/engines";
 import { NodeHealth } from "./NodeHealth";
 import { UsageSection } from "./UsageSection";
 import { AgyProfilesSection } from "./AgyProfilesSection";
+import { isAgyAccount } from "../../lib/agy-account-group";
+import { scrollBehavior } from "../../ui/stream/motion";
 import { MachineExtensionSections } from "../extensions/ExtensionPlaces";
 import { t } from "../../i18n";
 
@@ -170,6 +172,18 @@ export function MachineDetail({ mid, subview = "work", mode, onToggleSidebar }: 
   const [data, setData] = useState<{ metrics: DetailMetrics; range: MetricRange; at: number } | null>(null);
   const [failure, setFailure] = useState("");
   const [launchers, setLaunchers] = useState<MachineLauncher[] | null>(null);
+  const [profileCount, setProfileCount] = useState<number>();
+  const agyLaunchers = launchers?.filter(item => isAgyAccount(item.name));
+  const agyCount = profileCount ?? agyLaunchers?.length;
+  const otherLaunchers = launchers?.filter(item => !isAgyAccount(item.name));
+  const scrollToAccounts = () => {
+    const card = document.getElementById("agy-accounts");
+    card?.focus({ preventScroll: true });
+    card?.scrollIntoView?.({ behavior: scrollBehavior() });
+  };
+  useEffect(() => {
+    if (management && m && location.hash === "#agy-accounts") scrollToAccounts();
+  }, [management, m?.id]);
   const [launcherError, setLauncherError] = useState("");
   const [channelHealth, setChannelHealth] = useState<LauncherHealthRecord[]>([]);
   const [reconnecting, setReconnecting] = useState(false);
@@ -554,9 +568,8 @@ export function MachineDetail({ mid, subview = "work", mode, onToggleSidebar }: 
       {management && <>
         <section>
           <Heading title={t("machines-machinedetail.configuration")} />
-          <PersonaSessionFilter key={m.id} machineID={m.id} manager={m.manager} />
+          <PersonaSessionFilter key={`persona-filter-${m.id}`} machineID={m.id} manager={m.manager} />
           <EngineSection key={m.id} machine={m} heading={<h3 className="mb-2 flex items-center gap-2 text-sm font-medium text-ink"><Icon name="gear" size={14} />{t("machines-machinedetail.engine")}</h3>} />
-          <AgyProfilesSection key={m.id} mid={mid} heading={<h3 id="agy-profiles-heading" className="mb-2 flex items-center gap-2 text-sm font-medium text-ink"><Icon name="profile" size={14} />{t("machines-machinedetail.agy_profiles")}</h3>} />
           <div className="my-3 flex flex-wrap items-center gap-2">
             {canRename && (renaming ? <RenameMachine m={m} onDone={() => setRenaming(false)} /> :
               <Button icon="write" onClick={() => setRenaming(true)}>{t("machines-machinedetail.rename")}</Button>)}
@@ -614,6 +627,12 @@ export function MachineDetail({ mid, subview = "work", mode, onToggleSidebar }: 
                       <span className="min-w-0 flex-1 truncate text-meta font-medium text-ink">{label}</span>
                       {label !== name && <span className="shrink-0 font-mono text-submeta text-ink-3">{name}</span>}
                       <Pill size="sm" tone={tone}>{badge}</Pill>
+                      {(isAgyAccount(r.launcher) || isAgyAccount(name) || name === "native:agy" || label === "Antigravity")
+                        && (r.state !== "ok" || notLoggedIn || (agyCount ?? 0) > 1) &&
+                        <a href="#agy-accounts" className="shrink-0 text-submeta text-accent-ink hover:underline"
+                          onClick={event => { event.preventDefault(); scrollToAccounts(); }}>
+                          {t("agy-profiles.manage_count", { count: agyCount || "—" })}
+                        </a>}
                     </div>
                     {notLoggedIn && (
                       <p className="text-submeta text-ink-3">{t("machines-machinedetail.channel_not_logged_in_hint")}</p>
@@ -644,7 +663,17 @@ export function MachineDetail({ mid, subview = "work", mode, onToggleSidebar }: 
 
         {/* launchers */}
         <section>
-          <Heading title={t("machines-machinedetail.launchers")} count={online && launchers?.length ? launchers.length : undefined} />
+          <Heading title={t("machines-machinedetail.launchers")} count={online && launchers?.length ? (otherLaunchers?.length ?? 0) + (agyCount ? 1 : 0) : undefined} />
+          <div id="agy-accounts" tabIndex={-1} className="mb-3 rounded-card bg-surface px-4 py-3 shadow-card">
+            <AgyProfilesSection key={m.id} mid={mid} machineName={m.name} online={online} onCount={setProfileCount}
+              launcherSummary={agyLaunchers?.map(item => (
+                <div key={item.name} className="flex flex-wrap items-center gap-2 text-meta text-ink-2">
+                  <ProviderName of={item} className="min-w-0 truncate text-ink" idClassName="truncate text-submeta text-ink-3" />
+                  {item.model && <code className="break-all text-submeta">{item.model}</code>}
+                </div>
+              ))}
+              heading={<h3 id="agy-profiles-heading" className="flex items-center gap-2 text-sm font-medium text-ink"><Icon name="profile" size={14} />{t("machines-machinedetail.agy_profiles")}</h3>} />
+          </div>
           <div className="overflow-hidden rounded-card bg-surface shadow-card">
             {!online ? (
               <p className="px-4 py-3 text-tree-row text-ink-3">{t("machines-machinedetail.launchers_offline")}</p>
@@ -658,7 +687,7 @@ export function MachineDetail({ mid, subview = "work", mode, onToggleSidebar }: 
               <p className="px-4 py-3 text-tree-row text-ink-3">{t("machines-machinedetail.no_launchers")}</p>
             ) : (
               <div className="divide-y divide-line">
-                {launchers.map((l) => {
+                {otherLaunchers?.map((l) => {
                   const kind = l.agent_type || l.agent || "claude";
                   return (
                     <div key={l.name} className="flex items-center gap-3 px-4 py-2">

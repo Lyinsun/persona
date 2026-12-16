@@ -501,13 +501,16 @@ func (b *cursorACPBridge) refresh(force bool) {
 	}
 	b.mu.Unlock()
 
-	// Check external open status outside b.mu so /proc scans never block requests.
+	// Filter closed/stale sessions first, then inspect external open status in one batched /proc pass.
 	type entry struct {
 		s         *cursorACPSession
+		storeDB   string
+		ownPID    int
 		updatedAt time.Time
 		active    bool
 	}
 	entries := make([]entry, 0, len(list))
+	var checkDBs []string
 	for _, s := range list {
 		s.mu.Lock()
 		ownPID := 0
@@ -520,23 +523,26 @@ func (b *cursorACPBridge) refresh(force bool) {
 		closed := s.closedExplicitly
 		s.mu.Unlock()
 
-		extPID := 0
-		if storeDB != "" && ownPID == 0 {
-			if pid, open := checkCursorACPExternalOpen(storeDB, 0); open {
-				extPID = pid
-			}
-		}
-		s.mu.Lock()
-		s.externalOpenPID = extPID
-		s.mu.Unlock()
-
 		if closed && !active && !kept[s.id] {
 			continue
 		}
 		if !active && !kept[s.id] && updatedAt.Before(cutoff) {
 			continue
 		}
-		entries = append(entries, entry{s: s, updatedAt: updatedAt, active: active})
+		if storeDB != "" && ownPID == 0 {
+			checkDBs = append(checkDBs, storeDB)
+		}
+		entries = append(entries, entry{s: s, storeDB: storeDB, ownPID: ownPID, updatedAt: updatedAt, active: active})
+	}
+	extByDB := checkCursorACPExternalOpenBatch(checkDBs)
+	for _, e := range entries {
+		extPID := 0
+		if e.storeDB != "" && e.ownPID == 0 {
+			extPID = extByDB[filepath.Clean(e.storeDB)]
+		}
+		e.s.mu.Lock()
+		e.s.externalOpenPID = extPID
+		e.s.mu.Unlock()
 	}
 
 	sort.Slice(entries, func(i, j int) bool {

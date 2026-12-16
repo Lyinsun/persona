@@ -32,8 +32,7 @@ func TestOrcaBackendWorkspaceLaunchCwd(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			n, _, o, procs, home := orcaNode(t)
-			home = resolved(t, home)
-			n.home, n.dir = home, filepath.Join(home, ".persona")
+			home = moveHome(t, n, home)
 			n.shellSettled, n.readyPoll = true, time.Millisecond
 			n.claudeStart, n.claudeReady = 5*time.Second, 5*time.Second
 			h := n.hosts.Get(host.Orca).(*orcaHost)
@@ -176,8 +175,7 @@ func TestBackendWorkspaceLaunchAndRepositoryRouting(t *testing.T) {
 			n, f, home, runtimeHost := piHerdrNode(t)
 			// A workspace root may not pass through a symlink (managedworkspace.NoLinks), and macOS keeps t.TempDir() behind
 			// /var: take the home resolved, as workspaceTemp does for the other backend workspace tests.
-			home = resolved(t, home)
-			n.home, n.dir = home, filepath.Join(home, ".persona")
+			home = moveHome(t, n, home)
 			var urls []string
 			for _, branch := range tc.branches {
 				urls = append(urls, workspaceRemote(t, branch))
@@ -337,8 +335,7 @@ func TestBackendWorkspaceLaunchAndRepositoryRouting(t *testing.T) {
 
 func TestBackendWorkspaceSameUseRetryRecoversConfirmedStop(t *testing.T) {
 	n, f, home, _ := piHerdrNode(t)
-	home = resolved(t, home)
-	n.home, n.dir = home, filepath.Join(home, ".persona")
+	home = moveHome(t, n, home)
 	source := localWorkspaceSource(t, n, workspaceRemote(t, "trunk"), "")
 	plan := localWorkspacePlan(t, n, source, "")
 	req := taskworkspace.Request{WorkspaceID: "ws_retry", OperationID: "op_retry", UseID: "launch_slot", Plan: plan, TaskDispatch: true}
@@ -440,8 +437,7 @@ func TestBackendWorkspaceSameUseRetryRecoversConfirmedStop(t *testing.T) {
 func TestBackendWorkspaceCodexStartupFailureRecoveryAndFailClosed(t *testing.T) {
 	t.Run("unprepared codex confirmed close clears launch and allows launcher switch retry", func(t *testing.T) {
 		n, f, home, runtimeHost := piHerdrNode(t)
-		home = resolved(t, home)
-		n.home, n.dir = home, filepath.Join(home, ".persona")
+		home = moveHome(t, n, home)
 		n.shellSettled, n.readyPoll = true, time.Millisecond
 		withCodexLaunchers(t, map[string][]string{"codex": {"codex"}})
 
@@ -534,8 +530,7 @@ func TestBackendWorkspaceCodexStartupFailureRecoveryAndFailClosed(t *testing.T) 
 
 	t.Run("unprepared codex failed close stays fail-closed with operation_unknown", func(t *testing.T) {
 		n, f, home, _ := piHerdrNode(t)
-		home = resolved(t, home)
-		n.home, n.dir = home, filepath.Join(home, ".persona")
+		home = moveHome(t, n, home)
 		n.shellSettled, n.readyPoll = true, time.Millisecond
 		withCodexLaunchers(t, map[string][]string{"codex": {"codex"}})
 
@@ -608,8 +603,7 @@ func TestBackendWorkspaceCodexStartupFailureRecoveryAndFailClosed(t *testing.T) 
 
 	t.Run("rejectLaunch empty ID skips session index and pinned resume stays intact", func(t *testing.T) {
 		n, _, home, _ := piHerdrNode(t)
-		home = resolved(t, home)
-		n.home, n.dir = home, filepath.Join(home, ".persona")
+		home = moveHome(t, n, home)
 		source := localWorkspaceSource(t, n, workspaceRemote(t, "trunk"), "")
 		plan := localWorkspacePlan(t, n, source, "")
 		req := taskworkspace.Request{
@@ -675,8 +669,7 @@ func TestBackendWorkspaceLaunchStoppedRecoveryAndFailClosed(t *testing.T) {
 	setupWorkspace := func(t *testing.T, wsID, opID, useID string) (*Node, *fakeHerdr, *RuntimeHost, taskworkspace.Request) {
 		t.Helper()
 		n, f, home, rh := piHerdrNode(t)
-		home = resolved(t, home)
-		n.home, n.dir = home, filepath.Join(home, ".persona")
+		home = moveHome(t, n, home)
 		plan := workspacePlan(t, home, repository.LayoutContainer)
 		req := taskworkspace.Request{
 			WorkspaceID:  wsID,
@@ -1237,4 +1230,13 @@ func TestBackendWorkspaceLaunchStoppedRecoveryAndFailClosed(t *testing.T) {
 			t.Fatalf("worktree_in_use reason = %q, want session id and path", prob.Reason)
 		}
 	})
+}
+
+// moveHome moves n to home, resolved (a workspace root may not pass through a symlink), with the generated settings a
+// start reads.
+func moveHome(t *testing.T, n *Node, home string) string {
+	home = resolved(t, home)
+	n.home, n.dir = home, filepath.Join(home, ".persona")
+	writeNodeClaudeSettings(t, n.dir, n.bin)
+	return home
 }

@@ -48,7 +48,8 @@
 #
 # What stays in the root, and why: entries.go, the side described above, whose name other text cites; the extension
 # trust and its rules (extension_trust.go), which the rest of the root reads; the card decisions and the entries tool
-# (entries_sources.go), a later move into the same package; the ledger tests, which run through the whole Service.
+# (entries_sources.go), since moved to internal/assistant/entrysources (entrysources.map); the ledger tests, which run
+# through the whole Service.
 
 # The Service members the component reaches through its Host, under the names it gives them.
 host handle Handle

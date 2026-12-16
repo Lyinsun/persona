@@ -2086,7 +2086,7 @@ struct StarterComposer: View {
                                                 scan: DocumentScanner.isAvailable ? { showScan = true } : nil,
                                                 modules: Modules.registry.composerActions, open: { moduleSheet = $0 }, placement: composerPlacement, mention: reference,
                                                 context: { contextPick = $0 })
-        if let prompts = AttachMenuSection.prompts(declarations.prompts, fill: { prompt in
+        if let prompts = AttachMenuSection.prompts(declarations.prompts, placement: composerPlacement, fill: { prompt in
             text = ExtensionTextContributions.filling(prompt)
             selection = TextSelection(insertionPoint: text.endIndex)
             focused = true
@@ -2229,6 +2229,9 @@ struct StarterComposer: View {
     /// takes one (the voice module's `offersStarterCall`), and nothing holds the page (`offersCall`). Its tap shows
     /// "Calling…" at once; the keyboard goes down.
     private var voiceEntry: (() -> Void)? {
+        #if os(iOS)
+        guard ComposerActionPlacement.voiceCall.shows(in: composerPlacement) || PersonaCalls.shared.ownerInProgress else { return nil }
+        #endif
         guard let call, let voice = model.voice,
               Self.offersCall(call: true, disabled: disabled, gated: gate != nil, hubTakesCall: voice.offersStarterCall(group: call.group))
         else { return nil }

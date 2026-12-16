@@ -151,6 +151,58 @@ func TestWorktreeRootBoundary(t *testing.T) {
 	}
 }
 
+func TestWorktreeRootBoundarySymlinkedParent(t *testing.T) {
+	base := t.TempDir()
+	realBase := filepath.Join(base, "real")
+	aliasBase := filepath.Join(base, "alias")
+	realParent := filepath.Join(realBase, ".claude", "worktrees")
+	realRoot := filepath.Join(realParent, "one")
+	realOther := filepath.Join(realParent, "two")
+	for _, dir := range []string{realRoot, realOther} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(realBase, aliasBase); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(realRoot, "source.go"), []byte("package main\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(realOther, "secret.go"), []byte("package other\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(realOther, "secret.go"), filepath.Join(realRoot, "escape_link.go")); err != nil {
+		t.Fatal(err)
+	}
+
+	aliasRoot := filepath.Join(aliasBase, ".claude", "worktrees", "one")
+	aliasOther := filepath.Join(aliasBase, ".claude", "worktrees", "two")
+
+	cases := []struct {
+		name string
+		arg  string
+		want bool
+	}{
+		{"lexical_file", filepath.Join(aliasRoot, "source.go"), true},
+		{"physical_file", filepath.Join(realRoot, "source.go"), true},
+		{"relative_file", "source.go", true},
+		{"sibling_worktree_lexical", filepath.Join(aliasOther, "secret.go"), false},
+		{"sibling_worktree_physical", filepath.Join(realOther, "secret.go"), false},
+		{"symlink_to_sibling_worktree", filepath.Join(aliasRoot, "escape_link.go"), false},
+		{"nested_claude_dir", filepath.Join(aliasRoot, ".claude", "config"), false},
+		{"dotenv_file", filepath.Join(aliasRoot, ".env"), false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, _ := json.Marshal(map[string]string{"command": "cat '" + tc.arg + "'"})
+			if got := SafeForDispatch(raw, aliasRoot); got != tc.want {
+				t.Errorf("SafeForDispatch(%q, %q) = %v, want %v", tc.arg, aliasRoot, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestInspectionBoundaries(t *testing.T) {
 	root := t.TempDir()
 	for want, lines := range map[bool][]string{
@@ -225,6 +277,80 @@ func TestLinkedTreeAndGitDirectoryBoundaries(t *testing.T) {
 		check("grep -rS word ../tree", false)
 		if err := os.Remove(link); err != nil {
 			t.Fatal(err)
+		}
+	}
+}
+
+func TestReadOnlyStreamFiltersFindTreeDuDf(t *testing.T) {
+	base := t.TempDir()
+	root := filepath.Join(base, "work")
+	secretDir := filepath.Join(base, "secret")
+	for _, d := range []string{root, secretDir} {
+		if err := os.MkdirAll(d, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(root, "source.go"), []byte("package main\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(secretDir, ".env"), []byte("KEY=1\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	allowed := []string{
+		"git status | tail -n +2 | awk '{print $NF}'",
+		"git log --oneline | grep -o 'fix' | wc -l -w",
+		"git diff | grep -C 2 'func' | head -c 200",
+		"git diff | sed 's/foo/bar/g'",
+		"cat source.go | sed -n '/package/p'",
+		"cat source.go | awk -F: '{print $1}'",
+		"sed 's/foo/bar/g' source.go",
+		"sed -n '/package/p' source.go",
+		"awk -F: '{print $1}' source.go",
+		"find . -path '*/node_modules' -prune -o -name '*.go' -print",
+		"find . -not -name '*.bak' -type f",
+		"tree -L 2 -I node_modules --dirsfirst --noreport .",
+		"tree -P '*.go' --gitignore --prune .",
+		"du -hs .",
+		"du -d 1 -h .",
+		"du --max-depth=1 -h .",
+		"du -shc .",
+		"df -hT",
+		"df -P",
+	}
+	for _, line := range allowed {
+		raw, _ := json.Marshal(map[string]string{"command": line})
+		if v := EvaluateForDispatch(raw, root, nil); !v.Allowed {
+			t.Errorf("dispatch %q = %+v, want allowed", line, v)
+		}
+		if !Safe(raw, root) {
+			t.Errorf("card %q = false, want true", line)
+		}
+	}
+
+	refused := []string{
+		"cat source.go | sed -n '/package/p' .env",
+		"cat source.go | awk -F: '{print $1}' .env",
+		"sed 's/foo/bar/g' .env",
+		"sed -i 's/foo/bar/g' source.go",
+		"awk -F: '{print $1}' .env",
+		"tree -I node_modules ../secret",
+		"tree -o out.txt .",
+		"du -L -h .",
+		"du --dereference .",
+		"du -d -1 .",
+		"du -hs ../secret",
+		"find . -not -name '*.bak' -delete",
+	}
+	for _, line := range refused {
+		raw, _ := json.Marshal(map[string]string{"command": line})
+		if v := EvaluateForDispatch(raw, root, nil); v.Allowed {
+			t.Errorf("dispatch %q = allowed, want denied", line)
+		}
+	}
+	for _, line := range []string{"tree -I node_modules ..", "du -hs .."} {
+		raw, _ := json.Marshal(map[string]string{"command": line})
+		if Safe(raw, root) {
+			t.Errorf("card %q = true, want false", line)
 		}
 	}
 }

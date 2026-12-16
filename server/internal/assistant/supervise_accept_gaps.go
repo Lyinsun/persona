@@ -171,7 +171,7 @@ func completeGapReviewCriteriaError(doneWhen []string, checks []assistantwire.Re
 	return taskapp.CompleteReviewCriteriaError(doneWhen, proof)
 }
 
-func (s *Service) acceptLandingGuards(ctx context.Context, t Todo, a taskReviewArgs, checks []ReviewCheck) error {
+func (s *Service) acceptLandingGuards(ctx context.Context, t Todo, a taskReviewArgs, checks []ReviewCheck, readonly bool) error {
 	cfg := s.settings(ctx)
 	on := func(p *bool) bool { return p != nil && *p }
 	brief, _ := s.committedBriefOfTodo(t.ID)
@@ -182,14 +182,15 @@ func (s *Service) acceptLandingGuards(ctx context.Context, t Todo, a taskReviewA
 	facts := func(rep string, items []proto.Item, code bool) acceptlanding.ReviewFacts {
 		return acceptlanding.NewReviewFacts(t.ID, brief.Goal, brief.CompletionModeNow).Delivery(t.PRURL, a.Link, links, checks).Review(a.Note, a.Reason, a.DeferredScope, a.FollowUpTodoID).Turn(rep, items, code, ciPRURL.MatchString, otherReviewLink, clip)
 	}
-	if on(cfg.AcceptGoalLandingCheck) {
+	if !readonly && on(cfg.AcceptGoalLandingCheck) {
 		if err := acceptlanding.G1Refusal(facts("", nil, false), true); err != nil {
 			return err
 		}
 	}
-	if on(cfg.AcceptUnlandedFollowupRequired) || on(cfg.HandoffRequiresStructure) {
+	checkLanding := !readonly && on(cfg.AcceptUnlandedFollowupRequired)
+	if checkLanding || on(cfg.HandoffRequiresStructure) {
 		rep, items := s.landingReportItems(ctx, t)
-		if on(cfg.AcceptUnlandedFollowupRequired) {
+		if checkLanding {
 			criteria := []string{}
 			if t.Supervision != nil {
 				for _, c := range t.Supervision.Criteria {

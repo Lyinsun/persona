@@ -558,6 +558,7 @@ func TestATmuxThatRefusesToStartSaysWhy(t *testing.T) {
 
 // The pane's script runs the command word for word, whatever its arguments hold.
 func TestTUIScriptQuotesEveryArgument(t *testing.T) {
+	skipPOSIXOnWindows(t, "the pane script run by /bin/sh")
 	args := []string{"printf", `%s|`, "it's", `$HOME`, "a b", "`id`", "", "line\nbreak"}
 	out, err := exec.Command("/bin/sh", "-c", tuiScript(args, "", false)).Output()
 	if err != nil {

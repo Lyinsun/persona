@@ -18,6 +18,8 @@ import (
 	"github.com/nwverse/persona/server/internal/dialogwire"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/identity"
+	"github.com/nwverse/persona/server/internal/node/agyplan"
+	"github.com/nwverse/persona/server/internal/node/agysubagent"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
@@ -448,9 +450,7 @@ func (n *Node) sessionListIn(ctx context.Context, refreshAgents bool, pass *code
 							s.TurnErrorResumes = runtimeRow.TurnErrorResumes
 						}
 					}
-					if s.Plan == nil && runtimeRow.Plan != nil {
-						s.Plan = runtimeRow.Plan.Clone()
-					}
+					s.Plan = agyplan.Fresher(s.Plan, runtimeRow.Plan)
 					// The companion has already applied the native rewind cut.
 					agyBackgroundTasks{running: runtimeRow.Background, ended: runtimeRow.BackgroundEnded()}.apply(&s)
 					n.agyRuntimeTaskLogs(&s, agyConversations[id], pass)
@@ -484,6 +484,10 @@ func (n *Node) sessionListIn(ctx context.Context, refreshAgents bool, pass *code
 						u.turn.lastText = companionPreview.text
 					}
 					n.applyAgyTurnEvidence(&s, conversation, u.turn)
+					if len(u.subagents) > 0 {
+						s.Subagents = agysubagent.Apply(s.SessionID, agyStopped(s.Status), u.subagents, now)
+					}
+					s.Plan = agyplan.Fresher(s.Plan, u.plan)
 				} else if s.LastText == "" && companionPreview.text != "" && n.agyConversation(id, a.PaneID) == conversation {
 					s.LastText = companionPreview.text
 				}
@@ -631,8 +635,13 @@ func (n *Node) sessionListIn(ctx context.Context, refreshAgents bool, pass *code
 					// The companion streams a reply; its landed steps are still what the row shows as activity (#26900).
 					// The switch suppresses only this transcript-derived step overlay, never activity supplied by the
 					// companion itself. With no step to show, that companion activity stays as it was.
-					if u, readable := n.agyTranscriptMetaForList(conversation, pass); readable && u.turn.activity != "" && !n.live.agyOff.Load() {
-						n.applyAgyActivity(s, u.turn)
+					if u, readable := n.agyTranscriptMetaForList(conversation, pass); readable {
+						if u.turn.activity != "" && !n.live.agyOff.Load() {
+							n.applyAgyActivity(s, u.turn)
+						}
+						if len(s.Subagents) == 0 && len(u.subagents) > 0 {
+							s.Subagents = agysubagent.Apply(s.SessionID, agyStopped(s.Status), u.subagents, now)
+						}
 					}
 				}
 			}
@@ -841,7 +850,9 @@ func sortNewestFirst(list []proto.Session) {
 	for i := range order {
 		order[i] = int32(i)
 	}
-	slices.SortStableFunc(order, func(a, b int32) int { return list[b].UpdatedAt.Compare(list[a].UpdatedAt) })
+	slices.SortStableFunc(order, func(a, b int32) int {
+		return cmp.Or(list[b].UpdatedAt.Compare(list[a].UpdatedAt), cmp.Compare(list[a].SessionID, list[b].SessionID))
+	})
 	// Row i takes the row at order[i]: each cycle of the permutation is followed once, its first row held aside.
 	for i := range order {
 		if order[i] < 0 || int(order[i]) == i {

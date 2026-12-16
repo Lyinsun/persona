@@ -251,6 +251,9 @@ func (n *Node) metaWithBG(path string, st os.FileInfo, withBG bool) quickMeta {
 		n.mergeModelFallback(path, &m)
 		n.mergeNamingMetadata(path, &m)
 	} else {
+		if !m.titleManual && st.Size() <= bgSyncLimit {
+			n.mergeNamingMetadata(path, &m)
+		}
 		m.bgWait = true // a subsequent full n.meta call will populate bgScan state
 	}
 	n.mu.Lock()

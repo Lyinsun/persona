@@ -88,3 +88,22 @@ test('a failed confirmation keeps the dispatch uncertain across a restart', () =
   assert.deepEqual(final.restore('s'), [])
   assert.equal(final.lookup('s', 'one'), 'confirmed')
 })
+
+test('amend updates only confirmed receipts with matching ordinal and valid echo', () => {
+  const { open } = fixture()
+  const queue = open()
+  const confirmed = { text: 'First', images: [], clientMsgId: 'one' }
+  const withdrawn = { text: 'Drop', images: [], clientMsgId: 'two' }
+  queue.replace('s', [], [confirmed, withdrawn])
+  queue.replace('s', [withdrawn], [])
+  queue.dispatch('s', confirmed, { cursor: 1 })
+  queue.confirm('s', new Map([[confirmed, { index: 1, ordinal: 1, tag: 'a' }]]))
+  assert.equal(queue.amend('s', new Map([['two', { index: 2, ordinal: 1 }]])), undefined)
+  assert.equal(queue.amend('s', new Map([['one', { index: 1, ordinal: 9 }]])), undefined)
+  assert.equal(queue.amend('s', new Map([['one', { index: 'bad', ordinal: 1 }]])), undefined)
+  assert.deepEqual(queue.amend('s', new Map([['one', { index: 1, ordinal: 1, tag: 'b' }]])), [])
+  const reloaded = open()
+  reloaded.restore('s')
+  assert.equal(reloaded.state('s').receipts.find(r => r.clientMsgId === 'one').echo.tag, 'b')
+  assert.equal(reloaded.lookup('s', 'two'), 'withdrawn')
+})

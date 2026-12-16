@@ -920,6 +920,31 @@ describe("core/conversation.header full runtime projection (#28869 Phase 3-a1)",
     expect(resolved.hiddenIds.has("core/conversation.background-activity")).toBe(true);
   });
 
+  it("keeps Auto Rename out of the header until it is chosen in Interface Layout (#32843)", () => {
+    const offered = [{ id: "core/conversation.auto-rename" as const, menuKey: "auto-rename", onSelect: () => {} }];
+    for (const width of [900, 500]) {
+      const unadopted = resolveConversationHeaderPlacements(width, offered);
+      expect(unadopted.toolbar).toHaveLength(0);
+      expect(unadopted.overflow).toHaveLength(0);
+      expect(unadopted.hiddenIds.has("core/conversation.auto-rename")).toBe(true);
+    }
+    const bucket: UIPlacementBucket = {
+      scope: uIPlacementScope("global"),
+      region_id: REGION,
+      entries: [{ id: uIPlacementID("core/conversation.auto-rename"), visibility: "hidden", binding: { hosts: ["web"] } }],
+    };
+    const chosen = projectConversationHeaderPlacements(
+      {
+        owner: OWNER,
+        revision: uIPlacementRevision("rev-header-auto-rename"),
+        baseline: [bucket],
+        overrides: [{ scope: uIPlacementScope("web:regular"), region_id: REGION, entries: [{ id: uIPlacementID("core/conversation.auto-rename"), visibility: "more" }] }],
+      },
+      { digest: "digest-header-auto-rename", baseline: [bucket] },
+    );
+    expect(resolveConversationHeaderPlacements(900, offered, chosen).overflow.map((a) => a.key)).toEqual(["core/conversation.auto-rename"]);
+  });
+
   it("keeps direction-handoff hidden by default and opens DirectionHandoffDialog when enabled on an active direction (#32597)", async () => {
     const offered = [{ id: CONVERSATION_DIRECTION_HANDOFF, onSelect: () => {} } as const];
     const unadoptedRegular = resolveConversationHeaderPlacements(900, offered);

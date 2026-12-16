@@ -311,15 +311,13 @@ func TestTodosV2CriticalPathRanking(t *testing.T) {
 	s.todos.mu.Lock()
 	olderAt := now.Add(-3 * time.Hour)
 	s.todos.todos[older.ID].Supervision = &Supervision{
-		State:     reviewNeedsUser,
-		UpdatedAt: olderAt,
-		Reviews:   []TaskReview{{At: olderAt, Verdict: reviewNeedsUser, Reason: "Approve isolated task?"}},
+		State: reviewNeedsUser, UpdatedAt: olderAt,
+		Reviews: []TaskReview{{At: olderAt, Verdict: reviewNeedsUser, Reason: "Approve isolated task?"}},
 	}
 	blockerAt := now.Add(-1 * time.Hour)
 	s.todos.todos[blocker.ID].Supervision = &Supervision{
-		State:     reviewNeedsUser,
-		UpdatedAt: blockerAt,
-		Reviews:   []TaskReview{{At: blockerAt, Verdict: reviewNeedsUser, Reason: "Unblock downstream chain?"}},
+		State: reviewNeedsUser, UpdatedAt: blockerAt,
+		Reviews: []TaskReview{{At: blockerAt, Verdict: reviewNeedsUser, Reason: "Unblock downstream chain?"}},
 	}
 	s.todos.mu.Unlock()
 
@@ -393,39 +391,29 @@ func TestTodosV2SharedBlockers(t *testing.T) {
 	until := now.Add(4 * time.Hour)
 	makeParked := func(reason, waitingOn string, ev *ParkEvidence) *Supervision {
 		return &Supervision{
-			State:     reviewParked,
-			UpdatedAt: parkedAt,
+			State: reviewParked, UpdatedAt: parkedAt,
 			Reviews: []TaskReview{{
-				At:        parkedAt,
-				Verdict:   reviewParked,
-				Reason:    reason,
-				Until:     until,
-				WaitingOn: waitingOn,
-				Evidence:  ev,
+				At: parkedAt, Verdict: reviewParked, Reason: reason, Until: until, WaitingOn: waitingOn, Evidence: ev,
 			}},
 		}
 	}
 	s.todos.todos[prA.ID].Supervision = makeParked("Waiting on upstream PR", parkExternalEvent, &ParkEvidence{
-		Kind:   parkExternalEvent,
-		Target: "PR 88",
-		URL:    "https://GitHub.com/Acme/Core/pull/88/?w=1#discussion",
+		Kind: parkExternalEvent, Target: "PR 88",
+		URL: "https://GitHub.com/Acme/Core/pull/88/?w=1#discussion",
 	})
 	s.todos.todos[prB.ID].PRURL = "https://github.com/acme/core/pull/88/"
 	s.todos.todos[prB.ID].PRStatus = &TodoPRStatus{
-		URL:       "https://github.com/acme/core/pull/88/",
-		State:     "open",
-		CheckedAt: now,
+		URL:   "https://github.com/acme/core/pull/88/",
+		State: "open", CheckedAt: now,
 	}
 	s.todos.todos[prClosed.ID].PRURL = "https://github.com/acme/core/pull/88"
 	s.todos.todos[prClosed.ID].DoneAt = &doneAt
 
 	s.todos.todos[targetA.ID].Supervision = makeParked("Waiting on vendor response", parkSomeoneElse, &ParkEvidence{
-		Kind:   "person_reply",
-		Target: "  Vendor   Ops  ",
+		Kind: "person_reply", Target: "  Vendor   Ops  ",
 	})
 	s.todos.todos[targetB.ID].Supervision = makeParked("Waiting on vendor response", parkSomeoneElse, &ParkEvidence{
-		Kind:   "person_reply",
-		Target: "vendor ops",
+		Kind: "person_reply", Target: "vendor ops",
 	})
 	s.todos.todos[singleton.ID].Supervision = makeParked("Waiting on solo issue", parkExternalEvent, &ParkEvidence{
 		Kind: parkExternalEvent,
@@ -468,19 +456,14 @@ func TestTodosV2SharedBlockers(t *testing.T) {
 	}
 	want := []assistantwire.TodoSharedBlocker{
 		{
-			Key:     "pull_request:https://github.com/acme/core/pull/88",
-			Kind:    assistantwire.TodoSharedBlockerKindPullRequest,
-			Label:   "acme/core#88",
+			Key:  "pull_request:https://github.com/acme/core/pull/88",
+			Kind: assistantwire.TodoSharedBlockerKindPullRequest, Label: "acme/core#88",
 			URL:     "https://github.com/acme/core/pull/88",
-			TodoIds: prIDs,
-			Count:   2,
+			TodoIds: prIDs, Count: 2,
 		},
 		{
-			Key:     "target:vendor ops",
-			Kind:    assistantwire.TodoSharedBlockerKindExternalTarget,
-			Label:   "Vendor Ops",
-			TodoIds: tgtIDs,
-			Count:   2,
+			Key: "target:vendor ops", Kind: assistantwire.TodoSharedBlockerKindExternalTarget, Label: "Vendor Ops", TodoIds: tgtIDs,
+			Count: 2,
 		},
 	}
 	if !reflect.DeepEqual(got, want) {
@@ -631,13 +614,8 @@ func TestTodosV2DirectionIDThroughCompatibilityRoutes(t *testing.T) {
 	wt.Supervision.Supervisor = wantSupervisor
 	if len(wt.Agents) == 0 {
 		wt.Agents = []TodoAgent{{
-			MachineID: "box",
-			SessionID: "sess_live_worker",
-			LinkedAt:  time.Now().UTC(),
-			Title:     "Live Worker",
-			Cwd:       "/tmp",
-			Agent:     "claude",
-			Source:    "plan",
+			MachineID: "box", SessionID: "sess_live_worker", LinkedAt: time.Now().UTC(), Title: "Live Worker", Cwd: "/tmp", Agent: "claude",
+			Source: "plan",
 		}}
 		s.todos.activeBySession[[2]string{"box", "sess_live_worker"}] = wt.ID
 	}
@@ -759,8 +737,7 @@ func TestTodosV2RepoGateHTTP(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 
 	st := &fakeTodoRepoStore{
-		planMemStore: &planMemStore{memStore: &memStore{}},
-		repos:        map[string][]repository.TaskRepository{},
+		planMemStore: &planMemStore{memStore: &memStore{}}, repos: map[string][]repository.TaskRepository{},
 	}
 	f := newFakeHub().withMachine()
 	s := newServiceOn(t, f, st)
@@ -793,78 +770,54 @@ func TestTodosV2RepoGateHTTP(t *testing.T) {
 	s.todos.loaded = true
 	s.todos.todos = map[string]*Todo{
 		blockedID: {
-			ID:        blockedID,
-			Title:     "Cross-repo feature with CI failure",
-			CreatedAt: now.Add(-4 * time.Minute),
+			ID: blockedID, Title: "Cross-repo feature with CI failure", CreatedAt: now.Add(-4 * time.Minute),
 			UpdatedAt: now.Add(-4 * time.Minute),
 			PRURL:     "https://github.com/org/backend/pull/101",
 			PRStatus: &TodoPRStatus{
-				URL:       "https://github.com/org/backend/pull/101",
-				State:     "open",
-				Review:    "approved",
-				Checks:    "failure",
-				CheckedAt: now.Add(-time.Minute),
+				URL:   "https://github.com/org/backend/pull/101",
+				State: "open", Review: "approved", Checks: "failure", CheckedAt: now.Add(-time.Minute),
 			},
 			OtherPRs: []TodoPRStatus{
 				{
-					URL:       "https://github.com/org/frontend/pull/202",
-					State:     "merged",
-					CheckedAt: now,
+					URL:   "https://github.com/org/frontend/pull/202",
+					State: "merged", CheckedAt: now,
 				},
 				{
-					URL:       "https://github.com/org/docs-ref/pull/999",
-					State:     "open",
-					Checks:    "failure",
-					Conflicts: true,
-					CheckedAt: now,
+					URL:   "https://github.com/org/docs-ref/pull/999",
+					State: "open", Checks: "failure", Conflicts: true, CheckedAt: now,
 				},
 			},
 		},
 		readyID: {
-			ID:        readyID,
-			Title:     "Cross-repo feature all targets ready",
-			CreatedAt: now.Add(-3 * time.Minute),
+			ID: readyID, Title: "Cross-repo feature all targets ready", CreatedAt: now.Add(-3 * time.Minute),
 			UpdatedAt: now.Add(-3 * time.Minute),
 			PRURL:     "https://github.com/org/api/pull/11",
 			PRStatus: &TodoPRStatus{
-				URL:       "https://github.com/org/api/pull/11",
-				State:     "merged",
-				CheckedAt: now,
+				URL:   "https://github.com/org/api/pull/11",
+				State: "merged", CheckedAt: now,
 			},
 			OtherPRs: []TodoPRStatus{
 				{
-					URL:       "https://github.com/org/web/pull/22",
-					State:     "open",
-					Review:    "approved",
-					Checks:    "success",
-					CheckedAt: now,
+					URL:   "https://github.com/org/web/pull/22",
+					State: "open", Review: "approved", Checks: "success", CheckedAt: now,
 				},
 				{
-					URL:       "https://github.com/org/upstream-ref/pull/88",
-					State:     "open",
-					Checks:    "failure",
-					Conflicts: true,
-					CheckedAt: now,
+					URL:   "https://github.com/org/upstream-ref/pull/88",
+					State: "open", Checks: "failure", Conflicts: true, CheckedAt: now,
 				},
 			},
 		},
 		refOnlyID: {
-			ID:        refOnlyID,
-			Title:     "Research task with reference repo only",
-			CreatedAt: now.Add(-2 * time.Minute),
+			ID: refOnlyID, Title: "Research task with reference repo only", CreatedAt: now.Add(-2 * time.Minute),
 			UpdatedAt: now.Add(-2 * time.Minute),
 			PRURL:     "https://github.com/org/upstream-ref/pull/77",
 			PRStatus: &TodoPRStatus{
-				URL:       "https://github.com/org/upstream-ref/pull/77",
-				State:     "open",
-				Checks:    "failure",
-				CheckedAt: now,
+				URL:   "https://github.com/org/upstream-ref/pull/77",
+				State: "open", Checks: "failure", CheckedAt: now,
 			},
 		},
 		unboundID: {
-			ID:        unboundID,
-			Title:     "Plain to-do without bound repos",
-			CreatedAt: now.Add(-1 * time.Minute),
+			ID: unboundID, Title: "Plain to-do without bound repos", CreatedAt: now.Add(-1 * time.Minute),
 			UpdatedAt: now.Add(-1 * time.Minute),
 		},
 	}
@@ -960,13 +913,9 @@ func TestTodosV2RepoGateHTTP(t *testing.T) {
 	enabled := getTodosRaw()
 
 	wantBlocked := &assistantwire.RepoGate{
-		State:          repoGateBlockedCI,
-		TargetCount:    2,
-		ReadyCount:     1,
-		ReferenceCount: 1,
-		BlockingRepo:   "org/backend",
-		BlockingPr:     "https://github.com/org/backend/pull/101",
-		Reason:         "ci_failed",
+		State: repoGateBlockedCI, TargetCount: 2, ReadyCount: 1, ReferenceCount: 1, BlockingRepo: "org/backend",
+		BlockingPr: "https://github.com/org/backend/pull/101",
+		Reason:     "ci_failed",
 	}
 	if got := decodeGate(enabled[blockedID]); !reflect.DeepEqual(got, wantBlocked) {
 		t.Fatalf("blocked todo repo_gate = %+v, want %+v", got, wantBlocked)
@@ -976,22 +925,14 @@ func TestTodosV2RepoGateHTTP(t *testing.T) {
 	}
 
 	wantReady := &assistantwire.RepoGate{
-		State:          repoGateReady,
-		TargetCount:    2,
-		ReadyCount:     2,
-		ReferenceCount: 1,
-		Reason:         "all_targets_ready",
+		State: repoGateReady, TargetCount: 2, ReadyCount: 2, ReferenceCount: 1, Reason: "all_targets_ready",
 	}
 	if got := decodeGate(enabled[readyID]); !reflect.DeepEqual(got, wantReady) {
 		t.Fatalf("ready todo repo_gate = %+v, want %+v", got, wantReady)
 	}
 
 	wantRefOnly := &assistantwire.RepoGate{
-		State:          repoGateReferenceOnly,
-		TargetCount:    0,
-		ReadyCount:     0,
-		ReferenceCount: 1,
-		Reason:         "reference_only",
+		State: repoGateReferenceOnly, TargetCount: 0, ReadyCount: 0, ReferenceCount: 1, Reason: "reference_only",
 	}
 	if got := decodeGate(enabled[refOnlyID]); !reflect.DeepEqual(got, wantRefOnly) {
 		t.Fatalf("reference-only todo repo_gate = %+v, want %+v", got, wantRefOnly)
@@ -1064,8 +1005,7 @@ func TestTodosV2RepoGateUnlinkedTargetNeedsExplicitPR(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 
 	st := &fakeTodoRepoStore{
-		planMemStore: &planMemStore{memStore: &memStore{}},
-		repos:        map[string][]repository.TaskRepository{},
+		planMemStore: &planMemStore{memStore: &memStore{}}, repos: map[string][]repository.TaskRepository{},
 	}
 	f := newFakeHub().withMachine()
 	s := newServiceOn(t, f, st)
@@ -1075,16 +1015,11 @@ func TestTodosV2RepoGateUnlinkedTargetNeedsExplicitPR(t *testing.T) {
 	s.todos.loaded = true
 	s.todos.todos = map[string]*Todo{
 		todoID: {
-			ID:        todoID,
-			Title:     "Target repo bound without explicit links",
-			CreatedAt: now,
-			UpdatedAt: now,
-			PRURL:     "https://github.com/org/core/pull/5",
+			ID: todoID, Title: "Target repo bound without explicit links", CreatedAt: now, UpdatedAt: now,
+			PRURL: "https://github.com/org/core/pull/5",
 			PRStatus: &TodoPRStatus{
-				URL:       "https://github.com/org/core/pull/5",
-				State:     "open",
-				Checks:    "failure",
-				CheckedAt: now.Add(-time.Hour),
+				URL:   "https://github.com/org/core/pull/5",
+				State: "open", Checks: "failure", CheckedAt: now.Add(-time.Hour),
 			},
 		},
 	}
@@ -1144,11 +1079,7 @@ func TestTodosV2RepoGateUnlinkedTargetNeedsExplicitPR(t *testing.T) {
 		t.Fatalf("got %d todos, want 1", len(payload.Todos))
 	}
 	want := &assistantwire.RepoGate{
-		State:          repoGateMissingPR,
-		TargetCount:    2,
-		ReadyCount:     0,
-		ReferenceCount: 0,
-		Reason:         "missing_pr",
+		State: repoGateMissingPR, TargetCount: 2, ReadyCount: 0, ReferenceCount: 0, Reason: "missing_pr",
 	}
 	if !reflect.DeepEqual(payload.Todos[0].RepoGate, want) {
 		t.Fatalf("repo_gate = %+v, want %+v", payload.Todos[0].RepoGate, want)

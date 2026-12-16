@@ -64,3 +64,119 @@ func TestContainerAndKubeOptions(t *testing.T) {
 		}
 	}
 }
+
+func TestStreamFilterAndTreeReadsReadOnlyForms(t *testing.T) {
+	allowedFilters := [][]string{
+		{"cat", "-n"},
+		{"cat", "-b", "-s"},
+		{"cat", "--number"},
+		{"wc", "-l", "-w"},
+		{"wc", "-L"},
+		{"wc", "--lines", "--words"},
+		{"head", "-c", "100"},
+		{"head", "-c100"},
+		{"head", "--lines=10"},
+		{"head", "-q", "-n", "5"},
+		{"tail", "-n", "+2"},
+		{"tail", "-n+2"},
+		{"tail", "--lines=+2"},
+		{"tail", "-c", "64"},
+		{"tail", "--quiet", "-n", "10"},
+		{"grep", "-o", "foo"},
+		{"grep", "-h", "-x", "foo"},
+		{"grep", "-C", "3", "func"},
+		{"grep", "-A2", "-B1", "-m5", "err"},
+		{"grep", "-e", "foo", "-e", "bar"},
+		{"grep", "--regexp=foo"},
+		{"grep", "--ignore-case", "--only-matching", "foo"},
+		{"grep", "--max-count=5", "--context=2", "foo"},
+		{"grep", "--", "-foo"},
+		{"rg", "-o", "-C", "2", "needle"},
+		{"sed", "s/foo/bar/g"},
+		{"sed", "-E", "s/a/b/g"},
+		{"sed", "-n", "/pattern/p"},
+		{"sed", "-n", "/start/,/end/p"},
+		{"sed", "/^#/d"},
+		{"sed", "-n", "10,+20p"},
+		{"sed", "-n", "/keep/!d"},
+		{"sed", "s/foo/bar/g; s/baz/qux/g"},
+		{"sed", "-n", "/foo/{p;q;}"},
+		{"sed", "-e", "1,5p", "-e", "10,15p"},
+		{"sed", "y/abc/ABC/"},
+		{"sed", "-n", "/foo/="},
+		{"sed", "-u", "s/[a/b]/x/g"},
+		{"awk", "-F:", "{print $1}"},
+		{"awk", "-F", ",", "{print $1, $2}"},
+		{"awk", "{print $NF}"},
+		{"awk", "{print NR, $0}"},
+		{"awk", "NR==1 {print $1}"},
+		{"awk", "NR>1 {print $2, $NF}"},
+	}
+	for _, w := range allowedFilters {
+		if !StreamFilter(w) {
+			t.Errorf("StreamFilter(%q) = false, want true", w)
+		}
+	}
+
+	refusedFilters := [][]string{
+		{"cat", "file.txt"},
+		{"cat", "-n", "file.txt"},
+		{"wc", "--files0-from=list"},
+		{"wc", "-l", "file.txt"},
+		{"head", "-n", "5", "file.txt"},
+		{"head", "-n", "+2"},
+		{"tail", "-f"},
+		{"tail", "-F"},
+		{"tail", "--follow"},
+		{"tail", "-n", "5", "file.txt"},
+		{"grep", "-f", "pats.txt"},
+		{"grep", "-r", "foo"},
+		{"grep", "foo", "file.txt"},
+		{"grep", "-e", "foo", "file.txt"},
+		{"rg", "--pre=sh", "foo"},
+		{"sed", "-i", "s/a/b/"},
+		{"sed", "-f", "script.sed"},
+		{"sed", "s/a/b/e"},
+		{"sed", "s/a/b/w out.txt"},
+		{"sed", "s/[a/b]/x/e"},
+		{"sed", "s/[a\\]/x/e"},
+		{"sed", "/foo/r /etc/passwd"},
+		{"sed", "1p", "file.txt"},
+		{"sed", "-e", "1p", "file.txt"},
+		{"awk", "-f", "script.awk"},
+		{"awk", "-v", "x=1", "{print $1}"},
+		{"awk", "-F:", "{print $1}", "file.txt"},
+		{"awk", "{system(\"id\")}"},
+		{"awk", "{print $1 > \"out\"}"},
+		{"awk", "{print ENVIRON[\"HOME\"]}"},
+	}
+	for _, w := range refusedFilters {
+		if StreamFilter(w) {
+			t.Errorf("StreamFilter(%q) = true, want false", w)
+		}
+	}
+
+	allowedTree := [][]string{
+		{"tree", "-L", "2", "-I", "node_modules", "--dirsfirst"},
+		{"tree", "-L2", "-P", "*.go", "--noreport", "--gitignore", "--prune", "--si", "--du"},
+		{"tree", "--", "src"},
+	}
+	for _, w := range allowedTree {
+		if !TreeReads(w) {
+			t.Errorf("TreeReads(%q) = false, want true", w)
+		}
+	}
+	refusedTree := [][]string{
+		{"tree", "-o", "out.txt"},
+		{"tree", "--output", "out.txt"},
+		{"tree", "-R"},
+		{"tree", "-l"},
+		{"tree", "-I"},
+		{"tree", "-P"},
+	}
+	for _, w := range refusedTree {
+		if TreeReads(w) {
+			t.Errorf("TreeReads(%q) = true, want false", w)
+		}
+	}
+}

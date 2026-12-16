@@ -171,6 +171,29 @@ export interface ExecutionCatalog {
   verdicts?: CombinationVerdict[];
 }
 
+/** The launch settings of one runtime (or direct API) a channel runs: what its launcher alias starts with
+ *  (docs/assistant/execution-spec.md "Runtime settings"). A view names every field that is set; a save names only the
+ *  fields it changes (one left out keeps what the hub has, "" / 0 / false / [] clears it). */
+export interface ChannelRuntimeSettings {
+  runtime?: string;
+  api?: string;
+  /** Read-only: the launcher name it runs under. */
+  alias?: string;
+  model?: string;
+  effort?: string;
+  small_model?: string;
+  subagent_model?: string;
+  subagent_force?: boolean;
+  opus_model?: string;
+  sonnet_model?: string;
+  haiku_model?: string;
+  fable_model?: string;
+  compact_window?: number;
+  max_context?: number;
+  disable_one_million_suffix?: boolean;
+  args?: string[];
+}
+
 /** ChannelConfig as Settings reads it: the key and headers are write-only, a view says only has_key / has_headers. */
 export interface ChannelConfig {
   name: string;
@@ -192,6 +215,10 @@ export interface ChannelConfig {
   quota?: ChannelQuota;
   extension_source?: ChannelExtensionSource;
   replace_launchers?: string[];
+  /** Each runtime's launch settings; absent from an older hub, which keeps them unchanged. */
+  runtime_settings?: ChannelRuntimeSettings[];
+  /** Read-only: models discovery lists that the owner removed; a save that lists one again brings it back. */
+  removed_models?: ChannelModel[];
   rev?: string;
   updated?: string;
 }
@@ -464,8 +491,10 @@ export const sameSpec = (a: ExecutionSpec, b: ExecutionSpec) => JSON.stringify(c
 /** What a PUT writes: never the read-only fields (has_key, has_headers, rev, updated); empty secrets are left out so the
  *  hub keeps the stored ones. */
 export function writableChannel(c: ChannelConfig): ChannelConfig {
-  const { name, display_name, base_url, auth, proxy, no_proxy, share, scope_machines, delivery, endpoints, models, model_policy, quota, replace_launchers, api_key, headers } = c;
-  const rest = Object.fromEntries(Object.entries({ name, display_name, base_url, auth, proxy, no_proxy, share, scope_machines, delivery, endpoints, models, model_policy, quota, replace_launchers }).filter(([, value]) => value !== undefined));
+  const { name, display_name, base_url, auth, proxy, no_proxy, share, scope_machines, delivery, endpoints, models, model_policy, quota, replace_launchers, runtime_settings, api_key, headers } = c;
+  // runtime_settings is sent only when it names a change (lib/channel-runtime.ts runtimeSettingsPatch): left out, the hub keeps them
+  const settings = runtime_settings?.length ? runtime_settings.map(({ alias: _alias, ...rest }) => rest) : undefined;
+  const rest = Object.fromEntries(Object.entries({ name, display_name, base_url, auth, proxy, no_proxy, share, scope_machines, delivery, endpoints, models, model_policy, quota, replace_launchers, runtime_settings: settings }).filter(([, value]) => value !== undefined));
   return { ...rest, ...(api_key?.trim() ? { api_key: api_key.trim() } : {}), ...(headers?.trim() ? { headers: headers.trim() } : {}) } as ChannelConfig;
 }
 

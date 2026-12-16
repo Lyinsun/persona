@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/testkit/fakeexe"
 )
 
 // fakeCLI1M mirrors fakeCLI but reports a 1M context window in result.modelUsage
@@ -79,6 +80,9 @@ func resetPathCompactCaches(t *testing.T, names ...string) {
 func writePathLauncher(t *testing.T, name, body string) string {
 	t.Helper()
 	path := filepath.Join(os.Getenv("HOME"), "bin", name)
+	if strings.HasPrefix(body, "#!") {
+		return fakeexe.WriteMode(t, path, body, 0o700) // <name>.exe on Windows (#32726)
+	}
 	if err := os.WriteFile(path, []byte(body), 0o700); err != nil {
 		t.Fatal(err)
 	}

@@ -22,6 +22,7 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/streams"
+	"github.com/nwverse/persona/server/internal/testkit/fakeexe"
 )
 
 // Identity tests use only a temporary node directory and the test child process.
@@ -312,7 +313,7 @@ func testPackage(t *testing.T, version string) (proto.PluginNodeProgram, []byte)
 	root := t.TempDir()
 	bin, _ := os.Executable()
 	_ = os.MkdirAll(filepath.Join(root, "node"), 0o755)
-	_ = os.WriteFile(filepath.Join(root, "node", "helper"), []byte("#!/bin/sh\nexec '"+bin+"' \"$@\"\n"), 0o755)
+	fakeexe.Write(t, filepath.Join(root, "node", "helper"), "#!/bin/sh\nexec "+shellQuote(bin)+" \"$@\"\n") // helper.exe on Windows (#32726)
 	_ = os.WriteFile(filepath.Join(root, "README"), []byte("notes "+version), 0o644)
 	m := &extension.Manifest{ID: "notes", Node: &extension.NodeRuntime{Command: extension.Command{ByPlatform: map[string]string{"darwin-arm64": "node/helper", "linux-amd64": "node/helper"}}}}
 	var buf bytes.Buffer

@@ -155,5 +155,20 @@
   "input_unsupported": "当前执行设置下无法选择文件和技能，但仍可使用纯文本和常用提示词。",
   "input_changed": "此文件属于其他电脑、目录或 Agent，请移除后重新选择。",
   "plan_edit_discard_body": "你对这个计划的修改将会丢失。",
-  "plan_edit_discard_action": "放弃修改"
+  "plan_edit_discard_action": "放弃修改",
+  "plan_edit_machine_auto": "自动选择",
+  "plan_edit_machine_auto_checking": "自动选择（检查余量中…）",
+  "plan_edit_machine_checking": "正在获取实时余量与推荐…",
+  "plan_edit_machine_recommended_badge": "推荐 · {name}",
+  "plan_edit_machine_fallback_badge": "回退 · {name}",
+  "plan_edit_machine_hub_fallback_note": "当前没有其他符合条件的在线电脑，将回退到运行 Persona 的电脑。",
+  "plan_edit_machine_no_match": "当前没有在线电脑满足全部约束与余量条件，请手动指定电脑或调整选项。",
+  "plan_edit_machine_pinned_hub": "该任务固定在运行 Persona 的本机执行。",
+  "plan_edit_machine_pinned_reason": "已固定在本地电脑：{reason}",
+  "plan_edit_machine_local_bound": "该任务绑定了此电脑的本地目录或工作区，无法切回自动选择。",
+  "plan_edit_machine_restore_auto": "切回自动选机",
+  "plan_edit_machine_auto_suggests": "自动选机推荐 {name}",
+  "plan_edit_machine_unavailable": "暂时未获取到实时推荐，仍可正常选择电脑。",
+  "plan_edit_machine_retry": "重试",
+  "plan_edit_machine_tag_recommended": "推荐"
 }

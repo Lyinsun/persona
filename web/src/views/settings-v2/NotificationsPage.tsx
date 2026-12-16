@@ -41,6 +41,7 @@ import {
 import { Button, cx, Loading, Spinner, toast } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { HeldPushesDialog } from "../assistant/HeldPushes";
+import { AttentionDecaySettings } from "../settings/AttentionDecaySettings";
 import { ExtensionAlertSettings } from "../settings/ExtensionAlertSettings";
 import {
   Group,
@@ -468,6 +469,8 @@ export function NotificationsPage() {
 
         <LowDistractionRows />
       </Group>
+
+      <AttentionDecaySettings />
 
       <ExtensionAlertSettings />
 

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/streams"
+	"github.com/nwverse/persona/server/internal/testkit/fakeexe"
 )
 
 // An FLV stream as ffmpeg writes it: the header, a sequence header, then frames (0x17 keyframe, 0x27 not).
@@ -64,14 +65,10 @@ func TestFFmpegListAndVersion(t *testing.T) {
 	}
 }
 
-// fakeFFmpeg is an executable at dir/name; the probe itself is faked, so its content only gives it a size.
+// fakeFFmpeg is an executable at dir/ffmpeg (ffmpeg.exe on Windows, #32726) running content, a #! script.
 func fakeFFmpeg(t *testing.T, dir, content string) string {
 	t.Helper()
-	p := filepath.Join(dir, "ffmpeg")
-	if err := os.WriteFile(p, []byte(content), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	return p
+	return fakeexe.Write(t, filepath.Join(dir, "ffmpeg"), content)
 }
 
 // The probe runs once per file: again after the file changes (a brew upgrade), and never on PATH.

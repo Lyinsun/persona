@@ -54,7 +54,7 @@ it("adds, reorders and removes stages within one to six", async () => {
   const add = [...host.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === t("role-pipeline.composer_add"))!;
   act(() => add.click());
   expect(host.querySelectorAll("[data-composer-stage]")).toHaveLength(4);
-  const values = () => [...host.querySelectorAll<HTMLSelectElement>("[data-composer-stage] select")].map((s) => s.value);
+  const values = () => [...host.querySelectorAll<HTMLSelectElement>(`[data-composer-stage] select[aria-label="${t("role-pipeline.composer_role")}"]`)].map((s) => s.value);
   expect(values()).toEqual(["@codeinsight", "@dev", "@review", "@codeinsight"]);
   act(() => host.querySelector<HTMLButtonElement>(`[data-composer-stage="3"] button[aria-label="${t("role-pipeline.composer_up")}"]`)!.click());
   expect(values()).toEqual(["@codeinsight", "@dev", "@codeinsight", "@review"]);
@@ -79,4 +79,53 @@ it("does not re-fire onChange when the parent passes a fresh callback for the sa
   expect(afterLoad).toBeGreaterThan(0);
   await act(async () => { root.render(<RolePipelineStageComposer manager="assistant" onChange={(stages) => calls.push(stages)} />); });
   expect(calls.length).toBe(afterLoad);
+});
+
+function pick(select: HTMLSelectElement, value: string) {
+  const set = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!;
+  act(() => {
+    set.call(select, value);
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+}
+
+it("adds optional parallel read-only checks only on review or verify stages", async () => {
+  api.mockResolvedValue({ roles: ROLES });
+  const calls: RolePipelineStage[][] = [];
+  await draw((stages) => calls.push(stages));
+  expect(host.querySelector('[data-composer-stage="0"] [data-composer-parallel]')).toBeNull();
+  expect(host.querySelector('[data-composer-stage="1"] [data-composer-parallel]')).toBeNull();
+  const review = host.querySelector('[data-composer-stage="2"]')!;
+  const latest = () => calls.at(-1)!.find((s) => s.kind === "review")!;
+  expect(latest().parallel_roles).toBeUndefined();
+  pick(review.querySelector<HTMLSelectElement>("[data-composer-parallel-add]")!, "@codeinsight");
+  expect(latest().parallel_roles).toEqual(["@review", "@codeinsight"]);
+  expect(latest().readonly).toBe(true);
+  expect(latest().worktree).toBe(false);
+  pick(host.querySelector<HTMLSelectElement>("[data-composer-parallel-add]")!, "@qa");
+  expect(latest().parallel_roles).toEqual(["@review", "@codeinsight", "@qa"]);
+  expect(host.querySelectorAll("[data-composer-parallel-seat]")).toHaveLength(2);
+  pick(host.querySelector<HTMLSelectElement>('[data-composer-parallel-seat="@codeinsight"]')!, "");
+  expect(latest().parallel_roles).toEqual(["@review", "@qa"]);
+  pick(host.querySelector<HTMLSelectElement>('[data-composer-parallel-seat="@qa"]')!, "");
+  expect(latest().parallel_roles).toBeUndefined();
+  expect(latest().role).toBe("@review");
+});
+it("keeps a valid parallel seat group when the primary role becomes one of its seats", async () => {
+  api.mockResolvedValue({ roles: ROLES });
+  const calls: RolePipelineStage[][] = [];
+  await draw((stages) => calls.push(stages));
+  const lastStage = () => calls.at(-1)![2];
+  const roleSelect = () => host.querySelector<HTMLSelectElement>(`[data-composer-stage="2"] select[aria-label="${t("role-pipeline.composer_role")}"]`)!;
+  pick(host.querySelector<HTMLSelectElement>('[data-composer-stage="2"] [data-composer-parallel-add]')!, "@qa");
+  expect(lastStage().parallel_roles).toEqual(["@review", "@qa"]);
+  pick(roleSelect(), "@qa");
+  expect(lastStage().role).toBe("@qa");
+  expect(lastStage().parallel_roles).toEqual(["@qa", "@review"]);
+  expect(lastStage().parallel_roles!.length).toBeGreaterThanOrEqual(2);
+  expect(new Set(lastStage().parallel_roles).size).toBe(lastStage().parallel_roles!.length);
+  expect(lastStage().readonly).toBe(true);
+  expect(lastStage().worktree).toBe(false);
+  pick(roleSelect(), "@review");
+  expect(lastStage().parallel_roles).toEqual(["@review", "@qa"]);
 });

@@ -820,6 +820,9 @@ describe("a send whose answer came back in doubt (the hub stopped waiting, the m
   let bodies: { client_msg_id: string; text: string }[];
   let answer!: (r: Response) => void;
   beforeEach(() => {
+    // signed in before sending: a token that first appears on return to the tab is a new credential, and a new
+    // credential empties the outbox (#32670)
+    localStorage.setItem("persona.token", "fixture-token");
     bodies = [];
     transcript.items = [];
     resetOutboxClaimsForTests();

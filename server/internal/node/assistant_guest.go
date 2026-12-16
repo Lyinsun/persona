@@ -49,7 +49,7 @@ var guestToolName = lazyre.New(`^[a-z][a-z0-9_]{0,63}$`)
 // (they go into --allowedTools).
 func checkGuestToolsForKind(kind string, tools []string) error {
 	limit := maxGuestTools
-	if kind == guestMeeting {
+	if kind == guestMeeting || kind == "larkx_dm" { // larkx_dm mirrors assistant/larkxdm.GuestKind; same 24 cap
 		limit = maxMeetingGuestTools
 	}
 	if len(tools) == 0 || len(tools) > limit {

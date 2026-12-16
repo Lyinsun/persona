@@ -607,6 +607,9 @@ private enum VoiceRouteResult {
                 self.levels.set(input: level)
             }
         }
+        uplink.onBargeIn { @Sendable [weak self] in
+            Task { @MainActor in self?.bargeIn() }
+        }
         let audio = deps.audio()
         do {
             try audio.start(format, uplink: uplink) { [weak self] event in self?.audioEvent(event, epoch: epoch) }
@@ -792,8 +795,22 @@ private enum VoiceRouteResult {
 
     /// Interrupt Voice: stops what the voice says (never the agent). What was queued is dropped here at once.
     func interruptSpeech() {
-        guard ready, let socket else { return }
+        guard ready, socket != nil else { return }
         Self.log.notice("voice: Interrupt tapped while the voice \(self.playing ? "played" : "was quiet", privacy: .public)")
+        cutSpeech()
+    }
+
+    /// Local barge-in (#33179, `VoiceBargeIn`): the user talked over the voice while it played with echo cancellation
+    /// on, so it is cut off here at once, as Interrupt Voice does, and the extension is told (`interrupt`).
+    private func bargeIn() {
+        guard ready, socket != nil, playing, !phase.isEnded, meeting == nil, audio?.cancelsEcho == true else { return }
+        Self.log.notice("voice: the user talked over the voice: cut it off here")
+        cutSpeech()
+    }
+
+    /// Stops what the voice says, here and at the extension (`interrupt`): what was queued is dropped at once.
+    private func cutSpeech() {
+        guard let socket else { return }
         socket.send(text: VoiceMessage.interrupt)
         closeReply()
         audio?.clear()
@@ -1420,6 +1437,9 @@ private enum VoiceRouteResult {
 
     private func refreshPhase() {
         if speaking != (playing && ready && !phase.isEnded) { speaking = playing && ready && !phase.isEnded }
+        // Local barge-in listens only while the voice plays with echo cancellation on (#33179); never on a meeting call,
+        // whose microphone is the room's.
+        uplink.bargeArmed = playing && ready && !phase.isEnded && meeting == nil && audio?.cancelsEcho == true
         guard ready, !phase.isEnded else { return }
         let next = VoicePhase.live(playing ? .speaking : hearing ? .hearing : .listening)
         if phase != next { phase = next }

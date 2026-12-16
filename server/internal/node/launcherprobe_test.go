@@ -385,6 +385,7 @@ func inLoginShell(t *testing.T, shell, defs, script string) string {
 // too, follow functions and aliases to the agent, and see what they set, or every send that names a model fails
 // (#1386).
 func TestProbeInBashAndZsh(t *testing.T) {
+	skipPOSIXOnWindows(t, "the launcher probe in bash and zsh login shells")
 	for _, shell := range []string{"bash", "zsh"} {
 		t.Run(shell, func(t *testing.T) {
 			for _, tc := range []struct {

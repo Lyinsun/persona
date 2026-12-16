@@ -16,6 +16,8 @@
   "manifest_tts_model_title": "TTS 模型",
   "manifest_tts_sample_rate_description": "可选回退 PCM 采样率（8000–48000 Hz），仅在 TTS 响应未带采样率响应头时使用",
   "manifest_tts_sample_rate_title": "TTS 采样率",
+  "manifest_tts_send_language_description": "开启（默认）时，外部 TTS 请求会附带可选的回答语言提示（如 ja 或 zh），让纯汉字片段按正确语言朗读。关闭后不再发送该字段；仅在配置了 TTS 服务地址时生效",
+  "manifest_tts_send_language_title": "向 TTS 发送回答语言",
   "manifest_tts_url_description": "可选的 OpenAI 兼容流式 TTS 服务地址（http:// 或 https://，基础地址或完整 …/v1/audio/speech）。留空时继续使用实时服务自带的声音",
   "manifest_tts_url_title": "TTS 服务地址",
   "manifest_avatar_url_title": "数字人服务",

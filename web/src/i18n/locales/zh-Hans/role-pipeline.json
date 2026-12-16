@@ -61,5 +61,15 @@
   "customize": "自定义",
   "customize_done": "完成",
   "state_completed": "已完成",
-  "start_live_agent_hint": "这个任务的 Agent 正在运行。启动流水线会把第 1 阶段的指令发给同一个 Agent，工作区与 worktree 保持不变。"
+  "start_live_agent_hint": "这个任务的 Agent 正在运行。启动流水线会把第 1 阶段的指令发给同一个 Agent，工作区与 worktree 保持不变。",
+  "parallel_label": "并行校验",
+  "parallel_add": "添加并行校验",
+  "parallel_remove": "从并行校验中移除 {role}",
+  "parallel_hint": "各席位只读检查同一提交，全部通过后这一阶段才通过。",
+  "seat_state_pending": "等待中",
+  "seat_state_running": "运行中",
+  "seat_state_passed": "通过",
+  "seat_state_changes": "需修改",
+  "seat_state_failed": "失败",
+  "parallel_single": "仅单角色"
 }

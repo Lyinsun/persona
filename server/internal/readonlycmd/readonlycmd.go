@@ -88,12 +88,17 @@ func (policy scope) safeReadonlySegment(words []string, cwd string) bool {
 			return false
 		}
 		found := false
+		afterEnd := false
 		for i := 1; i < len(words); i++ {
-			if words[i] == "-L" {
+			if !afterEnd && words[i] == "--" {
+				afterEnd = true
+				continue
+			}
+			if !afterEnd && (words[i] == "-L" || words[i] == "-I" || words[i] == "-P") {
 				i++
 				continue
 			}
-			if !strings.HasPrefix(words[i], "-") {
+			if afterEnd || !strings.HasPrefix(words[i], "-") {
 				found = true
 				if !policy.readPath(words[i], cwd, true) {
 					return false
@@ -115,16 +120,17 @@ func (policy scope) safeReadonlySegment(words []string, cwd string) bool {
 		return len(words) >= 3 && query(words[:len(words)-1]) && !strings.HasPrefix(last, "-") && !strings.Contains(last, "=") && policy.readPath(last, cwd, false)
 	case "which", "type", "command":
 		return shellread.CommandLookup(words)
-	case "df", "du", "readlink", "realpath":
+	case "du":
+		return policy.safeReadonlyDu(words[1:], cwd)
+	case "df":
+		return policy.safeReadonlyDf(words[1:], cwd)
+	case "readlink", "realpath":
 		for _, arg := range words[1:] {
-			if (words[0] == "du" || words[0] == "df") && (arg == "-h" || arg == "-s" || arg == "-sh") {
-				continue
-			}
-			if strings.HasPrefix(arg, "-") || !policy.readPath(arg, cwd, words[0] == "du") {
+			if strings.HasPrefix(arg, "-") || !policy.readPath(arg, cwd, false) {
 				return false
 			}
 		}
-		return words[0] != "du" || policy.readPath(".", cwd, true)
+		return true
 	case "git":
 		return policy.safeReadonlyGit(words[1:], cwd)
 	case "gh":
@@ -1860,4 +1866,107 @@ func stdinStage(w []string) bool {
 		return scope{stdinOnly: true}.safeReadonlySegment(w, "")
 	}
 	return shellread.StreamFilter(w)
+}
+
+func isUnsignedDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func (policy scope) safeReadonlyDu(args []string, cwd string) bool {
+	afterEnd := false
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if !afterEnd && a == "--" {
+			afterEnd = true
+			continue
+		}
+		if !afterEnd && strings.HasPrefix(a, "--") {
+			flag, val, inline := strings.Cut(a, "=")
+			switch flag {
+			case "--summarize", "--human-readable", "--total", "--all", "--bytes", "--one-file-system":
+				if inline {
+					return false
+				}
+			case "--max-depth":
+				if !inline {
+					if i+1 >= len(args) {
+						return false
+					}
+					i++
+					val = args[i]
+				}
+				if !isUnsignedDigits(val) {
+					return false
+				}
+			default:
+				return false
+			}
+			continue
+		}
+		if !afterEnd && strings.HasPrefix(a, "-") && len(a) > 1 {
+			for j := 1; j < len(a); j++ {
+				switch a[j] {
+				case 's', 'h', 'k', 'm', 'a', 'c', 'x':
+				case 'd':
+					val := a[j+1:]
+					if val == "" {
+						if i+1 >= len(args) {
+							return false
+						}
+						i++
+						val = args[i]
+					}
+					if !isUnsignedDigits(val) {
+						return false
+					}
+					j = len(a)
+				default:
+					return false
+				}
+			}
+			continue
+		}
+		if !policy.readPath(a, cwd, true) {
+			return false
+		}
+	}
+	return policy.readPath(".", cwd, true)
+}
+
+func (policy scope) safeReadonlyDf(args []string, cwd string) bool {
+	afterEnd := false
+	for _, a := range args {
+		if !afterEnd && a == "--" {
+			afterEnd = true
+			continue
+		}
+		if !afterEnd && strings.HasPrefix(a, "--") {
+			switch a {
+			case "--human-readable", "--print-type", "--portability", "--inodes", "--local":
+				continue
+			default:
+				return false
+			}
+		}
+		if !afterEnd && strings.HasPrefix(a, "-") && len(a) > 1 {
+			for j := 1; j < len(a); j++ {
+				if strings.IndexByte("hTkmPi", a[j]) < 0 {
+					return false
+				}
+			}
+			continue
+		}
+		if !policy.readPath(a, cwd, false) {
+			return false
+		}
+	}
+	return true
 }

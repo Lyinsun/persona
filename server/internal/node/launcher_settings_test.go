@@ -33,7 +33,7 @@ func TestModelAliasSettingsArePrivateAndIsolated(t *testing.T) {
 			t.Fatal(err)
 		}
 		info, err := os.Stat(path)
-		if err != nil || info.Mode().Perm() != 0600 {
+		if err != nil || !permIs(info, 0o600) {
 			t.Fatalf("settings must be private: %v", err)
 		}
 		settings := readSettings(t, path)

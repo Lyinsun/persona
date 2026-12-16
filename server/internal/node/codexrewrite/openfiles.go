@@ -112,11 +112,52 @@ func normalizedHomesFor(home string) []string {
 }
 
 func pathWithinAny(path string, homes []string) bool {
-	clean := filepath.Clean(path)
+	return pathWithinAnyForOS(path, homes, runtime.GOOS)
+}
+
+func pathWithinAnyForOS(path string, homes []string, goos string) bool {
+	clean, sep := normalizePathForOS(path, goos)
 	for _, h := range homes {
-		if clean == h || strings.HasPrefix(clean, h+string(filepath.Separator)) {
+		hc, _ := normalizePathForOS(h, goos)
+		if hc == "" {
+			continue
+		}
+		if clean == hc {
+			return true
+		}
+		prefix := hc
+		if !strings.HasSuffix(prefix, sep) {
+			prefix += sep
+		}
+		if strings.HasPrefix(clean, prefix) {
 			return true
 		}
 	}
 	return false
+}
+
+func normalizePathForOS(p, goos string) (string, string) {
+	if goos == "windows" {
+		s := strings.ReplaceAll(p, "/", `\`)
+		unc := false
+		if len(s) >= 8 && strings.EqualFold(s[:8], `\\?\UNC\`) {
+			s, unc = s[8:], true
+		} else {
+			s = strings.TrimPrefix(s, `\\?\`)
+			if strings.HasPrefix(s, `\\`) {
+				s, unc = strings.TrimLeft(s, `\`), true
+			}
+		}
+		for strings.Contains(s, `\\`) {
+			s = strings.ReplaceAll(s, `\\`, `\`)
+		}
+		if unc {
+			s = `\\` + s
+		}
+		if len(s) > 3 {
+			s = strings.TrimRight(s, `\`)
+		}
+		return strings.ToLower(s), `\`
+	}
+	return filepath.Clean(p), string(filepath.Separator)
 }

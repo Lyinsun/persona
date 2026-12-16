@@ -248,6 +248,50 @@ type RolePipelineSummarySwap struct {
 	ToRole   CollaborationRoleSlug `json:"to_role"`
 }
 
+// RolePipelineSeatState: one parallel verification seat's state: pending (not started), running (its read-only Agent
+// works), passed, changes (blocking findings), or failed (could not start or timed out).
+// A value this side does not know keeps its raw string and is not Valid.
+type RolePipelineSeatState string
+
+const (
+	RolePipelineSeatStatePending RolePipelineSeatState = "pending"
+	RolePipelineSeatStateRunning RolePipelineSeatState = "running"
+	RolePipelineSeatStatePassed  RolePipelineSeatState = "passed"
+	RolePipelineSeatStateChanges RolePipelineSeatState = "changes"
+	RolePipelineSeatStateFailed  RolePipelineSeatState = "failed"
+)
+
+// RolePipelineSeatStates are the values of RolePipelineSeatState, in order.
+var RolePipelineSeatStates = []RolePipelineSeatState{RolePipelineSeatStatePending, RolePipelineSeatStateRunning, RolePipelineSeatStatePassed, RolePipelineSeatStateChanges, RolePipelineSeatStateFailed}
+
+// Valid reports whether v is one of RolePipelineSeatStates.
+func (v RolePipelineSeatState) Valid() bool {
+	switch v {
+	case RolePipelineSeatStatePending, RolePipelineSeatStateRunning, RolePipelineSeatStatePassed, RolePipelineSeatStateChanges, RolePipelineSeatStateFailed:
+		return true
+	}
+	return false
+}
+
+// UnmarshalJSON keeps any string; one that is not Valid is reported to TaskCoreWireUnknownEnum.
+func (v *RolePipelineSeatState) UnmarshalJSON(data []byte) error {
+	var raw string
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	*v = RolePipelineSeatState(raw)
+	if !v.Valid() && TaskCoreWireUnknownEnum != nil {
+		TaskCoreWireUnknownEnum("RolePipelineSeatState", raw)
+	}
+	return nil
+}
+
+// RolePipelineSummarySeat: one read-only seat of a parallel verification group, projected compactly on the task list.
+type RolePipelineSummarySeat struct {
+	Role  CollaborationRoleSlug `json:"role"`
+	State RolePipelineSeatState `json:"state"`
+}
+
 type RolePipelineSummaryStage struct {
 	ID       RolePipelineStageID   `json:"id"`
 	Kind     RolePipelineStageKind `json:"kind"`
@@ -256,6 +300,9 @@ type RolePipelineSummaryStage struct {
 	Done     bool                  `json:"done,omitempty"`
 	Current  bool                  `json:"current,omitempty"`
 	SentBack bool                  `json:"sent_back,omitempty"`
+	// The parallel verification seats' roles and live states while the stage runs a verification group; absent on a
+	// single-role stage.
+	VerifySeats []RolePipelineSummarySeat `json:"verify_seats,omitempty"`
 }
 
 type RolePipelineSummary struct {
@@ -279,6 +326,7 @@ var taskCoreDefs = map[string]func() any{
 	"TaskListCounts":           func() any { return new(TaskListCounts) },
 	"TaskList":                 func() any { return new(TaskList) },
 	"RolePipelineSummarySwap":  func() any { return new(RolePipelineSummarySwap) },
+	"RolePipelineSummarySeat":  func() any { return new(RolePipelineSummarySeat) },
 	"RolePipelineSummaryStage": func() any { return new(RolePipelineSummaryStage) },
 	"RolePipelineSummary":      func() any { return new(RolePipelineSummary) },
 }

@@ -78,15 +78,16 @@ func SelfContained(commonDir string) bool {
 }
 
 // Listed reports whether Git registered the guarded checkout, including
-// registration through a parent alias. Only Git's listing is resolved here;
-// the actual checkout and metadata paths retain their separate no-link checks.
+// registration through a parent alias. Only Git's listing is resolved here
+// (in native form, GitPath); the actual checkout and metadata paths retain
+// their separate no-link checks.
 func Listed(fields []string, path string) bool {
 	return slices.ContainsFunc(fields, func(field string) bool {
 		listed, ok := strings.CutPrefix(strings.TrimSpace(field), "worktree ")
 		if !ok {
 			return false
 		}
-		if SamePath(listed, path) {
+		if SamePath(GitPath(listed), path) {
 			return true
 		}
 		resolved, err := filepath.EvalSymlinks(listed)

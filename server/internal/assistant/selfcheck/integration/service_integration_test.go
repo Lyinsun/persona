@@ -721,6 +721,7 @@ func TestSelfCheckHTTPInstructionBloatHardeningCases(t *testing.T) {
 			Logf:  func(string, ...any) {},
 			KB:    &knowledge.Options{Dir: kbDir},
 		})
+		stopAssistant(t, svc)
 
 		w := httptest.NewRecorder()
 		svc.ServeHTTP(w, httptest.NewRequest("GET", "/api/v1/assistant/self-check", nil))
@@ -815,6 +816,7 @@ func TestSelfCheckHTTPInstructionBloatHardeningCases(t *testing.T) {
 			Logf:  func(string, ...any) {},
 			KB:    &knowledge.Options{Dir: kbDir},
 		})
+		stopAssistant(t, svc)
 
 		w := httptest.NewRecorder()
 		svc.ServeHTTP(w, httptest.NewRequest("GET", "/api/v1/assistant/self-check", nil))
@@ -823,6 +825,22 @@ func TestSelfCheckHTTPInstructionBloatHardeningCases(t *testing.T) {
 		}
 		if len(probedMachines) != 1 || probedMachines[0] != "m-conv" {
 			t.Fatalf("expected fs.stat only on conversation host m-conv (overriding cfg.MachineID m-default), got probedMachines=%v", probedMachines)
+		}
+	})
+}
+
+// stopAssistant stops svc when the test ends, before kbDir is removed: cleanups run last-registered first, and this
+// one is registered after kbDir's t.TempDir(). The knowledge base holds <kbDir>/.lock open while it is open, and
+// Windows does not let t.TempDir()'s cleanup delete an open file (#33275). It is the manager's own shutdown:
+// BusHub.Serve stops the service's modules as it returns, and the knowledge module's stop hook ends the knowledge
+// base. The context has ended already, so Serve dials nothing and returns at once.
+func stopAssistant(t *testing.T, svc *assistant.Service) {
+	t.Helper()
+	t.Cleanup(func() {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		if err := assistant.NewBusHub(assistant.BusOptions{}).Serve(ctx, svc); !errors.Is(err, context.Canceled) {
+			t.Errorf("stop the assistant: Serve = %v, want context.Canceled", err)
 		}
 	})
 }

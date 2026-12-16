@@ -29,9 +29,12 @@ type contCall struct {
 func (h *fakeHost) ReworkDispatch(context.Context, string) (string, string, string, string, int, int, []string, bool) {
 	return h.dispatchTier, "launcher", h.dispatchModel, h.dispatchEffort, h.candidate, h.of, h.levels, h.dispatchOK
 }
-func (h *fakeHost) ReworkContinuation(_ context.Context, todo, machine, launcher, model, effort, tier, prompt, action string, nextIndex, round int) error {
+func (h *fakeHost) ReworkContinuation(_ context.Context, todo, machine, launcher, model, effort, tier, prompt, action string, nextIndex, round int) (string, string, error) {
 	h.contCalls = append(h.contCalls, contCall{todo: todo, action: action, model: model, effort: effort, tier: tier, prompt: prompt, nextIndex: nextIndex, round: round})
-	return h.contErr
+	if nextIndex == 1 {
+		return "next-model", "high", h.contErr
+	}
+	return model, effort, h.contErr
 }
 func (h *fakeHost) ReworkEmit(_ context.Context, detail map[string]any) {
 	h.events = append(h.events, detail)
@@ -77,7 +80,7 @@ func TestExecuteSecondReworkStartsNextCandidate(t *testing.T) {
 	if len(h.contCalls) != 1 || h.contCalls[0].nextIndex != 1 || h.contCalls[0].action != ActionNext {
 		t.Fatalf("continuation = %+v", h.contCalls)
 	}
-	if len(h.events) != 1 || h.events[0]["action"] != ActionNext {
+	if len(h.events) != 1 || h.events[0]["action"] != ActionNext || h.events[0]["to_model"] != "next-model" || h.events[0]["to_effort"] != "high" {
 		t.Fatalf("event = %+v", h.events)
 	}
 }
@@ -103,7 +106,7 @@ func TestExecuteContinuationErrorFallsBack(t *testing.T) {
 	in := PlanInput("dev", "low_roi_edge", false,
 		[]string{"rework", "rework"}, []string{"repeated_error", "low_roi_edge"}, "max", nil, 0, 2)
 	_, executed, err := Execute(context.Background(), h, cfg, in, "t1", "mac", "fb")
-	if err == nil || executed {
+	if err == nil || executed || len(h.events) != 0 {
 		t.Fatalf("expected error and not-executed fallback, got executed=%v err=%v", executed, err)
 	}
 }

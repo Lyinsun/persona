@@ -858,11 +858,9 @@ func TestOverflowBackupAtomicReplacesOldBackupWith0600(t *testing.T) {
 	if err := f.Close(); err != nil {
 		t.Fatal(err)
 	}
-	st, err := os.Stat(oldBackup)
-	if err != nil {
+	if st, err := os.Stat(oldBackup); err != nil {
 		t.Fatalf("the backup was not replaced: %v", err)
-	}
-	if st.Mode().Perm() != 0o600 {
+	} else if !permIs(st, 0o600) {
 		t.Fatalf("the replaced backup is mode %o, want 0600", st.Mode().Perm())
 	}
 	if got := readPruneFile(t, oldBackup); got != original {

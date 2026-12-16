@@ -41,7 +41,7 @@ func (s *Service) stalledSince(t Todo, c proto.Session, spinning bool) time.Time
 			at = moved
 		}
 	}
-	b := &s.progress
+	b := &s.supervise.progress
 	b.mu.Lock()
 	if w := b.m[[2]string{c.MachineID, c.SessionID}]; w != nil {
 		if spinning && w.since.After(at) {
@@ -86,7 +86,7 @@ func (s *Service) stalledCloseDue(ctx context.Context, t Todo, c proto.Session, 
 }
 
 func (s *Service) progressAfter(machine, session string, at time.Time) bool {
-	b := &s.progress
+	b := &s.supervise.progress
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	w := b.m[[2]string{machine, session}]

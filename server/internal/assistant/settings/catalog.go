@@ -2,6 +2,7 @@ package settings
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 
@@ -37,6 +38,9 @@ const (
 	// ReworkEscalationKey is the opt-in per-tier rework ladder (#31963); the validated document shape lives in
 	// internal/assistant/reworkescalation.Config, whose SettingKey is this same literal.
 	ReworkEscalationKey = "assistant.rework_escalation"
+	// TerminalCooldownKey is the terminal-model-unavailable cooldown document (#32524); the resolved config and
+	// validation live in internal/assistant/models.
+	TerminalCooldownKey = "assistant.model_terminal_cooldown"
 )
 
 // promptSlimTierNote ends the catalog entry of each prompt-slimming switch (autonomy.PromptSlimSetting).
@@ -50,6 +54,18 @@ func ManagerEntry(key string, actions []string) assistantwire.Setting {
 	}
 	entry.Key, entry.Actions = key, actions
 	return entry
+}
+
+// CatalogKeys returns every key described by the manager settings catalog, sorted. It lets guards verify that each
+// catalog entry is actually bound to the settings tool instead of remaining catalog-only.
+func CatalogKeys() []string {
+	catalog := managerCatalog()
+	keys := make([]string, 0, len(catalog))
+	for key := range catalog {
+		keys = append(keys, key)
+	}
+	slices.Sort(keys)
+	return keys
 }
 
 var managerCatalog = sync.OnceValue(func() map[string]assistantwire.Setting {
@@ -320,6 +336,15 @@ var managerCatalog = sync.OnceValue(func() map[string]assistantwire.Setting {
 			Value: `{"enabled":bool,"idle_failure":bool,"top_action":"retry_top"|"owner","excluded_kinds":[…],` +
 				`"ladders":{"<tier>":["retry"|"effort+"|"next"|"stay",…]}}; an empty document is the off default`,
 		},
+		TerminalCooldownKey: {
+			Title: i18n.T(i18n.Default, "assistant-settings_tool.title_terminal_cooldown"),
+			About: "Pause background requests to a model that answers with a deterministic unsupported/unavailable " +
+				"terminal error, then probe once after the cooldown and resume if it works again. enabled (default true) " +
+				"gates the pause; match strict (default) trips only on strong unavailable wording, broad keeps the shipped " +
+				"trigger set; notify (default true) sends the owner one reminder per period. cooldown is a Go duration " +
+				"from 1m to 2h (default 15m); the operator PERSONA_MODEL_TERMINAL_COOLDOWN override still wins for the term",
+			Value: `{"enabled":bool,"match":"strict"|"broad","notify":bool,"cooldown":"15m"}; omitted fields keep the current value`,
+		},
 		"assistant.autopull_idle_directions": {
 			Title: "Idle direction autopull",
 			About: "off by default (false). Active only when assistant.orchestration_policy is autonomous and " +
@@ -545,6 +570,11 @@ var managerCatalog = sync.OnceValue(func() map[string]assistantwire.Setting {
 				"now is not available. Needs tmux on that computer; when the interactive start fails the conversation runs in print mode " +
 				"and says why (Settings › Assistant › Runs on), trying again 10 minutes later. Applies to each conversation's next " +
 				"start; a running idle one restarts with its next message",
+			Value: "true or false",
+		},
+		"assistant.tui_submit_confirm": {
+			Title: "Confirm messages submitted to interactive Claude Code",
+			About: "on (the default): after pasting a message into interactive Claude Code and pressing Enter, Persona waits about three seconds and checks that the input box cleared and the transcript received the message. If the Enter was lost, it sends Enter again without re-pasting, up to three times; if that fails it marks the message undelivered instead of leaving the conversation showing thinking. off: the previous box-only check. Applies to interactive Claude Code conversations from the next message",
 			Value: "true or false",
 		},
 		"assistant.load_all_tools": {
@@ -1107,6 +1137,7 @@ var CardTitleKeys = map[string]string{
 	"assistant.chat_reply_relay_muted_chats":        "title_chat_reply_relay_muted_chats",
 	"assistant.interject_background":                "title_interject_background",
 	"assistant.claude_interactive":                  "title_claude_interactive",
+	"assistant.tui_submit_confirm":                  "title_tui_submit_confirm",
 	"assistant.follow_defaults_across_agents":       "title_follow_defaults_across_agents",
 	"assistant.agent_tasks":                         "title_agent_tasks",
 	"assistant.wait_until":                          "title_wait_until",
@@ -1146,6 +1177,7 @@ var CardTitleKeys = map[string]string{
 	ScheduleConclusionRelayKey:                      "title_schedule_conclusion_relay",
 	ScheduleLauncherFallbackKey:                     "title_schedule_launcher_fallback",
 	ReworkEscalationKey:                             "title_rework_escalation",
+	TerminalCooldownKey:                             "title_terminal_cooldown",
 	"assistant.approval_plain_explain":              "title_approval_plain_explain",
 	"assistant.cross_space_borrow_enabled":          "title_cross_space_borrow",
 	PromptWorkerSlimKey:                             "title_prompt_worker_slim",

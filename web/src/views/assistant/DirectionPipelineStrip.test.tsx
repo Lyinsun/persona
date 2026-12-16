@@ -75,3 +75,70 @@ it("collapses to the summary row", () => {
   expect(host.querySelector("[data-direction-pipeline-cards]")).toBeNull();
   expect(host.querySelector("[data-direction-pipeline-strip]")).not.toBeNull();
 });
+
+// #33033: a card whose stage Agent stopped on an error says the task's status instead of Running.
+it("names a stopped card's task status instead of Running", () => {
+  const stopped = { ...todo("t1", "dir_a", "running"), created_at: "2026-12-14T01:00:00Z", updated_at: "2026-12-14T01:00:00Z",
+    agents: [{ machine_id: "mac_1", session_id: "s1", linked_at: "2026-12-14T01:00:00Z" }] } as unknown as Todo;
+  Object.assign(getState(), {
+    assistant: { manager: "assistant", collaboration_roles: true, conversations: [] },
+    todos: [stopped, todo("t2", "dir_a", "running")],
+    sessions: { mac_1: [{ machine_id: "mac_1", session_id: "s1", title: "", cwd: "/code", state: "unread", status: "unread", updated_at: "2026-12-14T01:00:00Z", turn_error: "Not logged in · Please run /login" }] },
+  });
+  act(() => root.render(<DirectionPipelineStrip sid="dir_a" name="Release" manager="assistant" />));
+  const card = host.querySelector('[data-direction-pipeline-card="t1"]');
+  expect(card?.getAttribute("data-direction-pipeline-stopped")).toBe("interrupted");
+  expect(card?.querySelector("[data-direction-pipeline-stopped-label]")?.textContent).toBe("已中断");
+  expect(card?.textContent).not.toContain("运行中");
+  const other = host.querySelector('[data-direction-pipeline-card="t2"]');
+  expect(other?.getAttribute("data-direction-pipeline-stopped")).toBeNull();
+  expect(other?.textContent).toContain("运行中");
+});
+
+it("shows compact verify seat pills on a parallel verification stage", () => {
+  const parallel: Todo = {
+    ...todo("t1", "dir_a", "running"),
+    role_pipeline: {
+      state: "running", current: 1, total: 2, rework_rounds: 0, max_rework_rounds: 2, updated_at: "2026-12-14T01:00:00Z",
+      stages: [
+        { id: rolePipelineStageID("a"), kind: "implement", role: collaborationRoleSlug("@dev"), done: true },
+        { id: rolePipelineStageID("b"), kind: "review", role: collaborationRoleSlug("@review"), current: true, verify_seats: [
+          { role: collaborationRoleSlug("@review"), state: "passed" },
+          { role: collaborationRoleSlug("@qa"), state: "running" },
+        ] },
+      ],
+    },
+  };
+  Object.assign(getState(), {
+    assistant: { manager: "assistant", collaboration_roles: true, conversations: [] },
+    todos: [parallel],
+  });
+  act(() => root.render(<DirectionPipelineStrip sid="dir_a" name="Release" manager="assistant" />));
+  const pills = [...host.querySelectorAll("[data-verify-seat]")];
+  expect(pills.map((p) => p.getAttribute("data-verify-seat-state"))).toEqual(["passed", "running"]);
+  expect(host.querySelector("[data-direction-pipeline-seats]")?.textContent).toContain("@qa");
+  expect(host.querySelector("[data-direction-pipeline-collapse]")).not.toBeNull();
+});
+it("hides hot-swap only on a card whose current stage is a parallel verification group", () => {
+  const parallel: Todo = {
+    ...todo("t1", "dir_a", "running"),
+    role_pipeline: {
+      state: "running", current: 1, total: 2, rework_rounds: 0, max_rework_rounds: 2, updated_at: "2026-12-14T01:00:00Z",
+      stages: [
+        { id: rolePipelineStageID("a"), kind: "implement", role: collaborationRoleSlug("@dev"), done: true },
+        { id: rolePipelineStageID("b"), kind: "review", role: collaborationRoleSlug("@review"), current: true, verify_seats: [
+          { role: collaborationRoleSlug("@review"), state: "running" },
+          { role: collaborationRoleSlug("@qa"), state: "running" },
+        ] },
+      ],
+    },
+  };
+  Object.assign(getState(), {
+    assistant: { manager: "assistant", collaboration_roles: true, conversations: [] },
+    todos: [parallel, todo("t2", "dir_a", "running")],
+  });
+  act(() => root.render(<DirectionPipelineStrip sid="dir_a" name="Release" manager="assistant" />));
+  expect(host.querySelector<HTMLButtonElement>('[data-direction-pipeline-card="t1"] [data-direction-pipeline-swap]')?.disabled).toBe(true);
+  expect(host.querySelector<HTMLButtonElement>('[data-direction-pipeline-card="t2"] [data-direction-pipeline-swap]')?.disabled).toBe(false);
+  expect(host.querySelector('[data-direction-pipeline-card="t1"] [data-direction-pipeline-seats]')).not.toBeNull();
+});

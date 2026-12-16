@@ -68,3 +68,16 @@ describe("structured decision evidence (#22595)", () => {
     }
   });
 });
+
+describe("task report links (#32747)", () => {
+  it("opens a minted /report link as an in-app route on the current origin", () => {
+    vi.stubGlobal("location", { origin: "http://192.0.2.50:18660", href: "http://192.0.2.50:18660/persona", pathname: "/persona", search: "" });
+    const html = renderToStaticMarkup(
+      <EvidenceLink todoId="t1" label="Full audit" link="https://hub.example.com/report/t1/rpt_abc123" />,
+    );
+    expect(html).toContain('data-decision-link="internal"');
+    expect(html).toContain('href="/report/t1/rpt_abc123"');
+    expect(html).not.toContain("hub.example.com");
+    expect(html).toContain("Full audit");
+  });
+});

@@ -398,7 +398,8 @@ func decodeSingleJSONObject(w http.ResponseWriter, r *http.Request, dst any, lim
 // is in an older client's shape, which knows only the flat fields: they replace its first candidate, and the other
 // candidates and the aliases stay as they were, also when that client renamed the tier (renamedTiers). A tier with
 // candidates, or with aliases, says them itself (an empty list clears them). Omitting the tier host, candidate_policy,
-// balanced, display_name or prompt keeps its stored value. A tier the body leaves out is removed, as
+// balanced, display_name, prompt, pipeline_kind, pipeline_worktree or pipeline_contract keeps its stored value. A tier
+// the body leaves out is removed, as
 // it always was. An alias kept for a client that did not send it gives way to a tier name or an alias the body did
 // send, and to one another tier kept first (in name order): that client cannot see it, so it could not fix the
 // refusal. An alias the body sends itself is checked as it is (checkModelTiers).
@@ -442,6 +443,15 @@ func mergeTierInput(was, in map[string]ModelTier, fieldsSent map[string]map[stri
 			}
 			if _, sent := fieldsSent[name]["prompt"]; !sent {
 				t.Prompt = old.Prompt
+			}
+			if _, sent := fieldsSent[name]["pipeline_kind"]; !sent {
+				t.PipelineKind = old.PipelineKind
+			}
+			if _, sent := fieldsSent[name]["pipeline_worktree"]; !sent {
+				t.PipelineWorktree = old.PipelineWorktree
+			}
+			if _, sent := fieldsSent[name]["pipeline_contract"]; !sent {
+				t.PipelineContract = old.PipelineContract
 			}
 		}
 		if t.Aliases == nil {

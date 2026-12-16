@@ -323,5 +323,15 @@
   "tray_wrapup": "Wrap up",
   "tray_empty_wrapup": "Nothing to wrap up",
   "tray_inbox": "Inbox",
-  "list_separator": ", "
+  "list_separator": ", ",
+  "plan_machine_auto": "Auto",
+  "plan_machine_auto_recommended": "Auto · {name}",
+  "plan_machine_checking": "Checking computer availability…",
+  "plan_machine_hub_fallback": "No other eligible computer is online; falling back to {name}.",
+  "plan_machine_no_match": "No online computer currently meets all requirements. Open Edit to pick one.",
+  "plan_machine_pinned_hub": "Pinned to the computer running Persona for this task.",
+  "plan_machine_pinned_local": "Pinned to this computer ({reason}).",
+  "placement_headroom_memory": "{free} free RAM",
+  "placement_headroom_active": "{count} active",
+  "placement_headroom_load": "load {load}/{cores} cores"
 }

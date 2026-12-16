@@ -127,6 +127,26 @@ describe("rewindActions", () => {
     const [, choice] = rewind.children as { key: string; label: string }[];
     expect([choice.key, choice.label]).toEqual(["rewind-code", "回退代码和对话"]);
   });
+  it("offers the checkpoint fork choice only when the Labs fork callback is available", () => {
+    const forked: number[] = [];
+    const [rewind] = rewindActions("u2#0", "继续", {
+      block: "",
+      checkpoint: { turn: 1, changed: 2 },
+      checkpointKey: "m/s",
+      checkpointFork: (turn) => forked.push(turn),
+      run,
+    });
+    const [, , choice] = rewind.children as { key: string; label: string; detail?: string; onSelect: () => void }[];
+    expect(choice.key).toBe("rewind-fork");
+    expect(choice.label).toBe("从检查点分叉");
+    expect(choice.detail).toBe("第 1 回合 · 2 个文件有改动");
+    choice.onSelect();
+    expect(forked).toEqual([1]);
+    const [withoutFork] = rewindActions("u2#0", "继续", { block: "", checkpoint: { turn: 1, changed: 2 }, run });
+    expect((withoutFork.children as { key: string }[]).map((item) => item.key)).toEqual(["rewind-conversation", "rewind-code"]);
+    const [withoutCheckpoint] = rewindActions("u2#0", "继续", { block: "", checkpoint: null, checkpointFork: () => {}, run });
+    expect((withoutCheckpoint.children as { key: string }[]).map((item) => item.key)).toEqual(["rewind-conversation", "rewind-code"]);
+  });
   it("is off with the reason while the session cannot", () => {
     const [rewind] = rewindActions("u1#0", "继续", { block: "工作中", run });
     expect(rewind.disabled).toBe(true);

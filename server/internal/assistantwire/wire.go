@@ -346,11 +346,14 @@ const (
 	// AgentsDisplayGet reads the default manager's shared Agents display settings for another manager.
 	AgentsDisplayGet = "agents.display.get"
 
-	// AppNotify is the hub's push settings: NotifyQuietGet tells whether the user is in their quiet hours now.
+	// AppNotify is the hub's push settings: NotifyQuietGet tells whether the user is in their quiet hours now, and
+	// NotifyPushReady reports whether at least one registered device or browser currently has a usable push route.
 	AppNotify = "notify"
 	// NotifyQuietGet: {} → {quiet}: true while any of the user's devices is inside its quiet hours (#5806), read in
 	// the hub's clock and the user's time zone. The Lark bot's nudges (#6084) wait for it to turn false.
 	NotifyQuietGet = "notify.quiet"
+	// NotifyPushReady: {} → NotifyPushReadyResult: read-only push readiness (direct APNs, push relay, or current Web Push).
+	NotifyPushReady = "notify.push_ready"
 
 	// AppDevices is the hub's signed-in devices: DevicesDescribeMethod (DevicesDescribe → DevicesDescribed) names the
 	// owner's devices by their credential ids, so a call going on now says which device it is on (#21320). An older hub

@@ -10,7 +10,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -20,6 +19,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/node/agyplan"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
@@ -111,8 +111,9 @@ type agyTranscriptUsage struct {
 	parentID      string // parent conversation UUID from a subagent's opening SYSTEM_MESSAGE envelope (agydesktop.go)
 	systemPrompt  string // task prompt from a subagent's opening SYSTEM_MESSAGE envelope (agydesktop.go)
 	turn          agyTurnEvidence
-	modTime       time.Time // transcript file mtime in UTC, used as fallback UpdatedAt for herdr agy panes
-	size          int64     // transcript file size in bytes: a herdr agy pane row's Rev (proto.Session.Rev)
+	modTime       time.Time       // transcript file mtime in UTC, used as fallback UpdatedAt for herdr agy panes
+	size          int64           // transcript file size in bytes: a herdr agy pane row's Rev (proto.Session.Rev)
+	plan          *proto.PlanInfo // latest confirmed update_steps checklist (agyplan)
 }
 
 type agyHistory struct {
@@ -284,8 +285,7 @@ func parseAgySteps(raw []byte, conversation string) ([]agyStep, agyRevision) {
 	return f.steps, f.revision(len(raw), sha256.Sum256(raw))
 }
 
-// parseAgyStepsMeta parses steps for metadata/usage/subagent inspection without computing
-// per-step rendered hashes, non-input/checkpoint step keys, or a full-file revision digest.
+// parseAgyStepsMeta parses steps for metadata/usage/subagent inspection without full hashes or revision digests.
 func parseAgyStepsMeta(raw []byte, conversation string) []agyStep {
 	f := agyFold{conversation: conversation}
 	f.addWithMode(raw, true)
@@ -378,10 +378,11 @@ func (f *agyFold) addWithMode(raw []byte, metaOnly bool) {
 				at = len(steps)
 			}
 		}
-		// Pane item IDs deliberately differ from the companion's. Mixing in the conversation
-		// isolates IDs across pane session switches, and named suffixes survive step completions.
+		// Pane item IDs mix in the conversation to isolate pane switches; suffixes survive completions.
 		step.branch = rev.branch
-		if !metaOnly || step.Type == "USER_INPUT" || step.Type == "CHECKPOINT" {
+		if !metaOnly || step.Type == "USER_INPUT" || step.Type == "CHECKPOINT" || (step.Type == "PLANNER_RESPONSE" && slices.ContainsFunc(step.ToolCalls, func(tc *agyToolCall) bool {
+			return tc != nil && strings.TrimPrefix(strings.TrimSpace(tc.Name), "default_api:") == "invoke_subagent"
+		})) {
 			step.key = strconv.Itoa(step.seq) + "@" + agyDigest(conversation+"\n"+step.CreatedAt+"\n"+rev.branch)
 		}
 		steps = slices.Insert(steps, at, step)
@@ -408,44 +409,7 @@ const agySpace = `[` + agyJSWhitespace + `]`
 
 var agyUserRequest = lazyre.New(`(?s)<USER_REQUEST>` + agySpace + `*(.*?)` + agySpace + `*</USER_REQUEST>`)
 
-// agyViewErrors matches <persona-view-errors> blocks (bare context snapshots are stripped via compat.StripSnapshotBlocksUnicode
-// so bare literal tags inside attributed quote/forward blocks never steal the outer closing tag).
-var agyViewErrors = lazyre.New(`(?s)<persona-view-errors\b[^>]*>.*?</persona-view-errors>` + agySpace + `*`)
-
-// Keep s/S ASCII-only as in the companion's case-insensitive regexp (Go's (?i) would also match ſ).
-var agyContextEnd = lazyre.New(`^` + agySpace + `*(?i:</)(?:` + agyContextEndNames() + `)(?i:>)` + agySpace + `*`)
-
-func agyContextEndNames() string {
-	var alt []string
-	for _, n := range compat.ContextNames() {
-		var b strings.Builder
-		for _, r := range n {
-			switch {
-			case r == 's' || r == 'S':
-				b.WriteString(`[sS]`)
-			case r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z':
-				b.WriteString(`(?i:` + string(r) + `)`)
-			default:
-				b.WriteString(regexp.QuoteMeta(string(r)))
-			}
-		}
-		alt = append(alt, b.String())
-	}
-	return strings.Join(alt, "|")
-}
-
-// Antigravity writes embedded ACP resources into USER_INPUT.content. Require the complete
-// Persona envelope, with a non-empty URI containing no whitespace, so a quoted label or
-// another URI scheme keeps its text. Workflow prompts carry the resource after the user
-// body. The close is found by depth, not the last close tag: literal context tags inside a
-// snapshot stay part of it, while a paragraph that starts after its first nested close is
-// kept as the user's text.
-var (
-	agyContextResourceLabel = lazyre.New(`Content of persona-context://[^\s<>]+:\r?\n`)
-	agyContextResourceOpen  = lazyre.New(`(?i)^<` + compat.ContextPattern() + `\b[^>]*>`)
-	agyContextResourceTag   = lazyre.New(`(?i)<` + compat.ContextPattern() + `\b[^>]*>|</` + compat.ContextPattern() + `\s*>`)
-	agyViewErrorsTrailing   = lazyre.New(`(?is)(?:^|\n)<persona-view-errors\b[^>]*>.*?</persona-view-errors>` + agySpace + `*$`)
-)
+var agyContextResourceOpen = lazyre.New(`(?i)^<` + compat.ContextPattern() + `\b[^>]*>`)
 
 func isAgyJSSpace(r rune) bool {
 	if r <= 0x20 {
@@ -600,114 +564,7 @@ func agySystemMessageMeta(raw string) (parentID, prompt string) {
 }
 
 func agyUserText(text string) string {
-	if strings.IndexByte(text, '<') < 0 {
-		return trimAgySpace(text)
-	}
-	if strings.Contains(text, "<USER_REQUEST>") {
-		if m := agyUserRequest.FindStringSubmatch(text); m != nil {
-			// Remove only the companion's paired editor buffer mentions, preserving ordinary file references.
-			text = strings.Replace(m[1], "@[/.persona-snapshot]@[/.persona-snapshot (editor contents)]", "", 1)
-		}
-	}
-	for {
-		clean := text
-		if strings.Contains(clean, "Content of persona-context://") {
-			clean = agyStripContextResources(clean)
-		}
-		if strings.IndexByte(clean, '<') >= 0 {
-			clean = agyViewErrorsTrailing.ReplaceAllString(clean, "")
-			clean = compat.StripSnapshotBlocksUnicode(clean)
-			clean = agyViewErrors.ReplaceAllString(clean, "")
-			clean = agyContextEnd.ReplaceAllString(clean, "")
-		}
-		if clean == text {
-			return trimAgySpace(text)
-		}
-		text = clean
-	}
-}
-
-func agyStripContextResources(text string) string {
-	for start := 0; start < len(text); {
-		label := agyContextResourceLabel.FindStringIndex(text[start:])
-		if label == nil {
-			break
-		}
-		at := start + label[0]
-		labelEnd := start + label[1]
-		if at > 0 && text[at-1] != '\n' {
-			start = labelEnd
-			continue
-		}
-		openAt := labelEnd
-		open := agyContextResourceOpen.FindStringIndex(text[openAt:])
-		if open == nil || open[0] != 0 {
-			start = openAt
-			continue
-		}
-		end, ok := agyContextResourceEnd(text, openAt, strings.TrimSpace(text[:at]) != "")
-		if !ok {
-			start = openAt
-			continue
-		}
-		before := strings.TrimRight(text[:at], "\r\n")
-		after := strings.TrimLeft(text[end:], "\r\n")
-		switch {
-		case before == "":
-			text = after
-		case after == "":
-			text = before
-		default:
-			text = before + "\n\n" + after
-		}
-		start = len(before)
-	}
-	return text
-}
-
-func agyContextResourceEnd(text string, open int, allowUserBoundary bool) (int, bool) {
-	depth, firstNestedClose := 0, -1
-	for _, tag := range agyContextResourceTag.FindAllStringIndex(text[open:], -1) {
-		start, end := open+tag[0], open+tag[1]
-		raw := strings.TrimSpace(text[start:end])
-		if strings.HasPrefix(raw, "</") {
-			depth--
-			if depth < 0 {
-				return 0, false
-			}
-			if depth == 1 && firstNestedClose < 0 {
-				firstNestedClose = end
-			}
-			if depth == 0 {
-				if allowUserBoundary && firstNestedClose >= 0 && agyContextResourceHasUserParagraph(text[firstNestedClose:end]) {
-					return firstNestedClose, true
-				}
-				return end, true
-			}
-		} else if !strings.HasSuffix(raw, "/>") {
-			depth++
-		}
-	}
-	return 0, false
-}
-
-// A nested close that is followed by a blank line and prose belongs to the user's own text,
-// not the snapshot: snapshots' literal context tags are tag-like or adjacent to their text.
-// Stopping at the nested close keeps ordinary prose rather than deleting it with the resource.
-func agyContextResourceHasUserParagraph(text string) bool {
-	blank := false
-	for _, line := range strings.Split(text, "\n")[1:] {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" {
-			blank = true
-			continue
-		}
-		if blank && !strings.HasPrefix(trimmed, "<") {
-			return true
-		}
-		blank = false
-	}
-	return false
+	return compat.CleanAgyUserText(text)
 }
 
 func agyToolOutput(text string) string {
@@ -1001,10 +858,7 @@ func mapAgySteps(steps []agyStep, fallback time.Time, receipts map[string]bool) 
 	if len(steps) > 0 {
 		history.stepHashes = make(map[int][32]byte, len(steps))
 	}
-	var plannerCalls []string
-	var plannerSeq int
-	var plannerHasIndex bool
-	var sawOtherBetween bool
+	var pairing agyplan.StepPairing
 	if fallback.IsZero() {
 		fallback = time.Now()
 	}
@@ -1070,16 +924,7 @@ func mapAgySteps(steps []agyStep, fallback time.Time, receipts map[string]bool) 
 		}
 		// A call's result follows its planner step. One that never came (interrupted, dropped) must not stay queued
 		// to take the next result, which would shift every later result onto the wrong call.
-		switch step.Type {
-		case "PLANNER_RESPONSE", "USER_INPUT", "ERROR_MESSAGE":
-			plannerCalls = plannerCalls[:0]
-			plannerSeq = 0
-			plannerHasIndex = false
-			sawOtherBetween = false
-		case "GENERIC":
-		default:
-			sawOtherBetween = true
-		}
+		pairing.ObserveType(step.Type)
 		switch step.Type {
 		case "SYSTEM_MESSAGE":
 			notified = delivered != ""
@@ -1124,18 +969,24 @@ func mapAgySteps(steps []agyStep, fallback time.Time, receipts map[string]bool) 
 			for _, part := range []struct{ kind, text string }{{proto.KindThinking, step.Thinking}, {proto.KindText, step.Content}} {
 				if text := strings.TrimSpace(part.text); text != "" {
 					if part.kind == proto.KindText {
-						text = agyAssistantText(text)
+						clean, vizRefs := transcript.SplitVisualizations(agyAssistantText(text))
+						if clean != "" || len(vizRefs) == 0 {
+							it := add(part.kind, "assistant", part.kind, clean)
+							it.Model = stepModel
+						}
+						for k, ref := range vizRefs {
+							v := add("viz"+strconv.Itoa(k), "assistant", proto.KindVisualization, "")
+							v.Model = stepModel
+							v.Visualization = &proto.Visualization{Path: ref.Path, Mode: ref.Mode, Title: ref.Title}
+						}
+						continue
 					}
 					it := add(part.kind, "assistant", part.kind, text)
 					it.Model = stepModel
 				}
 			}
 			truncatedCalls := slices.Contains(step.TruncatedFields, "tool_calls")
-			if len(step.ToolCalls) > 0 {
-				plannerCalls = make([]string, len(step.ToolCalls))
-				plannerSeq = step.seq
-				plannerHasIndex = step.Index != nil && *step.Index >= 0
-			}
+			pairing.StartPlanner(step.seq, step.Index, len(step.ToolCalls))
 			for k, call := range step.ToolCalls {
 				if call == nil {
 					continue
@@ -1145,36 +996,19 @@ func mapAgySteps(steps []agyStep, fallback time.Time, receipts map[string]bool) 
 				it := add("tool"+strconv.Itoa(k), "assistant", proto.KindToolUse, "")
 				it.Model = stepModel
 				it.ToolName, it.ToolInput, it.ToolUseID = name, input, callID
-				plannerCalls[k] = callID
+				pairing.Record(k, callID, call.Name, call.Args, at)
 			}
 			if hasUsage && len(history.items) > firstIdx {
 				history.items[firstIdx].Usage = []proto.TokenUsage{stepUsage}
 			}
 		case "GENERIC":
-			callID := "call_" + step.key + "_0"
-			if len(plannerCalls) > 0 {
-				idx := step.seq - plannerSeq - 1
-				if !sawOtherBetween && plannerHasIndex && step.Index != nil && *step.Index >= 0 && idx >= 0 && idx < len(plannerCalls) {
-					if plannerCalls[idx] != "" {
-						callID = plannerCalls[idx]
-						plannerCalls[idx] = ""
-					}
-				} else {
-					for i, id := range plannerCalls {
-						if id != "" {
-							callID = id
-							plannerCalls[i] = ""
-							break
-						}
-					}
-				}
-			}
 			text := agyToolOutput(step.Content)
 			if step.Error != "" {
 				text = step.Error
 			}
+			callID, planSnap := pairing.Resolve(step.seq, step.Index, "call_"+step.key+"_0", step.Error, step.Status, text, at)
 			it := add("0", "user", proto.KindToolResult, text)
-			it.ToolUseID, it.IsError = callID, step.Error != "" || step.Status == "ERROR"
+			it.ToolUseID, it.IsError, it.PlanSnapshot = callID, step.Error != "" || step.Status == "ERROR", planSnap
 			if step.Error == "" && (slices.Contains(step.TruncatedFields, "content") || transcript.IsAntigravityExternalOutputNotice(text)) {
 				if history.outputs == nil {
 					history.outputs = make(map[string]int)
@@ -1199,6 +1033,7 @@ func mapAgySteps(steps []agyStep, fallback time.Time, receipts map[string]bool) 
 			add("0", "assistant", proto.KindText, text)
 		}
 	}
+	history.usage.plan = pairing.Plan()
 	if len(matchedWakes) > 0 {
 		history.observedWakeRevision = agyDigest(strings.Join(matchedWakes, "\n"))
 	}
@@ -1359,6 +1194,10 @@ func agyToolInput(name string, raw json.RawMessage, truncated bool) (string, jso
 	} else if truncated {
 		preview, _ := agyNormalizeArgValue(args, true, false)
 		args = preview.(map[string]any)
+	}
+	if mappedName, mappedArgs, ok := agyplan.MapTool(name, args); ok {
+		encoded, _ := json.Marshal(mappedArgs)
+		return mappedName, transcript.ClipToolInput(encoded)
 	}
 	// Keep the arguments outside the alias mapping, including the model-authored toolSummary.
 	// The canonical keys and legacy description keep their existing precedence for older clients.

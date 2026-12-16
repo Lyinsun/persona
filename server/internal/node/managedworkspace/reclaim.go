@@ -18,7 +18,7 @@ const seededCacheMarkerFile = ".persona-worktree-cache"
 // fully cover. In particular, an ignored file can still be the user's work.
 func ReclaimProblem(ctx context.Context, checkout, common string) string {
 	admin, err := ReadGit(ctx, checkout, "rev-parse", "--absolute-git-dir")
-	if err != nil || NoLinks(admin) != nil {
+	if admin = GitPath(admin); err != nil || NoLinks(admin) != nil {
 		return "inspection_failed"
 	}
 	for _, dir := range []string{admin, common} {

@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
 from unittest import mock
 
@@ -19,6 +20,8 @@ import run
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # scripts/, for host_bash
 import host_bash  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'test'))  # scripts/test/, for fake_exe
+import fake_exe  # noqa: E402
 
 # scripts/test/go_trimpath.sh --test's addition for the steps that only build and run test binaries (#26136).
 DWARF_OFF = "-gcflags=github.com/nwverse/persona/server/internal/assistant=-dwarf=false -ldflags=-w"
@@ -53,6 +56,28 @@ class TrustedSourceRootTests(unittest.TestCase):
                                     cwd=implementation, env=environment, capture_output=True, text=True, timeout=30)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("implementation-target=implementation", result.stdout)
+
+    def test_source_root_takes_the_hosts_absolute_spellings_and_refuses_relative_ones(self):
+        # #33079: Windows' Python CI code sets and accepts C:\... and C:/... (Path.is_absolute()), so common.sh enters
+        # them through cygpath. Off Windows a drive spelling is relative and refused as before, like any relative root.
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            target = root / "target"
+            (root / "implementation/scripts/ci").mkdir(parents=True)
+            target.mkdir()
+            (root / "implementation/scripts/ci/common.sh").write_bytes(Path(__file__).with_name("common.sh").read_bytes())
+            probe = root / "implementation/scripts/ci/probe.sh"
+            probe.write_text('source "$(dirname "$0")/common.sh"\nprintf \'cwd=%s\\n\' "${PWD##*/}"\n')
+            drive = [str(target), target.as_posix()] if host_bash.WINDOWS else ["C:" + target.as_posix(), "c:\\target"]
+            for source_root, accepted in [*((spelling, host_bash.WINDOWS) for spelling in drive),
+                                          ("target", False), ("./target", False), ("C:target", False)]:
+                result = subprocess.run([host_bash.bash(), str(probe)], cwd=root, capture_output=True, text=True, timeout=30,
+                                        env=dict(os.environ, PERSONA_CI_SOURCE_ROOT=source_root))
+                if accepted:
+                    self.assertEqual((result.returncode, result.stdout), (0, "cwd=target\n"), (source_root, result.stderr))
+                else:
+                    self.assertEqual((result.returncode, result.stdout), (2, ""), source_root)
+                    self.assertIn("PERSONA_CI_SOURCE_ROOT must be absolute", result.stderr, source_root)
 
 
 class PathTests(unittest.TestCase):
@@ -261,8 +286,10 @@ class PullRequestBaseTests(unittest.TestCase):
             shutil.copyfile(root / name, target)
         base = self.commit("server/main.go", "package main", "the base adds the guards and server code")
         runner = self.output_file.parent
+        # RUNNER_TEMP is spelled as on the workflow's POSIX runner: the step's `tar -x -C "$RUNNER_TEMP"` unquotes its
+        # argument, so a native Windows path's backslashes (\t, \NNN, ...) would become escapes (#33077).
         env = dict(os.environ, GITHUB_WORKSPACE=str(self.repo), GITHUB_EVENT_PATH=str(self.event_file),
-                   GITHUB_ENV=str(runner / "env"), GITHUB_OUTPUT=str(self.output_file), RUNNER_TEMP=str(runner))
+                   GITHUB_ENV=str(runner / "env"), GITHUB_OUTPUT=str(self.output_file), RUNNER_TEMP=runner.as_posix())
         for path, expected, core in (
             ("docs/guide.md", [], False),
             ("server/internal/db/migrations/CLAUDE.md", ["archguard=true", "migrations=true", "guides=true"], True),
@@ -628,6 +655,18 @@ class ManualWorkflowTests(unittest.TestCase):
         release = yaml.load((root / '.github/workflows/release.yml').read_text(), Loader=yaml.BaseLoader)
         upload = next(step for step in release['jobs']['darwin-cli-sign']['steps']
                       if step.get('name') == 'Upload signed Darwin downloads')
+        # The step hashes with shasum, so its PATH keeps the directory the host's shasum is in (#33078): /usr/bin on
+        # macOS and Linux, /usr/bin/core_perl in Git for Windows. Only a login shell puts that one on PATH
+        # (/etc/profile.d), and shutil.which can't match a file without a PATHEXT extension, so Git Bash is asked, with
+        # an empty HOME so that none of the user's profile files run.
+        if host_bash.WINDOWS:
+            with tempfile.TemporaryDirectory() as home:
+                shasum = subprocess.run([host_bash.bash(), '-lc', 'command -v shasum'], env=dict(os.environ, HOME=home),
+                                        capture_output=True, text=True, timeout=20).stdout.strip()
+        else:
+            shasum = shutil.which('shasum')
+        self.assertTrue(shasum, 'the step hashes with shasum, which this computer does not have')
+        host_path = os.path.dirname(shasum) + ':/usr/bin:/bin'
 
         def exercise(existing):
             with tempfile.TemporaryDirectory() as directory:
@@ -641,9 +680,9 @@ class ManualWorkflowTests(unittest.TestCase):
                 remote.write_text(json.dumps(existing))
                 fake_bin = fixture / 'bin'
                 fake_bin.mkdir()
-                gh = fake_bin / 'gh'
-                # Absolute interpreter path: the step's PATH may omit python3.
-                gh.write_text('#!' + sys.executable + '''
+                # In this Python (fake_exe.PYTHON names it whole): the step's PATH may omit python3. fake_exe makes it a
+                # program Windows starts too (#32687).
+                fake_exe.write(fake_bin / 'gh', fake_exe.PYTHON + '''\
 import hashlib, json, os, re, sys
 from pathlib import Path
 root = Path(os.environ["FIXTURE"])
@@ -669,9 +708,8 @@ if args[:2] == ["release", "upload"]:
     raise SystemExit(0)
 raise SystemExit(2)
 ''')
-                gh.chmod(0o755)
                 result = subprocess.run([host_bash.bash(), '-c', upload['run']], cwd=fixture,
-                                        env={'PATH': str(fake_bin) + ':/usr/bin:/bin', 'FIXTURE': str(fixture),
+                                        env={'PATH': str(fake_bin) + ':' + host_path, 'FIXTURE': str(fixture),
                                              'GH_REPO': 'example/project', 'RELEASE_TAG': 'v1.2.3', 'GH_TOKEN': 'fixture'},
                                         capture_output=True, text=True, timeout=20)
                 attempts = (fixture / 'uploads.log').read_text().splitlines() if (fixture / 'uploads.log').exists() else []
@@ -1152,10 +1190,16 @@ class RunnerTests(unittest.TestCase):
     def test_posix_termination_uses_process_group_and_grace(self):
         process = mock.Mock(pid=321)
         process.wait.return_value = 0
-        with mock.patch.object(run, "WINDOWS", False), mock.patch.object(run.os, "killpg") as killpg:
+        with mock.patch.object(run, "WINDOWS", False), mock.patch.object(run.os, "killpg", create=True) as killpg:
             run.terminate(process)
         killpg.assert_called_once_with(321, run.signal.SIGTERM)
         self.assertEqual(process.wait.call_args, mock.call(timeout=5))
+
+    def test_posix_termination_test_works_when_os_lacks_killpg(self):
+        fake_os = types.SimpleNamespace()
+        with mock.patch.object(run, "os", fake_os):
+            self.test_posix_termination_uses_process_group_and_grace()
+        self.assertFalse(hasattr(fake_os, "killpg"))
 
 
 if __name__ == "__main__":

@@ -20,6 +20,8 @@ import { Button, Dialog, Loading, Pill, SECRET_INPUT, toast } from "../../ui/ato
 import { protocolLabel } from "./RuntimesCard";
 import { Disclosure, Group, SettingsHint } from "./SettingsParts";
 import { discoveryOutcome, hasDiscoveryRules, parsePatterns, patternsText, withDiscoveryRules } from "../../lib/channel-discovery";
+import { modelsChanged, runtimeFormProblem, runtimeForms, runtimeSettingsPatch, slotKey, type RuntimeForm } from "../../lib/channel-runtime";
+import { ChannelModelsSection, ClaudeCodeSection } from "./ChannelEditorSections";
 import { EFFORT_LEVELS } from "../../lib/providers";
 import { effortLabel } from "../../lib/routines";
 
@@ -459,12 +461,22 @@ export function ChannelEditor({ channel, revision, onClose, onSaved, onConflict 
   const set = (patch: Partial<ChannelConfig>) => setDraft((d) => ({ ...d, ...patch }));
   const setEndpoint = (p: string, patch: Partial<ChannelEndpoint>) => set({ endpoints: draft.endpoints.map((e) => (e.protocol === p ? { ...e, ...patch } : e)) });
   const isNew = channel === null;
+  // Each runtime's launch settings as the hub listed them, and as edited: a save sends only what changed.
+  const [runtimes0] = useState<RuntimeForm[]>(() => runtimeForms(channel));
+  const [runtimes, setRuntimes] = useState<RuntimeForm[]>(runtimes0);
+  const claude = runtimes.find((r) => r.runtime === "claude");
+  // Shown only while Claude Code runs on the channel: the hub lists its slot, and the draft still serves Messages.
+  const claudeShown = !!claude && draft.endpoints.some((e) => e.protocol === "anthropic_messages");
+  const setRuntime = (next: RuntimeForm) => setRuntimes((list) => list.map((r) => (slotKey(r) === slotKey(next) ? next : r)));
+  const runtimeProblem = claude && claudeShown ? runtimeFormProblem(claude) : null;
 
   const check = (): string => {
     if (!NAME_RE.test(draft.name.trim())) return t("execution.err_name");
     if (!draft.base_url.trim()) return t("execution.err_base_url");
     if (draft.endpoints.length === 0) return t("execution.err_endpoints");
     if (policyOf(draft) === "fixed" && (draft.models?.length ?? 0) === 0) return t("execution.err_fixed_needs_models");
+    if (runtimeProblem === "window") return t("execution.err_runtime_window");
+    if (runtimeProblem === "args") return t("execution.err_runtime_args");
     return "";
   };
   const save = async () => {
@@ -478,7 +490,11 @@ export function ChannelEditor({ channel, revision, onClose, onSaved, onConflict 
       const policy = rulesChanged && draft.model_policy
         ? { ...draft.model_policy, discover: withDiscoveryRules(draft.model_policy.discover, { include: parsePatterns(includeText), exclude: parsePatterns(excludeText), efforts: defaultEfforts, default_effort: defaultEffort }) }
         : draft.model_policy;
-      await saveExecutionChannel({ ...draft, model_policy: policy, name: draft.name.trim() }, revision);
+      // The model list goes as edited (the hub keeps what it read for any field left as it was); a slot's runtime settings
+      // only when one of its fields changed, and only those fields, so an older hub or a field no one touched keeps its value.
+      const models = modelsChanged(channel?.models, draft.models ?? []) ? draft.models ?? [] : channel?.models;
+      const runtime_settings = runtimeSettingsPatch(runtimes0, runtimes);
+      await saveExecutionChannel({ ...draft, models, runtime_settings, model_policy: policy, name: draft.name.trim() }, revision);
       toast(t("execution.channel_saved", { channel: draft.name.trim() }), "ok");
       onSaved();
     } catch (e) {
@@ -587,6 +603,11 @@ export function ChannelEditor({ channel, revision, onClose, onSaved, onConflict 
             <option value="fixed">{t("execution.model_policy_fixed")}</option>
           </select>
         </label>
+        <ChannelModelsSection models={draft.models ?? []} removed={channel?.removed_models ?? []} busy={busy}
+          onChange={(models) => set({ models })}
+          claudeDefault={claudeShown ? claude!.text.model : undefined}
+          onClaudeDefault={claudeShown ? (id) => setRuntime({ ...claude!, text: { ...claude!.text, model: id } }) : undefined} />
+        {claudeShown && <ClaudeCodeSection form={claude!} onChange={setRuntime} models={draft.models ?? []} busy={busy} problem={runtimeProblem} />}
         <Disclosure title={t("execution.discovery_rules")} open={rulesOpen} onToggle={() => setRulesOpen((o) => !o)}
           badge={hasDiscoveryRules(discover0) ? t("execution.discovery_rules_set") : undefined}>
           <p className="text-submeta text-ink-3">{t("execution.discovery_rules_note")}</p>

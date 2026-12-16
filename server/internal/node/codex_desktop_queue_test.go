@@ -112,9 +112,9 @@ func TestSendCodexDesktopUnavailableNeverHoldsSilently(t *testing.T) {
 	}
 }
 
-func TestCodexDesktopWindowsQueueRequiresFollowerPipe(t *testing.T) {
+func TestCodexDesktopWindowsRejectsUnmatchedProfile(t *testing.T) {
 	if runtime.GOOS != "windows" {
-		t.Skip("Windows uses a follower pipe")
+		t.Skip("Windows profile check")
 	}
 	noFakeCodexBus(t)
 	home := t.TempDir()
@@ -122,21 +122,7 @@ func TestCodexDesktopWindowsQueueRequiresFollowerPipe(t *testing.T) {
 		t.Fatal(err)
 	}
 	if newCodexListPass().desktopAvailable(home) || codexDesktopAvailable(home) {
-		t.Fatal("listing or sending advertised desktop delivery without the follower pipe")
-	}
-}
-
-func TestCodexDesktopQueueAppBundleLayouts(t *testing.T) {
-	for _, tc := range []struct{ cli, app string }{
-		{"/Applications/Codex.app/Contents/Resources/codex", "/Applications/Codex.app"},
-		{"/Applications/Codex.app/Contents/Resources/codex-cli/bin/codex", "/Applications/Codex.app"},
-		{"/Applications/ChatGPT.app/Contents/Resources/codex", "/Applications/ChatGPT.app"},
-		{"/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex", "/Applications/ChatGPT.app"},
-		{"/usr/local/bin/codex", ""},
-	} {
-		if got := codexQueueApp(filepath.FromSlash(tc.cli)); got != filepath.FromSlash(tc.app) {
-			t.Fatalf("bundle for %s = %q, want %q", tc.cli, got, tc.app)
-		}
+		t.Fatal("listing or sending advertised desktop delivery for an unmatched profile")
 	}
 }
 

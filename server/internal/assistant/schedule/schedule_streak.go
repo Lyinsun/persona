@@ -119,7 +119,7 @@ func (c *Component) PushStreak(t Task, count int, last ScheduleRun) bool {
 			return true
 		}
 	}
-	// the lock screen does not name a task whose push says something sensitive (usage.go, scene 4)
+	// the lock screen does not name a task whose push says something sensitive (sceneuse, scene 4)
 	if c.host.ExitRedact(ctx, policyText, last.SessionID, t.Space) {
 		name, _ = c.host.RedactedNotice(ctx, l, t.Space)
 	}

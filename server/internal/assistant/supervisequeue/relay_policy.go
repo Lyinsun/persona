@@ -44,15 +44,23 @@ const (
 	RankOther
 )
 
+func isExplicitInDoubtCode(code string) bool {
+	return code == assistantwire.CodeAssistantInDoubt ||
+		code == assistantwire.CodeChannelSendInDoubt ||
+		code == "delivery_unknown"
+}
+
 // ReplyInDoubt reports whether a failed send may have landed without a clear answer.
 func ReplyInDoubt(err error) bool {
+	var re *rpc.Error
+	if errors.As(err, &re) && isExplicitInDoubtCode(re.Code) {
+		return true
+	}
 	if callerror.Delivered(err) == "none" {
 		return false
 	}
-	var re *rpc.Error
 	return errors.Is(err, rpc.ErrDropped) || errors.Is(err, context.DeadlineExceeded) ||
-		errors.As(err, &re) && (re.Code == assistantwire.CodeAssistantInDoubt ||
-			re.Code == assistantwire.CodeChannelSendInDoubt || re.Code == "delivery_unknown" || callerror.Delivered(err) == "unknown")
+		(re != nil && callerror.Delivered(err) == "unknown")
 }
 
 // RelayInDoubt reports whether a failed relay send may have landed in its destination conversation.
@@ -105,13 +113,16 @@ func ClassifyRelayFailure(err error, code string, coded bool, switchingReason, m
 
 // SendNotTaken reports whether a failed relay send provably did not reach its conversation.
 func SendNotTaken(err error, failure int, code, machineOfflineCode string) bool {
+	unwritten := errors.Is(err, rpc.ErrNotSent) || errors.Is(err, rpc.ErrNotWritten)
+	if failure == FailureInDoubt {
+		return unwritten
+	}
 	switch callerror.Delivered(err) {
 	case "none":
 		return true
 	case "unknown", "yes":
 		return false
 	}
-	unwritten := errors.Is(err, rpc.ErrNotSent) || errors.Is(err, rpc.ErrNotWritten)
 	switch failure {
 	case FailureSetup, FailureGone:
 		return true
@@ -119,8 +130,6 @@ func SendNotTaken(err error, failure int, code, machineOfflineCode string) bool 
 		return unwritten || errors.Is(err, apierr.ErrOffline) || code == machineOfflineCode || code == devicewire.CodeNodeReconnecting
 	case FailureLocal:
 		return unwritten || !errors.Is(err, context.Canceled)
-	case FailureInDoubt:
-		return unwritten
 	}
 	return false
 }

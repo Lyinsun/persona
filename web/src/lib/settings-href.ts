@@ -15,6 +15,9 @@ export type SettingsSection = CoreSettingsSection | ModuleSettingsSection;
 // The tab whose page opens one of its items, and the query parameter that names it.
 export const SUB: Partial<Record<Tab, string>> = { models: "purpose", channels: "channel", extensions: "extension", connectors: "connector", sources: "state", integrations: "integration", hub: "page" };
 
+/** The stable DOM anchor of the Collaboration roles editor on Settings › Models & engines › By use. */
+export const COLLABORATION_ROLES_SETTINGS_ANCHOR = "settings-collaboration-roles";
+
 /** The URL of a category (and its open item). "General" is plain /settings on a wide screen, where that opens it; on a
  *  phone /settings is the list, so it is named. */
 export function settingsHref(tab: Tab, id: string | null, phone: boolean, manager?: string | null, section?: SettingsSection | null): string {

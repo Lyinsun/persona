@@ -111,6 +111,7 @@ func (n *Node) drainAgyProfile(id string) error {
 	if n.runtimes == nil {
 		return nil
 	}
+	var drainErr error
 	for _, host := range n.runtimes.ready() {
 		if !n.isBuiltinAgyRuntime(host) && !host.localAgyRuntime() {
 			continue
@@ -119,10 +120,10 @@ func (n *Node) drainAgyProfile(id string) error {
 			Drained bool `json:"drained"`
 		}
 		if host.peer == nil || host.peer.Call(ctx, "runtime.profile_drain", map[string]string{"id": agyProfilePrefix + id}, &reply) != nil || !reply.Drained {
-			return errors.New("agy-profile: could not stop Antigravity profile workers")
+			drainErr = errors.New("agy-profile: could not stop Antigravity profile workers")
 		}
 	}
-	return nil
+	return drainErr
 }
 
 func (pool *agyModelRunPool) stopProfile(id string) {

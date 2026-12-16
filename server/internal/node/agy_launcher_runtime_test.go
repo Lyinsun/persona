@@ -296,6 +296,7 @@ func TestAgyCompanionHostAwayIsRefused(t *testing.T) {
 }
 
 func TestAgyShellLauncherUsesDefaultHostAndRefusesCompanion(t *testing.T) {
+	skipPOSIXOnWindows(t, "shell launchers: scripts on PATH found by #! and the executable bit")
 	n, f, home := herdrNode(t)
 	fakeAgyModels(t, home)
 	wrapper := filepath.Join(home, "bin", "agy-wrapper")

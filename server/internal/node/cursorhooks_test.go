@@ -96,7 +96,7 @@ func TestCursorHooksKeepThePersonsEntries(t *testing.T) {
 			t.Errorf("%s has %d Persona entries", ev, n)
 		}
 	}
-	if st, err := os.Stat(path); err != nil || st.Mode().Perm() != 0o644 {
+	if st, err := os.Stat(path); err != nil || !permIs(st, 0o644) {
 		t.Fatalf("mode changed: %v %v", st.Mode(), err)
 	}
 	if st, _ := cursorHooksState(path, want); st != "installed" {

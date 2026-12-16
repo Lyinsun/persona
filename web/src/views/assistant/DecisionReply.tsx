@@ -3,7 +3,7 @@ import { t } from "../../i18n";
 import { ApiError, credentialOwner, enc, errorText, isTransient } from "../../lib/api";
 import { reconcileTodoAnswerRow } from "../../lib/accept-brief";
 import { answerTaken, recordedRefusal } from "../../lib/answer-taken";
-import { sendRoutedAnswer } from "../../lib/feed";
+import { preloadRoutedAnswer, sendRoutedAnswer } from "../../lib/feed";
 import { useComposition } from "../../lib/ime";
 import { MANAGER_HEADER } from "../../lib/manager-choice";
 import { apiOp } from "../../lib/ops";
@@ -180,6 +180,11 @@ export function DecisionReply({
     onActiveChangeRef.current?.(active);
   }, [active]);
   useLayoutEffect(() => () => onActiveChangeRef.current?.(false), []);
+
+  const routed = "conversation" in target;
+  useEffect(() => {
+    if (routed) void preloadRoutedAnswer();
+  }, [routed]);
 
   // Keep the focused input inside the scroll viewport after releasing sticky positioning.
   useEffect(() => {

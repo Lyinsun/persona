@@ -2,6 +2,7 @@ package kbhistory
 
 import (
 	"context"
+	"errors"
 	"math"
 	"path/filepath"
 	"slices"
@@ -914,26 +915,39 @@ func (d *historyDriver) gatherAnchorPage(ctx context.Context, search *historyAnc
 	return d.after(ctx, c)
 }
 
-// addUnlisted adds the chats anchors were found in that the plan does not list. Ones the selection reads take the
-// plan's approval back, as new chats in a refreshed list do (the approval's fingerprint does not have them): the run
-// ends at the next call, the owner is told, and nothing of them is read until the owner approves the plan again.
-func (d *historyDriver) addUnlisted(ctx context.Context, cache *historyAnchorsCache) error {
+// addUnlisted commits the listing and its consent decision together before
+// any newly discovered window can enter the work queue.
+func (d *historyDriver) addUnlisted(ctx context.Context, cache *historyAnchorsCache) (bool, error) {
 	e, err := d.assets(ctx)
 	if err != nil {
-		return halt(false, "kb_unavailable")
+		return false, halt(false, "kb_unavailable")
 	}
 	p, ok, err := e.LoadPlan(d.source)
 	if err != nil || !ok {
-		return halt(false, "plan_gone")
+		return false, halt(false, "plan_gone")
 	}
 	added := unlistedChats(p, cache.Anchors)
 	if len(added) == 0 {
-		return nil
+		return false, nil
 	}
-	if err := p.RecordChats(added, time.Now().UTC()); err != nil {
-		return failed(ctx, "plan_save_failed", err)
+	if err := p.Regenerate(added, d.now().UTC()); err != nil {
+		return false, failed(ctx, "plan_save_failed", err)
 	}
-	return d.gate(ctx)
+	n, err := p.Review(true)
+	if errors.Is(err, history.ErrHistorySelectionUnavailable) {
+		return false, halt(false, "selection_unavailable")
+	}
+	if err != nil {
+		return false, failed(ctx, "plan_save_failed", err)
+	}
+	if n > 0 {
+		return false, halt(false, "plan_changed", "count", strconv.Itoa(n))
+	}
+	if err := d.gate(ctx); err != nil {
+		return false, err
+	}
+	d.log(logLine{Event: "plan_expanded", New: len(added)})
+	return true, nil
 }
 
 // historyAnchorKind is whether an anchor the search found is read around (the owner's own message: Mine) and whether
@@ -982,6 +996,14 @@ func (cache *historyAnchorsCache) syncPositions(e Assets, w historyWork, st *his
 			}
 		}
 	}
+	ignoreBotMentions := w.chat.Bot && w.need.IgnoreBotSenders
+	if ignoreBotMentions && st.Positions != nil {
+		// A resumed checkpoint can predate the bot filter.
+		ps := st.Positions
+		n := len(ps.Anchors)
+		ps.Anchors = slices.DeleteFunc(ps.Anchors, func(a history.PositionAnchor) bool { return !a.Mine })
+		changed = len(ps.Anchors) != n
+	}
 	cut := e.CutoffFor(w.need.Days)
 	var hits []history.PositionAnchor
 	hitIdx := map[int64]int{}
@@ -990,7 +1012,7 @@ func (cache *historyAnchorsCache) syncPositions(e Assets, w historyWork, st *his
 			continue
 		}
 		mine, ok := historyAnchorKind(a, w.need)
-		if !ok || !a.At.IsZero() && a.At.Before(cut) {
+		if !ok || (!mine && ignoreBotMentions) || !a.At.IsZero() && a.At.Before(cut) {
 			continue
 		}
 		p, err := strconv.ParseInt(a.Position, 10, 64)
@@ -1215,6 +1237,20 @@ func historyGap(have [][2]int64, w historyWindow) (int64, int64, bool) {
 	return 0, 0, false
 }
 
+// Coverage from another anchor can split a pending mention's window. Read
+// the gap containing the mention before its detached upper context.
+func nextWindowGap(ps *history.PositionState, w historyWindow, mentionSpan int) (int64, int64, bool) {
+	a, b, found := historyGap(ps.Have, w)
+	if found && mentionSpan > 0 && a > w.lo {
+		for _, x := range ps.Anchors {
+			if !x.Mine && x.Pos >= w.lo && x.Pos < a && a-x.Pos <= int64(mentionSpan) && !historyCovered(ps.Have, x.Pos) {
+				return historyGap(ps.Have, historyWindow{lo: w.lo, hi: x.Pos})
+			}
+		}
+	}
+	return a, b, found
+}
+
 // provedAround accepts only the connector's explicit certification of one continuous
 // deleted interval. Directional cursors do not prove the interior of an around page.
 // The planner supplies one uncovered gap. Require the anchor itself to be newly covered.
@@ -1258,6 +1294,48 @@ func coverEmptyPage(have [][2]int64, q history.HistoryQuery, page history.Histor
 	return have
 }
 
+// windowQuery reads the selected uncovered interval [a,b]. A remote Around
+// returns at most 50 neighbors plus its center. A directional page can
+// miss a mention whose sender or @all flag excludes its entire window.
+func (d *historyDriver) windowQuery(ps *history.PositionState, a, b int64, mentionSpan int) history.HistoryQuery {
+	// A late search hit can sit inside earlier coverage on either side of
+	// this gap. Check its center before reading the context it would open.
+	if mentionSpan > 0 {
+		for _, x := range ps.Anchors {
+			if x.Mine || x.MentionChecked || a-x.Pos > int64(mentionSpan) || x.Pos-b > int64(mentionSpan) {
+				continue
+			}
+			if historyCovered(ps.Have, x.Pos) {
+				return history.HistoryQuery{Around: strconv.FormatInt(x.Pos, 10), Limit: 1}
+			}
+		}
+	}
+	var q history.HistoryQuery
+	if b < math.MaxInt64 && b-a > historyPageLimit && !d.useLocalHistoryPace() &&
+		d.pageLimit(d.remotePacer, q) > historyPageLimit {
+		hasUnverifiedMention := slices.ContainsFunc(ps.Anchors, func(x history.PositionAnchor) bool {
+			return !x.Mine && !x.MentionChecked && x.Pos >= a && x.Pos <= b
+		})
+		if !hasUnverifiedMention {
+			return history.HistoryQuery{Before: strconv.FormatInt(b+1, 10)}
+		}
+	}
+	for i := len(ps.Anchors) - 1; i >= 0; i-- {
+		if p := ps.Anchors[i].Pos; p >= a && p <= b && !historyCovered(ps.Have, p) {
+			q.Around = strconv.FormatInt(p, 10)
+			if a == b {
+				// Only the center is missing. Unlike a visibility probe, this read still needs coverage.
+				q.Limit = 1
+			}
+			return q
+		}
+	}
+	if a > 0 && (b == math.MaxInt64 || historyCovered(ps.Have, a-1)) {
+		return history.HistoryQuery{After: strconv.FormatInt(a-1, 10)}
+	}
+	return history.HistoryQuery{Before: strconv.FormatInt(b+1, 10)}
+}
+
 func (d *historyDriver) stepPositional(ctx context.Context, e Assets, w historyWork, st *history.HistoryState) (bool, error) {
 	return d.stepPositionalMode(ctx, e, w, st, false)
 }
@@ -1284,7 +1362,7 @@ func (d *historyDriver) stepPositionalMode(ctx context.Context, e Assets, w hist
 	var a, b int64
 	found := false
 	for i := len(windows) - 1; i >= 0 && !found; i-- {
-		a, b, found = historyGap(ps.Have, windows[i])
+		a, b, found = nextWindowGap(ps, windows[i], mentionSpan)
 	}
 	if !found {
 		if searching {
@@ -1324,24 +1402,7 @@ func (d *historyDriver) stepPositionalMode(ctx context.Context, e Assets, w hist
 		}
 		return done, d.saveState(ctx, e, w, st)
 	}
-	var q history.HistoryQuery
-	for i := len(ps.Anchors) - 1; i >= 0; i-- {
-		if p := ps.Anchors[i].Pos; p >= a && p <= b && !historyCovered(ps.Have, p) {
-			q.Around = strconv.FormatInt(p, 10)
-			if a == b {
-				// Only the center is missing. Unlike a visibility probe, this read still needs coverage.
-				q.Limit = 1
-			}
-			break
-		}
-	}
-	if q.Around == "" {
-		if a > 0 && historyCovered(ps.Have, a-1) {
-			q.After = strconv.FormatInt(a-1, 10)
-		} else {
-			q.Before = strconv.FormatInt(b+1, 10)
-		}
-	}
+	q := d.windowQuery(ps, a, b, mentionSpan)
 	page, c, callErr := d.page(ctx, w, q)
 	if lo, hi, ok := provedAround(page, q, ps.Have, a, b); ok && callErr == nil && c.err == nil {
 		ps.Have = historyCover(ps.Have, lo, hi)
@@ -1366,8 +1427,8 @@ func (d *historyDriver) stepPositionalMode(ctx context.Context, e Assets, w hist
 			isUnreadable = true
 		}
 		if isUnreadable {
-			// While account-wide anchor search is still in progress and refreshAnchorHits is still
-			// eligible (st.Deferred == 0), never invoke refreshAnchorHits with a partial anchor set or
+			// While account-wide anchor search is still in progress and unreadable recovery is still
+			// eligible (st.Deferred == 0), never recover with a partial anchor set or
 			// write the terminal HistoryUnreadable state. Hold the chat out of the active queue as
 			// HistoryRunning until finishSearch() converges it with all searched years.
 			if d.unreadableDuringSearch != nil {
@@ -1381,7 +1442,7 @@ func (d *historyDriver) stepPositionalMode(ctx context.Context, e Assets, w hist
 			return true, d.after(ctx, c)
 		}
 	}
-	if handled, done, err := d.answered(ctx, e, w, st, page, c, callErr, func() error { return d.refreshAnchorHits(ctx, e, w, st.Positions) }); handled {
+	if handled, done, err := d.answered(ctx, e, w, st, page, c, callErr, func() error { return d.unreadableHits(ctx, e, w, st, page) }); handled {
 		return done, err
 	}
 	if d.verifiedChats != nil {
@@ -1401,7 +1462,8 @@ func (d *historyDriver) stepPositionalMode(ctx context.Context, e Assets, w hist
 		msgByPos[p] = m
 		lo, hi = min(lo, p), max(hi, p)
 		mine := w.need.Mine && m.Mine
-		if !mine && !(w.need.Mentions && mentionPred(m)) {
+		mention := w.need.Mentions && !(w.chat.Bot && w.need.IgnoreBotSenders) && mentionPred(m)
+		if !mine && !mention {
 			continue
 		}
 		if i := slices.IndexFunc(ps.Anchors, func(x history.PositionAnchor) bool { return x.Pos == p }); i >= 0 {
@@ -1420,7 +1482,8 @@ func (d *historyDriver) stepPositionalMode(ctx context.Context, e Assets, w hist
 	// pages that omit sender_type or mention flags fail open.
 	// droppedMentionAnchors is read again by the progress check below.
 	var droppedMentionAnchors []int64
-	for _, a := range ps.Anchors {
+	checkedMention := false
+	for i, a := range ps.Anchors {
 		if a.Mine {
 			continue
 		}
@@ -1430,6 +1493,9 @@ func (d *historyDriver) stepPositionalMode(ctx context.Context, e Assets, w hist
 		}
 		if rules.Excluded(m) {
 			droppedMentionAnchors = append(droppedMentionAnchors, a.Pos)
+		} else if mentionSpan > 0 && !a.MentionChecked {
+			ps.Anchors[i].MentionChecked = true
+			checkedMention = checkedMention || q.Around == m.Position
 		}
 	}
 	if len(droppedMentionAnchors) > 0 {
@@ -1444,9 +1510,19 @@ func (d *historyDriver) stepPositionalMode(ctx context.Context, e Assets, w hist
 			ps.Start = parsed[i].At
 		}
 	}
-	// Covered is what was kept: the page's positions inside the windows as they are now (with the anchors it brought).
-	// A position read outside them is not, so a window an anchor found later widens over it is read there again.
-	windows = historyWindows(ps.Anchors, mineSpan, mentionSpan)
+	// A page around another anchor can overlap an unverified mention's
+	// context without returning the mention. Neither write nor cover that
+	// context until the mention survives the exclusion check.
+	eligible := ps.Anchors
+	if mentionSpan > 0 {
+		pending := func(x history.PositionAnchor) bool {
+			return !x.Mine && !x.MentionChecked
+		}
+		if slices.ContainsFunc(eligible, pending) {
+			eligible = slices.DeleteFunc(slices.Clone(eligible), pending)
+		}
+	}
+	windows = historyWindows(eligible, mineSpan, mentionSpan)
 	// Before is b+1 and After is a-1. A page crossing either exclusive
 	// cursor cannot establish coverage, even if it claims to be terminal.
 	inDirection := (q.Before == "" || hi <= b) && (q.After == "" || lo >= a)
@@ -1475,9 +1551,9 @@ func (d *historyDriver) stepPositionalMode(ctx context.Context, e Assets, w hist
 	} else if len(page.Messages) == 0 {
 		ps.Have = coverEmptyPage(ps.Have, q, page, a, b)
 	}
-	// A dropped anchor shrinks the work even without new coverage. Otherwise stop
-	// visibly at the unproved gap instead of skipping it or asking forever.
-	if slices.Equal(before, ps.Have) && len(droppedMentionAnchors) == 0 {
+	// Checking a requested center or dropping a mention is progress even
+	// without new coverage. Otherwise stop visibly at the unproved gap.
+	if slices.Equal(before, ps.Have) && len(droppedMentionAnchors) == 0 && !checkedMention {
 		reason := "history_cursor_unknown"
 		if q.Around != "" {
 			reason = "history_around_incomplete"
@@ -1486,7 +1562,7 @@ func (d *historyDriver) stepPositionalMode(ctx context.Context, e Assets, w hist
 		return done, err
 	}
 	edges := map[int64]bool{}
-	for _, x := range ps.Anchors {
+	for _, x := range eligible {
 		r := historySpan(x, mineSpan, mentionSpan)
 		edges[x.Pos-r], edges[x.Pos+r] = true, true
 	}
@@ -1505,15 +1581,15 @@ func (d *historyDriver) stepPositionalMode(ctx context.Context, e Assets, w hist
 		// A mention the search found is one, should the page not say so itself. Who sent a message is the page's
 		// word alone: a hit that says neither mine nor mention is read around as the owner's, but its window (near)
 		// is all that gives it, never the owner as its sender.
-		if j := slices.IndexFunc(ps.Anchors, func(x history.PositionAnchor) bool { return x.Pos == p }); j >= 0 && !ps.Anchors[j].Mine && !parsed[i].Mine && !historyMention(parsed[i]) {
+		if j := slices.IndexFunc(eligible, func(x history.PositionAnchor) bool { return x.Pos == p }); j >= 0 && !eligible[j].Mine && !parsed[i].Mine && !historyMention(parsed[i]) {
 			parsed[i].Mentioned = true
 		}
-		if slices.ContainsFunc(ps.Anchors, func(x history.PositionAnchor) bool {
+		if slices.ContainsFunc(eligible, func(x history.PositionAnchor) bool {
 			return x.Mine && p >= x.Pos-int64(mineSpan) && p <= x.Pos+int64(mineSpan)
 		}) {
 			near[historyKey(parsed[i])] = true
 		}
-		if slices.ContainsFunc(ps.Anchors, func(x history.PositionAnchor) bool {
+		if slices.ContainsFunc(eligible, func(x history.PositionAnchor) bool {
 			return !x.Mine && p >= x.Pos-int64(mentionSpan) && p <= x.Pos+int64(mentionSpan)
 		}) {
 			nearMention[historyKey(parsed[i])] = true
@@ -1539,7 +1615,7 @@ func (d *historyDriver) stepPositionalMode(ctx context.Context, e Assets, w hist
 	if h := d.takeHalt(); h != nil {
 		return false, h
 	}
-	done := searching && !hasUnreadWindow(ps.Have, windows)
+	done := searching && len(eligible) == len(ps.Anchors) && !hasUnreadWindow(ps.Have, windows)
 	return done, d.after(ctx, c)
 }
 
@@ -1592,11 +1668,73 @@ func historyEdgeAt(ps *history.PositionState, w historyWindow, low bool) time.Ti
 	return at
 }
 
+// unreadableHits runs only after answered/outcome have ruled out errors,
+// pacing and any prior deferral. Permission belongs to this response alone.
+func (d *historyDriver) unreadableHits(ctx context.Context, e Assets, w historyWork, st *history.HistoryState, page history.HistoryPage) error {
+	if st.Positions == nil || len(st.Positions.Anchors) == 0 {
+		return nil
+	}
+	if !page.CachedAnchorsAllowed || w.cache == nil || !w.cache.Done {
+		return d.refreshAnchorHits(ctx, e, w, st)
+	}
+	known := make(map[int64]bool, len(st.Positions.Anchors))
+	for _, hit := range st.Positions.Anchors {
+		known[hit.Pos] = true
+	}
+	cut := e.CutoffFor(w.need.Days)
+	rules := e.Selection().Anchors(d.source, w.chat.FiledAs)
+	var msgs []history.SourceMessage
+	seen := map[string]bool{}
+	nearMine := map[string]bool{}
+	for _, a := range w.cache.Anchors {
+		if a.Chat != w.chat.ID || a.Message == nil || !a.At.IsZero() && a.At.Before(cut) {
+			continue
+		}
+		p, err := strconv.ParseInt(a.Position, 10, 64)
+		if err != nil || !known[p] {
+			continue
+		}
+		mine, ok := historyAnchorKind(a, w.need)
+		if !ok {
+			continue
+		}
+		m := anchorMessage(a)
+		mine = mine || w.need.Mine && m.Mine
+		mention := w.need.Mentions && !(w.chat.Bot && w.need.IgnoreBotSenders) && rules.Mention(m)
+		if m.At.Before(cut) || (!mine && !mention) {
+			continue
+		}
+		key := historyKey(m)
+		// An unflagged hit supplies mine context without asserting authorship.
+		if mine && !m.Mine {
+			nearMine[key] = true
+		}
+		if !seen[key] {
+			seen[key] = true
+			msgs = append(msgs, m)
+		}
+	}
+	return d.writeAnchorHits(ctx, e, w, st, msgs, nearMine)
+}
+
+func anchorMessage(a history.HistoryAnchor) history.SourceMessage {
+	m := *a.Message
+	if m.At.IsZero() {
+		m.At = a.At
+	}
+	m.Mine = m.Mine || a.Mine
+	if a.Mention && !historyMention(m) {
+		m.Mentioned = true
+	}
+	return m
+}
+
 // refreshAnchorHits preserves the legacy search-only path for unreadable chats.
 // A cached hit is never authority to publish its body. Make one paced, chat-scoped
 // search for the known window and keep only freshly returned hits at known positions.
 // Any previous deferral disables this fallback (answered/outcome).
-func (d *historyDriver) refreshAnchorHits(ctx context.Context, e Assets, w historyWork, ps *history.PositionState) error {
+func (d *historyDriver) refreshAnchorHits(ctx context.Context, e Assets, w historyWork, st *history.HistoryState) error {
+	ps := st.Positions
 	if ps == nil || len(ps.Anchors) == 0 {
 		return nil
 	}
@@ -1658,16 +1796,9 @@ func (d *historyDriver) refreshAnchorHits(ctx context.Context, e Assets, w histo
 		if _, ok := historyAnchorKind(a, w.need); !ok {
 			continue
 		}
-		m := *a.Message
-		if m.At.IsZero() {
-			m.At = a.At
-		}
+		m := anchorMessage(a)
 		if !m.At.IsZero() && m.At.Before(cut) {
 			continue
-		}
-		m.Mine = m.Mine || a.Mine
-		if a.Mention && !historyMention(m) {
-			m.Mentioned = true
 		}
 		// Duplicate hits may carry the same message at multiple positions.
 		k := historyKey(m)
@@ -1677,10 +1808,17 @@ func (d *historyDriver) refreshAnchorHits(ctx context.Context, e Assets, w histo
 		seen[k] = true
 		msgs = append(msgs, m)
 	}
+	return d.writeAnchorHits(ctx, e, w, st, msgs, nil)
+}
+
+func (d *historyDriver) writeAnchorHits(ctx context.Context, e Assets, w historyWork, st *history.HistoryState, msgs []history.SourceMessage, nearMine map[string]bool) error {
 	saved := d.info.Media
 	d.info.Media = false // the chat cannot be read: nor can its images
-	_, err = d.write(ctx, e, w, msgs, nil, nil)
+	added, err := d.write(ctx, e, w, msgs, nearMine, nil)
 	d.info.Media = saved
+	if err == nil {
+		st.Written += added
+	}
 	return err
 }
 
@@ -1690,7 +1828,7 @@ func (d *historyDriver) refreshAnchorHits(ctx context.Context, e Assets, w histo
 func (d *historyDriver) probeStart(ctx context.Context, e Assets, w historyWork, st *history.HistoryState) (bool, error) {
 	ps := st.Positions
 	page, c, callErr := d.page(ctx, w, history.HistoryQuery{Around: "0", Limit: 1})
-	if handled, done, err := d.answered(ctx, e, w, st, page, c, callErr, func() error { return d.refreshAnchorHits(ctx, e, w, st.Positions) }); handled {
+	if handled, done, err := d.answered(ctx, e, w, st, page, c, callErr, func() error { return d.unreadableHits(ctx, e, w, st, page) }); handled {
 		return done, err
 	}
 	if len(page.Messages) == 0 {
@@ -1773,7 +1911,7 @@ func (d *historyDriver) stepFallback(ctx context.Context, e Assets, w historyWor
 	}
 	start, end := historyYearBounds(ps.Year, zone)
 	page, c, callErr := d.page(ctx, w, history.HistoryQuery{Before: st.Cursor})
-	if handled, done, err := d.answered(ctx, e, w, st, page, c, callErr, func() error { return d.refreshAnchorHits(ctx, e, w, st.Positions) }); handled {
+	if handled, done, err := d.answered(ctx, e, w, st, page, c, callErr, func() error { return d.unreadableHits(ctx, e, w, st, page) }); handled {
 		return done, err
 	}
 	msgs := page.Messages

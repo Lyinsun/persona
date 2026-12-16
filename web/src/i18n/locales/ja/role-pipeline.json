@@ -61,5 +61,15 @@
   "customize": "カスタマイズ",
   "customize_done": "完了",
   "state_completed": "完了",
-  "start_live_agent_hint": "このタスクの Agent は実行中です。パイプラインを開始すると、同じ Agent に段階 1 の指示が送られます。ワークスペースと worktree はそのままです。"
+  "start_live_agent_hint": "このタスクの Agent は実行中です。パイプラインを開始すると、同じ Agent に段階 1 の指示が送られます。ワークスペースと worktree はそのままです。",
+  "parallel_label": "並行チェック",
+  "parallel_add": "並行チェックを追加",
+  "parallel_remove": "並行チェックから {role} を外す",
+  "parallel_hint": "各席は同じコミットを読み取り専用で確認し、全員が合格したときだけこのステージは通過します。",
+  "seat_state_pending": "待機中",
+  "seat_state_running": "実行中",
+  "seat_state_passed": "合格",
+  "seat_state_changes": "修正依頼",
+  "seat_state_failed": "失敗",
+  "parallel_single": "単一ロール"
 }

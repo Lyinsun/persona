@@ -1,6 +1,6 @@
 // One folded execution summary while running or completed; manual expansion reveals its complete trace (#2602): with
 // intermediate narration and flat action groups, with one rail and one latest-text slot (#10247).
-import { lazy, memo, type ReactNode, type RefObject, Suspense, useContext, useEffect, useMemo, useState } from "react";
+import { lazy, memo, type ReactNode, type RefObject, Suspense, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { childMachineOf, childSessionOf, isChildSessionStep } from "../../lib/child-cards";
 import { useSessionLive, useSessionLiveRetry } from "../../lib/live";
 import type { Item } from "../../lib/types";
@@ -16,6 +16,7 @@ import { useReveal } from "./search-reveal";
 import { stepWeight, useStepBudget, withinBudget } from "./work-budget";
 import { nodeItemIds } from "../../lib/chat-search";
 import { useStore } from "../../lib/store";
+import { onDemand } from "../../lib/on-demand";
 import { assignAwaitingSteps, candidatesFromToolSteps } from "../../lib/approval-wait";
 import { AwaitingMapContext } from "../../lib/awaiting-context";
 
@@ -162,6 +163,21 @@ function LiveThinking({ mid, sid }: { mid: string; sid: string }) {
 }
 
 const WORK_RAIL = "ml-1.5 border-l-2 border-tool-rail";
+/** What makes an opened outermost header stick, and says when it is stuck (#32808): with the first summary opened. */
+const headWatch = onDemand(() => import("./work-head-watch"));
+/** How long an outermost header stays pinned after its summary is folded: the fold's own longest run (atoms.tsx
+ *  Collapse), so the header holds its place over the steps going away instead of jumping back to where it starts. */
+const UNPIN_AFTER = 450;
+
+/** What an opened outermost header shows at its end while it is stuck at the top of the chat (work-head.ts). */
+function StuckCollapse() {
+  return (
+    <span data-work-collapse className="ml-auto hidden shrink-0 items-center gap-1 pl-3 text-[length:var(--chat-secondary)] text-ink-3">
+      {t("ui-disclosure.collapse")}
+      <Icon name="chevronRight" size={12} stroke={2.2} style={{ transform: "rotate(-90deg)" }} />
+    </span>
+  );
+}
 
 /** `limit`: inside an open group whose budget (work-budget.ts) does not reach all of this one, how many of its steps it
  *  draws for now. */
@@ -262,6 +278,25 @@ export const WorkGroup = memo(function WorkGroup({ g, p, limit, liveAnswerTarget
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [foldKey, expandFold, attempt]);
   const compactHeader = !p.nested && !g.live;
+  // An opened outermost summary's header stays at the top of the chat while its steps scroll (#32808, work-head.ts);
+  // pinned until its fold has run, so it holds its place while the steps go.
+  const outermostOpen = open && !p.nested;
+  const [pinned, setPinned] = useState(outermostOpen);
+  if (outermostOpen && !pinned) setPinned(true);
+  useEffect(() => {
+    if (outermostOpen || !pinned) return;
+    const t = setTimeout(() => setPinned(false), UNPIN_AFTER);
+    return () => clearTimeout(t);
+  }, [outermostOpen, pinned]);
+  const box = useRef<HTMLDivElement>(null);
+  const mark = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    if (!outermostOpen) return;
+    let stop: (() => void) | undefined;
+    let gone = false;
+    headWatch.load().then((m) => { if (!gone && mark.current && box.current) stop = m.watchWorkHead(mark.current, box.current); }, () => {});
+    return () => { gone = true; stop?.(); };
+  }, [outermostOpen]);
   const chevron = <Icon name="chevronRight" size={14} stroke={2.2} className={cx("shrink-0 transition-transform duration-150 motion-reduce:transition-none", p.nested ? "text-ink-3" : "text-tool-ink")} style={{ transform: open ? "rotate(90deg)" : "none" }} />;
   const disclosure = opens && chevron;
   const leadingIcon = p.nested && actions?.text && actions.icon
@@ -272,11 +307,14 @@ export const WorkGroup = memo(function WorkGroup({ g, p, limit, liveAnswerTarget
   const titleText = p.nested && actions?.text ? actions.text : g.clock ? t(g.clock === "run" ? "chat-workgroup.run_clock" : "chat-workgroup.exchange_clock") : undefined;
   return (
     <div
+      ref={box}
       className="flex w-full min-w-0 flex-col"
       data-work-group={g.live ? "live" : "done"}
+      data-pin={pinned || undefined}
       data-group-id={g.id}
       data-ui-placement={!p.nested ? (p.thinkingBlock ? "core/message.thinking-block" : "core/message.work-steps") : undefined}
     >
+      {outermostOpen && <span aria-hidden className="relative block h-0"><span ref={mark} className="pointer-events-none absolute left-0 h-px w-px" /></span>}
       {topLiveCapsule ? (
         <TurnStatusCapsule
           mode={style === "assistant" ? "assistant" : "agents"}
@@ -288,6 +326,7 @@ export const WorkGroup = memo(function WorkGroup({ g, p, limit, liveAnswerTarget
           metaDivider
           metaYields={Boolean(retryHeading)}
           disclosure={disclosure || chevron}
+          trailing={outermostOpen ? <StuckCollapse /> : undefined}
           opens={opens}
           open={open}
           onClick={toggle}
@@ -308,6 +347,7 @@ export const WorkGroup = memo(function WorkGroup({ g, p, limit, liveAnswerTarget
           {compactHeader && disclosure}
           {loading && <Spinner size={11} />}
           {!compactHeader && disclosure}
+          {outermostOpen && <StuckCollapse />}
         </button>
       )}
       {open && failed && !loading && (

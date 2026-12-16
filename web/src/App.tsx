@@ -138,6 +138,7 @@ const StarredMessages = lazyPage(() => import("./views/StarredMessages").then((m
 const PublishedPages = lazyPage(() => import("./views/artifacts/PublishedPages").then((m) => m.PublishedPages), { routes: ["published"] });
 const ArtifactSignIn = lazyPage(() => import("./views/artifacts/ArtifactSignIn").then((m) => m.ArtifactSignIn));
 const FileOpenPage = lazyPage(() => import("./views/FileOpenPage").then((m) => m.FileOpenPage));
+const ReportPage = lazyPage(() => import("./views/ReportPage").then((m) => m.ReportPage));
 const Knowledge = lazyPage(() => import("./views/knowledge/Knowledge").then((m) => m.Knowledge), { routes: ["kb"] });
 const TasksBasicPage = lazyPage(() => import("./views/tasks/TasksBasicPage").then((m) => m.TasksBasicPage), { routes: ["tasks"] });
 const ScopedTasksPage = lazyPage(() => import("./views/TodosLinkPages").then((m) => m.ScopedTasksPage), { listed: false });
@@ -228,6 +229,7 @@ export function App() {
   const route = useRoute();
   const isArtifactSignIn = route.name === "artifact-sign-in";
   const isFileOpen = route.name === "file-open";
+  const isReport = route.name === "report";
   const [authed, setAuthed] = useState(() => !linked?.token && Boolean(getToken()));
   const [joining, setJoining] = useState(() => Boolean(linked?.token));
   const [linkError, setLinkError] = useState("");
@@ -325,6 +327,12 @@ export function App() {
           <PageBoundary page="file-open">
             <Suspense fallback={<PageLoading />}>
               <FileOpenPage route={route} />
+            </Suspense>
+          </PageBoundary>
+        ) : isReport ? (
+          <PageBoundary page="report">
+            <Suspense fallback={<PageLoading />}>
+              <ReportPage route={route} />
             </Suspense>
           </PageBoundary>
         ) : (

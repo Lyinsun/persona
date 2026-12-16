@@ -312,11 +312,19 @@ def defer_cancellation():
             signal.signal(s, handler)
 
 
+class Cancelled(Exception):
+    # Raised by interrupt(). Not an OSError: interrupt() ignores later signals,
+    # so code that catches OSError would swallow the only cancellation. Selectors
+    # do while run() reads a child's output, Python 3.15's kqueue wait on macOS
+    # does while it waits for one (#30000), and so would the file checks here.
+    pass
+
+
 def interrupt(*_):
     # The first signal unwinds into cleanup; later signals cannot abort it.
     for s in (signal.SIGINT, signal.SIGTERM):
         signal.signal(s, signal.SIG_IGN)
-    raise InterruptedError()
+    raise Cancelled()
 
 
 def run(argv, cwd=None, env=None, output=False, timeout=1800, on_tick=None):
@@ -449,7 +457,7 @@ class BackupValidationError(ValueError):
 def backup_failure_reason(exc):
     if isinstance(exc, BackupValidationError):
         return exc.reason
-    if isinstance(exc, InterruptedError):
+    if isinstance(exc, Cancelled):
         return "interrupted"
     if isinstance(exc, PermissionError):
         return "permission"
@@ -1875,7 +1883,7 @@ def snapshot(request, progress=None):
                         coordination.unlink()
                         sync_dir(store)
                     if cancelled and snapshot_error is None:
-                        raise InterruptedError()
+                        raise Cancelled()
             lower_priority()
             progress.step("archive_programs")
             archive_programs(sources, temporary, manifest)

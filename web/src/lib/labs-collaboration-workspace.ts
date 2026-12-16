@@ -12,7 +12,7 @@ import { api, ApiError, credentialOwner } from "./api";
 import { checkUpdate, CONFIGURATION_VERSION, ConfigurationError, type ConfigurationDocument, type ConfigurationSource } from "./configuration/contract";
 import { MANAGER_HEADER, sameManager, shownManager } from "./manager-choice";
 import { onHubEvent, patchAssistant } from "./store";
-import { settingsHref } from "./settings-href";
+import { COLLABORATION_ROLES_SETTINGS_ANCHOR, settingsHref } from "./settings-href";
 
 const COLLABORATION = "collaboration_roles";
 const CHECKPOINT = "workspace_checkpoint_rewind";
@@ -109,10 +109,10 @@ export function collaborationWorkspaceDocument(manager: string, state: Settings,
   };
 }
 
-/** The standard link to the Collaboration roles card on Settings › Models & engines › By use. The card is drawn on the
- *  "uses" page, so the link names that page and the card's own group anchor. */
+/** The standard link to the Collaboration roles editor on Settings › Models & engines › By use. The editor is drawn on
+ *  the "uses" page, so the link names that page and the editor's stable anchor. */
 export function collaborationRolesSettingsHref(manager: string): string {
-  return `${settingsHref("models", null, false, manager)}&view=uses#settings-collaboration-roles`;
+  return `${settingsHref("models", null, false, manager)}&view=uses#${COLLABORATION_ROLES_SETTINGS_ANCHOR}`;
 }
 
 export function collaborationWorkspaceLabsSource(manager: string): ConfigurationSource {

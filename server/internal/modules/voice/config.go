@@ -72,6 +72,7 @@ type Config struct {
 	TTSModel        string `json:"tts_model,omitempty"`
 	TTSDefaultVoice string `json:"tts_default_voice,omitempty"`
 	TTSSampleRate   int    `json:"tts_sample_rate,omitempty"`
+	TTSSendLanguage *bool  `json:"tts_send_language,omitempty"`
 	TTSKey          string `json:"-"`
 	// The avatar stage's settings (#29340, avatar_config.go): empty AvatarURL leaves calls without an avatar. The
 	// service's key and the room's API key and secret come only from extension secrets (never JSON).
@@ -150,6 +151,7 @@ type Form struct {
 	TTSModel        string `json:"tts_model"`
 	TTSDefaultVoice string `json:"tts_default_voice"`
 	TTSSampleRate   int    `json:"tts_sample_rate"`
+	TTSSendLanguage *bool  `json:"tts_send_language,omitempty"`
 	// The avatar stage's settings (#29340, avatar_config.go).
 	AvatarURL     string `json:"avatar_url"`
 	AvatarDialect string `json:"avatar_dialect"`
@@ -236,6 +238,10 @@ func Merge(s Sources) (Config, error) {
 	c.TTSDefaultVoice = firstNonEmpty(strings.TrimSpace(f.TTSDefaultVoice), strings.TrimSpace(c.TTSDefaultVoice))
 	if f.TTSSampleRate != 0 {
 		c.TTSSampleRate = f.TTSSampleRate
+	}
+	if f.TTSSendLanguage != nil {
+		v := *f.TTSSendLanguage
+		c.TTSSendLanguage = &v
 	}
 	// The tts_key secret is bound to the settings form's tts_url origin; only attach it when the form supplies tts_url.
 	if formTTSURL != "" {

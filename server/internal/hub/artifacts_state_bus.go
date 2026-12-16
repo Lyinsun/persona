@@ -8,13 +8,13 @@ import (
 	"net/http"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/buswire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/textfmt"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
@@ -92,17 +92,6 @@ func artifactMatchesCallerSession(
 	return false
 }
 
-func truncateUTF8(s string, maxBytes int) string {
-	if maxBytes <= 0 || len(s) <= maxBytes {
-		return s
-	}
-	cut := maxBytes
-	for cut > 0 && !utf8.RuneStart(s[cut]) {
-		cut--
-	}
-	return s[:cut]
-}
-
 func toWireArtifactStateItem(it db.ArtifactStateItem, includeValue bool) assistantwire.ArtifactStateItem {
 	out := assistantwire.ArtifactStateItem{
 		Key:       it.Key,
@@ -121,7 +110,7 @@ func toWireArtifactStateItem(it db.ArtifactStateItem, includeValue bool) assista
 		if out.OriginalBytes == 0 {
 			out.OriginalBytes = len(it.Value)
 		}
-		out.ValuePreview = truncateUTF8(string(it.Value), artifactStateAgentMaxReadBytes)
+		out.ValuePreview = textfmt.CutBytes(string(it.Value), artifactStateAgentMaxReadBytes)
 		return out
 	}
 	out.Value = assistantwire.ArtifactStateValue(it.Value)
@@ -417,7 +406,7 @@ func (h *Hub) handleArtifactsStateSet(ctx context.Context, caller artifactBusCal
 		ArtifactTitle: art.Title,
 		Key:           p.Key,
 		ValueBytes:    len(normVal),
-		ValuePreview:  truncateUTF8(string(normVal), artifactStateCardPreviewBytes),
+		ValuePreview:  textfmt.CutBytes(string(normVal), artifactStateCardPreviewBytes),
 		ExpiresAt:     op.ExpiresAt,
 	}, nil
 }

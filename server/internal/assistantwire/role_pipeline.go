@@ -97,6 +97,20 @@ type RolePipelineStageContract struct {
 	Summary bool `json:"summary,omitempty"`
 }
 
+// RolePipelineVerifySeat is one read-only seat of a parallel verification stage. The stage locks the exact upstream
+// commit in Head; State is the closed set generated from schema/wire/task-core.schema.json.
+type RolePipelineVerifySeat struct {
+	Role      CollaborationRoleSlug `json:"role"`
+	State     RolePipelineSeatState `json:"state"`
+	SessionID RolePipelineSessionID `json:"session_id,omitempty"`
+	MachineID RolePipelineMachineID `json:"machine_id,omitempty"`
+	Head      string                `json:"head,omitempty"`
+	Summary   string                `json:"summary,omitempty"`
+	Findings  []string              `json:"findings,omitempty"`
+	// StartedAt: when this seat's read-only Agent was started, for the bounded timeout.
+	StartedAt time.Time `json:"started_at,omitzero"`
+}
+
 // RolePipelineStage is one ordered stage of a to-do's pipeline.
 type RolePipelineStage struct {
 	ID       RolePipelineStageID   `json:"id"`
@@ -111,6 +125,11 @@ type RolePipelineStage struct {
 	ReadOnly bool                      `json:"readonly,omitempty"`
 	Prompt   string                    `json:"prompt,omitempty"`
 	Contract RolePipelineStageContract `json:"contract"`
+	// ParallelRoles: optional read-only verification seats (2 to 4 unique @roles) for a review or verify stage.
+	// Every seat is forced read-only and worktree-free and checks the same upstream commit.
+	ParallelRoles []CollaborationRoleSlug `json:"parallel_roles,omitempty"`
+	// VerifySeats: the persisted per-seat state of this stage's parallel verification group.
+	VerifySeats []RolePipelineVerifySeat `json:"verify_seats,omitempty"`
 }
 
 // RolePipelineReceipt is one stage's report. A manager accepts it only when the stage's contract holds; the
@@ -127,6 +146,8 @@ type RolePipelineReceipt struct {
 	// ReworkToStage: an explicit earlier stage a changes verdict returns to. Omitted: the nearest preceding
 	// commit-producing stage, else the stage before it.
 	ReworkToStage *int `json:"rework_to_stage,omitempty"`
+	// SeatRole: the parallel verification seat this receipt belongs to, when it is not sent from the seat's session.
+	SeatRole CollaborationRoleSlug `json:"seat_role,omitempty"`
 }
 
 // RolePipelineAttempt is one receipt and what the manager decided about it.
@@ -260,6 +281,8 @@ type RolePipelineDecision struct {
 	WaitReview  bool              `json:"wait_review,omitempty"`
 	State       RolePipelineState `json:"state"`
 	ReworkRound int               `json:"rework_round,omitempty"`
+	// Waiting: a parallel verification seat's receipt was recorded and the group still waits for other seats.
+	Waiting bool `json:"waiting,omitempty"`
 }
 
 // RolePipelineResponse is the pipeline read and every write's answer.

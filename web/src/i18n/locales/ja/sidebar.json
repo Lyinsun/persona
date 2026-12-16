@@ -271,6 +271,6 @@
   "include_dispatched": "派生を含む",
   "open_todo": "タスクを開く",
   "locate_hidden_by_filter": "現在の会話はサイドバーのフィルターで非表示になっています",
-  "row_display_options": "行の表示オプション",
+  "conversation_menu": "Personaのチャットのオプション",
   "open_backing_todo": "ToDo を開く: {title}"
 }

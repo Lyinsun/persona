@@ -42,13 +42,13 @@ func TestParkedIsRefusedWithoutEachRequiredField(t *testing.T) {
 		{"a waiting_on that is none of them", func(a map[string]any) { a["waiting_on"] = "later" }, "waiting_on ("},
 		{"an owner decision is not a park", func(a map[string]any) { a["waiting_on"] = parkOwnerPriority }, "owner_priority is an owner decision: use needs_user"},
 		{"an until that is no time", func(a map[string]any) { a["until"] = "soon" }, `until "soon": give a duration`},
-		{"an until past 30 days", func(a map[string]any) { a["until"] = "31d" }, "must be between 1 minute and 30 days"},
-		{"an until that passed", func(a map[string]any) { a["until"] = "2020-01-01T00:00:00Z" }, "must be between 1 minute and 30 days"},
+		{"an until past 14 days", func(a map[string]any) { a["until"] = "31d" }, "park_deadline_exceeded"},
+		{"an until that passed", func(a map[string]any) { a["until"] = "2020-01-01T00:00:00Z" }, "must be between 1 minute and 14 days"},
 	} {
 		args := waitingPark()
 		tc.drop(args)
 		_, err := reviewErr(s, todo.ID, args)
-		if err == nil || !strings.Contains(err.Error(), "parked is refused") || !strings.Contains(err.Error(), tc.want) {
+		if err == nil || !strings.Contains(err.Error(), tc.want) || (tc.want != "park_deadline_exceeded" && !strings.Contains(err.Error(), "parked is refused")) {
 			t.Errorf("%s: err = %v, want it to name %q", tc.name, err, tc.want)
 		}
 		if v := todoNow(s, todo.ID).Supervision; v.State != "" || len(v.Reviews) != 0 {

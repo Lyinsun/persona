@@ -2,7 +2,6 @@ package node
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -25,6 +24,7 @@ import (
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/streams"
@@ -74,8 +74,10 @@ type portState struct {
 	roots map[string]paneRoots
 	// lsof: the last socket listing on macOS (only scanPorts touches it); relist: the next scan that gets as far as
 	// the socket listing reads it even if kicked (a forward found nothing listening on a port the list has).
-	lsof   listenerCache
-	relist atomic.Bool
+	lsof    listenerCache
+	procs   map[int]proc
+	procsAt time.Time
+	relist  atomic.Bool
 }
 
 // listenerCache keeps the last socket listing where reading one runs a command (lsof on macOS, #21939). A kicked scan
@@ -235,9 +237,15 @@ func (n *Node) scanPorts(ctx context.Context, kicked bool) (changed bool) {
 	}
 	var procs map[int]proc
 	if len(panes) > 0 {
-		var err error
-		if procs, err = listProcs(ctx); err != nil {
-			return failed(err)
+		now := time.Now()
+		if kicked && runtime.GOOS == "linux" && n.ports.procs != nil && now.Sub(n.ports.procsAt) < time.Second {
+			procs = n.ports.procs
+		} else {
+			var err error
+			if procs, err = listProcs(ctx); err != nil {
+				return failed(err)
+			}
+			n.ports.procs, n.ports.procsAt = procs, now
 		}
 	}
 	roots := map[string][]int{}
@@ -276,7 +284,7 @@ func (n *Node) scanPorts(ctx context.Context, kicked bool) (changed bool) {
 		lsof := func(ctx context.Context, pids []int) ([]listener, error) {
 			reuse := n.mayReuseListing(kicked)
 			return n.ports.lsof.listeners(pids, procs, reuse, time.Now(), func(pids []int) ([]listener, error) {
-				return lsofListeners(ctx, pids)
+				return defaultOSListeners(ctx, pids)
 			})
 		}
 		if found, err = scanListeners(ctx, procs, roots, n.panesOfPID, lsof); err != nil {
@@ -499,7 +507,16 @@ func scanListeners(ctx context.Context, procs map[int]proc, roots map[string][]i
 	var err error
 	owners := map[int]string{} // pid -> pane
 	var all []int
-	var children map[int][]int
+	children := procChildren(procs)
+	var byTTY map[string][]int
+	for pid, p := range procs {
+		if p.tty != "" {
+			if byTTY == nil {
+				byTTY = map[string][]int{}
+			}
+			byTTY[p.tty] = append(byTTY[p.tty], pid)
+		}
+	}
 	for pane, pids := range roots {
 		if len(pids) == 0 {
 			continue
@@ -508,9 +525,6 @@ func scanListeners(ctx context.Context, procs map[int]proc, roots map[string][]i
 		// A cached foreground group may contain only the wrapper. Resolve its
 		// nearest Agent each scan, without searching unrelated processes on the tty.
 		if lead, ok := procs[agent]; ok && host.AgentProgram(lead.cmd) == "" && !host.ClaudeVersionName(lead.cmd) {
-			if children == nil {
-				children = procChildren(procs)
-			}
 			if pid := agentBelow(procs, children, agent); pid != 0 {
 				agent = pid
 				// Windows also excludes the first PID during environment attribution.
@@ -519,7 +533,7 @@ func scanListeners(ctx context.Context, procs map[int]proc, roots map[string][]i
 				}
 			}
 		}
-		for pid := range owned(pids, procs) {
+		for pid := range ownedWithIndex(pids, procs, children, byTTY) {
 			if pid == agent {
 				continue
 			}
@@ -535,8 +549,6 @@ func scanListeners(ctx context.Context, procs map[int]proc, roots map[string][]i
 	}
 	var ls []listener
 	switch runtime.GOOS {
-	case "linux":
-		ls = procfsListeners("/proc", all)
 	case "windows":
 		ls, err = winListeners(owners, roots, panesOf) // adds to owners the processes it finds by their environment
 	default:
@@ -557,13 +569,20 @@ func scanListeners(ctx context.Context, procs map[int]proc, roots map[string][]i
 	return out, nil
 }
 
+func defaultOSListeners(ctx context.Context, pids []int) ([]listener, error) {
+	if runtime.GOOS == "linux" {
+		return procfsListeners("/proc", pids), nil
+	}
+	return lsofListeners(ctx, pids)
+}
+
 // owned are the processes under roots, and those on the same terminal as a root (a server started with `&` whose
 // shell has exited is no longer under it, but keeps the terminal).
 func owned(roots []int, procs map[int]proc) map[int]bool {
-	children := map[int][]int{}
-	for pid, p := range procs {
-		children[p.ppid] = append(children[p.ppid], pid)
-	}
+	return ownedWithIndex(roots, procs, procChildren(procs), nil)
+}
+
+func ownedWithIndex(roots []int, procs map[int]proc, children map[int][]int, byTTY map[string][]int) map[int]bool {
 	ttys := map[string]bool{}
 	out := map[int]bool{}
 	var walk func(int)
@@ -585,9 +604,17 @@ func owned(roots []int, procs map[int]proc) map[int]bool {
 		}
 		walk(r)
 	}
-	for pid, p := range procs {
-		if p.tty != "" && ttys[p.tty] {
-			walk(pid)
+	if byTTY != nil {
+		for t := range ttys {
+			for _, pid := range byTTY[t] {
+				walk(pid)
+			}
+		}
+	} else if len(ttys) > 0 {
+		for pid, p := range procs {
+			if p.tty != "" && ttys[p.tty] {
+				walk(pid)
+			}
 		}
 	}
 	return out
@@ -677,45 +704,9 @@ func parseLsof(out string) []listener {
 	return ls
 }
 
-// parseStat reads one /proc/<pid>/stat line (procfsProcs, Linux): "pid (comm) state ppid pgrp session tty_nr …". comm
-// may hold spaces and parentheses, so it ends at the last ')'. It runs for every process on every sweep, so it walks
-// the bytes instead of splitting the line, and copies out only one string, from comm to tty_nr, that cmd and tty share.
 func parseStat(b []byte) (proc, bool) {
-	open, end := bytes.IndexByte(b, '('), bytes.LastIndexByte(b, ')')
-	if open < 0 || end < open {
-		return proc{}, false
-	}
-	// The fields after comm, as [from, to) offsets in b: 0 state, 1 ppid, 2 pgrp, 3 session, 4 tty_nr.
-	var from, to [5]int
-	i := end + 1
-	for k := range from {
-		for i < len(b) && isStatSpace(b[i]) {
-			i++
-		}
-		from[k] = i
-		for i < len(b) && !isStatSpace(b[i]) {
-			i++
-		}
-		if i == from[k] {
-			return proc{}, false // a short line
-		}
-		to[k] = i
-	}
-	ppid, err := strconv.Atoi(string(b[from[1]:to[1]]))
-	if err != nil {
-		return proc{}, false
-	}
-	s := string(b[open+1 : to[4]])
-	tty := s[from[4]-open-1:]
-	if tty == "0" {
-		tty = ""
-	}
-	return proc{ppid: ppid, tty: tty, cmd: s[:end-open-1]}, true
-}
-
-// isStatSpace separates the fields after comm, which the kernel writes in ASCII.
-func isStatSpace(c byte) bool {
-	return c == ' ' || c == '\n' || c == '\t' || c == '\r' || c == '\v' || c == '\f'
+	ppid, tty, cmd, ok := nodekit.ParseProcStat(b)
+	return proc{ppid: ppid, tty: tty, cmd: cmd}, ok
 }
 
 // procfsListeners: the TCP listeners of pids (Linux): the sockets in /proc/net/tcp{,6} in state LISTEN, matched by
@@ -759,49 +750,12 @@ func procfsListeners(root string, pids []int) []listener {
 	return ls
 }
 
-// parseProcNet reads /proc/net/tcp or tcp6: the listening sockets (st 0A) by inode. Addresses are hex, each 32-bit
-// word in host (little-endian) order: 0100007F:1435 is 127.0.0.1:5173.
 func parseProcNet(data string) map[uint64]listener {
 	out := map[uint64]listener{}
-	for i, line := range strings.Split(data, "\n") {
-		f := strings.Fields(line)
-		if i == 0 || len(f) < 10 || f[3] != "0A" {
-			continue
-		}
-		host, port, ok := strings.Cut(f[1], ":")
-		if !ok {
-			continue
-		}
-		p, err := strconv.ParseUint(port, 16, 16)
-		if err != nil {
-			continue
-		}
-		ino, err := strconv.ParseUint(f[9], 10, 64)
-		if err != nil || ino == 0 {
-			continue
-		}
-		addr, ok := procNetAddr(host)
-		if !ok {
-			continue
-		}
-		out[ino] = listener{port: int(p), addr: addr}
-	}
+	nodekit.ParseProcNetListen(data, func(ino uint64, port int, addr string) {
+		out[ino] = listener{port: port, addr: addr}
+	})
 	return out
-}
-
-func procNetAddr(h string) (string, bool) {
-	if len(h) != 8 && len(h) != 32 {
-		return "", false
-	}
-	ip := make(net.IP, len(h)/2)
-	for w := 0; w < len(h)/8; w++ {
-		v, err := strconv.ParseUint(h[w*8:w*8+8], 16, 32)
-		if err != nil {
-			return "", false
-		}
-		ip[w*4], ip[w*4+1], ip[w*4+2], ip[w*4+3] = byte(v), byte(v>>8), byte(v>>16), byte(v>>24)
-	}
-	return ip.String(), true // ::ffff:a.b.c.d (tcp6 also lists those) reads as a.b.c.d
 }
 
 // portDial is port.dial: a stream (streams.Mux) to the port on this machine, at the address the scan found it on,

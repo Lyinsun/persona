@@ -22,6 +22,7 @@ public enum ConversationSidebar {
         fileprivate let main: String?
         fileprivate let backgroundSupervisor: String?
         fileprivate let manager: String?
+        private let interjectBackground: Value?
         fileprivate let leaders: [String]
         fileprivate let conversationPinsSupported: Bool
         fileprivate let conversationPinsOrthogonal: Bool
@@ -33,6 +34,7 @@ public enum ConversationSidebar {
             main = ConversationSidebar.nonblank(fields["main"])
             backgroundSupervisor = ConversationSidebar.nonblank(fields["background_supervisor"])
             manager = ConversationSidebar.nonblank(fields["manager"])
+            interjectBackground = fields["interject_background"]
             var seenLeaders = Set<String>()
             leaders = (fields["leaders"]?.asList ?? []).compactMap { entry in
                 guard let id = ConversationSidebar.nonblank(entry), seenLeaders.insert(id).inserted else { return nil }
@@ -56,6 +58,27 @@ public enum ConversationSidebar {
                 }
                 return Dictionary(conversations, uniquingKeysWith: { first, _ in first })
             }
+        }
+
+        /// Use the same live rows and manager settings as the sidebar. Only the hub can choose a runtime strategy.
+        public func followUpSteer(machine: String, session: String, text: String, sessions: [Value], cardWaits: Bool) -> Value {
+            guard text != "/clear", text != "/compact", case .bool(let preference) = interjectBackground else { return .null }
+            let row = sessions.first {
+                $0.sidebarFields["machine_id"] == .string(machine) && $0.sidebarFields["session_id"] == .string(session)
+            }?.sidebarFields
+            guard let row, row["capabilities"]?.sidebarFields["send"] != .bool(false) else { return .null }
+            if row["assistant"] == .bool(true), let owner = row["manager"]?.asString, owner != manager { return .null }
+            if cardWaits || row["state"] == .string("needs_you") || row["status"] == .string("blocked") ||
+                (row["pending_interactions"]?.asInt ?? 0) > 0 || row["pending_switch"]?.isNull == false ||
+                row["switching"] == .bool(true) || row["bypass_pending"] == .bool(true) ||
+                row["compaction"]?.sidebarFields["state"] == .string("running") ||
+                row["undelivered"]?.asList?.contains(where: {
+                    $0.sidebarFields["state"] == .string("waiting") && $0.sidebarFields["blocker"] == .string("background_tasks")
+                }) == true { return .bool(false) }
+            guard row["state"] == .string("working"), row["background_working"] != .bool(true),
+                  row["background_waiting"] != .bool(true), row["guest"] != .bool(true), row["origin"] != .string("inbox"),
+                  (row["queued"]?.asList?.count ?? 0) <= (row["queued_relayed"]?.asInt ?? 0) else { return .null }
+            return .bool(preference)
         }
 
         public func conversation(_ id: String) -> Value? {

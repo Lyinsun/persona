@@ -73,6 +73,7 @@ export class PromptSession {
     confirmNoActivity?: () => boolean;
     startSteering?: (send: (blocks: readonly unknown[], options: SteerOptions) => void) => void;
     stopSteering: () => void;
+    onLatestReply?: (reply: PromptResult) => void;
     drain: (pending: Promise<unknown>, failure: unknown) => Promise<boolean>;
   }): Promise<Outcome> {
     const pending = new Set<Request>();
@@ -101,6 +102,7 @@ export class PromptSession {
         // the latest prompt has not returned yet.
         if (latest === request || reply?.stopReason === "cancelled") result = reply;
         if (failure || reply?.stopReason === "cancelled" || !pending.size) resolve({ result, failure });
+        else if (latest === request && reply) options.onLatestReply?.(reply);
       };
       request.done = this.acp.prompt(this.#sessionId, blocks, {
         cancelled: () => request.detached || options.cancelled() || !!steer?.cancelled?.(),
@@ -177,7 +179,7 @@ export class PromptSession {
   }
 }
 import { setTimeout as delay } from "node:timers/promises";
-import { contextWrapped, findLeadingContextBlocks } from "../../runtime-sdk/lib/compat.js";
+import { contextWrapped, findContextBlocks, findLeadingContextBlocks, hasContextKind } from "../../runtime-sdk/lib/compat.js";
 import { inspectImage } from "./media-guard.js";
 import { cleanUserText, isCompactCommand } from "./map.js";
 import { explicitInput, lastRelevantStep } from "./turn-lifecycle.js";
@@ -210,9 +212,17 @@ export function buildPromptBlocks({ context, text }: PromptSource, images: reado
       contextWrapped(snapshot) ? snapshot : `<persona-context>\n${snapshot}\n</persona-context>`);
   }
   if (text) {
-    const user = { type: "text", text } as const;
-    if (typeof text === "string" && !text.trimStart().startsWith("/")) blocks.unshift(user);
-    else blocks.push(user);
+    if (typeof text === "string" && !text.trimStart().startsWith("/")) {
+      // Real agy concatenates [text, resource] without a separator; ensure a newline boundary before any
+      // trailing persona-context:// resource so its exported label stays on its own line. Whole-file
+      // snapshots (file:///.persona-snapshot) export as virtual editor mentions and need no newline.
+      const hasContextResource = blocks.some(
+        block => block.type === "resource" && block.resource.uri.startsWith("persona-context://"),
+      );
+      blocks.unshift({ type: "text", text: hasContextResource && !text.endsWith("\n") ? `${text}\n` : text });
+    } else {
+      blocks.push({ type: "text", text });
+    }
   }
   let refused = 0;
   for (const image of images) {
@@ -268,8 +278,31 @@ export function atOrAfter(at: number, bound: number) {
   return at >= (at % 1_000 === 0 ? Math.floor(bound / 1_000) * 1_000 : bound);
 }
 
+// The hub can append a recovery record after compaction. Saved queue and retry text never carry it.
+// Match strictly balanced context blocks (quote-aware, nested name-checked) and require a standalone
+// ASCII-folded kind="compaction-recovery" attribute so quotes with embedded ">" / data-kind / U+212A
+// or mismatched inner tags never lose user prose.
+const COMPACTION_RECOVERY_KINDS = ["compaction-recovery"] as const;
+
+function stripCompactionRecovery(text: string): string {
+  const blocks = findContextBlocks(text, true);
+  if (!blocks.length) return text;
+  let out = "", prev = 0, changed = false;
+  for (const b of blocks) {
+    if (b.name !== b.closeName || !hasContextKind(b.attrs, COMPACTION_RECOVERY_KINDS, true)) continue;
+    changed = true;
+    out += text.slice(prev, b.start);
+    prev = b.end;
+  }
+  return changed ? out + text.slice(prev) : text;
+}
+
 export function comparableInput(text: string) {
   return text.replace(/^\/plan(?:\s+|$)/, "").replace(/<attached_images>[\s\S]*?<\/attached_images>/g, "").trim();
+}
+
+export function comparablePromptText(text: unknown) {
+  return comparableInput(stripCompactionRecovery(cleanUserText(text)));
 }
 
 function emptyPrompt(turn: RetryTurn, result: PromptResult | undefined, steps: readonly TurnStep[]) {
@@ -308,7 +341,7 @@ export function createPromptRetries(options: {
         const at = Date.parse(step.created_at!);
         if (!Number.isNaN(at) && (!atOrAfter(at, retry.startedAt) || at > retry.endedAt)) break;
         if (input) {
-          if (comparableInput(cleanUserText(step.content)) !== retry.text) break;
+          if (comparablePromptText(step.content) !== retry.text) break;
           if (first) {
             if (atOrAfter(at, retry.retriedAt)) hidden.add(step);
             break;
@@ -362,7 +395,7 @@ export function createPromptRetries(options: {
     if (cancelled()) return;
     const settled = promptSteps(id, turn);
     if (authRetry ? promptWork(turn, settled) : !emptyPrompt(turn, result, settled)) return;
-    const marker = { base: turn.exportedBaseMax, inputCount: turn.inputCount, text: comparableInput(turn.userText),
+    const marker = { base: turn.exportedBaseMax, inputCount: turn.inputCount, text: comparablePromptText(turn.userText),
       startedAt: Date.parse(turn.startedIso), retriedAt: Date.now(), endedAt: Infinity };
     promptRetries.set(id, [...promptRetries.get(id) ?? [], marker]);
     turn.streamingText = turn.pendingThought = "";

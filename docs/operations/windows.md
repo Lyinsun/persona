@@ -25,7 +25,7 @@ The table below is for Orca; where the herdr engine differs is in the table in t
 | Files: delete with Undo, Replace in move and copy | ✅ | Deleted files and folders go to the user's Recycle Bin through the shell (`IFileOperation`), so Explorer lists them and can restore them too; Undo from the phone or the web puts them back by their `trash_id`, after a restart as well. What the shell would delete for good instead (a network folder, a drive without a Recycle Bin, the Recycle Bin turned off or too small, a path over 259 characters) and a file open in another program are refused and stay where they are. `server/internal/node/trash_windows.go` (#9933) |
 | Port forwarding | ✅ | Win32 calls, no processes spawned: the process tree from a Toolhelp snapshot, listeners from `GetExtendedTcpTable` (#2114, [ports.md](ports.md)). A server whose tree Git Bash broke (`cd x && npm run dev` from Claude Code's Bash tool) is found by the pane its environment names (#9815) |
 | Codex discovery (processes, homes, `--listen` endpoints, which rollouts a process holds open) | ✅ | Win32 calls, no processes spawned: Toolhelp32 and the PEB for `codex.exe`, each one's handle table for its open rollouts ("Codex" below). Compatible Codex forks are still not discovered |
-| Codex desktop App chats: list, state, send text and images | ✅ | Through the App's bus, the named pipe `\\.\pipe\codex-ipc` ("Codex" below) |
+| Codex desktop App chats: list, state, send text and images | ✅ | Through the native queue for text on supported builds, or the App's named pipe `\\.\pipe\codex-ipc` ("Codex" below) |
 | Codex CLI running in a plain terminal | ✅ view, state | Seen as running from the rollout it holds open (working / done as on macOS), so never resumed into a second writer; view only, as on macOS. On a `--listen` app-server it joins like anywhere else |
 | Open an Orca terminal for an Agent | ✅ | PowerShell 7 selected explicitly through the runtime's shell-selection capability; older runtimes are refused before terminal creation. |
 | Processes the node starts itself: managed launchers, `codex` start | ✅ | `osproc.Exec`: Windows has no exec, so it starts a child in the same console and exits with its exit code ("herdr" below). A Codex start's first message is one argument read from its start file, never typed; measured on a real Windows 11 machine on 2026-12-04 ("Codex" below) |
@@ -274,9 +274,10 @@ herdr has a native Windows build since 0.9.5 (ConPTY panes, [official notes](htt
 
   Background shell commands use the same PowerShell 7 resolver: `PERSONA_PWSH` when explicitly set, Herdr's configured
   `pwsh.exe`, PATH, then standard PowerShell 7 installation directories. An invalid explicit path fails without a
-  fallback. Stock native background Codex keeps its direct argv/file-stdin route. The node does not discover or start
-  Git Bash or Windows PowerShell 5. Orca must support explicit shell selection; Herdr App terminals receive PowerShell
-  7 explicitly. Missing support returns an error before terminal creation.
+  fallback. Stock native background Codex keeps its direct argv/file-stdin route. The node does not start Windows
+  PowerShell 5, and starts Git Bash only for a gated skill tool's bash script (see Shell below). Orca must support
+  explicit shell selection; Herdr App terminals receive PowerShell 7 explicitly. Missing support returns an error before
+  terminal creation.
 
   A Claude Code launcher starting from exactly the Windows user home uses Persona's assistant directory instead.
   The CLI kind determines this rule, including custom Claude profiles. Ordinary projects, home subdirectories and
@@ -345,10 +346,13 @@ What the node needs to know about Codex on macOS / Linux comes from `ps`, `lsof`
 - **Which rollouts a process holds open**: its handle table (`NtQueryInformationProcess(ProcessHandleInformation)`); each File handle is duplicated for a moment, and only disk files are asked their path
   (`GetFinalPathNameByHandle`). A Codex App app-server has about 700 handles; one pass takes 3–10 ms. Asking each rollout who holds it instead (`FileProcessIdsUsingFileInformation`, the Restart Manager's `RmGetList`)
   took about 40 ms per file, seconds for a home with a few hundred rollouts. The scan runs every 30 seconds and again right before a resume.
-- **The Codex App** (`codex_desktop_windows.go`): its bus is not `<CODEX_HOME>/ipc/ipc.sock` but one named pipe per user session, `\\.\pipe\codex-ipc` (the App's main process is `ChatGPT.exe`, package `OpenAI.Codex`).
+- **The Codex App** (`codex_desktop_windows.go`): its legacy bus is not `<CODEX_HOME>/ipc/ipc.sock` but one named pipe per user session, `\\.\pipe\codex-ipc` (the App's main process is `ChatGPT.exe`, package `OpenAI.Codex`).
   Frames and methods are the macOS ones. The pipe is looked for in the pipe namespace (`FindFirstFile`), never opened just to see it: `os.Stat` opens it, which takes one of the App's free pipe instances or connects.
   The pipe does not say which Codex home the App uses, so an App chat is one in a home with the App's `.codex-global-state.sqlite` or `.codex-global-state.json`.
   A thread the App has not loaded is opened with `codex://threads/<id>` through `ShellExecute` (no console window), only once `HKEY_CLASSES_ROOT\codex` is a URL protocol with a handler: the package registers it as a packaged app's protocol, with no `shell\open\command`.
+  When the pipe is absent, the node can send text through the running App's native queue. The default Codex home must have App state, and the registered `codex://` handler must match the running package in the node's Windows session.
+  The node checks the bundled CLI for queue support. Opening a thread may bring the App to the foreground. Interrupt still requires the pipe.
+  For a new chat with an explicit model or reasoning effort, the node checks the saved settings in SQLite before sending the first message. If verification fails, the chat may exist without that message.
 - **`personad codex-start`**: npm installs `codex` as `codex.cmd`, and a batch file has `cmd.exe` read its arguments again, the first message among them (quotes, `&`, `%`, line breaks). codex-start runs the `codex.exe` the shim would start
   (with the `CODEX_MANAGED_*` variables its `codex.js` sets); another batch file launcher is refused when there is a message.
 - **A start's first message** (#11145): Orca's pane runs Git Bash, which sources the start file that runs `personad codex-start <file>`; the Herdr App runs that command as program arguments. Either way only
@@ -381,6 +385,11 @@ The desktop app's Code page and a `claude` in an ordinary terminal (Windows Term
 Windows launcher shell scripts use validated PowerShell 7 through `PERSONA_PWSH`, the configured Herdr shell, PATH or
 standard installation locations. These routes do not select Git Bash or Windows PowerShell 5. Native argv paths and
 additional optional POSIX scripts are separate entrypoints; the PS7 carrier and broader script migration are deferred.
+
+A gated skill tool's script (the assistant's command gates, `runGateScript`) is bash, so it runs in Git for Windows'
+`bin\bash.exe` (`osproc.BashCommand`, #33131): `PERSONA_BASH` when set, else the install that holds the first
+`git.exe` on PATH, else `%ProgramFiles%\Git`. Never a bare `bash`, which is WSL's `System32\bash.exe` on a service's
+PATH; without Git Bash the tool returns an error that names Git for Windows.
 
 ## Real-machine checks
 

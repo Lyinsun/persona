@@ -18,6 +18,7 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/screen"
+	"github.com/nwverse/persona/server/internal/testkit/fakeexe"
 )
 
 // Model and effort of a Codex on the terminal route (codex_terminal_modes.go), against a fake herdr whose Codex answers
@@ -595,6 +596,9 @@ func writeFakeCodexBin(t *testing.T, path, body string) string {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
+	}
+	if strings.HasPrefix(body, "#!") {
+		return fakeexe.Write(t, path, body) // <path>.exe on Windows (#32726)
 	}
 	if err := os.WriteFile(path, []byte(body), 0o755); err != nil {
 		t.Fatal(err)

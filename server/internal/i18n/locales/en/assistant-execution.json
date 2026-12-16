@@ -33,6 +33,7 @@
   "reason_not_assistant_capable": "\"{runtime}\" cannot run Persona assistant chats on {machine}.",
   "reason_not_assistant_capable_general": "\"{runtime}\" cannot run Persona assistant chats.",
   "err_channel_runs_nothing": "No runtime speaks what channel \"{channel}\" offers ({offers}), and it has no direct API endpoint.",
+  "err_channel_runtime_unknown": "Channel \"{channel}\" does not run {runtime}. Pick a runtime it runs, or add a protocol {runtime} speaks.",
   "err_rotate_manual": "Channel \"{channel}\" has a key typed in, not one read from a secret provider, so there is nothing to read again. Enter the new key to replace it.",
   "err_pool_role": "Changing execution pools needs full access.",
   "err_pools_off": "Execution pools are off. Turn on the execution-pools module to use pools.",

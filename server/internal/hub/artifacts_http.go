@@ -15,6 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/textfmt"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
@@ -1120,9 +1121,7 @@ func (h *Hub) createArtifactDraft(w http.ResponseWriter, r *http.Request) {
 	if title == "" {
 		title = "Untitled page"
 	}
-	if len(title) > 200 {
-		title = title[:200]
-	}
+	title = textfmt.CutBytes(title, 200)
 	if netLevel == "" {
 		netLevel = h.cfg.Artifacts.effectiveDefaultNetwork()
 	}

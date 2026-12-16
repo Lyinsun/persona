@@ -105,7 +105,7 @@ export function assistantPanel(setup: AssistantSetup, info: AssistantLaunchers |
         models = [followDefaultRow({ id: LAUNCHER_DEFAULT_MODEL_ID, name: t("ui-modelpanel.default_row"), efforts: [] }, defaultRuns, { own: !followed, setting: Boolean(followed) })];
       }
       p.models = models.map((m) => {
-        const unavailable = modelQuotaReason(e.list, m.id);
+        const unavailable = modelQuotaReason(e.list, m.resolved || m.id) ?? modelQuotaReason(e.list, m.id);
         return unavailable ? { ...m, unavailable } : m;
       });
     }

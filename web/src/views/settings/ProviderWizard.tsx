@@ -16,7 +16,7 @@
 // import for itself. Opened from a provider import link (#5420), Add starts on that paste view with the link in it.
 import { ClaudeAPIWarning, useClaudeAPIWarning } from "./ClaudeAPIWarning";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { api, enc, errorText } from "../../lib/api";
+import { api, ApiError, enc, errorText } from "../../lib/api";
 import {
   assignByDefault,
   assignSummary,
@@ -598,6 +598,18 @@ export function ProviderWizard({ existing, onClose, onSaved, draft = null, link 
         onClose();
       }
     } catch (e) {
+      // folded into a channel since the list was read: the hub refuses the alias's edit (400), so say where it is edited
+      // now. Loaded only then, so the wizard's chunk does not take the Channels card along.
+      if (old && e instanceof ApiError && e.status === 400) {
+        const alias = await import("./ChannelAliasNote");
+        const channel = await alias.aliasChannelNow(old.name);
+        if (channel) {
+          alias.launcherWriteFailed(e, channel);
+          onSaved();
+          onClose();
+          return;
+        }
+      }
       setError(errorText(e));
     } finally {
       setBusy(false);
