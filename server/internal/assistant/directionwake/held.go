@@ -35,6 +35,7 @@ type DecisionFacts struct {
 	DueAt       time.Time
 	AskedAt     time.Time
 	AcceptedAt  time.Time
+	MainToldAt  time.Time
 	AgentReply  bool
 	ForBriefing bool
 }
