@@ -150,9 +150,12 @@ func TestCodexRunnerHandoverAcrossNodes(t *testing.T) {
 	fhA.mu.Unlock()
 	t.Cleanup(func() { a.gates().close() })
 
-	p, err := a.spawnAssistantAppServer("codex", "", t.TempDir(), "codex", false, false, "")
+	p, err := a.spawnAssistantAppServer("codex", "", t.TempDir(), "codex", false, false, "", modelExecution{StartupContext: ctx})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if p.model.StartupContext != nil {
+		t.Fatal("resident app-server process model retained StartupContext")
 	}
 	if p.runner == nil || p.runner.runtime != runnerRuntimeCodex {
 		t.Fatalf("not runner-hosted: %+v", p.runner)
