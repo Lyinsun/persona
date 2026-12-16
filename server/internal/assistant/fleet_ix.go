@@ -17,6 +17,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/cardanswer"
 	"github.com/nwverse/persona/server/internal/assistant/cardburst"
 	"github.com/nwverse/persona/server/internal/assistant/codexq"
+	"github.com/nwverse/persona/server/internal/assistant/dispatchcap"
 	"github.com/nwverse/persona/server/internal/assistant/fleetview"
 	"github.com/nwverse/persona/server/internal/assistant/larkfamily"
 	"github.com/nwverse/persona/server/internal/assistant/outboundtext"
@@ -416,22 +417,10 @@ func (s *Service) markTold(ix proto.Interaction) {
 // nodeInteraction is a node's interaction.create: allowed right away when "Always allow in this session" already covers it, else
 // shown and waited for.
 func (s *Service) nodeInteraction(ctx context.Context, ix proto.Interaction) (proto.Resolution, error) {
-	// Display-copy and exact-proposal identity are manager-owned. A runtime
-	// cannot redirect its waiter, forge an owner-action proposal or waive expiry.
-	ix.MirrorOf, ix.MirrorMain = "", false
-	ix.TodoID = ""
-	ix.Delegating, ix.Delegate, ix.PushLevel = false, nil, ""
-	ix.ApprovalBatchID, ix.ApprovalItemID = "", ""
-	ix.OwnerProposal, ix.NoExpiry = false, false
-	ix.OwnerApprovalPhrases = nil
-	ix.NoHandBack = false
-	ix.OutwardWrite = ix.OutwardWrite && ix.Kind == proto.IxPermission
-	if ix.Kind != proto.IxPermission {
-		ix.GatedCommand, ix.MessagePreview = nil, nil
-	}
-	ix.DecisionClass, ix.ContextView, ix.ReadOnlyCommand = "", nil, false
-	ix = ix.WithoutQuestionBodies()
-	ix.SenderOptions, ix.DefaultSender = nil, ""
+	// Only native hook claims can reach the capability check. Never store
+	// them on a card or reuse them in another approval flow.
+	loop, write := dispatchcap.NativeClaims(ix)
+	ix = codexq.StripCardFields(ix)
 	outboundvoice.ScrubIngress(&ix)
 	if reservedCard(ix) {
 		return proto.Resolution{}, errReservedCard
@@ -444,7 +433,9 @@ func (s *Service) nodeInteraction(ctx context.Context, ix proto.Interaction) (pr
 		return r, nil
 	}
 	// Session capabilities decide first, including read-only restrictions. Ambiguous commands still ask.
-	if r, decided, err := s.capabilityDecide(ctx, ix); decided || err != nil {
+	request := ix
+	request.LoopPathsVerified, request.WorkspaceWriteVerified = loop, write
+	if r, decided, err := s.capabilityDecide(ctx, request); decided || err != nil {
 		return r, err
 	}
 	inAssistant := s.ixInAssistant(ctx, ix)
@@ -2307,6 +2298,7 @@ func honest(ix proto.Interaction, r proto.Resolution) proto.Resolution {
 // has a computer terminal to hand back to, a question no more than a permission (#23250), so NoHandBack is always set.
 func (s *Service) ownCard(ctx context.Context, ix proto.Interaction) proto.Interaction {
 	ix = s.resolveInteractionSessionTitle(ctx, ix)
+	ix.LoopPathsVerified, ix.WorkspaceWriteVerified = false, false
 	ix.NoHandBack, ix.ReadOnlyCommand = true, false // only a node's shell card carries the manager's read-only proof
 	if ix.Kind != proto.IxPermission {
 		return ix

@@ -80,7 +80,7 @@ func protectedSpaceDirectory(path string, states ...string) bool {
 			if state == "" {
 				continue
 			}
-			if (base == "assistant" || strings.HasPrefix(base, "assistant-m-")) && SamePath(parent, state) {
+			if (base == "assistant" || strings.HasPrefix(base, "assistant-m-")) && (strings.EqualFold(parent, state) || SamePath(parent, state)) {
 				return true
 			}
 			if identity.IsManagerDirName(base, identity.SpaceHealth) && SamePath(parent, state) ||
@@ -106,6 +106,12 @@ func ProtectedAlias(cwd, expected, name string) bool {
 	if err != nil {
 		return false
 	}
-	rel, err := filepath.Rel(root, cwd)
-	return err == nil && filepath.IsLocal(rel)
+	for dir := filepath.Clean(cwd); ; dir = filepath.Dir(dir) {
+		if strings.EqualFold(dir, root) || SamePath(dir, root) {
+			return true
+		}
+		if filepath.Dir(dir) == dir {
+			return false
+		}
+	}
 }

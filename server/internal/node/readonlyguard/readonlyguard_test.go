@@ -67,3 +67,9 @@ func TestLoopPaths(t *testing.T) {
 		t.Fatal("unexpected loop path proof")
 	}
 }
+
+func TestLoopWithLeadingCommentAndTab(t *testing.T) {
+	if !LoopPaths("Bash", json.RawMessage(`{"command":"# inspect\nfor\tf in a b; do head -n 2 $f; done"}`), t.TempDir()) {
+		t.Fatal("fixed loop not recognized")
+	}
+}

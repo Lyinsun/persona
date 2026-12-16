@@ -180,7 +180,7 @@ func isSameOrDescendant(candidate, root string) bool {
 
 func isStateDirName(name string, stateDirs []StateDirName) bool {
 	for _, d := range stateDirs {
-		if d.stateDirName == name {
+		if strings.EqualFold(d.stateDirName, name) {
 			return true
 		}
 	}
@@ -188,7 +188,7 @@ func isStateDirName(name string, stateDirs []StateDirName) bool {
 }
 
 func isStateRoot(dir, dataClean string, stateDirs []StateDirName) bool {
-	if dataClean != "" && dir == dataClean {
+	if dataClean != "" && strings.EqualFold(dir, dataClean) {
 		return true
 	}
 	return isStateDirName(pathBase(dir), stateDirs)
@@ -217,6 +217,7 @@ func isAssistantRootDir(clean, dataClean string, stateDirs []StateDirName) bool 
 		if parent == dir {
 			return false
 		}
+		// Reserve the entire manager prefix, including future suffix formats.
 		name := strings.ToLower(pathBase(dir))
 		if (name == assistantBase || strings.HasPrefix(name, assistantBase+"-m-")) && isStateRoot(parent, dataClean, stateDirs) {
 			return true

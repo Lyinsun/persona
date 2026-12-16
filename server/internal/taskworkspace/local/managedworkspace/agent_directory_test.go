@@ -3,6 +3,7 @@ package managedworkspace
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/compat"
@@ -79,7 +80,7 @@ func TestAgentDirectoryLinkedRoot(t *testing.T) {
 	if err := os.Symlink(root, alias); err != nil {
 		t.Fatal(err)
 	}
-	if !ProtectedAlias(filepath.Join(root, "nested", "child"), alias, filepath.Base(alias)) || ProtectedAlias(root+"-other", alias, filepath.Base(alias)) {
+	if !ProtectedAlias(filepath.Join(strings.ToUpper(root), "missing", "child"), alias, filepath.Base(alias)) || !ProtectedAlias(filepath.Join(root, "nested", "child"), alias, filepath.Base(alias)) || ProtectedAlias(root+"-other", alias, filepath.Base(alias)) {
 		t.Fatal("incorrect assistant subtree boundary")
 	}
 }

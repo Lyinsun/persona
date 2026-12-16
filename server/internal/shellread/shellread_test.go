@@ -542,3 +542,21 @@ func TestGitHubQuerySpaceSeparatedLongValueFlags(t *testing.T) {
 		}
 	}
 }
+
+func TestLoopFileOptions(t *testing.T) {
+	for _, body := range []string{`head -c 400 "$f"`, `head -n 5 $f`, `tail -n 2 $f`, `jq -r '.name' "$f"`, `jq -ceS '.' "$f"`, `grep -n name "$f"`, `rg -iF name "$f"`, `wc -lc "$f"`} {
+		if !Command("for f in a b; do " + body + "; done") {
+			t.Errorf("refused %s", body)
+		}
+	}
+	for _, body := range []string{`head -c "$f" a`, `tail -n -2 "$f"`, `jq -r "$f" a`, `jq --slurpfile a b . "$f"`, `rg --pre cat a "$f"`, `grep -n "$f" a`, `head -n 5 --flag "$f"`, `head -c $(id) "$f"`} {
+		if Command("for f in 1 2; do " + body + "; done") {
+			t.Errorf("accepted %s", body)
+		}
+	}
+	for _, name := range []string{"fpath", "path", "cdpath", "manpath", "mailpath", "module_path", "argv", "watch", "signals", "histchars", "prompt", "psvar"} {
+		if Command("for " + name + " in a; do cat $" + name + "; done") {
+			t.Errorf("allowed special variable %s", name)
+		}
+	}
+}

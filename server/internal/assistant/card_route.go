@@ -56,17 +56,17 @@ func (s *Service) capabilityDecide(ctx context.Context, ix proto.Interaction) (p
 	if persona && tool == "report_to_supervisor" && !s.reportHasSupervisor(ctx, ix) {
 		return proto.Resolution{}, false, nil
 	}
+	sess, ok := s.nodeSession(s.canonical(ix.MachineID), ix.SessionID)
+	loop, write := dispatchcap.NativeClaims(ix)
+	bound := ok && !persona && sess.Cwd != "" && sess.Cwd == ix.Cwd
 	safe := false
 	if ix.Kind == proto.IxPermission && !persona && tool == "Bash" {
-		// A command from the inbox, or one with no text, is not the level's to settle: whoever answers the card
-		// sees where it came from and what it is.
 		if s.isInboxOrigin(ctx, ix.MachineID, ix.SessionID, false) || bashCommand(ix.ToolInput) == "" {
 			return proto.Resolution{}, false, nil
 		}
-		safe = readonlycmd.SafeCard(ix.ToolInput, ix.Cwd, ix.LoopPathsVerified)
+		safe = !ix.OutwardWrite && ix.GatedCommand == nil && readonlycmd.SafeCard(ix.ToolInput, ix.Cwd, bound && loop)
 	}
-	sess, ok := s.nodeSession(s.canonical(ix.MachineID), ix.SessionID)
-	verified := ok && ix.WorkspaceWriteVerified && sess.PermissionMode != proto.ModePlan && sess.Cwd != "" && sess.Cwd == ix.Cwd
+	verified := bound && write && sess.PermissionMode != proto.ModePlan && !s.isInboxOrigin(ctx, ix.MachineID, ix.SessionID, false) && readonlycmd.WorkspaceShape(tool, ix.ToolInput, ix.Cwd)
 	rule := capabilityadapt.VerifiedRule(level, ix.Kind, tool, persona, safe, verified)
 	var r proto.Resolution
 	switch {

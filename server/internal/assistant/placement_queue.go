@@ -16,6 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/admissionline"
 	"github.com/nwverse/persona/server/internal/assistant/autonomy"
+	"github.com/nwverse/persona/server/internal/assistant/dispatchcap"
 	"github.com/nwverse/persona/server/internal/assistant/launch/launchadapt"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	placementrank "github.com/nwverse/persona/server/internal/assistant/placement"
@@ -885,24 +886,16 @@ func (s *Service) assignPendingPlacementWith(
 		return nil, &placementHTTPError{status: http.StatusUnprocessableEntity, code: "launcher_unavailable", err: err}
 	}
 	resolvedLauncher := cmp.Or(resolved.LegacyLauncher, resolved.Runtime)
+	if mode := dispatchcap.TaskWorkspaceMode(candidate.Capability, resolved, candidate.CallerPermission, candidate.Readonly); mode != "" && !candidate.preservePermission {
+		candidate.Permission, candidate.preservePermission = mode, true
+	}
 	configuredMode := resolved.ConfiguredLegacyMode()
 	if !candidate.preservePermission {
 		if candidate.CallerPermission != nil {
 			candidate.Permission = *candidate.CallerPermission
 			candidate.normalizeReadonlyPermission(readonlyModeOf(s.settings(ctx)))
 		}
-		switch {
-		case candidate.Readonly:
-			if fit.AllowAll() {
-				candidate.Permission = "bypassPermissions"
-			}
-		case configuredMode != "" && fit.SupportsPermissionMode(configuredMode):
-			if candidate.Permission == "" {
-				candidate.Permission = configuredMode
-			}
-		case fit.AllowAllOver(candidate.Permission):
-			candidate.Permission = "bypassPermissions"
-		}
+		candidate.Permission = dispatchcap.TaskDefault(fit, candidate.Readonly, candidate.Permission, configuredMode, nil)
 	}
 	takesModes := models.StartTakesModes(fit.Agent)
 	if !takesModes {

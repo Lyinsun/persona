@@ -515,25 +515,15 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 			t.normalizeReadonlyPermission(readonlyModeOf(s.settings(ctx)))
 		}
 	}
+	if mode := dispatchcap.TaskWorkspaceMode(t.Capability, resolved, t.CallerPermission, t.Readonly); mode != "" && !t.preservePermission {
+		t.Permission, t.preservePermission = mode, true
+	}
 	t.preservePermission = t.preservePermission || (t.CallerPermission != nil && strings.TrimSpace(*t.CallerPermission) != "" && !t.Readonly) // X3/G20: explicit writable caller mode survives allow-all absorption; readonly keeps the ceiling settlement below
 	t.Model = resolved.EffectiveModel()
 	configuredMode := resolved.ConfiguredLegacyMode()
 	delete(params, "permission_mode")
 	if !t.preservePermission {
-		switch {
-		case t.Readonly:
-			// Allow all and the first message's constraint, as for Claude Code: agy's ACP plan mode prompts on every
-			// Bash call (including read-only inspection commands), stalling autonomous tasks. Codex keeps plan.
-			if fit.AllowAll() {
-				t.Permission = "bypassPermissions"
-			}
-		case configuredMode != "" && fit.SupportsPermissionMode(configuredMode):
-			if t.Permission == "" {
-				t.Permission = configuredMode
-			}
-		case fit.AllowAllOver(t.Permission):
-			t.Permission = "bypassPermissions"
-		}
+		t.Permission = dispatchcap.TaskDefault(fit, t.Readonly, t.Permission, configuredMode, nil)
 	}
 	modes := models.StartTakesModes(fit.Agent)
 	if !t.preservePermission && t.CallerPermission != nil && t.Permission == "" && modes {
@@ -838,6 +828,9 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 		mode := t.Permission
 		if dispatchcap.IsPlanCapability(t.Capability) {
 			mode = "plan"
+		}
+		if mode == "" {
+			mode = dispatchcap.TaskWorkspaceMode(t.Capability, resolved, t.CallerPermission, t.Readonly)
 		}
 		if mode == "" {
 			if fit.AllowAll() {

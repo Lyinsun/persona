@@ -71,3 +71,85 @@ func TestFixedReadLoop(t *testing.T) {
 		}
 	}
 }
+
+func TestManagedWorkspaceProofs(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	state := filepath.Join(home, ".persona")
+	for _, dir := range []string{".persona/tracks/alpha/work", ".persona/health/work/reports", "repo/.claude/worktrees/feature", ".persona/tracks/alpha/work/repo/.claude/worktrees/feature"} {
+		t.Run(dir, func(t *testing.T) {
+			cwd := filepath.Join(home, dir)
+			if err := os.MkdirAll(cwd, 0700); err != nil {
+				t.Fatal(err)
+			}
+			for _, name := range []string{"a", "b"} {
+				if err := os.WriteFile(filepath.Join(cwd, name), nil, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, name := range []string{"a", filepath.Join(cwd, "b")} {
+				raw, _ := json.Marshal(map[string]string{"file_path": name})
+				if !WorkspaceTool("Edit", raw, cwd) || !WorkspaceShape("Edit", raw, cwd) {
+					t.Errorf("edit refused for %s", name)
+				}
+			}
+			for _, line := range []string{"cat a > b", "jq -r '.name' a 1> result"} {
+				raw := workspaceInput(line)
+				if !SafeWorkspaceWrite(raw, cwd) || !WorkspaceShape("Bash", raw, cwd) || Safe(raw, cwd) {
+					t.Errorf("invalid output decision for %s", line)
+				}
+			}
+			for _, line := range []string{`for f in a b; do cat "$f"; done`, `for f in a b; do head -c 400 "$f"; jq -r '.name' "$f"; done`, `for f in a b; do grep -n name "$f"; rg -i name "$f"; done`} {
+				raw := workspaceInput(line)
+				if !Safe(raw, cwd) || !SafeForDispatch(raw, cwd, state) || !SafeCard(raw, cwd, true) {
+					t.Errorf("loop refused for %s: %+v / %+v", line, Evaluate(raw, cwd, nil), EvaluateForDispatch(raw, cwd, nil, state))
+				}
+			}
+			for _, name := range []string{"../SPACE.md", "SPACE.md", ".agents/rules", ".claude/settings.json", ".persona/data", ".codex/auth.json", "../../.claude/settings.json", ".git/config", "out:stream"} {
+				if workspaceFile(name, cwd) {
+					t.Errorf("protected path accepted: %s", name)
+				}
+			}
+		})
+	}
+	for _, dir := range []string{".persona/assistant/tmp", ".persona/tracks/alpha", ".persona/health", ".persona/tracks/alpha/work/.claude", "repo/.claude/worktrees/feature/.codex", "repo/.claude/settings"} {
+		cwd := filepath.Join(home, dir)
+		if err := os.MkdirAll(cwd, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if workspaceFile("draft", cwd) {
+			t.Errorf("accepted protected directory %s", dir)
+		}
+	}
+}
+
+func TestWorkspaceProofShape(t *testing.T) {
+	for _, line := range []string{"rm file", "rm file > report", "cat a > ../out", "cat a > .env", "cat a > b; pwd", "cat a > b 2> c", "cat a > $(pwd)"} {
+		if WorkspaceShape("Bash", workspaceInput(line), "project") {
+			t.Errorf("accepted %s", line)
+		}
+	}
+	for path, want := range map[string]bool{`C:\project\file.txt`: true, `C:\other\file.txt`: false, `C:\project\file.txt:secret`: false, `\\server\share\file`: false, `C:\project\..\file`: false} {
+		raw, _ := json.Marshal(map[string]string{"file_path": path})
+		if WorkspaceShape("Edit", raw, `C:\project`) != want {
+			t.Errorf("unexpected result for %s", path)
+		}
+	}
+}
+
+func TestWorkspaceHardLink(t *testing.T) {
+	root := t.TempDir()
+	a := filepath.Join(root, "source")
+	if err := os.WriteFile(a, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if !workspaceFile(a, root) {
+		t.Fatal("ordinary file refused")
+	}
+	if err := os.Link(a, filepath.Join(root, "other")); err != nil {
+		t.Fatal(err)
+	}
+	if workspaceFile(a, root) {
+		t.Fatal("hard link accepted")
+	}
+}

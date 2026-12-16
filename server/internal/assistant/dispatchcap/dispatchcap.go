@@ -119,3 +119,57 @@ func EchoLaunchPermission(params map[string]any, capability, resolvedLegacyMode 
 	mode, _ := params["permission_mode"].(string)
 	return Echo(capability, cmp.Or(mode, resolvedLegacyMode))
 }
+
+// NativeClaims excludes external, folded, gated and outward-facing calls.
+func NativeClaims(ix proto.Interaction) (loop, write bool) {
+	if ix.Kind != proto.IxPermission || ix.OutwardWrite || ix.GatedCommand != nil || ix.Agent != "" || ix.MCPServerName != "" || ix.MCPConfigSource != "" {
+		return false, false
+	}
+	return ix.LoopPathsVerified && ix.ToolName == "Bash", ix.WorkspaceWriteVerified
+}
+
+// TaskWorkspaceMode binds a named workspace grant before launcher defaults
+// are applied, including when a queued task is placed again.
+func TaskWorkspaceMode(request string, r assistantwire.ResolvedLaunchWire, caller *string, readonly bool) string {
+	if readonly || IsPlanCapability(request) || ExplicitCallerPermission(caller) {
+		return ""
+	}
+	named := strings.EqualFold(strings.TrimSpace(request), "workspace")
+	if !named && (r.Capability != "workspace" || r.Sources.Capability == "launcher_default" || r.Sources.Capability == "explicit" || r.Sources.Capability == "") {
+		return ""
+	}
+	if r.LegacyMode == "plan" || r.Capability == "readonly" {
+		return "plan"
+	}
+	if named && r.Runtime == "claude" {
+		return "acceptEdits"
+	}
+	switch r.LegacyMode {
+	case "default", "auto", "acceptEdits":
+		return r.LegacyMode
+	}
+	return "default"
+}
+
+// TaskLauncher supplies the permission features of the selected launcher.
+type TaskLauncher interface {
+	AllowAll() bool
+	AllowAllOver(string) bool
+	SupportsPermissionMode(string) bool
+}
+
+// TaskDefault applies only after explicit grants have been settled. A
+// read-only dispatch retains its independent execution constraint.
+func TaskDefault(fit TaskLauncher, readonly bool, current, configured string, allowFull func() bool) string {
+	switch {
+	case readonly:
+		if fit.AllowAll() {
+			return proto.ModeBypass
+		}
+	case configured != "" && fit.SupportsPermissionMode(configured):
+		return cmp.Or(current, configured)
+	case fit.AllowAllOver(current) && (allowFull == nil || allowFull()):
+		return proto.ModeBypass
+	}
+	return current
+}

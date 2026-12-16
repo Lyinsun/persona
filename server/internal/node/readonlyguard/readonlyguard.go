@@ -7,10 +7,10 @@ package readonlyguard
 import (
 	"encoding/json"
 	"slices"
-	"strings"
 
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/readonlycmd"
+	"github.com/nwverse/persona/server/internal/shellread"
 )
 
 // ToolMatcher registers the built-ins that a readonly dispatch must not execute, plus PowerShell.
@@ -82,7 +82,7 @@ func LoopPaths(tool string, raw json.RawMessage, cwd string) bool {
 	var input struct {
 		Command string `json:"command"`
 	}
-	if json.Unmarshal(raw, &input) != nil || !strings.HasPrefix(strings.TrimSpace(input.Command), "for ") {
+	if json.Unmarshal(raw, &input) != nil || !shellread.IsFixedLoop(input.Command) {
 		return false
 	}
 	return readonlycmd.Safe(raw, cwd)

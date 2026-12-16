@@ -1,7 +1,7 @@
-//go:build !unix
+//go:build !unix && !windows
 
 package readonlycmd
 
 import "os"
 
-func singleLink(os.FileInfo) bool { return false }
+func singleLink(string, os.FileInfo) bool { return false }

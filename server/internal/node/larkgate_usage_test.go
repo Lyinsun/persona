@@ -130,8 +130,7 @@ func TestCommandGateUsageRequiresManagedWrapper(t *testing.T) {
 func TestCommandGateUsageWrapper(t *testing.T) {
 	n, _, cwd := commandGateUsageNode(t)
 	wrapper := filepath.Join(n.assistantBin(cwd), "ats")
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
+	ctx := t.Context()
 	for _, flag := range []string{"--help", "-h", "help", "--version"} {
 		out, err := exec.CommandContext(ctx, wrapper, flag).CombinedOutput()
 		var exit *exec.ExitError
@@ -139,6 +138,7 @@ func TestCommandGateUsageWrapper(t *testing.T) {
 			t.Fatalf("%s output=%q err=%v, want usage and exit 2 without running the skill", flag, out, err)
 		}
 	}
+	t.Setenv("PERSONA_ASSISTANT_BIN", filepath.Dir(wrapper))
 	out, err := exec.CommandContext(ctx, wrapper, "POST", "/tasks", "--help").CombinedOutput()
 	if err != nil || string(out) != "script argument: <POST>\nscript argument: </tasks>\nscript argument: <--help>\n" {
 		t.Fatalf("output=%q err=%v, want the script to receive all three argument words", out, err)

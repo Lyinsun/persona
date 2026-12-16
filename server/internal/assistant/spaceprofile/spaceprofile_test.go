@@ -183,6 +183,8 @@ func TestJudgeAgentWorkdir(t *testing.T) {
 		{"assistant root", "/home/me/.persona/assistant", spaceprofile.WorkdirVerdictRejectAssistant()},
 		{"assistant legacy state", "/home/me/.legacy-state/assistant", spaceprofile.WorkdirVerdictRejectAssistant()},
 		{"assistant manager dir", "/home/me/.persona/assistant-m-0a1b", spaceprofile.WorkdirVerdictRejectAssistant()},
+		{"mixed case state", "/home/me/.PERSONA/AssISTant/child", spaceprofile.WorkdirVerdictRejectAssistant()},
+		{"mixed custom root", "/STATE/Assistant-M-AB/new/child", spaceprofile.WorkdirVerdictRejectAssistant()},
 		{"nested assistant", "/state/assistant/tmp/a", spaceprofile.WorkdirVerdictRejectAssistant()},
 		{"manager child", "/state/assistant-m-ab/work/a", spaceprofile.WorkdirVerdictRejectAssistant()},
 		{"sibling", "/state/assistant-tools/tmp", spaceprofile.WorkdirVerdictAllow()},

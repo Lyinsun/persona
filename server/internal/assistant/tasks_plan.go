@@ -531,20 +531,14 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 				}
 			}
 		}
+		if mode := dispatchcap.TaskWorkspaceMode(t.Capability, resolved, t.CallerPermission, t.Readonly); mode != "" && !t.preservePermission {
+			t.Permission, t.preservePermission = mode, true
+		}
 		if fitOK {
 			if !t.preservePermission && !dispatchcap.ExplicitCallerPermission(t.CallerPermission) {
-				switch {
-				case t.Readonly:
-					if fit.AllowAll() {
-						t.Permission = "bypassPermissions"
-					}
-				case configuredMode != "" && fit.SupportsPermissionMode(configuredMode):
-					if t.Permission == "" {
-						t.Permission = configuredMode
-					}
-				case fit.AllowAllOver(t.Permission) && s.planCallerCapabilityCeiling(ctx, machine, sessionID) >= dispatchcap.PlanCeilingRank("full"):
-					t.Permission = "bypassPermissions"
-				}
+				t.Permission = dispatchcap.TaskDefault(fit, t.Readonly, t.Permission, configuredMode, func() bool {
+					return s.planCallerCapabilityCeiling(ctx, machine, sessionID) >= dispatchcap.PlanCeilingRank("full")
+				})
 			}
 			// Check the caller's choices before saving a plan for a launcher with limited start options.
 			if takesModes = models.StartTakesModes(fit.Agent); !takesModes {

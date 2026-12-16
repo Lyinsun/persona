@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 func TestWorkspaceReceipt(t *testing.T) {
@@ -90,5 +91,33 @@ func TestEchoLaunchPermission(t *testing.T) {
 				t.Fatalf("EchoLaunchPermission = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestWorkspaceSettlement(t *testing.T) {
+	r := assistantwire.ResolvedLaunchWire{Capability: "workspace", Runtime: "claude", LegacyMode: "acceptEdits"}
+	for _, source := range []string{"explicit", "preset", "space_default"} {
+		r.Sources.Capability = source
+		request := ""
+		if source == "explicit" {
+			request = "workspace"
+		}
+		if got := TaskWorkspaceMode(request, r, nil, false); got != "acceptEdits" {
+			t.Errorf("%s: %q", source, got)
+		}
+		if got := TaskWorkspaceMode(request, r, nil, true); got != "" {
+			t.Errorf("overrode read-only with %s", got)
+		}
+	}
+}
+
+func TestOnlyNativePermissionClaims(t *testing.T) {
+	for _, ix := range []proto.Interaction{
+		{Kind: proto.IxPlan}, {Kind: proto.IxPermission, Agent: "codex"}, {Kind: proto.IxPermission, OutwardWrite: true}, {Kind: proto.IxPermission, GatedCommand: &proto.GatedCommandSummary{}}, {Kind: proto.IxPermission, MCPServerName: "external"},
+	} {
+		ix.ToolName, ix.LoopPathsVerified, ix.WorkspaceWriteVerified = "Bash", true, true
+		if loop, write := NativeClaims(ix); loop || write {
+			t.Fatalf("trusted external claim: %+v", ix)
+		}
 	}
 }

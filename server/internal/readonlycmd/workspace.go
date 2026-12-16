@@ -13,82 +13,128 @@ import (
 // SafeWorkspaceWrite runs on the executing computer. It never contributes
 // to Safe, which grants no file output even for a workspace inspection.
 func SafeWorkspaceWrite(raw json.RawMessage, cwd string) bool {
-	value, ok := shellread.InputCommand(raw, false)
-	var line string
-	if !ok || json.Unmarshal(value, &line) != nil {
-		return false
-	}
-	words, target, ok := shellread.OutputQuery(line)
+	words, target, ok := outputQuery(raw)
 	if !ok || !workspaceFile(target, cwd) {
 		return false
 	}
+	physical, ok := localScope(cwd)
+	if !ok {
+		return false
+	}
+	physical.strictWorkspace = true
+	lexical := scope{rootHint: cwd}
+	return lexical.safeReadonlySegment(words, cwd) && physical.safeReadonlySegment(words, physical.root)
+}
+
+func outputQuery(raw json.RawMessage) ([]string, string, bool) {
+	value, ok := shellread.InputCommand(raw, false)
+	var line string
+	if !ok || json.Unmarshal(value, &line) != nil {
+		return nil, "", false
+	}
+	words, target, ok := shellread.OutputQuery(line)
+	if !ok {
+		return nil, "", false
+	}
 	switch words[0] {
 	case "cat", "jq", "wc", "grep", "rg", "head", "tail", "stat", "pwd", "ls", "git":
-	default:
-		return false
+		return words, target, true
 	}
-	root, err := filepath.EvalSymlinks(cwd)
-	if err != nil {
-		return false
+	return nil, "", false
+}
+
+// WorkspaceShape rechecks the request without resolving a remote filesystem.
+func WorkspaceShape(tool string, raw json.RawMessage, cwd string) bool {
+	win := hasWindowsDrivePrefix(cwd)
+	if win {
+		cwd = normalizeReadonlySlash(cwd)
 	}
-	lexical := scope{rootHint: cwd}
-	physical := scope{root: root, strictWorkspace: true}
-	return lexical.safeReadonlySegment(words, cwd) && physical.safeReadonlySegment(words, root)
+	var target string
+	var ok bool
+	if tool == "Bash" {
+		var words []string
+		words, target, ok = outputQuery(raw)
+		lexical := scope{rootHint: cwd}
+		if !ok || !lexical.safeReadonlySegment(words, cwd) {
+			return false
+		}
+	} else {
+		target, ok = nativeTarget(tool, raw)
+	}
+	if win {
+		target = normalizeReadonlySlash(target)
+	}
+	if cwd != "/" && strings.HasPrefix(target, strings.TrimSuffix(cwd, "/")+"/") {
+		target = target[len(strings.TrimSuffix(cwd, "/"))+1:]
+	}
+	return ok && safeRelativeFile(target)
 }
 
 // WorkspaceTool verifies only the native tools with one unambiguous path.
 func WorkspaceTool(tool string, raw json.RawMessage, cwd string) bool {
+	if tool == "Bash" {
+		return SafeWorkspaceWrite(raw, cwd)
+	}
+	target, ok := nativeTarget(tool, raw)
+	return ok && workspaceFile(target, cwd)
+}
+
+func nativeTarget(tool string, raw json.RawMessage) (string, bool) {
 	key := "file_path"
 	switch tool {
-	case "Bash":
-		return SafeWorkspaceWrite(raw, cwd)
 	case "Edit", "Write", "MultiEdit":
 	case "NotebookEdit":
 		key = "notebook_path"
 	default:
-		return false
+		return "", false
 	}
 	if !json.Valid(raw) {
-		return false
+		return "", false
 	}
 	d := json.NewDecoder(bytes.NewReader(raw))
 	if tok, err := d.Token(); err != nil || tok != json.Delim('{') {
-		return false
+		return "", false
 	}
 	var target string
 	found := false
 	for d.More() {
 		k, err := d.Token()
 		if err != nil {
-			return false
+			return "", false
 		}
 		name, ok := k.(string)
 		if !ok {
-			return false
+			return "", false
 		}
 		switch strings.ToLower(name) {
 		case "file_path", "notebook_path", "path", "cwd":
 			if name != key || found || d.Decode(&target) != nil {
-				return false
+				return "", false
 			}
 			found = true
 		default:
 			if d.Decode(new(json.RawMessage)) != nil {
-				return false
+				return "", false
 			}
 		}
 	}
-	return found && workspaceFile(target, cwd)
+	return target, found
 }
 
 // Reject aliases even when they currently resolve inside the workspace.
 // A missing leaf is allowed only beneath an existing directory.
 func workspaceFile(name, cwd string) bool {
-	if !filepath.IsAbs(cwd) || cwd != filepath.Clean(cwd) || filepath.Dir(cwd) == cwd || name == "" || strings.TrimSpace(name) != name || strings.ContainsAny(name, "\x00\r\n\\:") || name != filepath.Clean(name) {
+	cwd = filepath.FromSlash(cwd)
+	name = filepath.FromSlash(name)
+	if !filepath.IsAbs(cwd) || cwd != filepath.Clean(cwd) || filepath.Dir(cwd) == cwd || name != filepath.Clean(name) || isUnsafeCrossOSOrUNCPath(name) || isUnsafeCrossOSOrUNCPath(cwd) {
+		return false
+	}
+	if volume := filepath.VolumeName(name); volume != "" && (!hasWindowsDrivePrefix(volume) || !filepath.IsAbs(name)) {
 		return false
 	}
 	root, err := filepath.EvalSymlinks(cwd)
-	if err != nil || protected(root) || protected(cwd) || filepath.Dir(root) == root {
+	policy := scope{root: root}
+	if err != nil || protected(policy.mask(root)) || protected(scope{rootHint: cwd}.mask(cwd)) || filepath.Dir(root) == root {
 		return false
 	}
 	rel := name
@@ -98,19 +144,26 @@ func workspaceFile(name, cwd string) bool {
 			return false
 		}
 	}
-	if !filepath.IsLocal(rel) || readonlyGuardedDir(rel) {
+	if !safeRelativeFile(filepath.ToSlash(rel)) {
 		return false
-	}
-	for _, part := range strings.Split(filepath.ToSlash(rel), "/") {
-		if strings.HasPrefix(part, ".") || strings.HasSuffix(part, ".") || strings.HasSuffix(part, " ") || strings.EqualFold(part, "CLAUDE.md") || strings.EqualFold(part, "AGENTS.md") {
-			return false
-		}
 	}
 	target := filepath.Join(root, rel)
 	parent, err := filepath.EvalSymlinks(filepath.Dir(target))
-	if err != nil || parent != filepath.Dir(target) || protected(target) {
+	if err != nil || parent != filepath.Dir(target) || protected(policy.mask(target)) {
 		return false
 	}
 	info, err := os.Lstat(target)
-	return os.IsNotExist(err) || err == nil && info.Mode().IsRegular() && singleLink(info)
+	return os.IsNotExist(err) || err == nil && info.Mode().IsRegular() && singleLink(target, info)
+}
+
+func safeRelativeFile(rel string) bool {
+	if rel == "" || strings.TrimSpace(rel) != rel || strings.ContainsAny(rel, "\x00\r\n\\:") || !filepath.IsLocal(rel) || readonlyGuardedDir(rel) {
+		return false
+	}
+	for _, part := range strings.Split(filepath.ToSlash(rel), "/") {
+		if part == "" || strings.HasPrefix(part, ".") || strings.HasSuffix(part, ".") || strings.HasSuffix(part, " ") || strings.EqualFold(part, "CLAUDE.md") || strings.EqualFold(part, "AGENTS.md") || strings.EqualFold(part, "SPACE.md") {
+			return false
+		}
+	}
+	return true
 }
