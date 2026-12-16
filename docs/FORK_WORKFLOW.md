@@ -134,7 +134,7 @@ git worktree remove /tmp/persona-cherrypick
 | `2` | 参数错误或非法选项组合（如 `--deploy --skip-web`、互斥模式、非法 `--ref`） |
 | `3` | Fork 远端 URL 白名单校验失败（Fail-Closed） |
 | `4` | 缺少 `--confirm-manual` 或检测到自动调度环境变量 |
-| `129` / `130` / `143` | 常规区间收到 `HUP` / `INT` / `TERM` 信号并完成对应阶段恢复后退出（注：在关键数据库/文件恢复区间内信号会暂缓至区间结束，避免半途破坏数据一致性） |
+| `129` / `130` / `143` | 收到 `HUP` / `INT` / `TERM` 信号并完成对应阶段清理/恢复后按对应信号码退出（在初次停服登记与数据库/文件恢复及验活保护区内信号会被暂存，保护区到达一致终态后统一消费并按信号退出） |
 
 ### 标准上线 4 步流程（二进制与 E2E 源码同步锁定至同一 `TARGET_SHA`）
 
@@ -165,7 +165,7 @@ git worktree remove /tmp/persona-e2e-wt
 
 ### 版本化快照结构与真实回滚语义
 
-每次 `--deploy` 确认停服（要求 `systemctl stop` 返回 `0` 且 `personad.socket` 与 `personad.service` 均为 `STOPPED`）后，会在 `~/.persona-hub/backup-fork/<YYYYMMDD-HHMMSS>/` 创建快照并立即用同一校验函数自检通过（默认保留最近 5 份带 `COMPLETE` 的时间戳快照，不自动删除 `pre-rollback-*`）：
+每次 `--deploy` 确认停服（要求 `systemctl stop` 返回 `0` 且 `personad.socket` 与 `personad.service` 均为 `STOPPED`）后，会在 `~/.persona-hub/backup-fork/<YYYYMMDD-HHMMSS>/` 创建快照；先使用同一校验函数完成全部组件与 `sha256sum --strict -c` 64 位摘要自验，**自验通过后才原子发布 `COMPLETE` 标记**（默认保留最近 5 份带 `COMPLETE` 的时间戳快照，不自动删除 `pre-rollback-*`）：
 
 - **全部强制必需文件**：`COMPLETE`、`MANIFEST.json`（`format_version: 1`、`has_web: true`）、`SHA256SUMS`（覆盖全部组件与 `MANIFEST.json`，一不多一不少）、`version`、`commit`、`databases`、`dbs_backed`（与 `MANIFEST.json` 集合一致，必含核心库 `persona`）、`personad`、`personad.devbox2`、`home.tgz`、`web.tgz`，以及各业务库的 `<db>.dump`、`<db>.props`、`<db>.migrations`。
 - **部署失败处理**：

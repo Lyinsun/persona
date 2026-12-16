@@ -280,7 +280,7 @@ EOF
   : > "$envdir/logs/systemctl.log"
   : > "$envdir/logs/pg.log"
 
-  # mock systemctl（支持 show ActiveState 与精准停服时刻故障注入）
+  # mock systemctl（支持 show ActiveState 与精准停服时刻故障/信号注入）
   cat > "$envdir/bin/systemctl" <<EOF
 #!/usr/bin/env bash
 echo "\$*" >> "$envdir/logs/systemctl.log"
@@ -299,6 +299,11 @@ case "\$*" in
       exit 1
     fi
     echo "stopped" > "$envdir/service.state"
+    # 模拟停服生效但在返回阶段登记前收到 SIGTERM（R3-02）
+    if [ "\${MOCK_SIGTERM_ON_FIRST_STOP:-0}" = "1" ] && [ ! -f "$envdir/stop.sig.sent" ]; then
+      touch "$envdir/stop.sig.sent"
+      kill -TERM "\$PPID" 2>/dev/null || true
+    fi
     exit 0
     ;;
   *"start"*)
@@ -351,7 +356,13 @@ if [ "\${MOCK_HEALTH_FAIL_NEW:-0}" = "1" ] && [ "\$local_v" != "$old_ver" ]; the
   printf '{"version":"broken"}\n200'
   exit 0
 fi
-if [ "\${MOCK_HEALTH_FAIL_AFTER_RB:-0}" = "1" ] && grep -q 'rollback' "$envdir/logs/pg.log" 2>/dev/null; then
+if [ "\${MOCK_HEALTH_FAIL_AFTER_RB:-0}" = "1" ] && grep -q '^rollback_pg_restore:' "$envdir/logs/pg.log" 2>/dev/null; then
+  if [ "\${MOCK_SIGTERM_IN_RB_VERIFY:-0}" = "1" ] && [ ! -f "$envdir/rbverify.sig.sent" ]; then
+    touch "$envdir/rbverify.sig.sent"
+    # 向祖父进程（deploy 主进程，因为 curl 在命令替换子 shell 内）发 SIGTERM（R3-03）
+    main_pid=\$(cat "$envdir/main.pid" 2>/dev/null || true)
+    [ -n "\$main_pid" ] && kill -TERM "\$main_pid" 2>/dev/null || true
+  fi
   if [ "\$out_file" = "/dev/null" ]; then printf '503'; exit 0; fi
   printf '{"version":"still-broken"}\n503'
   exit 0
@@ -382,7 +393,7 @@ esac
 EOF
   chmod 755 "$envdir/bin/curl"
 
-  # mock pgx
+  # mock pgx（dropdb/createdb/psql 主动消耗 stdin 模拟 docker exec -i，R3-01）
   cat > "$envdir/bin/pgx" <<EOF
 #!/usr/bin/env bash
 echo "\$*" >> "$envdir/logs/pg.log"
@@ -392,6 +403,7 @@ if [ "\${MOCK_PG_UNREACHABLE:-0}" = "1" ]; then
 fi
 case "\$cmd" in
   psql)
+    cat >/dev/null
     sql="\${*: -1}"
     if [[ "\$sql" == *"select datname from pg_database"* ]]; then
       printf 'persona\npersona_manager\n'
@@ -414,6 +426,7 @@ case "\$cmd" in
     exit 0
     ;;
   pg_dump)
+    cat >/dev/null
     if [ "\${MOCK_PG_DUMP_FAIL:-0}" = "1" ]; then
       exit 1
     fi
@@ -430,19 +443,25 @@ case "\$cmd" in
       grep -q "MOCK_PG_DUMP_PAYLOAD"
       exit \$?
     fi
-    echo "rollback_pg_restore" >> "$envdir/logs/pg.log"
+    target_db=""
+    prev=""
+    for a in "\$@"; do
+      if [ "\$prev" = "-d" ]; then target_db="\$a"; break; fi
+      prev="\$a"
+    done
+    echo "rollback_pg_restore:\${target_db:-unknown}" >> "$envdir/logs/pg.log"
     if [ "\${MOCK_PG_RESTORE_FAIL:-0}" = "1" ]; then
       exit 1
     fi
-    # 仅在第一次（目标快照）回滚时失败，第二次（恢复点）成功
     if [ "\${MOCK_PG_RESTORE_FAIL_FIRST_ONLY:-0}" = "1" ]; then
-      cnt=\$(grep -c '^rollback_pg_restore$' "$envdir/logs/pg.log" || true)
+      cnt=\$(grep -c '^rollback_pg_restore:' "$envdir/logs/pg.log" || true)
       if [ "\$cnt" -eq 1 ]; then exit 1; fi
     fi
     cat >/dev/null
     exit 0
     ;;
   dropdb|createdb)
+    cat >/dev/null
     exit 0
     ;;
 esac
@@ -552,20 +571,21 @@ else
   fail "mock backup pg_dump failure" "rc=$rc svc=$(cat "$e/service.state") complete=$complete_cnt"
 fi
 
-# 5f. 切换阶段 devbox2 替换失败 -> 触发完整回滚（验证本地/远端/网页/DB 均已恢复）（R2-14）
+# 5f. 切换阶段 devbox2 替换失败 -> 触发完整回滚（验证本地/远端/网页/双业务库 persona + persona_manager 全恢复，R3-01）
 e=$(setup_mock_env "switch-fail")
 old_v=$(cat "$e/old.ver")
 rc=0; MOCK_SSH_FAIL_MV=1 run_mock_deploy "$e" "$e/out.txt" --deploy --confirm-manual || rc=$?
 cur_v=$("$e/ph/bin/personad" --version)
 d2_v=$("$e/d2/.persona-hub/bin/personad" --version)
-restore_cnt=$(grep -c '^rollback_pg_restore$' "$e/logs/pg.log" || true)
 if [ "$rc" -ne 0 ] && [ "$(cat "$e/service.state")" = "active" ] && \
    [ "$cur_v" = "$old_v" ] && [ "$d2_v" = "$old_v" ] && \
-   grep -q 'old-web-marker' "$e/ph/web/index.html" && [ "$restore_cnt" -ge 1 ] && \
+   grep -q 'old-web-marker' "$e/ph/web/index.html" && \
+   grep -qx 'rollback_pg_restore:persona' "$e/logs/pg.log" && \
+   grep -qx 'rollback_pg_restore:persona_manager' "$e/logs/pg.log" && \
    grep -q 'rolled_back' "$e/out.txt"; then
-  pass "mock cutover failure performs full rollback (local/d2/web/DB verified)"
+  pass "mock cutover failure performs full rollback including BOTH persona & persona_manager under stdin-consuming pgx (R3-01)"
 else
-  fail "mock cutover failure" "rc=$rc cur=$cur_v d2=$d2_v restore_cnt=$restore_cnt out=$(cat "$e/out.txt")"
+  fail "mock cutover failure" "rc=$rc cur=$cur_v d2=$d2_v pg_restores=$(grep '^rollback_pg_restore:' "$e/logs/pg.log" | tr '\n' ',') out=$(cat "$e/out.txt")"
 fi
 
 # 5g. 健康接口返回 HTTP 503 但含有效 JSON -> verify_live 必须拒绝并触发回滚（R2-12）
@@ -694,6 +714,53 @@ if [ "$rc" -ne 0 ] && [ "$(cat "$e_rb/service.state")" = "stopped" ] && grep -q 
   pass "mock manual --rollback double failure keeps service confirmed stopped (R2-02)"
 else
   fail "mock manual --rollback double failure" "rc=$rc svc=$(cat "$e_rb/service.state") out=$(cat "$e_rb/rb-dbl.out")"
+fi
+
+# 5q. 初次停服生效瞬间收到 SIGTERM -> 阶段已登记且自动恢复旧服务、返回 143（R3-02）
+e=$(setup_mock_env "sigterm-first-stop")
+rc=0; MOCK_SIGTERM_ON_FIRST_STOP=1 run_mock_deploy "$e" "$e/out.txt" --deploy --confirm-manual || rc=$?
+if [ "$rc" -eq 143 ] && [ "$(cat "$e/service.state")" = "active" ]; then
+  pass "mock SIGTERM right at first stop completes stage registration & restores old service (R3-02, rc=143)"
+else
+  fail "mock SIGTERM at first stop" "rc=$rc svc=$(cat "$e/service.state") out=$(cat "$e/out.txt")"
+fi
+
+# 5r. 恢复启动后的验活期间再次收到 SIGTERM -> 不绕过终态停服（R3-03）
+e=$(setup_mock_env "sigterm-rb-verify")
+set +e
+(
+  echo "$BASHPID" > "$e/main.pid"
+  MOCK_HEALTH_FAIL_NEW=1 MOCK_HEALTH_FAIL_AFTER_RB=1 MOCK_SIGTERM_IN_RB_VERIFY=1 \
+    PERSONA_TEST_FAKE_BUILD=1 \
+    PERSONA_SYSTEMCTL_BIN="$e/bin/systemctl" \
+    PERSONA_CURL_BIN="$e/bin/curl" \
+    PERSONA_PGX_BIN="$e/bin/pgx" \
+    PERSONA_SSH_BIN="$e/bin/ssh" \
+    PERSONA_SCP_BIN="$e/bin/scp" \
+    PERSONA_VERIFY_TIMEOUT=3 \
+    PERSONA_VERIFY_INTERVAL=1 \
+    PERSONA_MIN_FREE_KB=1024 \
+    exec "$DEPLOY_SCRIPT" --no-fetch --no-notify --repo "$e/repo" --persona-home "$e/ph" --state-dir "$e/state" --deploy --confirm-manual
+) >"$e/out.txt" 2>&1 </dev/null
+rc=$?
+set -e
+if [ "$rc" -ne 0 ] && [ -f "$e/rbverify.sig.sent" ] && [ "$(cat "$e/service.state")" = "stopped" ] && grep -q '服务已确认停止' "$e/out.txt"; then
+  pass "mock SIGTERM during rollback verify still executes final enforce_stopped_on_failure (R3-03)"
+else
+  fail "mock SIGTERM in rollback verify" "rc=$rc sig_sent=$([ -f "$e/rbverify.sig.sent" ] && echo yes || echo no) svc=$(cat "$e/service.state") out=$(cat "$e/out.txt")"
+fi
+
+# 5s. 保留全部文件名但将一条 SHA256 摘要破坏为异常格式（63位）-> 停服前必须拒跑（R3-04）
+e="$TMP_ROOT/mock-deploy-ok"
+bk_valid=$(ls -1d "$e/ph/backup-fork/"[0-9]* | head -n 1)
+cp -a "$bk_valid" "$e/ph/backup-fork/bad-hex"
+sed -i 's/^[0-9a-f]\{64\}  version$/deadbeef  version/' "$e/ph/backup-fork/bad-hex/SHA256SUMS"
+: > "$e/logs/systemctl.log"
+rc=0; run_mock_deploy "$e" "$e/rb-badhex.out" --rollback "$e/ph/backup-fork/bad-hex" --confirm-manual || rc=$?
+if [ "$rc" -eq 1 ] && [ "$(grep -c 'stop' "$e/logs/systemctl.log" || true)" -eq 0 ]; then
+  pass "mock snapshot with malformed SHA256 digest (all filenames intact) rejected pre-stop (R3-04)"
+else
+  fail "mock malformed SHA256 digest" "rc=$rc out=$(cat "$e/rb-badhex.out")"
 fi
 
 # 5p. 完整快照手工 --rollback 成功 -> 建 pre-rollback 恢复点、保留未知库不改名、成功恢复旧版本

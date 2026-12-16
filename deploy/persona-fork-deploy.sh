@@ -328,7 +328,18 @@ enter_critical_section() {
 }
 
 leave_critical_section() {
+  local consume=${1:-1}
   install_default_signal_traps
+  if [ "$consume" = 1 ] && [ -n "$PENDING_SIG" ]; then
+    local sig="$PENDING_SIG"
+    PENDING_SIG=""
+    TERMINATION_REASON="响应暂存信号 $sig"
+    case "$sig" in
+      HUP)  exit 129 ;;
+      INT)  exit 130 ;;
+      TERM) exit 143 ;;
+    esac
+  fi
 }
 
 # ---------- 飞书通知（密钥经 stdin/fd 传递，不出现在命令行或日志） ----------
@@ -439,7 +450,12 @@ pgx() {
   fi
 }
 
-psql_q() { pgx psql -U persona -d "$1" -v ON_ERROR_STOP=1 -Atc "$2"; }
+# 非流式数据库命令显式隔离标准输入，杜绝 docker exec -i 消费外层循环输入（R3-01）
+pgx_nostdin() {
+  pgx "$@" </dev/null
+}
+
+psql_q() { pgx_nostdin psql -U persona -d "$1" -v ON_ERROR_STOP=1 -Atc "$2"; }
 db_list() { psql_q postgres "select datname from pg_database where not datistemplate order by 1"; }
 
 migrations_list() {
@@ -564,15 +580,20 @@ verify_live() {
   return 1
 }
 
-# ---------- 三位一体快照契约：创建、验证与恢复严格一致（R2-03） ----------
+# ---------- 三位一体快照契约：创建、验证与恢复严格一致（R2-03 & R3-04 & R3-06） ----------
+# 参数：bk [require_complete=1]
 validate_backup_dir() {
-  local bk=$1
+  local bk=$1 require_complete=${2:-1}
   if [ ! -d "$bk" ]; then
     echo "ERROR: 备份目录不存在: $bk" >&2
     return 1
   fi
   local req
-  for req in COMPLETE MANIFEST.json SHA256SUMS version commit databases dbs_backed personad personad.devbox2 home.tgz web.tgz; do
+  if [ "$require_complete" = 1 ] && [ ! -f "$bk/COMPLETE" ]; then
+    echo "ERROR: 备份快照不完整，缺少必需文件: $bk/COMPLETE" >&2
+    return 1
+  fi
+  for req in MANIFEST.json SHA256SUMS version commit databases dbs_backed personad personad.devbox2 home.tgz web.tgz; do
     if [ ! -f "$bk/$req" ]; then
       echo "ERROR: 备份快照不完整，缺少必需文件: $bk/$req" >&2
       return 1
@@ -612,42 +633,45 @@ for c in comps:
     if "/" in c or ".." in c or not (bk / c).is_file():
         sys.exit(f"missing or unsafe backup component: {c}")
 
-# 强核验 SHA256SUMS 覆盖全部组件 + MANIFEST.json，一不多一不少
+# R3-04：逐行强核验 64 位十六进制 SHA256 摘要 + 合法文件名，覆盖全部组件 + MANIFEST.json
 sum_files = []
-for line in (bk / "SHA256SUMS").read_text(encoding="utf-8").splitlines():
-    line = line.strip()
-    if not line:
-        continue
-    parts = line.split(None, 1)
-    if len(parts) != 2:
-        sys.exit(f"malformed SHA256SUMS line: {line}")
-    fname = parts[1].lstrip("*")
+for raw_line in (bk / "SHA256SUMS").read_text(encoding="utf-8").splitlines():
+    if not raw_line:
+        sys.exit("empty line in SHA256SUMS")
+    m_line = re.fullmatch(r"([0-9a-fA-F]{64}) [ *]([^\s/]+)", raw_line)
+    if not m_line:
+        sys.exit(f"malformed SHA256SUMS entry: {raw_line}")
+    fname = m_line.group(2)
+    if ".." in fname:
+        sys.exit(f"unsafe filename in SHA256SUMS: {fname}")
     sum_files.append(fname)
 expected_sum_files = expected_comps | {"MANIFEST.json"}
 if set(sum_files) != expected_sum_files or len(sum_files) != len(expected_sum_files):
     sys.exit(f"SHA256SUMS entries mismatch: got={sorted(sum_files)} expected={sorted(expected_sum_files)}")
 PY
   then
-    echo "ERROR: 备份 MANIFEST.json / 清单 / SHA256SUMS 覆盖校验失败: $bk" >&2
+    echo "ERROR: 备份 MANIFEST.json / 清单 / SHA256SUMS 格式或覆盖校验失败: $bk" >&2
     return 1
   fi
 
-  if ! ( cd "$bk" && sha256sum -c SHA256SUMS >/dev/null 2>&1 ); then
-    echo "ERROR: 备份目录 SHA256SUMS 内容校验失败（文件损坏或被篡改）: $bk" >&2
+  # R3-04：使用 --strict 拒绝任何格式异常行
+  if ! ( cd "$bk" && sha256sum --strict -c SHA256SUMS >/dev/null 2>&1 ); then
+    echo "ERROR: 备份目录 SHA256SUMS --strict 内容校验失败（文件损坏、格式异常或被篡改）: $bk" >&2
     return 1
   fi
 
   tar -tzf "$bk/home.tgz" >/dev/null || { echo "ERROR: 无法读取 $bk/home.tgz" >&2; return 1; }
   tar -tzf "$bk/web.tgz" >/dev/null || { echo "ERROR: 无法读取 $bk/web.tgz" >&2; return 1; }
 
-  local db
-  while IFS= read -r db; do
+  local val_dbs=() db
+  mapfile -t val_dbs < "$bk/dbs_backed"
+  for db in "${val_dbs[@]}"; do
     [ -n "$db" ] || continue
     pgx pg_restore -l < "$bk/$db.dump" >/dev/null || {
       echo "ERROR: pg_restore -l 无法读取 $bk/$db.dump" >&2
       return 1
     }
-  done < "$bk/dbs_backed"
+  done
 
   return 0
 }
@@ -726,25 +750,23 @@ pathlib.Path(sys.argv[1]).write_text(json.dumps(manifest, indent=2) + "\n", enco
 PY
 
   ( cd "$bk" && sha256sum "${components[@]}" MANIFEST.json > SHA256SUMS ) || return 1
-  date -u '+%Y-%m-%dT%H:%M:%SZ' > "$bk/COMPLETE" || return 1
 
-  # 创建完成后复用同一份校验函数自验通过才放行（R2-03）
-  validate_backup_dir "$bk" || return 1
+  # R3-06：先自验除 COMPLETE 外全部组件，通过后再原子发布 COMPLETE 标记
+  validate_backup_dir "$bk" 0 || return 1
+  date -u '+%Y-%m-%dT%H:%M:%SZ' > "$bk/COMPLETE.tmp" || return 1
+  mv -f "$bk/COMPLETE.tmp" "$bk/COMPLETE" || return 1
   return 0
 }
 
-# ---------- 统一回滚引擎（R2-01/R2-02/R2-11） ----------
+# ---------- 统一回滚引擎（调用方负责包裹关键保护区，R3-01 & R3-03） ----------
 RB_ERR=()
 rollback_from_dir() {
   local bk=$1 why=$2 restore_web=${3:-1} rename_unknown_dbs=${4:-0}
-  enter_critical_section
   log "rollback_from_dir: bk=$bk reason=$why restore_web=$restore_web rename_unknown=$rename_unknown_dbs"
   RB_ERR=()
 
-  # R2-01：必须确认 socket 和 service 均已 STOPPED，绝不在状态未知时动文件或数据库
   if ! stop_and_confirm_stopped; then
     RB_ERR+=("无法确认停服（$STOP_ERR），未改动文件与数据库")
-    leave_critical_section
     return 1
   fi
 
@@ -787,9 +809,11 @@ rollback_from_dir() {
     RB_ERR+=("数据目录未恢复")
   fi
 
-  local db props enc coll ctype rb_ts rc got_mig want_mig
+  # R3-01：使用 mapfile 读库列表 + pgx_nostdin，杜绝 docker exec -i 吞掉后续库名；严格核对恢复集合
+  local rb_dbs=() restored_dbs=() db props enc coll ctype rb_ts rc got_mig want_mig
+  mapfile -t rb_dbs < "$bk/dbs_backed"
   rb_ts=$(date +%Y%m%d_%H%M%S)
-  while IFS= read -r db; do
+  for db in "${rb_dbs[@]}"; do
     [ -n "$db" ] || continue
     if ! [[ "$db" =~ ^[a-zA-Z0-9_]+$ ]]; then
       RB_ERR+=("非法库名 $db")
@@ -797,8 +821,8 @@ rollback_from_dir() {
     fi
     props=$(cat "$bk/$db.props")
     IFS='|' read -r enc coll ctype <<<"$props"
-    if pgx dropdb -U persona --force --if-exists "$db" && \
-       pgx createdb -U persona -O persona -T template0 -E "$enc" --lc-collate="$coll" --lc-ctype="$ctype" "$db"; then
+    if pgx_nostdin dropdb -U persona --force --if-exists "$db" && \
+       pgx_nostdin createdb -U persona -O persona -T template0 -E "$enc" --lc-collate="$coll" --lc-ctype="$ctype" "$db"; then
       rc=0
       set +e
       pgx pg_restore -U persona -d "$db" --no-owner --exit-on-error < "$bk/$db.dump"
@@ -815,15 +839,23 @@ rollback_from_dir() {
       want_mig=$(cat "$bk/$db.migrations")
       if [ "$got_mig" != "$want_mig" ]; then
         RB_ERR+=("$db 恢复后迁移记录与备份不一致")
+        continue
       fi
+      restored_dbs+=("$db")
     else
       RB_ERR+=("$db 重建失败")
     fi
-  done < "$bk/dbs_backed"
+  done
 
-  local all
+  if [ "${#restored_dbs[@]}" -ne "${#rb_dbs[@]}" ] || \
+     [ "$(printf '%s\n' "${restored_dbs[@]}" | sort)" != "$(printf '%s\n' "${rb_dbs[@]}" | sort)" ]; then
+    RB_ERR+=("实际恢复数据库集合(${restored_dbs[*]:-none})与快照清单(${rb_dbs[*]:-none})不一致")
+  fi
+
+  local all unknown_dbs=()
   if all=$(db_list); then
-    while IFS= read -r db; do
+    mapfile -t unknown_dbs < <(grep -vxFf "$bk/databases" <<<"$all" || true)
+    for db in "${unknown_dbs[@]}"; do
       [ -n "$db" ] || continue
       if [ "$rename_unknown_dbs" = 1 ]; then
         if ! [[ "$db" =~ ^[a-zA-Z0-9_]+$ ]]; then
@@ -834,24 +866,21 @@ rollback_from_dir() {
       else
         log "rollback notice: 检测到快照外数据库 '$db'（手工历史回滚默认保留，不自动改名）"
       fi
-    done < <(grep -vxFf "$bk/databases" <<<"$all" || true)
+    done
   else
     RB_ERR+=("查不到数据库列表，无法核对新增数据库")
   fi
 
   if [ "${#RB_ERR[@]}" -ne 0 ]; then
     log "rollback incomplete: ${RB_ERR[*]}"
-    leave_critical_section
     return 1
   fi
 
   "$SYSTEMCTL_BIN" --user reset-failed personad.service personad.socket 2>/dev/null || true
   if ! "$SYSTEMCTL_BIN" --user start personad.socket personad.service; then
     RB_ERR+=("回滚后 start 失败")
-    leave_critical_section
     return 1
   fi
-  leave_critical_section
   return 0
 }
 
@@ -883,13 +912,15 @@ recover_stopped_backup() {
     result "backup failed: $why；旧服务重启或验活失败（${VERIFY_ERR:-systemctl start 失败}；$FINAL_SVC_NOTE）"
     notify "Persona Fork（devbox1）备份阶段失败且旧服务恢复未通过（$FINAL_SVC_NOTE），请人工介入：$why；${VERIFY_ERR:-systemctl start 失败}。日志：$LOG_FILE"
   fi
-  leave_critical_section
+  leave_critical_section 0
 }
 
+# R3-03：将恢复、验活、终态停服与结果登记整体纳入不可中断保护区
 recover_deploy_rollback() {
   local why=$1
   [ "$RECOVERY_HANDLED" = 1 ] && return 0
   RECOVERY_HANDLED=1
+  enter_critical_section
   local restore_web=0
   [ "$WEB_STAGE" -ge 1 ] && restore_web=1
   if rollback_from_dir "$BK" "$why" "$restore_web" 1 && verify_live "$CUR"; then
@@ -901,18 +932,21 @@ recover_deploy_rollback() {
     result "hub failed: $why；回滚失败（$FINAL_SVC_NOTE）：$err_detail"
     notify "Persona Fork（devbox1）部署失败且回滚未通过（$FINAL_SVC_NOTE），请人工介入：$why；$err_detail。备份：$BK；日志：$LOG_FILE"
   fi
+  leave_critical_section 0
 }
 
 recover_manual_rollback_failure() {
   local why=$1
   [ "$RECOVERY_HANDLED" = 1 ] && return 0
   RECOVERY_HANDLED=1
+  enter_critical_section
   log "recover_manual_rollback_failure: $why (pre_rb_bk=${PRE_RB_BK:-none})"
   if [ -n "$PRE_RB_BK" ] && [ -f "$PRE_RB_BK/COMPLETE" ] && [ -n "$CUR" ]; then
     log "attempting recovery to pre-rollback snapshot $PRE_RB_BK ($CUR)"
     if rollback_from_dir "$PRE_RB_BK" "recover pre-rollback after: $why" 1 0 && verify_live "$CUR"; then
       result "rollback failed ($why); recovered to pre-rollback state $CUR ($PRE_RB_BK)"
       notify "Persona Fork（devbox1）手工回滚失败（$why），已自动恢复至回滚前状态 $CUR。恢复点：$PRE_RB_BK"
+      leave_critical_section 0
       return 0
     fi
   fi
@@ -920,6 +954,7 @@ recover_manual_rollback_failure() {
   enforce_stopped_on_failure
   result "rollback failed ($why); pre-rollback recovery incomplete ($FINAL_SVC_NOTE): $err_detail"
   notify "Persona Fork（devbox1）手工回滚失败且恢复点回退未通过（$FINAL_SVC_NOTE），请人工介入：$why；$err_detail。回滚前恢复点：${PRE_RB_BK:-无}；日志：$LOG_FILE"
+  leave_critical_section 0
 }
 
 on_exit() {
@@ -980,14 +1015,17 @@ if [ "$MODE" = "rollback" ]; then
     CUR=$("$PH/bin/personad" --version 2>/dev/null | head -n 1 || echo "unknown")
   fi
 
-  # R2-01：先严格确认停服，未确认停服禁止建立恢复点或动任何数据
-  if ! stop_and_confirm_stopped; then
-    fail_pre_cutover rollback "无法确认服务已停止（$STOP_ERR），已中止且未改动任何文件或数据库"
-  fi
-
+  # R3-02：将初次停服与恢复阶段登记纳入同一保护区，消除中断窗口
   TS_RB=$(date +%Y%m%d-%H%M%S)
   PRE_RB_BK="$BK_ROOT/pre-rollback-$TS_RB"
+  enter_critical_section
+  if ! stop_and_confirm_stopped; then
+    leave_critical_section 0
+    fail_pre_cutover rollback "无法确认服务已停止（$STOP_ERR），已中止且未改动任何文件或数据库"
+  fi
   DEPLOY_PHASE="ROLLBACK_PREPARING"
+  leave_critical_section 1
+
   if ! create_backup_snapshot "$PRE_RB_BK" "$CUR" "pre-rollback"; then
     TERMINATION_REASON="建立回滚前恢复点 $PRE_RB_BK 失败"
     exit 1
@@ -995,15 +1033,15 @@ if [ "$MODE" = "rollback" ]; then
   log "pre-rollback recovery snapshot ready: $PRE_RB_BK ($CUR)"
 
   DEPLOY_PHASE="ROLLBACK_SWITCHING"
+  enter_critical_section
   if rollback_from_dir "$ROLLBACK_DIR" "manual rollback to $TARGET_VER" 1 0 && verify_live "$TARGET_VER"; then
     DEPLOY_PHASE="ROLLBACK_DONE"
     result "rollback ok -> $TARGET_VER (from $ROLLBACK_DIR; pre_rollback_snapshot=$PRE_RB_BK)"
     notify "Persona Fork（devbox1）手工回滚成功：已恢复到 $TARGET_VER。备份源：$ROLLBACK_DIR；回滚前恢复点：$PRE_RB_BK"
-    if [ -n "$PENDING_SIG" ]; then
-      log "note: 关键恢复区间内曾收到信号 $PENDING_SIG，恢复已完成并验活通过"
-    fi
+    leave_critical_section 1
     exit 0
   else
+    leave_critical_section 0
     TERMINATION_REASON="恢复到 $TARGET_VER 失败（${RB_ERR[*]:-$VERIFY_ERR}）"
     exit 1
   fi
@@ -1317,13 +1355,16 @@ BK="$BK_ROOT/$TS"
 mkdir -p "$BK_ROOT" || fail_pre_cutover backup "创建备份根目录 $BK_ROOT 失败"
 
 # ==============================================================================
-# 步骤 5：严格确认停服并创建版本化完整快照（R2-01 & R2-03）
+# 步骤 5：严格确认停服并登记阶段（同一保护区，消除停服后未登记中断窗口，R3-02）
 # ==============================================================================
 log "stop personad for consistent backup"
+enter_critical_section
 if ! stop_and_confirm_stopped; then
+  leave_critical_section 0
   fail_pre_cutover backup "无法确认停服（$STOP_ERR），已中止且未改动数据"
 fi
 DEPLOY_PHASE="STOPPED_FOR_BACKUP"
+leave_critical_section 1
 
 if ! create_backup_snapshot "$BK" "$CUR" "${CUR_COMMIT:-unknown}"; then
   TERMINATION_REASON="创建停服一致性备份快照 $BK 失败"
