@@ -267,12 +267,7 @@ func renderHandoffRecord(lang i18n.Lang, loc *time.Location, h handoffRecord, te
 		loc = time.UTC
 	}
 	local := h.Until.In(loc)
-	until := i18n.T(lang, "assistant-direction_notes.handoff_until", i18n.Args{
-		"year":  local.Year(),
-		"month": int(local.Month()),
-		"day":   local.Day(),
-		"time":  local.Format("15:04"),
-	})
+	until := local.Format(i18n.T(lang, "assistant-direction_notes.handoff_until"))
 	hp := prompts.DirectionHandoff{
 		Language:      string(lang),
 		FromID:        h.From,

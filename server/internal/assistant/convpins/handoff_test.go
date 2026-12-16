@@ -321,3 +321,22 @@ func TestDirectionHandoffRouteHTTP(t *testing.T) {
 		t.Fatalf("unexpected ok body: %s (%v)", rec.Body.String(), err)
 	}
 }
+
+func TestRenderHandoffRecordUntilFormats(t *testing.T) {
+	at := time.Date(2026, time.March, 5, 9, 7, 0, 0, time.UTC)
+	rec := handoffRecord{From: "dir-old", DirectionName: "Alpha", Until: at, Summary: "summary"}
+	for _, tc := range []struct {
+		lang i18n.Lang
+		want string
+		bad  string
+	}{
+		{i18n.En, "2026-03-05 09:07", "2026-3-5"},
+		{i18n.ZhHans, "3月5日 09:07", "2026年3月5日"},
+		{i18n.Ja, "3月5日 09:07", "2026年3月5日"},
+	} {
+		got := renderHandoffRecord(tc.lang, time.UTC, rec, "hello", "")
+		if !strings.Contains(got, tc.want) || strings.Contains(got, tc.bad) {
+			t.Errorf("lang=%s: rendered handoff = %q, want %q and not %q", tc.lang, got, tc.want, tc.bad)
+		}
+	}
+}
