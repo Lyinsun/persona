@@ -277,7 +277,7 @@ func (n *Node) resumeCodexThread(ctx context.Context, id, launcher, text string,
 // resumeCodexSession is session.start's resume of a Codex thread that is not running: resumed like a message would
 // resume it, without one unless the start brings its first.
 func (n *Node) resumeCodexSession(ctx context.Context, id, launcher, prompt, mode string) (*proto.Session, error) {
-	defer n.typing.lock(id)() // not while a message to it is resuming it too
+	defer n.execution().Writes().Take(id)() // not while a message to it is resuming it too
 	if a, ok := n.agent(id); ok {
 		if codexModeIsReadOnly(mode) {
 			return nil, readonlyStartUnsupported() // A concurrent start cannot receive new CLI permission flags.

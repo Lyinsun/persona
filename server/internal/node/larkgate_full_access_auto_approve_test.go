@@ -129,6 +129,6 @@ func TestFullAccessAutoApproveOnlyInLocalFullAccess(t *testing.T) {
 	wantCard(t, "guest", n, fh, work)
 
 	n, fh, _, work = newBypassScriptPolicyTestNode(t, autoApprovePolicy, proto.ModeBypass, false)
-	n.procs[testThread].origin = originInbox
+	n.processes.Session(testThread).origin = originInbox
 	wantCard(t, "inbox", n, fh, work)
 }

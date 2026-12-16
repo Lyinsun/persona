@@ -595,7 +595,7 @@ func TestCodexRemoteUnknownDeliveryNoRetry(t *testing.T) {
 	f.mu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
 	defer cancel()
-	err := n.sends.once("message-one", func() error { return n.send(ctx, id, "合成请求", nil, sendOpts{}) })
+	err := n.execution().Deliveries().Once("message-one", func() error { return n.send(ctx, id, "合成请求", nil, sendOpts{}) })
 	var outcome struct {
 		Delivered string `json:"delivered"`
 	}
@@ -606,7 +606,7 @@ func TestCodexRemoteUnknownDeliveryNoRetry(t *testing.T) {
 	if outcome.Delivered != "unknown" {
 		t.Fatalf("unsafe delivery classification: %v", err)
 	}
-	retry := n.sends.once("message-one", func() error { t.Fatal("repeated delivery"); return nil })
+	retry := n.execution().Deliveries().Once("message-one", func() error { t.Fatal("repeated delivery"); return nil })
 	if retry == nil || f.count("turn/start") != 1 {
 		t.Fatalf("retry: %v", retry)
 	}

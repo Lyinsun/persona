@@ -101,7 +101,7 @@ func TestStartContinueAnswersInTheKeptTab(t *testing.T) {
 		t.Errorf("answered %+v", got)
 	}
 	waited := make(chan error, 1)
-	go func() { waited <- n.starts.wait(context.Background(), startID) }() // a message's turn (sendsafe_turns.go)
+	go func() { waited <- n.starts.wait(context.Background(), startID) }() // a message's turn (sendsafe.go)
 	select {
 	case err := <-waited:
 		if err != nil {

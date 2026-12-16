@@ -73,7 +73,7 @@ func (k *assistantKeeper) stopAll() {
 	k.mu.Lock()
 	kept := k.procs
 	k.procs = map[string]*assistantProc{}
-	k.recoveryOwners = map[string]*Node{}
+	k.recoveryOwners = map[string]*recoverySource{}
 	warm := k.cacheWarm
 	k.mu.Unlock()
 	procs := make([]*assistantProc, 0, len(kept))
@@ -138,12 +138,17 @@ func waitExited(procs []*assistantProc, within time.Duration) (left []*assistant
 }
 
 // assistantKeeper holds the conversations between two connections of a resident node.
+type recoverySource struct {
+	mu         *sync.Mutex
+	recoveries map[string]*assistantTurnRecovery
+}
+
 type assistantKeeper struct {
 	cacheWarm      *assistantCachePool
 	mu             sync.Mutex
 	procs          map[string]*assistantProc
 	stoppedTasks   map[string]*assistantProc
-	recoveryOwners map[string]*Node              // each kept process's previous Node, holding any recovery under its mu
+	recoveryOwners map[string]*recoverySource    // each kept process's previous Node, holding any recovery under its mu
 	fallbacks      map[string]*assistantFallback // the conversations' holds on a fallback (assistant_fallback_hold.go)
 	unavailable    map[string]time.Time          // models a recovery found the gateway does not serve, by launcher
 
@@ -155,7 +160,7 @@ type assistantKeeper struct {
 }
 
 func newAssistantKeeper() *assistantKeeper {
-	return &assistantKeeper{procs: map[string]*assistantProc{}, recoveryOwners: map[string]*Node{}}
+	return &assistantKeeper{procs: map[string]*assistantProc{}, recoveryOwners: map[string]*recoverySource{}}
 }
 
 // keep takes the conversations of a Node whose connection ended; the ones it cannot keep are returned, to be stopped.
@@ -164,6 +169,12 @@ func (k *assistantKeeper) keep(owner *Node, procs map[string]*assistantProc) (st
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	// handOverAssistants holds owner.mu. Preserve recognition of existing gate and CLI commands, but none of their allows.
+	// A first failure can arrive between keep and adopt. Share the same
+	// recovery table even when the conversation had no failure at disconnect.
+	if owner.recoveries == nil {
+		owner.recoveries = map[string]*assistantTurnRecovery{}
+	}
+	source := &recoverySource{&owner.mu, owner.recoveries}
 	owner.policy.Invalidate()
 	snapshot := owner.policy.Snapshot()
 	k.policy = &snapshot
@@ -171,7 +182,7 @@ func (k *assistantKeeper) keep(owner *Node, procs map[string]*assistantProc) (st
 	for id, p := range procs {
 		if (p.agent == "claude" || p.agent == "codex" || p.agent == traexAgent) && p.attributable() {
 			k.procs[id] = p
-			k.recoveryOwners[id] = owner
+			k.recoveryOwners[id] = source
 		} else {
 			k.rememberPendingTaskStopLocked(p)
 			keepLaunch(&k.launches, p)
@@ -208,7 +219,8 @@ func (k *assistantKeeper) keepFallbacks(fallbacks map[string]*assistantFallback,
 func (k *assistantKeeper) carryRecovery(p *assistantProc, owner *Node) bool {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	return k.procs[p.id] == p && k.recoveryOwners[p.id] == owner
+	src := k.recoveryOwners[p.id]
+	return k.procs[p.id] == p && src != nil && src.mu == &owner.mu
 }
 
 // adopt hands what is kept to the Node serving the new connection, including the remaining per-model retry budget.
@@ -248,7 +260,7 @@ func (k *assistantKeeper) adopt(n *Node) []*assistantProc {
 	var resume []adoptedFailure
 	for id, p := range kept {
 		previous := recoveryOwners[id]
-		if previous == n {
+		if previous != nil && previous.mu == &n.mu {
 			previous = nil // tests and embedders do not normally readopt into the same Node
 		}
 		if previous != nil {
@@ -326,19 +338,20 @@ func (k *assistantKeeper) adopt(n *Node) []*assistantProc {
 //
 // The process may exit at any point of adopt. Its exit (detachReaped) marks it reaped before it reads its owner, and
 // this reads reaped after storing the owner: either this sees it reaped and leaves it out, or the exit sees n and takes
-// it out of n's tables once n.mu is free. A dead process never stays in n.procs or n.akeys, where its pid, once the
+// it out of n's tables once n.mu is free. A dead process never stays in the process directory or the provisional index, where its pid, once the
 // system gives it to another process, would name the conversation (localAssistantRoots).
 func (n *Node) installAdoptedLocked(id string, p *assistantProc, r *assistantTurnRecovery) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.owner.Store(n)
+	p.owner.Bind(n)
 	if !p.attributable() {
 		return false
 	}
-	n.procs[id] = p
+	var key string
 	if p.cx != nil {
-		n.akeys[p.cx.key] = p
+		key = p.cx.key
 	}
+	n.processes.Register(id, key, p)
 	if r != nil {
 		if n.recoveries == nil {
 			n.recoveries = map[string]*assistantTurnRecovery{}
@@ -464,7 +477,7 @@ func (n *Node) clearKeptStopTaskInventories() {
 	stopped := k.stoppedTasks
 	k.stoppedTasks = nil
 	for id, p := range stopped {
-		if n.procs[id] != nil && n.procs[id] != p {
+		if n.processes.Session(id) != nil && n.processes.Session(id) != p {
 			delete(stopped, id)
 		}
 	}
@@ -500,15 +513,14 @@ func (n *Node) handOverAssistants() {
 			<-done // the active send has delivered or the chain has published its final state; no old sender remains
 		}
 		// Also serialize with any ordinary in-flight send before the process changes owner.
-		unlock := n.typing.lock(id)
+		unlock := n.execution().Writes().Take(id)
 		unlock()
 	}
 	n.mu.Lock()
-	stop := n.keeper.keep(n, n.procs)
+	stop := n.keeper.keep(n, n.processes.Drain())
 	n.keeper.keepFallbacks(n.fallbacks, n.unavailable)
 	n.fallbacks, n.unavailable = nil, nil
-	n.procs = map[string]*assistantProc{}
-	n.akeys = map[string]*assistantProc{}
+
 	n.mu.Unlock()
 	for _, p := range stop {
 		p.stop()

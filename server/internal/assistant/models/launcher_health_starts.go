@@ -5,10 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/startfailure"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -47,21 +47,7 @@ func (c *Component) StartEnded(ctx context.Context, r assistantwire.StartEnded) 
 		c.RecordStartSuccess(ctx, r.MachineID, launcher)
 		return
 	}
-	if r.SessionID != "" && isSingleSessionResumeError(r.Code, r.Error) {
-		return
-	}
-	c.RecordStartFailure(ctx, r.MachineID, launcher, &rpc.Error{Code: r.Code, Message: r.Error, Data: r.Data})
-}
-
-// isSingleSessionResumeError reports an uncoded failure specific to resuming one existing session (including
-// older nodes that return plain text), so one unresumable session never marks the whole launcher unhealthy.
-func isSingleSessionResumeError(code, msg string) bool {
-	if code != "" {
-		return false
-	}
-	return strings.Contains(msg, "Failed to resume session") ||
-		strings.Contains(msg, "Codex 没有在新标签页里接上会话") || // i18n-ignore
-		strings.Contains(msg, "Codex 没有接上会话") // i18n-ignore
+	c.recordStartFailure(ctx, r.MachineID, launcher, r.Error, startfailure.ObserveAppStart(r))
 }
 
 // FollowStarts follows d's starts answered at once: one that was starting and is listed now without an error worked,
@@ -69,12 +55,8 @@ func isSingleSessionResumeError(code, msg string) bool {
 // records, so a restart does not count them again (a start that worked since would be marked broken anew); the
 // failure's updated_at is not compared with anything, being the node's clock.
 func (c *Component) FollowStarts(ctx context.Context, d assistantwire.DeviceSessions) {
-	type failure struct {
-		launcher string
-		err      error
-	}
 	var worked []string
-	var failed []failure
+	var failed []*proto.Session
 	now := time.Now()
 	// started: whether each followed start's last row says it started (neither starting nor failed). Only followed
 	// ones are looked up below, and the last row of a session id is the one that left it followed or not, so the
@@ -85,7 +67,8 @@ func (c *Component) FollowStarts(ctx context.Context, d assistantwire.DeviceSess
 	if b.Starting == nil {
 		b.Starting = map[[2]string]startWatch{}
 	}
-	for _, sess := range d.Sessions {
+	for i := range d.Sessions {
+		sess := &d.Sessions[i]
 		key := [2]string{d.MachineID, sess.SessionID}
 		switch {
 		case sess.Starting && sess.PendingSwitch != nil:
@@ -98,7 +81,7 @@ func (c *Component) FollowStarts(ctx context.Context, d assistantwire.DeviceSess
 			if _, ok := b.Starting[key]; !ok {
 				b.Starting[key] = startWatch{launcher: cmp.Or(sess.Launcher, "claude"), seen: now}
 			}
-		case sess.StartError != "":
+		case sess.StartError != "" || sess.StartErrorCode != "":
 			delete(b.Starting, key)
 			if len(failed) == 0 {
 				c.HealthLoadLocked(ctx) // what was counted before a restart
@@ -108,14 +91,14 @@ func (c *Component) FollowStarts(ctx context.Context, d assistantwire.DeviceSess
 			}
 			if _, done := b.Counted[key]; !done {
 				b.Counted[key] = now
-				failed = append(failed, failure{cmp.Or(sess.Launcher, "claude"), SessionStartErr(sess)})
+				failed = append(failed, sess)
 			}
 		}
 		if _, followed := b.Starting[key]; followed {
 			if started == nil {
 				started = map[string]bool{}
 			}
-			started[sess.SessionID] = !sess.Starting && sess.StartError == ""
+			started[sess.SessionID] = !sess.Starting // failed starts were removed above
 		}
 	}
 	for key, w := range b.Starting {
@@ -143,8 +126,8 @@ func (c *Component) FollowStarts(ctx context.Context, d assistantwire.DeviceSess
 	for _, l := range worked {
 		c.RecordStartSuccess(ctx, d.MachineID, l)
 	}
-	for _, f := range failed {
-		c.RecordStartFailure(ctx, d.MachineID, f.launcher, f.err)
+	for _, sess := range failed {
+		c.recordStartFailure(ctx, d.MachineID, cmp.Or(sess.Launcher, "claude"), sess.StartError, startfailure.Observe(nil, sess, ""))
 	}
 }
 

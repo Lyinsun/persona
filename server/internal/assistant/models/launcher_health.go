@@ -15,9 +15,8 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/startfailure"
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/lazyre"
-	"github.com/nwverse/persona/server/internal/modelretry"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/textfmt"
@@ -402,16 +401,12 @@ func normalizeNativeAuthRecord(r *LauncherHealth) bool {
 	if r.State == HealthOK || r.State == HealthNotLoggedIn {
 		return false
 	}
-	cleanErr := r.Error
-	if cleanErr != "" {
-		cleanErr = textfmt.LauncherErrorSummary(cleanErr, 400)
-	}
-	if r.Kind != ErrKindAuth {
-		effectiveKind := r.Kind
-		if effectiveKind == "" || effectiveKind == ErrKindOther {
-			effectiveKind = ClassifyLauncherError(cleanErr)
+	if r.Kind != ErrKindAuth && r.Kind != ErrKindNotLoggedIn {
+		// A start's structured refusal can quote another error in its message.
+		if r.Kind != "" && (r.Kind != ErrKindOther || r.Source == HealthSourceStart) {
+			return false
 		}
-		if !isNativeNotLoggedIn(cleanErr, effectiveKind, "", false) {
+		if !startfailure.Classify(startfailure.Observe(nil, nil, r.Error)).SuggestsSignIn() {
 			return false
 		}
 	}
@@ -1400,87 +1395,41 @@ func (c *Component) launcherHealthWithSessionLimits(ctx context.Context, machine
 
 // ---- classifying ----
 
-var launcherErrorKinds = []struct {
-	kind string
-	re   *lazyre.Regexp
-}{
-	// First: its markers are specific to the node's onboarding messages (node/claudeonboarding.go). Both the Chinese
-	// and the English message carry hasCompletedOnboarding, so no Chinese literal is needed here (i18n baseline).
-	{ErrKindOnboarding, lazyre.New(`hasCompletedOnboarding|first-run setup`)},
-	// Then the limit: its words name no other cause, and its line may carry a prefix ("Error: …"). Claude Code's own
-	// line ("You've hit your session limit · resets 4:20pm (…)", an older "Claude AI usage limit reached|…") and
-	// Codex's (its message, its error kinds in a rollout and the app-server). A gateway's 429, "rate limit" or "quota"
-	// is not a subscription's limit and stays in its class.
-	{ErrKindUsageLimit, lazyre.New(`(?i)\byou(?:'|’)ve hit your [^·\n.]{0,40}\blimit\b|usage limit reached|usage_limit_exceeded|usageLimitExceeded|\b(?:individual|third-party) quota reached\b`)},
-	// Before model_route: an exhausted upstream pool message may also name the requested model ("no eligible upstream
-	// account for model …"), which is a pool outage rather than a bad model name (#13372).
-	{ErrKindUpstream, lazyre.New(`(?i)no other eligible account|no eligible upstream|upstream attempt budget`)},
-	{ErrKindModelRoute, lazyre.New(`(?i)bare claude model name|cannot be routed|no account match|model[^.\n]{0,60}(not found|not supported|not available|does not exist|unknown)|unknown model|invalid model`)},
-	{ErrKindAuth, lazyre.New(`(?i)\b40[13]\b|invalid (or missing )?(api[ _-]?key|x-api-key|token|bearer)|authentication_error|authentication[ _-]?required|unauthenticated|auth_required|unauthori[sz]ed|not logged in|please run /login|token (has )?expired|permission_error|forbidden|requires \w+ auth|no \w+ auth token|auth login|verification[ _-]?required`)},
-	// A JSON-RPC "Method not found" is a CLI that predates a method its runtime calls (an Antigravity CLI without
-	// session/set_mode, #14533): updating the CLI is the fix.
-	{ErrKindCLIOutdated, lazyre.New(`(?i)unknown option|unrecognized option|unexpected argument|method not found|please (update|upgrade)|(update|upgrade) (claude|codex|your)|version[^.\n]{0,40}(too old|no longer supported|not supported|outdated)|minimum (required )?version|requires (a )?newer`)},
-	{ErrKindTimeout, lazyre.New(`(?i)context deadline exceeded|deadline exceeded|timed? ?out|秒内没有回答`)},
-}
-
-// ClassifyLauncherError names the class of a launcher's error, the first that matches. A CLI's own quota line (agy's
-// "⚠ RESOURCE_EXHAUSTED (code 429): …", proto.CLIErrorKind) is its account's limit, as the Antigravity runtime
-// classes the same error in a turn: nothing on the machine is broken, so no repair is tried (#18444).
-func ClassifyLauncherError(text string) string {
-	if kind, _ := proto.CLIErrorKind(text); kind == proto.CLIErrorQuota {
-		return ErrKindUsageLimit
-	} else if kind == proto.CLIErrorSignedOut {
+// launcherErrorKind projects a cause onto the existing health record format.
+func launcherErrorKind(f startfailure.Fact) string {
+	switch {
+	case f.Is(startfailure.KindTerminalMissing()):
+		return ErrKindNotInTerminal
+	case f.Is(startfailure.KindAgyStartTimeout()), f.Is(startfailure.KindTimeout()):
+		return ErrKindTimeout
+	case f.Is(startfailure.KindSignedOut()), f.Is(startfailure.KindAuth()):
 		return ErrKindAuth
-	}
-	for _, k := range launcherErrorKinds {
-		if k.re.MatchString(text) {
-			return k.kind
-		}
+	case f.Is(startfailure.KindOnboarding()):
+		return ErrKindOnboarding
+	case f.Is(startfailure.KindUsageLimit()):
+		return ErrKindUsageLimit
+	case f.Is(startfailure.KindUpstreamUnavailable()):
+		return ErrKindUpstream
+	case f.Is(startfailure.KindModelRoute()):
+		return ErrKindModelRoute
+	case f.Is(startfailure.KindCLIOutdated()):
+		return ErrKindCLIOutdated
 	}
 	return ErrKindOther
 }
 
-// isTransientRateLimitError reports whether text describes a transient gateway
-// HTTP 429 or rate-limit burst rather than a subscription usage limit, hard
-// quota/billing exhaustion, auth failure, model route defect, or unreachable
-// endpoint. Single transient 429 bursts must not poison a healthy channel into
-// HealthFailing or launch a local repair loop.
+// ClassifyLauncherError retains the launcher-only vocabulary for checks,
+// turns and existing retry callers. Start reports carry richer evidence.
+func ClassifyLauncherError(text string) string {
+	return launcherErrorKind(startfailure.Classify(startfailure.ObserveLauncher(text)))
+}
+
 func isTransientRateLimitError(text string) bool {
-	if ClassifyLauncherError(text) != ErrKindOther {
-		return false
-	}
-	if !modelretry.RateLimited(text) || modelretry.Permanent(text) {
-		return false
-	}
-	low := strings.ToLower(text)
-	return !strings.Contains(low, "quota") &&
-		!strings.Contains(low, "credit") &&
-		!strings.Contains(low, "billing") &&
-		!strings.Contains(low, "budget")
+	return startfailure.Classify(startfailure.ObserveLauncher(text)).Is(startfailure.KindRateLimited())
 }
 
-var nativeNotLoggedInRe = lazyre.New(`(?i)not logged in|please run /login|missing bearer|401\s+unauthori[sz]ed|\bunauthori[sz]ed\b|unauthenticated|auth_required|authentication[ _-]?required|no oauth token|no \w+ auth token|requires \w+ auth|auth login|codex_not_logged_in|sign in|please log in|authentication_error|invalid (or missing )?(api[ _-]?key|x-api-key|token|bearer)|token (has )?expired`)
-
-// isNativeNotLoggedIn reports whether a failure on a native sign-in channel means missing local credentials rather
-// than a broken managed gateway or CLI defect.
-func isNativeNotLoggedIn(cleanErr, kind, code string, explicit bool) bool {
-	if explicit || kind == ErrKindNotLoggedIn {
-		return true
-	}
-	if code == proto.CodeCodexNotLoggedIn || code == proto.CodeClaudeNotLoggedIn || code == proto.TurnErrorNotLoggedIn {
-		return true
-	}
-	if cliKind, _ := proto.CLIErrorKind(cleanErr); cliKind == proto.CLIErrorSignedOut {
-		return true
-	}
-	if kind == ErrKindAuth && nativeNotLoggedInRe.MatchString(cleanErr) {
-		return true
-	}
-	return false
-}
-
-// codedLauncherErrorKinds are the node's coded start failures that name their class themselves. Their words are in the
-// node's language, so the class comes from the code, never from a guess at the text.
+// codedLauncherErrorKinds is the compatibility contract for task retry
+// suggestions. New health records use the complete start fact above.
 var codedLauncherErrorKinds = map[string]string{
 	proto.CodeCodexNotLoggedIn:  ErrKindAuth, // Codex opened on its sign-in screen (node/codex_start.go)
 	proto.CodeClaudeNotLoggedIn: ErrKindAuth, // Claude's pre-start auth probe authoritatively reported signed out (node/claude_start_signin.go)

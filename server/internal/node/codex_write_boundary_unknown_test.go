@@ -53,7 +53,7 @@ func TestCodexWriteBoundaryWithoutAPolicy(t *testing.T) {
 	p.writeLaunchPolicy = proto.AssistantWriteBoundary{Mode: proto.AssistantWriteEnforce}
 	c.threadID, c.turnID = testThread, "active-turn"
 	n.mu.Lock()
-	n.akeys[c.key] = p
+	n.processes.Register("", c.key, p)
 	n.editPolicy(func(c *proto.AssistantLark) { c.WriteBoundary = proto.AssistantWriteBoundary{} })
 	n.setPolicy(n.policyConfig(), time.Time{}) // nothing fetched yet
 	n.mu.Unlock()
@@ -119,7 +119,7 @@ func TestCodexWriteBoundaryWithoutTheMainMark(t *testing.T) {
 	st.IsMain = false
 	n.state.put(testThread, st)
 	n.mu.Lock()
-	n.akeys[c.key] = p
+	n.processes.Register("", c.key, p)
 	n.mu.Unlock()
 	if got := codexBoundaryTestCall(t, n, c.key, cwd, testThread, "active-turn", "Bash", "read", "git status"); !got.Known() || !got.Allowed() {
 		t.Fatalf("a read-only command was blocked: %+v", got)

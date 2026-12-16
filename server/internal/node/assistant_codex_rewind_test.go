@@ -220,7 +220,7 @@ func TestCodexAssistantRewindRevertAndRollbackFallback(t *testing.T) {
 				n.mu.Unlock()
 				t.Fatal("resuming an alternate home lost the public session ID")
 			}
-			n.procs[sid] = p
+			n.processes.Register(sid, "", p)
 			if n.ctxSent == nil {
 				n.ctxSent = map[string]map[string]string{}
 			}
@@ -332,7 +332,7 @@ func TestCodexAssistantRewindRefusalsAndLauncherCapabilities(t *testing.T) {
 		t.Fatalf("expected traex assistant rewind=false edit_in_place=false, got %+v", traexRow.Capabilities)
 	}
 	n.mu.Lock()
-	n.procs[traexSID] = &assistantProc{id: traexSID, agent: traexAgent, cwd: asstDir, exited: make(chan struct{}), born: time.Now()}
+	n.processes.Register(traexSID, "", &assistantProc{id: traexSID, agent: traexAgent, cwd: asstDir, exited: make(chan struct{}), born: time.Now()})
 	n.mu.Unlock()
 	_, err := n.rewind(context.Background(), traexSID, rewindOpts{Prompt: "hi", Occurrence: 1, Restore: RestoreConversation})
 	if code := rewindRPCErrorCode(t, err); code != rewindUnsupported {
@@ -342,7 +342,7 @@ func TestCodexAssistantRewindRefusalsAndLauncherCapabilities(t *testing.T) {
 	// Busy Codex assistant is refused with rewind_busy.
 	busyCodex := &assistantProc{id: codexSID, agent: "codex", cwd: asstDir, busy: true, exited: make(chan struct{}), born: time.Now()}
 	n.mu.Lock()
-	n.procs[codexSID] = busyCodex
+	n.processes.Register(codexSID, "", busyCodex)
 	n.mu.Unlock()
 	_, err = n.rewind(context.Background(), codexSID, rewindOpts{Prompt: "hi", Occurrence: 1, Restore: RestoreConversation})
 	if code := rewindRPCErrorCode(t, err); code != rewindBusy {
@@ -738,7 +738,7 @@ func TestCodexRewindAfterNonAuthoredInputs(t *testing.T) {
 			t.Fatal(err)
 		}
 		n.mu.Lock()
-		n.procs[sid] = p
+		n.processes.Register(sid, "", p)
 		n.mu.Unlock()
 		n.state.put(sid, sessionState{Cwd: asstDir, Launcher: "codex"})
 
@@ -905,7 +905,7 @@ func TestCodexAssistantRewindResumesIdleWithPersistedExecution(t *testing.T) {
 			t.Fatalf("rewind idle Codex assistant failed: %v", err)
 		}
 		n.mu.Lock()
-		p := n.procs[sid]
+		p := n.processes.Session(sid)
 		n.mu.Unlock()
 		if p != nil {
 			t.Cleanup(p.stop)
@@ -940,7 +940,7 @@ func TestCodexAssistantRewindResumesIdleWithPersistedExecution(t *testing.T) {
 			t.Fatalf("thread/resume developerInstructions missing supervision policy: %q", resumeMsg.Params.DeveloperInstructions)
 		}
 		if p == nil {
-			t.Fatal("expected resumed process to be registered in n.procs")
+			t.Fatal("expected resumed process to be registered in the process directory")
 		}
 		if p.model.Model != "gpt-5.4" || p.model.Effort != "ultra" || !p.model.UseEffort || p.model.Fingerprint != "fp-codex-rewind" ||
 			!p.model.IsMain || p.model.MainCompactWindow != 200000 || p.model.ConfigDir != "profile-a" ||
@@ -988,7 +988,7 @@ func TestCodexAssistantRewindResumesIdleWithPersistedExecution(t *testing.T) {
 			t.Fatalf("rewind with malformed legacy model/effort should succeed after sanitization: %v", err)
 		}
 		n.mu.Lock()
-		p := n.procs[sid]
+		p := n.processes.Session(sid)
 		n.mu.Unlock()
 		if p != nil {
 			t.Cleanup(p.stop)

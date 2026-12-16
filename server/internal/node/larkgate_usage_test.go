@@ -25,7 +25,7 @@ func commandGateUsageNode(t *testing.T) (*Node, *fakeHub, string) {
 	fh := withFakeHub(t, n)
 	fh.answer = func(proto.Interaction) proto.Resolution { return proto.Resolution{Allow: proto.Bool(false)} }
 	cwd := filepath.Join(n.dir, "assistant")
-	n.procs[testThread] = &assistantProc{id: testThread, agent: "claude", cwd: cwd, exited: make(chan struct{})}
+	n.processes.Register(testThread, "", &assistantProc{id: testThread, agent: "claude", cwd: cwd, exited: make(chan struct{})})
 	n.noteModes(testThread, proto.ModeBypass, "")
 	n.setPolicy(proto.AssistantLark{Gates: []proto.CommandGate{
 		{
@@ -194,7 +194,7 @@ func TestCommandGateUsageRuntimeTool(t *testing.T) {
 
 func TestCommandGateUsageRuntimeBash(t *testing.T) {
 	n, fh, cwd := commandGateUsageNode(t)
-	delete(n.procs, testThread)
+	n.processes.Forget(testThread, "", n.processes.Session(testThread))
 	n.state.put(testThread, sessionState{Cwd: cwd})
 	ix := proto.Interaction{
 		SessionID: testThread, ToolName: "Bash", ExpiresAt: time.Now().Add(time.Minute),

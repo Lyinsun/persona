@@ -38,7 +38,7 @@ import { MODEL_ROLES_FEATURE } from "../../lib/model-profiles";
 import { useStore } from "../../lib/store";
 import { workspaceLabsSource } from "../../lib/labs-workspace";
 import { selectionMenuLabsSource } from "../../lib/labs-selection-menu";
-import { leaderTimelineLabsSource } from "../../lib/labs-leader-timeline";
+import { leaderTimelineLabsSource } from "./labs-leader-timeline";
 import { TERMINAL_LABS_FIELD, TERMINAL_LOCAL_OUTPUT_FIELD, terminalLabsSource, terminalLocalOutputLabsSource } from "../../lib/labs-terminal";
 import { Icon } from "../../ui/icons";
 import { Button, cx, Dialog, Loading } from "../../ui/atoms";

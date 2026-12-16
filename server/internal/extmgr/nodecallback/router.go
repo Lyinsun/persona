@@ -314,7 +314,7 @@ func (r *Router) Route(ctx context.Context, binding Binding, method string, para
 		invID = contract.InvocationID("node-" + strconv.FormatUint(seq, 10))
 	}
 	invCtx, err := contract.NewContext(
-		contract.ExtensionID(binding.extensionID),
+		contract.ModuleExtensionID(binding.extensionID),
 		invID,
 		contract.Method(policy.Method()),
 		binding.generation,

@@ -273,7 +273,7 @@ describe("Composer multi-session draft and attachment isolation", () => {
     expect(localStorage.getItem("draft:hub/a")).toBe("Typing locally in tab 1");
   });
 
-  it("does not resurrect persona-new from legacy jarvis-new alias on cross-tab deletion", () => {
+  it("does not resurrect persona-new from legacy alias on cross-tab deletion", () => {
     storeDraft("persona-new", "Starter draft");
     const seen: string[] = [];
     const off = onStoredDraftChange("persona-new", (next) => seen.push(next));

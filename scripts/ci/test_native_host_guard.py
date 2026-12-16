@@ -195,6 +195,25 @@ class NativeHosts(unittest.TestCase):
                 with self.subTest(path=path, replacement=replacement):
                     self.blocked(path, source, source.replace(anchor, replacement), 'conversation-row')
 
+    def test_conversation_mark_inherits_all_preceding_branch_conditions(self):
+        path = guard.VIEWS + 'Assistant/AssistantSidebar.swift'
+        source = read(path)
+        branch = 'else if isShell {'
+        self.assertEqual(source.count(branch), 1)
+        self.blocked(path, source, source.replace(branch, branch.replace('isShell', 'false')), 'ConversationMark')
+        restyled = source.replace('ConversationMark(id: s.sessionID)', 'ConversationMark(id: s.sessionID).padding(2)')
+        self.assertNotEqual(source, restyled)
+        self.assertEqual(guard.compare({path: source}, {path: restyled}), [])
+
+    def test_nested_inline_else_preserves_both_conditions(self):
+        source = guard.Source('{ if (outer) { if (first) EmptyView() else if (second) EmptyView() else Mark() } }', 'kt')
+        marks = list(guard.row_marks(source, 0, {}))
+        self.assertEqual(len(marks), 1)
+        _, condition = marks[0]
+        for name in ('outer', 'first', 'second'):
+            self.assertIn(name, condition)
+        self.assertEqual(condition.count('!'), 2)
+
     def test_loom_conversation_symbol_tracks_selection_and_extra_mounts(self):
         path = LOOM + 'sidebar.loom'
         source = read(path)

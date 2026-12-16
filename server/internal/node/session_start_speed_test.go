@@ -52,7 +52,7 @@ func TestSessionStartSpeedRefusalsPrecedeStartup(t *testing.T) {
 				t.Errorf("refusal = %q (%v), want %q", code, err, tc.want)
 			}
 			n.mu.Lock()
-			processes := len(n.procs)
+			processes := n.processes.Count()
 			n.mu.Unlock()
 			if processes != 0 {
 				t.Errorf("refused start spawned %d processes", processes)

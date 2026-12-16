@@ -112,7 +112,11 @@ class GuardTests(unittest.TestCase):
         self.write(HOST, "export const view = <><button /><IconButton /></>;")
         self.assertEqual(self.run_guard("--base", base)[0], 0)
         head = self.commit("Add page-local controls")
-        self.assertIn("IconButton", str(changed_ratchets.check(self.root, base, head)[0]))
+        if (ROOT / "web/node_modules/typescript/lib/typescript.js").is_file():
+            self.assertIn("IconButton", str(changed_ratchets.check(self.root, base, head)[0]))
+        else:
+            with self.assertRaisesRegex(changed_ratchets.CheckError, "Missing TypeScript"):
+                changed_ratchets.check(self.root, base, head)
 
     def test_copy_and_style_edits_leave_both_core_and_module_actions_unchanged(self):
         for path in ("web/package-lock.json", discovery.CLASSIFICATION):

@@ -1111,4 +1111,86 @@ describe("Settings v2 PermissionsPage", () => {
     expect(puts).toContainEqual({ approval_inline_preview: false });
     expect(host.querySelector('[data-settings-row="approval-inline-preview-max-chars"]')).toBeNull();
   });
+
+  it("renders github_auth_status next to delivery_gate across missing, error, ready, and absent states on AutomationPage", async () => {
+    // 1. Absent github_auth_status degrades silently.
+    installApiMock(undefined, { profile: { ...fullAssistantProfile, delivery_gate: "merged" } });
+    history.replaceState(null, "", "/settings?tab=automation#delivery-gate");
+    await act(async () => root.render(<SettingsV2Shell onToggleSidebar={() => {}} />));
+    await flush();
+    expect(host.querySelector('[data-testid="delivery-gate-github-auth-warning"]')).toBeNull();
+    expect(host.querySelector('[data-testid="delivery-gate-github-auth-status"]')).toBeNull();
+
+    // 2. Missing state with delivery_gate="merged" shows warning and opens Repositories settings.
+    installApiMock(undefined, {
+      profile: {
+        ...fullAssistantProfile,
+        delivery_gate: "merged",
+        github_auth_status: { state: "missing", reason: "no token" },
+      } as typeof fullAssistantProfile,
+    });
+    act(() => root.unmount());
+    root = createRoot(host);
+    history.replaceState(null, "", "/settings?tab=automation#delivery-gate");
+    await act(async () => root.render(<SettingsV2Shell onToggleSidebar={() => {}} />));
+    await flush();
+
+    const warn = host.querySelector('[data-testid="delivery-gate-github-auth-warning"]');
+    expect(warn).not.toBeNull();
+    expect(warn?.getAttribute("data-github-auth-state")).toBe("missing");
+    expect(warn?.textContent).toContain(t("settings-assistantsettings.delivery_gate_github_auth_missing"));
+
+    // Switching delivery_gate to off clears the blocking warning.
+    const gateSelect = host.querySelector<HTMLSelectElement>('[data-settings-row="delivery-gate"] select')!;
+    await act(async () => {
+      gateSelect.value = "off";
+      gateSelect.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await flush();
+    expect(host.querySelector('[data-testid="delivery-gate-github-auth-warning"]')).toBeNull();
+
+    // 3. Error state with active delivery_gate shows error warning and jumps to Repositories.
+    installApiMock(undefined, {
+      profile: {
+        ...fullAssistantProfile,
+        delivery_gate: "live",
+        github_auth_status: { state: "error", reason: "401 unauthorized" },
+      } as typeof fullAssistantProfile,
+    });
+    act(() => root.unmount());
+    root = createRoot(host);
+    history.replaceState(null, "", "/settings?tab=automation#delivery-gate");
+    await act(async () => root.render(<SettingsV2Shell onToggleSidebar={() => {}} />));
+    await flush();
+
+    const errWarn = host.querySelector('[data-testid="delivery-gate-github-auth-warning"]');
+    expect(errWarn).not.toBeNull();
+    expect(errWarn?.getAttribute("data-github-auth-state")).toBe("error");
+    expect(errWarn?.textContent).toContain(t("settings-assistantsettings.delivery_gate_github_auth_error"));
+
+    const repoBtn = host.querySelector<HTMLButtonElement>('[data-testid="delivery-gate-open-repositories"]')!;
+    await act(async () => repoBtn.click());
+    await flush();
+    expect(location.search).toBe("?tab=repositories");
+
+    // 4. Ready state renders green ready indicator.
+    installApiMock(undefined, {
+      profile: {
+        ...fullAssistantProfile,
+        delivery_gate: "merged",
+        github_auth_status: { state: "ready" },
+      } as typeof fullAssistantProfile,
+    });
+    act(() => root.unmount());
+    root = createRoot(host);
+    history.replaceState(null, "", "/settings?tab=automation#delivery-gate");
+    await act(async () => root.render(<SettingsV2Shell onToggleSidebar={() => {}} />));
+    await flush();
+
+    expect(host.querySelector('[data-testid="delivery-gate-github-auth-warning"]')).toBeNull();
+    const ready = host.querySelector('[data-testid="delivery-gate-github-auth-status"]');
+    expect(ready).not.toBeNull();
+    expect(ready?.getAttribute("data-github-auth-state")).toBe("ready");
+    expect(ready?.textContent).toContain(t("settings-assistantsettings.delivery_gate_github_auth_ready"));
+  });
 });

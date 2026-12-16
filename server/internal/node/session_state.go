@@ -9,8 +9,10 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/compaction"
 	"github.com/nwverse/persona/server/internal/modelhttp"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/sessionexec/assistant"
 )
 
 // stateFile remembers which sessions Persona started and with which launcher. It lives in the hub's Postgres:
@@ -158,9 +160,10 @@ type sessionState struct {
 	// Emit null when cleared; omission belongs to older nodes and preserves persisted provenance.
 	AutomaticCompacts []automaticCompact `json:"automatic_compacts"`
 	// RecoveryPending survives restarts until an input carrying this checkpoint is delivered.
-	RecoveryPending     string `json:"recovery_pending,omitempty"`
-	RecoveryHookPending bool   `json:"recovery_hook_pending,omitempty"`
-	CompactInstructions string `json:"compact_instructions,omitempty"`
+	RecoveryPending     string                       `json:"recovery_pending,omitempty"`
+	RecoveryHookPending bool                         `json:"recovery_hook_pending,omitempty"`
+	CompactProfile      compaction.CompactionProfile `json:"compact_profile,omitzero"`
+	CompactInstructions string                       `json:"compact_instructions,omitempty"`
 	// IdleCompaction is the main chat's user-idle clock and unattended compaction latch.
 	IdleCompaction *idleCompactionState `json:"idle_compaction,omitempty"`
 	// AgyIdleUncompactable marks an Antigravity session whose idle auto-compaction hit a permanent unreadable/missing
@@ -272,7 +275,7 @@ func (s *stateFile) merge(m map[string]sessionState) {
 		}
 		if cur, ok := s.Sessions[id]; !ok {
 			if len(v.SegmentInputs) > 0 {
-				v.SegmentInputs = mergeSegmentInputs(nil, v.SegmentInputs)
+				v.SegmentInputs = assistant.Merge(nil, v.SegmentInputs)
 			}
 			if v.Guest != nil && len(v.Guest) == 0 {
 				revRoomID := cmp.Or(strings.TrimSpace(v.RevokedGuestRoomID), strings.TrimSpace(v.GuestRoomID))
@@ -307,7 +310,7 @@ func (s *stateFile) merge(m map[string]sessionState) {
 			}
 			cur.SegmentOperation = cmp.Or(cur.SegmentOperation, v.SegmentOperation)
 			if len(v.SegmentInputs) > 0 {
-				cur.SegmentInputs = mergeSegmentInputs(v.SegmentInputs, cur.SegmentInputs)
+				cur.SegmentInputs = assistant.Merge(v.SegmentInputs, cur.SegmentInputs)
 			}
 			if cur.LaunchTranscript == "" {
 				cur.LaunchTranscript = v.LaunchTranscript
@@ -354,6 +357,9 @@ func (s *stateFile) merge(m map[string]sessionState) {
 }
 
 func (v *sessionState) keepLaunchMetadata(previous sessionState) {
+	if !v.CompactProfile.Known() {
+		v.CompactProfile, v.CompactInstructions = previous.CompactProfile, previous.CompactInstructions
+	}
 	v.Cwd = cmp.Or(v.Cwd, previous.Cwd)
 	v.Launcher = cmp.Or(v.Launcher, previous.Launcher)
 	v.InheritedTitle = cmp.Or(v.InheritedTitle, previous.InheritedTitle)
@@ -528,7 +534,7 @@ func (s *stateFile) adoptSwitch(id string, v sessionState) {
 		cur.EngineRuntime = v.EngineRuntime
 		cur.RemoteAgent = cur.RemoteAgent || v.RemoteAgent
 		if len(v.SegmentInputs) > 0 {
-			cur.SegmentInputs = mergeSegmentInputs(cur.SegmentInputs, v.SegmentInputs)
+			cur.SegmentInputs = assistant.Merge(cur.SegmentInputs, v.SegmentInputs)
 		}
 		v = cur
 	}
@@ -879,7 +885,7 @@ func (s *stateFile) put(id string, v sessionState) bool {
 		if len(old.SegmentInputs) > 0 {
 			v.SegmentInputs = old.SegmentInputs
 		} else if len(v.SegmentInputs) > 0 {
-			v.SegmentInputs = mergeSegmentInputs(nil, v.SegmentInputs)
+			v.SegmentInputs = assistant.Merge(nil, v.SegmentInputs)
 		}
 		// Owned by state.update: older process snapshots cannot replace the
 		// idle clock, the latest compaction result, or the compaction latches.
@@ -941,7 +947,7 @@ func (s *stateFile) put(id string, v sessionState) bool {
 			v.RevokedGuestRoomID = old.RevokedGuestRoomID
 		}
 	} else if len(v.SegmentInputs) > 0 {
-		v.SegmentInputs = mergeSegmentInputs(nil, v.SegmentInputs)
+		v.SegmentInputs = assistant.Merge(nil, v.SegmentInputs)
 	}
 	s.indexStartAlias(id, v.LaunchTranscript)
 	s.storeLocked(id, v)

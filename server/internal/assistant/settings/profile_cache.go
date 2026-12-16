@@ -3,6 +3,7 @@ package settings
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"sync"
 	"time"
@@ -17,7 +18,7 @@ import (
 type ProfileCache[P any] struct {
 	mu sync.Mutex
 	profileReadMark[P]
-	pending      *int64 // revision before a group write whose acknowledgement was lost
+	pending      *int64 // revision before a write whose acknowledgement was lost
 	at, pairedAt time.Time
 	writeGen     uint64
 	loading      chan struct{}
@@ -222,15 +223,15 @@ func (b *ProfileCache[P]) loadOnce(
 // If only a side row was written, a newer read invalidates the candidate pair rather than being overwritten.
 func Update[T any](ctx context.Context, b *ProfileCache[settingshape.Preserving[T]], st platform.Store,
 	withDigest func(settingshape.Preserving[T], *int) settingshape.Preserving[T],
-	change func(*T, ProfileEdit) error, check func(T) error, sideRowOnly func(T) bool,
-	save func(context.Context, ProfileEdit, settingshape.Preserving[T]) error, unread error, logf func(string, ...any)) (T, bool, error) {
+	change func(*T, ProfileEdit, *ChangeSet) error, check func(T) error, sideRowOnly func(T) bool,
+	save func(context.Context, ProfileEdit, settingshape.Preserving[T]) error, unread error, logf func(string, ...any)) (T, CommitResult, error) {
 	var zero T
 	b.mu.Lock()
 	mark, pending := b.profileReadMark, b.pending
 	b.mu.Unlock()
 	if pending != nil {
 		if err := WaitForWrite(ctx, st, ProfileKey, *pending); err != nil {
-			return zero, false, unread
+			return zero, CommitResult{}, unread
 		}
 	}
 	started := time.Now()
@@ -238,7 +239,7 @@ func Update[T any](ctx context.Context, b *ProfileCache[settingshape.Preserving[
 	write, digest, err := ReadForEdit(ctx, st, &record)
 	if err != nil {
 		logf("assistant: settings: %v", err)
-		return zero, false, unread
+		return zero, CommitResult{}, unread
 	}
 	record = withDigest(record, digest)
 	if st == nil && mark.cached != nil {
@@ -247,11 +248,16 @@ func Update[T any](ctx context.Context, b *ProfileCache[settingshape.Preserving[
 	v := record.Value()
 	if check != nil {
 		if err := check(v); err != nil {
-			return zero, false, err
+			return zero, CommitResult{}, err
 		}
 	}
-	if err := change(&v, write); err != nil {
-		return zero, false, err
+	var changes ChangeSet
+	if err := change(&v, write, &changes); err != nil {
+		return zero, CommitResult{}, err
+	}
+	// Custom writers own their side rows, even when the menu is unchanged.
+	if save == nil && changes.noOp() {
+		return record.Value(), CommitResult{noOp: true}, nil
 	}
 	record = record.With(v)
 	if st != nil {
@@ -261,19 +267,11 @@ func Update[T any](ctx context.Context, b *ProfileCache[settingshape.Preserving[
 			err = write.Put(ctx, map[string]any{ProfileKey: record})
 		}
 		if err != nil {
-			if len(write.guards) != 0 {
-				var rolledBack *db.SettingsRollbackError
-				if errors.Is(err, ErrProfileConflict) {
-					b.Invalidate(nil)
-				} else if !errors.As(err, &rolledBack) {
-					b.Invalidate(&write.revision)
-				}
-			}
-			return zero, false, err
+			return zero, CommitResult{}, b.writeError(write, changes.planned && save == nil, err)
 		}
 	} else if save != nil {
 		// A storeless manager can reject an invalid edit, but cannot commit its side rows.
-		return zero, false, errors.New("no database on this hub")
+		return zero, CommitResult{}, errors.New("no database on this hub")
 	}
 	sideOnly := sideRowOnly != nil && sideRowOnly(v)
 	b.mu.Lock()
@@ -290,5 +288,26 @@ func Update[T any](ctx context.Context, b *ProfileCache[settingshape.Preserving[
 		}
 	}
 	b.mu.Unlock()
-	return v, collided, nil
+	return v, CommitResult{menu: changes.menu, collided: collided}, nil
+}
+
+// Only a revisioned write can be fenced on the next read. Preserve the
+// original errors of existing guarded writers.
+func (b *ProfileCache[P]) writeError(write ProfileEdit, planned bool, err error) error {
+	conditional := planned && Conditional(write.store)
+	if !conditional && len(write.guards) == 0 {
+		return err
+	}
+	if errors.Is(err, ErrProfileConflict) {
+		b.Invalidate(nil)
+		return err
+	}
+	if _, rolledBack := errors.AsType[*db.SettingsRollbackError](err); rolledBack {
+		return err
+	}
+	b.Invalidate(&write.revision)
+	if conditional {
+		return fmt.Errorf("%w: %w", ErrCommitUnknown, err)
+	}
+	return err
 }

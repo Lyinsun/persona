@@ -87,3 +87,32 @@ func TestChatSwitchResetReplaysOnce(t *testing.T) {
 		t.Fatal(got, err)
 	}
 }
+
+// A batch re-resolves the target after the confirmation returns. An inherited
+// permission change cannot ride along on approval of the same conversation ID.
+type permissionHost struct {
+	chatHost
+	mode string
+}
+
+func (h *permissionHost) ExecutionNow(string, proto.Session, *db.LogicalConversation) models.ConversationExecution {
+	return models.ConversationExecution{Machine: "server", PermissionMode: h.mode}
+}
+
+func TestSwitchRequiresConfirmationForExpandedPermission(t *testing.T) {
+	b := platformtest.NewBase(t)
+	b.SetStore(&chatStore{MemStore: b.MemStore()})
+	h := &permissionHost{chatHost: chatHost{fakeHost: fakeHost{FakeBase: b}, models: models.New(&chatModels{base: b})}, mode: "plan"}
+	c := New(h)
+	a := ConversationsSwitchArgs{Machine: "server", ConversationIDs: []string{"side"}, Launcher: proto.ExternalLauncherPrefix + strings.Repeat("a", 32)}
+	resolve := func(context.Context, string, string) (proto.Session, error) {
+		return proto.Session{Assistant: true, SessionID: "side", MachineID: "server", Status: proto.StatusIdle}, nil
+	}
+	report, _, err := c.ExecuteSwitches(t.Context(), a, "", resolve, func(string) (bool, string, error) {
+		h.mode = "bypassPermissions"
+		return true, "", nil
+	})
+	if err != nil || report.BatchID != "" || len(report.Items) != 1 || report.Items[0].Outcome != Refused || !strings.Contains(report.Items[0].Reason, "confirm") {
+		t.Fatalf("a wider target requires fresh confirmation: %+v %v", report, err)
+	}
+}

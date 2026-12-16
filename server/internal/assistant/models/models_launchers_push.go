@@ -207,13 +207,21 @@ func (c *Component) ZshrcLaunchersLastSeen(ctx context.Context, preloaded ...ass
 	seen, states := st.Zshrc, st.ZshrcSync
 	st.ZshrcMu.Unlock()
 	cached := seen != nil
+	fleetTurn := ctx.Value(fleetTurnInventoryKey{}) == true
 	devices := preloaded
 	if len(devices) == 0 {
-		if seen == nil {
+		if seen == nil && !fleetTurn {
 			// Restoring offline labels needs the hub's latest connection state.
 			ctx, _ = devicelist.LiveContext(ctx)
 		}
 		devices = c.host.DeviceList(ctx)
+	}
+	if seen == nil && fleetTurn {
+		// Pacing needs launcher definitions. Leave the cold sync labels for a live settings read.
+		if store := c.host.Store(); store != nil {
+			cached, _ = MemoSetting(ctx, store, LaunchersZshrcKey, &seen)
+		}
+		return zshrcLauncherSnapshot(devices, seen, nil), cached
 	}
 	if seen == nil {
 		seen = map[string][]proto.Launcher{}

@@ -506,7 +506,7 @@ func fakeAssistant(n *Node, id, startMode string) (*assistantProc, *lineSink) {
 		ready: make(chan struct{}), mode: startMode, canBypass: startMode == proto.ModeBypass}
 	p.stdin = &ackControlWriter{WriteCloser: sink, p: p}
 	n.mu.Lock()
-	n.procs[id] = p
+	n.processes.Register(id, "", p)
 	n.mu.Unlock()
 	return p, sink
 }
@@ -567,7 +567,7 @@ func TestSetModesBypassOnAssistant(t *testing.T) {
 		t.Fatal(err)
 	}
 	n.mu.Lock()
-	kept := n.procs[id] == p
+	kept := n.processes.Session(id) == p
 	n.mu.Unlock()
 	if !kept || sink.String() != before {
 		t.Fatalf("busy process: kept %v, sent %q", kept, strings.TrimPrefix(sink.String(), before))
@@ -588,7 +588,7 @@ func TestSetModesBypassOnAssistant(t *testing.T) {
 		t.Fatal(err)
 	}
 	n.mu.Lock()
-	_, running := n.procs[id]
+	running := n.processes.Has(id)
 	n.mu.Unlock()
 	if running || !sink.closed {
 		t.Fatalf("idle process not stopped: running %v, stdin closed %v", running, sink.closed)
@@ -669,7 +669,7 @@ func TestSetModesRestartGuardsActiveAndReplacedProcess(t *testing.T) {
 			return n.hookFlights.enter(id)
 		}},
 		{name: "assistantLife held", set: func(n *Node, _ *assistantProc) func() {
-			return n.assistantLife.lock(id)
+			return n.assistantExec().Life().Take(id)
 		}},
 	}
 
@@ -686,7 +686,7 @@ func TestSetModesRestartGuardsActiveAndReplacedProcess(t *testing.T) {
 				t.Fatalf("setModes: %v", err)
 			}
 			n.mu.Lock()
-			kept := n.procs[id] == p
+			kept := n.processes.Session(id) == p
 			n.mu.Unlock()
 			if !kept || sink.closed {
 				t.Fatalf("process was stopped during %s: kept=%v closed=%v", tc.name, kept, sink.closed)
@@ -712,7 +712,7 @@ func TestSetModesRestartGuardsActiveAndReplacedProcess(t *testing.T) {
 				t.Fatalf("setModes: %v", err)
 			}
 			n.mu.Lock()
-			kept := n.procs[id] == p
+			kept := n.processes.Session(id) == p
 			n.mu.Unlock()
 			if !kept || sink.closed {
 				t.Fatalf("interactive process was stopped during %s: kept=%v closed=%v", tc.name, kept, sink.closed)
@@ -731,14 +731,14 @@ func TestSetModesRestartGuardsActiveAndReplacedProcess(t *testing.T) {
 		replacement, replSink := fakeAssistant(n, id, "default")
 		// Restore oldProc as registered, then swap to replacement inside persistModes right before the stop step.
 		n.mu.Lock()
-		n.procs[id] = oldProc
+		n.processes.Register(id, "", oldProc)
 		n.mu.Unlock()
 		swapped := false
 		n.state.persist = func(_ string, v sessionState) {
 			if !swapped && v.AppMode == proto.ModeBypass {
 				swapped = true
 				n.mu.Lock()
-				n.procs[id] = replacement
+				n.processes.Register(id, "", replacement)
 				n.mu.Unlock()
 			}
 		}
@@ -750,7 +750,7 @@ func TestSetModesRestartGuardsActiveAndReplacedProcess(t *testing.T) {
 			t.Fatal("persist hook did not swap process")
 		}
 		n.mu.Lock()
-		got := n.procs[id]
+		got := n.processes.Session(id)
 		n.mu.Unlock()
 		if got != replacement || replSink.closed {
 			t.Fatalf("replacement process was killed: got=%p want=%p closed=%v", got, replacement, replSink.closed)
@@ -772,14 +772,14 @@ func TestSetModesRestartGuardsActiveAndReplacedProcess(t *testing.T) {
 		oldProc.effort = "low"
 		replacement, replSink := fakeAssistant(n, id, proto.ModeBypass)
 		n.mu.Lock()
-		n.procs[id] = oldProc
+		n.processes.Register(id, "", oldProc)
 		n.mu.Unlock()
 		swapped := false
 		n.state.persist = func(_ string, v sessionState) {
 			if !swapped && v.AppEffort == "high" {
 				swapped = true
 				n.mu.Lock()
-				n.procs[id] = replacement
+				n.processes.Register(id, "", replacement)
 				n.mu.Unlock()
 			}
 		}
@@ -791,7 +791,7 @@ func TestSetModesRestartGuardsActiveAndReplacedProcess(t *testing.T) {
 			t.Fatal("persist hook did not swap process")
 		}
 		n.mu.Lock()
-		got := n.procs[id]
+		got := n.processes.Session(id)
 		n.mu.Unlock()
 		if got != replacement || replSink.closed || oldSink.closed {
 			t.Fatalf("replacement killed or old touched: got=%p want=%p replClosed=%v oldClosed=%v", got, replacement, replSink.closed, oldSink.closed)

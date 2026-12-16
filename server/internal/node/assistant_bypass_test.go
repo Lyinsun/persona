@@ -106,7 +106,7 @@ func TestAssistantBypassCommandGate(t *testing.T) {
 			n.mu.Lock()
 			n.setPolicy(cfg, time.Now().Add(time.Hour))
 			if tc.assistant {
-				n.procs[sid] = &assistantProc{id: sid, agent: "claude", exited: make(chan struct{})}
+				n.processes.Register(sid, "", &assistantProc{id: sid, agent: "claude", exited: make(chan struct{})})
 			}
 			n.mu.Unlock()
 			n.persistModes(sid, tc.mode, "")
@@ -233,7 +233,7 @@ func TestAssistantBypassGateReportsPermissionMode(t *testing.T) {
 	n.state = newState()
 	const sid = "11111111-1111-4111-8111-111111111111"
 	n.mu.Lock()
-	n.procs = map[string]*assistantProc{sid: {id: sid, agent: "claude", exited: make(chan struct{})}}
+	n.processes.Register(sid, "", &assistantProc{id: sid, agent: "claude", exited: make(chan struct{})})
 	n.modes = map[string]sessionModes{}
 	n.mu.Unlock()
 	n.noteModes(sid, proto.ModeBypass, "")
@@ -366,7 +366,7 @@ func TestAssistantBypassCodexUnknownCommand(t *testing.T) {
 	p, c, f := newFakeCodex(t, n, cwd)
 	p.id = testThread
 	c.threadID = testThread
-	n.procs[testThread] = p
+	n.processes.Register(testThread, "", p)
 	n.setPolicy(olCfg(), time.Now().Add(time.Hour))
 	n.noteModes(testThread, proto.ModeBypass, "")
 	fh.answer = func(proto.Interaction) proto.Resolution { no := false; return proto.Resolution{Allow: &no} }
@@ -661,7 +661,7 @@ func assertAssistantBypassClassification(t *testing.T, command string, cards int
 			cwd := t.TempDir()
 			p, c, f := newFakeCodex(t, n, cwd)
 			p.id, c.threadID = testThread, testThread
-			n.procs[testThread] = p
+			n.processes.Register(testThread, "", p)
 			n.setPolicy(olCfg(), time.Now().Add(time.Hour))
 			if len(gates) > 0 {
 				n.editPolicy(func(c *proto.AssistantLark) { c.Gates = gates })
@@ -808,7 +808,7 @@ func TestAssistantBypassRespectsConfiguredAllowRules(t *testing.T) {
 			cfg.CLI = &proto.LarkCLI{Bin: "/nonexistent/lark-cli"}
 			n.mu.Lock()
 			n.setPolicy(cfg, time.Now().Add(time.Hour))
-			n.procs[sid] = &assistantProc{id: sid, agent: "claude", exited: make(chan struct{})}
+			n.processes.Register(sid, "", &assistantProc{id: sid, agent: "claude", exited: make(chan struct{})})
 			n.mu.Unlock()
 			n.persistModes(sid, proto.ModeBypass, "")
 			if tc.health {

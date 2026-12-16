@@ -3,6 +3,8 @@ package node
 import (
 	"context"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/compaction"
 )
 
 // compactRecoveryHookOutput is consumed only after its socket reply is written. A hook that cannot reach the
@@ -39,7 +41,7 @@ func (n *Node) compactRecoveryStart(parent context.Context, req sockRequest, in 
 	ctx, cancel := context.WithTimeout(parent, 1500*time.Millisecond)
 	defer cancel()
 	var answer contextAnswer
-	err := n.peer.Call(ctx, "assistant.context", map[string]any{"session_id": in.SessionID, "recovery_id": st.RecoveryPending, "recovery_only": true}, &answer)
+	err := n.peer.Call(ctx, "assistant.context", map[string]any{"session_id": in.SessionID, "recovery_id": st.RecoveryPending, "recovery_only": true, "checkpoint": compaction.Load(n.dir, string(in.SessionID))}, &answer)
 	if err != nil || ctx.Err() != nil || answer.Recovery == "" || answer.RecoveryID != st.RecoveryPending {
 		return nil
 	}

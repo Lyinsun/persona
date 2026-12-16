@@ -159,7 +159,7 @@ func (n *Node) checkCodexGoalWakeInput(ctx context.Context, id string) error {
 	if pane == "" {
 		return nil // engine/screenless sessions use their own send path
 	}
-	unlock, ok := n.typing.tryLock(id)
+	unlock, ok := n.execution().Writes().TryTake(id)
 	if !ok {
 		return errors.New("another message is being typed; wake delivery was not confirmed")
 	}
@@ -369,7 +369,7 @@ func (n *Node) typeCodexGoalCommand(ctx context.Context, id, pane, path, cmd, st
 	if host.ParsePane(pane).Kind == host.Botmux {
 		return codexGoalPauseOwnership{}, errors.New("the terminal cannot be read or typed into")
 	}
-	unlock, ok := n.typing.tryLock(id)
+	unlock, ok := n.execution().Writes().TryTake(id)
 	if !ok {
 		return codexGoalPauseOwnership{}, errors.New("another message is being typed")
 	}
@@ -392,7 +392,7 @@ func (n *Node) typeCodexGoalCommand(ctx context.Context, id, pane, path, cmd, st
 	for {
 		update, err := latestCodexGoalUpdate(path, before.Size())
 		if err == nil && update.status == status && update.updatedAt >= typedAt.Add(-time.Second).Unix() {
-			n.typing.typed(pane, cmd)
+			n.execution().Input().Typed(pane, cmd)
 			return codexGoalPauseOwnership{Offset: before.Size(), Digest: update.digest}, nil
 		}
 		if wait.Err() != nil {

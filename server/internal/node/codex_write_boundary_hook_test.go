@@ -103,7 +103,7 @@ func TestCodexWriteBoundaryPreToolSocket(t *testing.T) {
 	p.id, p.model.IsMain = testThread, true
 	c.threadID, c.turnID = testThread, "active-turn"
 	n.mu.Lock()
-	n.akeys[c.key] = p
+	n.processes.Register("", c.key, p)
 	n.mu.Unlock()
 	call := func(thread, tool, use, command string) nodeclient.CodexBoundaryReply {
 		t.Helper()

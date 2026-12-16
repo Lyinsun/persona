@@ -13,6 +13,7 @@ import { MANAGER_HEADER, useKnownDefault } from "../../lib/manager-choice";
 import { navigate } from "../../lib/router";
 import { momentLabel, upcoming, type Task } from "../../lib/routines";
 import { integrationHref } from "../../lib/settings-href";
+import { repositoriesSettingsHref } from "../../lib/delivery-verification";
 import { refreshAssistant, useStore } from "../../lib/store";
 import { useInboxSourcesShown } from "../../lib/subscriptions";
 import { WORKSPACE_NAMING_VERSION } from "../../lib/workspace-naming";
@@ -21,8 +22,9 @@ import { PageBoundary } from "../PageBoundary";
 import { AgentAutoNaming, supportsAgentAutoNaming, type AgentAutoNamingState } from "../settings/AgentAutoNaming";
 import type { AutoCompactProfile } from "../settings/AutoCompactSettings";
 import { AutoFreshSegmentControl } from "../settings/AutoFreshSegmentControl";
-import type { AutoFreshSegmentSettings, TodosV2AttentionPrefs } from "../../lib/types";
+import type { AutoFreshSegmentSettings, GitHubAuthStatus, TodosV2AttentionPrefs } from "../../lib/types";
 import { ConfigurationManager } from "../settings/ConfigurationManager";
+import { DeliveryGateAuthStatus } from "../../ui/DeliveryGateAuthStatus";
 import { Group, Row, settingsFieldClass, SettingsHint, settingsInputClass, Switch } from "../settings/SettingsParts";
 import { TaskAttentionSettingsCard } from "../settings/TaskAttentionSettingsCard";
 import { TaskTrust } from "../settings/TaskTrust";
@@ -79,6 +81,7 @@ interface AutomationProfile extends AgentAutoNamingState, AutoCompactProfile, To
   stale_todo_brief_after_minutes?: number;
   stale_todo_owner_after_minutes?: number;
   delivery_gate?: string;
+  github_auth_status?: GitHubAuthStatus;
   orchestration_policy?: string;
   /** "model_led_retired" when the hub moved the retired model_led tier to guided. */
   orchestration_policy_notice?: string;
@@ -1065,36 +1068,43 @@ function AutomationPageInner({
             );
           })}
           {typeof info.delivery_gate === "string" && (
-            <Row
-              anchor="delivery-gate"
-              label={t("settings-assistantsettings.delivery_gate")}
-              hint={t("settings-assistantsettings.delivery_gate_hint")}
-              wrapHint
-              stackOnNarrow
-            >
-              <select
-                aria-label={t("settings-assistantsettings.delivery_gate")}
-                value={info.delivery_gate}
-                disabled={readOnly || busyField === "delivery_gate"}
-                className={settingsFieldClass}
-                onChange={(e) => {
-                  const gate = e.target.value;
-                  void patchConfirmed(
-                    "delivery_gate",
-                    { delivery_gate: gate },
-                    (r) => r.delivery_gate === gate,
-                    "settings-assistantsettings.delivery_gate_unconfirmed",
-                  );
-                }}
+            <>
+              <Row
+                anchor="delivery-gate"
+                label={t("settings-assistantsettings.delivery_gate")}
+                hint={t("settings-assistantsettings.delivery_gate_hint")}
+                wrapHint
+                stackOnNarrow
               >
-                {!(DELIVERY_GATES as readonly string[]).includes(info.delivery_gate) && (
-                  <option value={info.delivery_gate} disabled>{info.delivery_gate}</option>
-                )}
-                {DELIVERY_GATES.map((gate) => (
-                  <option key={gate} value={gate}>{t(`settings-assistantsettings.delivery_gate_${gate}`)}</option>
-                ))}
-              </select>
-            </Row>
+                <select
+                  aria-label={t("settings-assistantsettings.delivery_gate")}
+                  value={info.delivery_gate}
+                  disabled={readOnly || busyField === "delivery_gate"}
+                  className={settingsFieldClass}
+                  onChange={(e) => {
+                    const gate = e.target.value;
+                    void patchConfirmed(
+                      "delivery_gate",
+                      { delivery_gate: gate },
+                      (r) => r.delivery_gate === gate,
+                      "settings-assistantsettings.delivery_gate_unconfirmed",
+                    );
+                  }}
+                >
+                  {!(DELIVERY_GATES as readonly string[]).includes(info.delivery_gate) && (
+                    <option value={info.delivery_gate} disabled>{info.delivery_gate}</option>
+                  )}
+                  {DELIVERY_GATES.map((gate) => (
+                    <option key={gate} value={gate}>{t(`settings-assistantsettings.delivery_gate_${gate}`)}</option>
+                  ))}
+                </select>
+              </Row>
+              <DeliveryGateAuthStatus
+                deliveryGate={info.delivery_gate}
+                authStatus={info.github_auth_status}
+                repositoriesHref={repositoriesSettingsHref(manager !== defaultId ? manager : undefined)}
+              />
+            </>
           )}
           {typeof info.accept_goal_landing_check === "boolean" && (
             <Row

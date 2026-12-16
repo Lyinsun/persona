@@ -192,7 +192,7 @@ func (p *assistantProc) cacheWarmTripped() bool {
 func (n *Node) recycleTrippedCacheWarm(p *assistantProc) bool {
 	subagentActive := p.agent == "claude" && p.alive() && n.hasRunningSubagent(p.id)
 	n.mu.Lock()
-	if n.procs[p.id] != p {
+	if n.processes.Session(p.id) != p {
 		n.mu.Unlock()
 		return true
 	}
@@ -609,7 +609,7 @@ func (n *Node) sweepCacheWarm(ctx context.Context, now time.Time) {
 				return
 			}
 			n.mu.Lock()
-			p := n.procs[id]
+			p := n.processes.Session(id)
 			n.mu.Unlock()
 			idle := !runtimeSessionID(id)
 			if h, _, ok := n.runtimes.belongs(id); ok && h != nil {

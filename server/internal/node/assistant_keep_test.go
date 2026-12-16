@@ -33,7 +33,7 @@ func keptProc(t *testing.T, n *Node, id, agent string) *assistantProc {
 	go n.readAssistant(p, stdout)
 	go func() { _ = cmd.Wait(); liveAssistants.Delete(p); close(p.exited) }()
 	t.Cleanup(func() { p.stop() })
-	n.procs[id] = p
+	n.processes.Register(id, "", p)
 	return p
 }
 
@@ -47,11 +47,10 @@ func TestResidentNodeKeepsConversations(t *testing.T) {
 	p := keptProc(t, a, id, "claude")
 	cx := keptProc(t, a, codexID, "codex")
 	cx.cx = &codexConn{n: a, p: cx, key: "codex-key"}
-	a.akeys = map[string]*assistantProc{"codex-key": cx}
-	b.akeys = map[string]*assistantProc{}
+	a.processes.Register("", "codex-key", cx)
 
 	a.handOverAssistants()
-	if len(a.procs) != 0 {
+	if a.processes.Count() != 0 {
 		t.Fatal("the ended connection's Node still has conversations")
 	}
 	if !cx.alive() {
@@ -64,10 +63,10 @@ func TestResidentNodeKeepsConversations(t *testing.T) {
 
 	b.state.put(id, sessionState{Launcher: "claude", Cwd: "/home/u/.persona/assistant"})
 	adopted := k.adopt(b)
-	if len(adopted) != 2 || b.procs[id] != p || b.procs[codexID] != cx {
+	if len(adopted) != 2 || b.processes.Session(id) != p || b.processes.Session(codexID) != cx {
 		t.Fatalf("not taken over: %v", adopted)
 	}
-	if b.akeys["codex-key"] != cx || len(a.akeys) != 0 || cx.ownerOr(a) != b {
+	if b.processes.Provisional("codex-key") != cx || a.processes.Count() != 0 || cx.ownerOr(a) != b {
 		t.Fatal("Codex MCP identity did not move to the new connection")
 	}
 	if _, err := p.stdin.Write([]byte(`{"type":"system","subtype":"background_tasks_changed","tasks":[{"description":"watch the deploy"}]}` + "\n")); err != nil {

@@ -158,7 +158,7 @@ func TestAssistantColdStartTimeoutStages(t *testing.T) {
 
 // Stopping an assistant during interactive-shell initialization must kill the shell rather than send SIGTERM alone:
 // interactive zsh/bash ignore SIGTERM, so a dying rc-file child would let the shell continue and launch claude after
-// stop(). And connection-end / fixture cleanup must wait for already-retired processes too, not only n.procs.
+// stop(). And connection-end / fixture cleanup must wait for already-retired processes too, not only the process directory.
 func TestAssistantColdStartStopLeavesNoLateWriter(t *testing.T) {
 	t.Run("shell_init_stop_does_not_launch_claude", func(t *testing.T) {
 		f := cliTest(t)
@@ -237,7 +237,7 @@ while :; do sleep 0.05; done
 			t.Fatal("missing running process")
 		}
 
-		// Retire p via stopAssistantProcess (removes it from n.procs before it exits).
+		// Retire p via stopAssistantProcess (removes it from the process directory before it exits).
 		f.n.stopAssistantProcess(id)
 
 		// Connection-end shutdown must still wait for the retired process to finish exiting.

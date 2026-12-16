@@ -475,3 +475,62 @@ func TestAttachedShortOptionValuesAndSedQuitStatus(t *testing.T) {
 		}
 	}
 }
+
+func TestGitHubQuerySpaceSeparatedLongValueFlags(t *testing.T) {
+	for _, line := range []string{
+		"gh pr list --search '-review:approved'",
+		"gh issue list --search '-no:assignee'",
+		"gh pr list --search '-org:acme'",
+		"gh pr view 42 --json body --template '- {{.body}}'",
+		"gh pr list --json number --jq '- .[].owner'",
+		"gh issue list --label '-wontfix'",
+		"gh pr list --head '-worktree-fix'",
+		"gh pr diff 42 --exclude '-old/*'",
+		"gh run list --workflow '-owner-ci.yml'",
+		"gh label list --search '-wontfix'",
+		"gh repo list --topic '-workflow'",
+		"gh search prs fix --label '-wontfix' --template '- {{.author.login}}'",
+		"gh search issues bug --milestone '-ongoing'",
+		"gh search code query --filename '-work.go'",
+		"gh search commits fix --author-name '-owen'",
+		"gh search repos persona --topic '-workflow'",
+		"gh workflow view ci.yml --ref '-work'",
+		"gh pr list --json",
+	} {
+		if !Command(line) {
+			t.Errorf("Command(%q) = false, want read-only", line)
+		}
+	}
+
+	for _, line := range []string{
+		"gh pr list --draft --web",
+		"gh pr list --draft -w",
+		"gh pr checks 42 --required --watch",
+		"gh pr checks 42 --fail-fast --web",
+		"gh run view 42 --log --web",
+		"gh run view 42 --verbose -w",
+		"gh pr view 42 --comments -w",
+		"gh issue view 42 --comments --web",
+		"gh pr diff 42 --name-only --web",
+		"gh pr diff 42 --patch -w",
+		"gh repo list --archived --web",
+		"gh search issues bug --no-assignee --web",
+		"gh search prs fix --merged -w",
+		"gh search commits fix --merge --web",
+		"gh workflow view ci.yml --yaml --web",
+		"gh pr list --search '-review:approved' --web",
+		"gh pr list --search='-review:approved' --web",
+		"gh pr list --search='-review:approved' -w",
+		"gh run list --workflow '-owner-ci.yml' --web",
+		"gh pr diff 42 --json --web",
+		"gh workflow view ci.yml --template --web",
+		"gh repo view --repo --web",
+		"gh search repos persona --repo --web",
+		"gh pr list --unknown --web",
+		"gh pr list --template '- {{.author.login}}' --output out.txt",
+	} {
+		if Command(line) {
+			t.Errorf("Command(%q) = true, want refused", line)
+		}
+	}
+}

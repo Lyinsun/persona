@@ -74,7 +74,7 @@ const (
 // agent takes it (confirmWorkFirst). The start answers as before; messages sent to the session meanwhile wait for the
 // check (the typing lock, workAgentCalls), so one typed again cannot meet them. An error: the host refused the message.
 func (n *Node) workAgentFirst(ctx context.Context, pane, id, kind, prompt string) error {
-	unlock := n.typing.lock(id)
+	unlock := n.execution().Writes().Take(id)
 	since := time.Now()
 	if err := n.hostPrompt(ctx, pane, prompt); err != nil {
 		unlock()

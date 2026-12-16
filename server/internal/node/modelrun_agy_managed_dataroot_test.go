@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/node/agygeminidir"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -207,7 +208,8 @@ func TestModelRunAgyWarmManagedConfigDirAndHome(t *testing.T) {
 		if key.realDataRoot != acct2Data {
 			t.Fatalf("key.realDataRoot = %q, want %q", key.realDataRoot, acct2Data)
 		}
-		cmd, err := fx.node.buildAgyWarmCmd(req, false, launch, t.TempDir(), agyIsolation{geminiDir: st.GeminiDir})
+		iso, _ := agygeminidir.Prepare(t.TempDir(), acct2Data, "", agySignInFiles, true)
+		cmd, err := fx.node.buildAgyWarmCmd(req, false, launch, t.TempDir(), iso)
 		if err != nil {
 			t.Fatalf("buildAgyWarmCmd failed: %v", err)
 		}
@@ -275,26 +277,15 @@ func TestModelRunAgyWarmManagedConfigDirAndHome(t *testing.T) {
 		}
 
 		for _, byFlag := range []bool{true, false} {
-			iso, err := prepareAgyIsolation(t.TempDir(), gotData, gotHome, false, byFlag)
-			if err != nil {
-				t.Fatalf("prepareAgyIsolation(flag=%v): %v", byFlag, err)
+			iso, err := agygeminidir.Prepare(t.TempDir(), gotData, gotHome, agySignInFiles, byFlag)
+			tok, readErr := os.ReadFile(filepath.Join(iso.DataDir(), "antigravity-oauth-token"))
+			if err != nil || readErr != nil || string(tok) != "alt-tok" {
+				t.Fatalf("flag=%v: cold isolated token = %q, %v %v, want alt-tok", byFlag, tok, err, readErr)
 			}
-			tok, err := os.ReadFile(filepath.Join(iso.dataDir(), "antigravity-oauth-token"))
-			if err != nil || string(tok) != "alt-tok" {
-				t.Fatalf("flag=%v: cold isolated token = %q, err=%v, want alt-tok", byFlag, string(tok), err)
-			}
-			if byFlag {
-				// HOME is not replaced, so agy finds the keychain where it is: no link.
-				if _, err := os.Lstat(filepath.Join(filepath.Dir(iso.geminiDir), "Library")); !os.IsNotExist(err) {
-					t.Fatalf("Library link made for a folder passed by flag, err=%v", err)
-				}
-				continue
-			}
-			if runtime.GOOS == "darwin" {
-				target, err := os.Readlink(filepath.Join(iso.home, "Library", "Keychains"))
-				if err != nil || target != altKeychains {
-					t.Fatalf("isoHome Keychains symlink = %q (err=%v), want %q", target, err, altKeychains)
-				}
+			// By flag HOME stays, so agy finds the keychain where it is; a replaced HOME links it (macOS).
+			target, err := os.Readlink(filepath.Join(filepath.Dir(iso.GeminiDir()), "Library", "Keychains"))
+			if want := runtime.GOOS == "darwin" && !byFlag; (err == nil) != want || want && target != altKeychains {
+				t.Fatalf("flag=%v: Keychains link = %q (err=%v), want one: %v", byFlag, target, err, want)
 			}
 		}
 	})

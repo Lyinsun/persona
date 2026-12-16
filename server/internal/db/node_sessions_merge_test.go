@@ -809,3 +809,33 @@ func TestNodeSessionMergeProjectionParityThreePuts(t *testing.T) {
 		})
 	}
 }
+
+func TestNodeSessionCompactProfileRestart(t *testing.T) {
+	d, ctx := open(t), t.Context()
+	row := NodeSession{Launcher: "claude", Cwd: "/example", StartedAt: time.Now().UTC(), CompactProfile: "open_discussion", CompactInstructions: "keep sources"}
+	older := row
+	older.CompactProfile, older.CompactInstructions = "", ""
+	for _, put := range []NodeSession{row, older} {
+		if err := d.PutNodeSession(ctx, "compact", "room", put); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, err := d.NodeSessions(ctx, "compact")
+	if err != nil {
+		t.Fatal(err)
+	}
+	MergeNodeSession(&older, row)
+	for _, v := range []NodeSession{rows["room"], older} {
+		if v.CompactProfile != row.CompactProfile || v.CompactInstructions != row.CompactInstructions {
+			t.Fatal("lost discussion settings")
+		}
+	}
+	row.CompactInstructions = ""
+	if err := d.PutNodeSession(ctx, "compact", "room", row); err != nil {
+		t.Fatal(err)
+	}
+	rows, err = d.NodeSessions(ctx, "compact")
+	if err != nil || rows["room"].CompactInstructions != "" {
+		t.Fatal("explicit disable did not clear compact instructions", err)
+	}
+}

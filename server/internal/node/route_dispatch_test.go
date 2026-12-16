@@ -248,7 +248,7 @@ func TestCodexTerminalControlsWithAppServerLease(t *testing.T) {
 		}
 	})
 	t.Run("lease changes while the same dialog is open", func(t *testing.T) {
-		n.advanceRouteFence(remoteRaw, term, "manager:2")
+		n.execution().Routes().Advance(remoteRaw, term, "manager:2")
 		h.reset()
 		assertStaleRouteNone(t, answer(t, app, "manager:1"))
 		if got := h.trace("pane.send_keys"); len(got) != 0 {
@@ -525,7 +525,7 @@ func TestNodeReportsExternalTurnOnCodexAppServer(t *testing.T) {
 
 func TestNodeRouteEpochFencingOnResumeWakeAndAlias(t *testing.T) {
 	n, _, _, _ := setNode(t)
-	n.noteRouteEpochPrefix("mgrA")
+	n.execution().Routes().NotePrefix("mgrA")
 
 	canonical := "canon-fence-1"
 	alias := "alias-fence-1"
@@ -537,7 +537,7 @@ func TestNodeRouteEpochFencingOnResumeWakeAndAlias(t *testing.T) {
 	n.mu.Unlock()
 
 	routeA := proto.SessionRouteRef{Kind: proto.SessionRouteAppServer, ID: "inst-a"}
-	n.advanceRouteFence(canonical, routeA, "mgrA:5")
+	n.execution().Routes().Advance(canonical, routeA, "mgrA:5")
 
 	for _, tc := range []struct {
 		name   string
@@ -627,15 +627,15 @@ func TestRouteEpochCompatibilityAcrossVersions(t *testing.T) {
 	}
 	n := new(Node)
 	route := proto.SessionRouteRef{Kind: proto.SessionRouteAppServer, ID: "local"}
-	n.advanceRouteFence("s", route, "mgr:2")
+	n.execution().Routes().Advance("s", route, "mgr:2")
 	for _, raw := range []string{`{"session_id":"s"}`, `{"session_id":"s","route_epoch":""}`, `{"session_id":"s","route_epoch":"mgr:2"}`} {
-		if err := n.checkRouteEpochForCall("s", json.RawMessage(raw)); err != nil {
+		if _, err := n.admitSession(t.Context(), "s", json.RawMessage(raw)); err != nil {
 			t.Fatalf("%s: %v", raw, err)
 		}
 	}
 	for _, raw := range []string{`{"route_epoch":"mgr:1"}`, `{"route_epoch":7}`} {
 		var e *rpc.Error
-		if err := n.checkRouteEpochForCall("s", json.RawMessage(raw)); !errors.As(err, &e) || e.Code != "stale_route" {
+		if _, err := n.admitSession(t.Context(), "s", json.RawMessage(raw)); !errors.As(err, &e) || e.Code != "stale_route" {
 			t.Fatalf("%s: %v", raw, err)
 		}
 	}

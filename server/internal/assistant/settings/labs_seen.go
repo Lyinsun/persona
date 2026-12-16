@@ -2,7 +2,6 @@ package settings
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"slices"
 	"strings"
@@ -110,15 +109,12 @@ func AcceptGraduatedLabs(w http.ResponseWriter, todosV2, expectedTodosV2, tasksK
 }
 
 // OnlyLabsSeen routes compatibility-only patches through the receipt path.
-func OnlyLabsSeen(raw json.RawMessage, seen bool) bool {
-	var fields map[string]json.RawMessage
-	if json.Unmarshal(raw, &fields) != nil {
-		return false
-	}
+func (fields ProfileFields) OnlyLabsSeen(seen bool) bool {
+	count := len(fields)
 	for key := range fields {
 		if strings.EqualFold(key, "settings_v2") {
-			delete(fields, key)
+			count--
 		}
 	}
-	return len(fields) == 0 || len(fields) == 1 && seen
+	return count == 0 || count == 1 && seen
 }

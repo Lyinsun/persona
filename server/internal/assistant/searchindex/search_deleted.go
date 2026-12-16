@@ -22,6 +22,8 @@ func (c *Component) dropSearchIndex(ctx context.Context, st searchStore, machine
 	k := searchKey{machine, id}
 	c.search.mu.Lock()
 	delete(c.search.cursors, k)
+	delete(c.search.prefix, k)
+	delete(c.search.verify, k)
 	delete(c.search.readRev, k)
 	delete(c.search.readAt, k)
 	delete(c.search.retry, k)

@@ -2536,7 +2536,7 @@ func TestGateURLQueryStdinCannotBeConfirmed(t *testing.T) {
 }
 
 func (p *gateProxy) grant(command, session string, c larkCall, through proto.LarkLetThrough) {
-	snapshot := p.cur.Load().policy.Snapshot()
+	snapshot := p.cur.Load().gateStore().Snapshot()
 	for _, gate := range snapshot.Config().Gates {
 		if gate.Command == command {
 			p.issue(snapshot, gate, session, c, through, time.Now())

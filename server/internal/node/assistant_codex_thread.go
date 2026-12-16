@@ -240,6 +240,12 @@ func (c *codexConn) start(ctx context.Context, id, cwd string, resume bool, star
 	}
 	c.mu.Lock()
 	c.threadID = res.Thread.ID
+	// A new mode needs thread/start or thread/resume to confirm it. Turn replies do not echo policy.
+	c.policy = nodekit.CodexPolicy{}
+	if !resume || rawID == res.Thread.ID {
+		spec := codexPolicySpec(mode)
+		c.policy = nodekit.ConfirmThread(sessionID, c.threadID, mode, spec.approval, spec.turnType, res.ApprovalPolicy, res.Sandbox.Type)
+	}
 	c.speedModel = res.Model
 	c.serviceTier = codexServiceTier(res.ServiceTier)
 	c.mu.Unlock()
@@ -430,9 +436,14 @@ func (c *codexConn) deliver(ctx context.Context, live, text string, images []pro
 	}
 	var res struct {
 		Turn struct {
-			ID string `json:"id"`
+			ID     string `json:"id"`
+			Status string `json:"status"`
 		} `json:"turn"`
 	}
+	// No evidence from an earlier turn survives a failed or ambiguous start.
+	c.mu.Lock()
+	c.policy.EndTurn()
+	c.mu.Unlock()
 	sentAt := time.Now()
 	if err := c.call(ctx, "turn/start", params, &res); err != nil {
 		return err
@@ -444,6 +455,7 @@ func (c *codexConn) deliver(ctx context.Context, live, text string, images []pro
 	c.mu.Lock()
 	if res.Turn.ID != "" && c.endedTurnID != res.Turn.ID {
 		c.turnID = res.Turn.ID
+		c.policy.StartTurn(thread, res.Turn.ID, res.Turn.Status, mode, params)
 	}
 	c.mu.Unlock()
 	return nil

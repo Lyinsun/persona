@@ -227,7 +227,7 @@ func TestWorkAgentStartHoldsPaneLockThroughCleanup(t *testing.T) {
 	}
 	lockTaken := make(chan struct{})
 	go func() {
-		unlock := n.typing.lock(workAgentPaneLockPrefix + "w1:p2")
+		unlock := n.execution().Writes().Take(workAgentPaneLockPrefix + "w1:p2")
 		close(lockTaken)
 		unlock()
 	}()

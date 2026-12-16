@@ -90,7 +90,7 @@ func TestAdoptedRunnerPreservesMCPAssistantIdentity(t *testing.T) {
 		t.Fatal("not runner-hosted")
 	}
 	a.n.mu.Lock()
-	a.n.procs[id] = p
+	a.n.processes.Register(id, "", p)
 	a.n.mu.Unlock()
 	if err := p.control(ctx, map[string]any{"subtype": "set_permission_mode", "mode": "default"}); err != nil {
 		t.Fatal(err)
@@ -195,7 +195,7 @@ func TestAdoptedRunnerLegacyAndInvalidChildStartTime(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.n.mu.Lock()
-	a.n.procs[id] = p
+	a.n.processes.Register(id, "", p)
 	a.n.mu.Unlock()
 	if err := p.control(ctx, map[string]any{"subtype": "set_permission_mode", "mode": "default"}); err != nil {
 		t.Fatal(err)

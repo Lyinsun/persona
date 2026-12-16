@@ -183,10 +183,10 @@ func (n *Node) localAssistantRoots() map[int]string {
 		}
 	}
 	n.mu.Lock()
-	for id, p := range n.procs {
+	for id, p := range n.processes.Active() {
 		add(id, p)
 	}
-	for _, p := range n.akeys {
+	for _, p := range n.processes.Keys() {
 		add(p.id, p)
 	}
 	if n.spare != nil {
@@ -743,7 +743,7 @@ func (n *Node) cliCall(ctx context.Context, c net.Conn, req sockRequest) proto.T
 	}
 	n.mu.Lock()
 	cwd := ""
-	p := n.procs[session]
+	p := n.processes.Session(session)
 	if p != nil {
 		cwd = p.cwd
 	}
@@ -785,7 +785,7 @@ func (n *Node) cliCall(ctx context.Context, c net.Conn, req sockRequest) proto.T
 func (n *Node) a2aCaller(ctx context.Context, c net.Conn, req sockRequest, claimed string) (string, bool) {
 	if id, ok := n.assistantCaller(c); ok {
 		n.mu.Lock()
-		p := n.procs[id]
+		p := n.processes.Session(id)
 		round := p != nil && p.toolSet == roundToolSet
 		n.mu.Unlock()
 		if round && req.Name != assistantwire.ExpandEventTool {

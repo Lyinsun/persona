@@ -85,6 +85,107 @@ func TestMapToolUpdateStepsAndArtifactRequestFeedback(t *testing.T) {
 	}
 }
 
+func TestMapToolArtifactEditPlanExtraction(t *testing.T) {
+	cases := []struct {
+		name     string
+		tool     string
+		args     map[string]any
+		wantPlan string
+		wantPath string
+	}{
+		{
+			name: "edit_file with Replacement only",
+			tool: "edit_file",
+			args: map[string]any{
+				"Path":             "/tmp/plan.md",
+				"Target":           "## Old Plan",
+				"Replacement":      "## Updated Plan",
+				"ArtifactMetadata": map[string]any{"RequestFeedback": true, "Summary": "Plan update"},
+			},
+			wantPlan: "## Updated Plan",
+			wantPath: "/tmp/plan.md",
+		},
+		{
+			name: "edit_file with native Edits slice",
+			tool: "default_api:edit_file",
+			args: map[string]any{
+				"Path": "/tmp/plan.md",
+				"Edits": []any{
+					map[string]any{"Target": "a", "Replacement": "## Part 1"},
+					map[string]any{"Target": "b", "Replacement": "   "},
+					map[string]any{"Target": "c", "Replacement": "## Part 2"},
+				},
+				"ArtifactMetadata": map[string]any{"RequestFeedback": true, "Summary": "Two sections"},
+			},
+			wantPlan: "## Part 1\n\n## Part 2",
+			wantPath: "/tmp/plan.md",
+		},
+		{
+			name: "edit_file with JSON-stringified Edits",
+			tool: "edit_file",
+			args: map[string]any{
+				"Path":             "/tmp/plan.md",
+				"Edits":            `[{"Target":"old","Replacement":"## Compact Edit"}]`,
+				"ArtifactMetadata": `{"RequestFeedback":true,"Summary":"Compact"}`,
+			},
+			wantPlan: "## Compact Edit",
+			wantPath: "/tmp/plan.md",
+		},
+		{
+			name: "multi_replace_file_content with native ReplacementChunks",
+			tool: "multi_replace_file_content",
+			args: map[string]any{
+				"TargetFile": "/tmp/plan.md",
+				"ReplacementChunks": []any{
+					map[string]any{"TargetContent": "x", "ReplacementContent": "## Chunk 1"},
+					map[string]any{"TargetContent": "y", "ReplacementContent": "## Chunk 2"},
+				},
+				"ArtifactMetadata": map[string]any{"RequestFeedback": true, "Summary": "Chunks"},
+			},
+			wantPlan: "## Chunk 1\n\n## Chunk 2",
+			wantPath: "/tmp/plan.md",
+		},
+		{
+			name: "multi_replace_file_content with JSON-stringified ReplacementChunks",
+			tool: "default_api:multi_replace_file_content",
+			args: map[string]any{
+				"TargetFile":        "/tmp/plan.md",
+				"ReplacementChunks": `[{"TargetContent":"x","ReplacementContent":"## Compact Chunk"}]`,
+				"ArtifactMetadata":  `{"RequestFeedback":true}`,
+			},
+			wantPlan: "## Compact Chunk",
+			wantPath: "/tmp/plan.md",
+		},
+		{
+			name: "deletion edit falls back to ArtifactMetadata Summary",
+			tool: "edit_file",
+			args: map[string]any{
+				"Path":             "/tmp/plan.md",
+				"Target":           "## Deprecated Phase",
+				"Replacement":      "",
+				"ArtifactMetadata": map[string]any{"RequestFeedback": true, "Summary": "Remove deprecated phase"},
+			},
+			wantPlan: "Remove deprecated phase",
+			wantPath: "/tmp/plan.md",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			name, out, ok := MapTool(tc.tool, tc.args)
+			if !ok || name != "ExitPlanMode" {
+				t.Fatalf("MapTool(%q) = (%q, %v), want ExitPlanMode", tc.tool, name, ok)
+			}
+			if got, _ := out["plan"].(string); got != tc.wantPlan {
+				t.Fatalf("plan = %q, want %q", got, tc.wantPlan)
+			}
+			if got, _ := out["file_path"].(string); got != tc.wantPath {
+				t.Fatalf("file_path = %q, want %q", got, tc.wantPath)
+			}
+		})
+	}
+}
+
 func TestStepPairingSnapshotsPlanInfoAndErrors(t *testing.T) {
 	t1 := time.Date(2026, 12, 15, 10, 0, 1, 0, time.UTC)
 	t2 := time.Date(2026, 12, 15, 10, 0, 2, 0, time.UTC)

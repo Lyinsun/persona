@@ -182,7 +182,7 @@ func (n *Node) commitClaudeTakeover(ctx context.Context, id, token string, confi
 	if !confirmed {
 		return nil, claudeTakeoverRefusal("confirmation_required")
 	}
-	defer n.recovery.lock(id)()
+	defer n.execution().Recovery().Take(id)()
 	n.claudeTakeovers.mu.Lock()
 	p, ok := n.claudeTakeovers.plans[token]
 	if ok && p.id == id {

@@ -141,6 +141,8 @@ type NodeSession struct {
 	// RecoveryPending / RecoveryHookPending: the compaction checkpoint whose recovery block the conversation's next
 	// input still has to carry (node/session_state.go), node-owned. Every put carries the node's whole record, so the
 	// newest wins and an empty one clears it; kept so a node restart before that input does not drop it (#24652).
+	CompactProfile      string `json:"compact_profile,omitempty"`
+	CompactInstructions string `json:"compact_instructions,omitempty"`
 	RecoveryPending     string `json:"recovery_pending,omitempty"`
 	RecoveryHookPending bool   `json:"recovery_hook_pending,omitempty"`
 }
@@ -191,7 +193,8 @@ const putNodeSessionSQL = `WITH saved AS (
 			'codex_goal_pause', $58::jsonb)
 			-- a function takes at most 100 arguments: fields past that go in a second object.
 			|| jsonb_build_object('recovery_pending', $59::text, 'recovery_hook_pending', $60::boolean,
-				'segment_retired', $61::boolean) || jsonb_build_object('side_of', $62::text, 'side_promoted', $63::boolean, 'mcp_policy', $64::jsonb), now() FROM saved
+				'segment_retired', $61::boolean) || jsonb_build_object('side_of', $62::text, 'side_promoted', $63::boolean, 'mcp_policy', $64::jsonb,
+ 'compact_profile',$65::text,'compact_instructions',$66::text), now() FROM saved
 		ON CONFLICT (key) DO UPDATE SET value = (CASE
 			WHEN COALESCE((settings.value->>'stop_cause_at')::bigint, 0) > $26
 				OR (COALESCE((settings.value->>'stop_cause_at')::bigint, 0) = $26
@@ -244,7 +247,10 @@ const putNodeSessionSQL = `WITH saved AS (
 				'inherited_title', COALESCE(NULLIF($55::text, ''), settings.value->>'inherited_title', ''),
 				'todo_creation_id', COALESCE(NULLIF(settings.value->>'todo_creation_id', ''), $56::text),
 				'mcp_policy', COALESCE($64::jsonb, settings.value->'mcp_policy'))
-			-- start_op_id is immutable once recorded: any later update keeps the original op id.
+			|| CASE WHEN $65::text = '' THEN jsonb_build_object(
+    'compact_profile',settings.value->'compact_profile','compact_instructions',settings.value->'compact_instructions')
+    ELSE '{}'::jsonb END
+   -- start_op_id is immutable once recorded: any later update keeps the original op id.
 			|| CASE WHEN COALESCE(settings.value->>'start_op_id', '') <> ''
 				THEN jsonb_build_object('start_op_id', settings.value->'start_op_id')
 				ELSE '{}'::jsonb END
@@ -310,7 +316,7 @@ func (d *DB) PutNodeSession(ctx context.Context, machine, id string, s NodeSessi
 		jsonOrNil(segmentInputs), jsonOrNil(s.OrcaTerminal), s.RuntimeAssistant, jsonOrNil(s.AgyIdleUncompactable), s.ExternalResume, s.LaunchTranscript, s.AppModeAt,
 		jsonOrNil(s.AgyIdleCompacted), s.IsSubagent, s.ParentSessionID, s.ParentMachineID, s.SubagentOrigin, s.GuestRoomID, s.SegmentOperation, s.AutomaticCompacts,
 		s.FreshFork, s.InheritedTitle, s.TodoCreationID, s.RevokedGuestRoomID, jsonOrNil(s.CodexGoalPause), s.RecoveryPending,
-		s.RecoveryHookPending, s.SegmentRetired, s.SideOf, s.SidePromoted, jsonOrNil(s.MCPPolicy))
+		s.RecoveryHookPending, s.SegmentRetired, s.SideOf, s.SidePromoted, jsonOrNil(s.MCPPolicy), s.CompactProfile, s.CompactInstructions)
 	return err
 }
 
@@ -387,6 +393,8 @@ type nodeModel struct {
 	SegmentRetired   bool            `json:"segment_retired"`
 	OrcaTerminal     json.RawMessage `json:"orca_terminal"`
 	// The pending compaction checkpoint; a row written before it was kept has none (#24652).
+	CompactProfile      string `json:"compact_profile"`
+	CompactInstructions string `json:"compact_instructions"`
 	RecoveryPending     string `json:"recovery_pending"`
 	RecoveryHookPending bool   `json:"recovery_hook_pending"`
 }
@@ -452,6 +460,7 @@ func (d *DB) NodeSessions(ctx context.Context, machine string) (map[string]NodeS
 		s.SegmentInputs = m.SegmentInputs
 		s.SegmentRetired = m.SegmentRetired
 		s.OrcaTerminal = jsonOrNil(m.OrcaTerminal)
+		s.CompactProfile, s.CompactInstructions = m.CompactProfile, m.CompactInstructions
 		s.RecoveryPending, s.RecoveryHookPending = m.RecoveryPending, m.RecoveryHookPending
 		s.StopCause, s.StopCauseAt = m.StopCause, m.StopCauseAt
 		s.RanAt = m.RanAt

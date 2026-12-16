@@ -10,6 +10,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona/server/internal/compaction"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/prompts"
 )
@@ -609,13 +610,14 @@ type contextAnswer struct {
 	// Local request provenance: intentionally empty guest/public input must never trigger a context fetch.
 	requested           bool
 	requestedRecoveryID string
-	RecoveryID          string          `json:"recovery_id,omitempty"`
-	Recovery            string          `json:"recovery,omitempty"`
-	CompactInstructions *string         `json:"compact_instructions,omitempty"` // nil = omitted by an older/recovery hub
-	Text                string          `json:"text"`
-	Revision            int64           `json:"revision,omitempty"` // the hub's order of its snapshots (assistantwire.ContextResult)
-	ViewErrors          string          `json:"view_errors"`
-	Receipts            json.RawMessage `json:"view_error_receipts"`
+	RecoveryID          string                       `json:"recovery_id,omitempty"`
+	Recovery            string                       `json:"recovery,omitempty"`
+	CompactProfile      compaction.CompactionProfile `json:"compact_profile,omitzero"`
+	CompactInstructions *string                      `json:"compact_instructions,omitempty"` // nil = omitted by an older/recovery hub
+	Text                string                       `json:"text"`
+	Revision            int64                        `json:"revision,omitempty"` // the hub's order of its snapshots (assistantwire.ContextResult)
+	ViewErrors          string                       `json:"view_errors"`
+	Receipts            json.RawMessage              `json:"view_error_receipts"`
 }
 
 // assistantContext asks the hub for the live snapshot (prompts.AssistantContext) and the view errors to report. The
@@ -642,6 +644,9 @@ func (n *Node) assistantContextForCwd(id, cwd, query string) contextAnswer {
 	st, _ := n.state.get(id)
 	res := contextAnswer{requested: true, requestedRecoveryID: st.RecoveryPending}
 	params := map[string]any{"session_id": id, "recovery_id": st.RecoveryPending, "prepare_recovery": true}
+	if st.RecoveryPending != "" {
+		params["checkpoint"] = compaction.Load(n.dir, id)
+	}
 	if dir := cmp.Or(strings.TrimSpace(cwd), strings.TrimSpace(st.Cwd)); dir != "" {
 		params["cwd"] = dir
 	}
@@ -660,10 +665,10 @@ func (n *Node) assistantContextForCwd(id, cwd, query string) contextAnswer {
 	}
 	if res.CompactInstructions != nil {
 		n.state.update(id, func(v *sessionState) bool {
-			if v.CompactInstructions == *res.CompactInstructions {
+			if v.CompactProfile == res.CompactProfile && v.CompactInstructions == *res.CompactInstructions {
 				return false
 			}
-			v.CompactInstructions = *res.CompactInstructions
+			v.CompactProfile, v.CompactInstructions = res.CompactProfile, *res.CompactInstructions
 			return true
 		})
 	}

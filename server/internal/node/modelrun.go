@@ -8,8 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"io/fs"
 	"maps"
 	"os"
 	"os/exec"
@@ -21,6 +19,7 @@ import (
 	"github.com/nwverse/persona/server/internal/aiwire"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/modelhttp"
+	"github.com/nwverse/persona/server/internal/node/agygeminidir"
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -822,53 +821,6 @@ func (n *Node) agyDataRootForEnv(env []string) (dataRoot, sourceHome string) {
 	return dataRoot, sourceHome
 }
 
-// copyAgyIsolatedEntry provides a read-only copy fallback on Windows when symlink creation is unavailable.
-// External symlinks inside directory trees are never followed.
-func copyAgyIsolatedEntry(src, dst string, st os.FileInfo) error {
-	if !st.IsDir() {
-		return copyIsolatedFile(src, dst, 0o600)
-	}
-	return filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.Type()&os.ModeSymlink != 0 {
-			return nil
-		}
-		rel, err := filepath.Rel(src, path)
-		if err != nil {
-			return err
-		}
-		target := filepath.Join(dst, rel)
-		if d.IsDir() {
-			return os.MkdirAll(target, 0o700)
-		}
-		mode := fs.FileMode(0o600)
-		if info, statErr := d.Info(); statErr == nil && info.Mode()&0o111 != 0 {
-			mode = 0o700
-		}
-		return copyIsolatedFile(path, target, mode)
-	})
-}
-
-func copyIsolatedFile(src, dst string, mode fs.FileMode) error {
-	in, err := os.Open(src)
-	if err != nil {
-		return err
-	}
-	defer in.Close()
-	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
-	if err != nil {
-		return err
-	}
-	_, copyErr := io.Copy(out, in)
-	closeErr := out.Close()
-	if copyErr != nil {
-		return copyErr
-	}
-	return closeErr
-}
-
 // modelRunAgy answers an Antigravity model.run request, reusing the Node's on-demand warm `agy acp` worker when all
 // zero-side-effect guardrails hold and transparently falling back to modelRunAgyCold otherwise.
 func (n *Node) modelRunAgy(ctx context.Context, p proto.ModelRunParams, builtinAgyBacked bool, timedOut error) (proto.ModelRunAnswer, error) {
@@ -970,44 +922,43 @@ func (n *Node) modelRunAgyCold(ctx context.Context, p proto.ModelRunParams, buil
 	}
 
 	launcherCmd := n.launcherForScript(p.Launcher)
-	target := agyGeminiDirTarget{shell: launcherCmd}
+	target := agygeminidir.Shell(launcherCmd)
 	if builtinAgyBacked {
 		bin := n.builtinAgyExecutable()
 		if bin == "" {
 			return proto.ModelRunAnswer{}, fmt.Errorf("model.run: %s CLI executable not found", p.Launcher)
 		}
-		target = agyGeminiDirTarget{bin: bin}
+		target = agygeminidir.Binary(bin)
 		launcherCmd = scriptPath(bin)
 		if runtime.GOOS == "windows" {
 			launcherCmd = "& " + launcherCmd
 		}
 	}
 
-	runCold := func(iso agyIsolation, includeEffort bool) (proto.ModelRunAnswer, bool, error) {
+	runCold := func(iso agygeminidir.Isolation, includeEffort bool) (proto.ModelRunAnswer, bool, error) {
 		params := p
 		if !includeEffort {
 			params.Effort = ""
 		}
-		args := append(iso.topArgs(), agyModelRunArgs(params, settingsPath)...)
+		args := append(iso.TopArgs(), agyModelRunArgs(params, settingsPath)...)
 		for i, arg := range args {
-			if arg == settingsPath || arg == iso.geminiDir {
+			if arg == settingsPath || arg == iso.GeminiDir() {
 				args[i] = scriptPath(arg)
 			} else {
 				args[i] = localShellQuote(arg)
 			}
 		}
-		// The login shell sources ~/.zshrc with the user's HOME, so aliases, functions and PATH resolve, and so does the
-		// agy itself: it gets its own folder by flag (or, for an agy without the flag, a replaced HOME on its invocation
-		// only), so it reads zero global hooks/MCP/skills from ~/.gemini/config and persists nothing into the real
-		// ~/.gemini/antigravity-cli. Always disable agy's background auto-updater (matching modelRunAgyWarm) so
-		// ephemeral cold runs never spawn extra `agy --bg-updater` and `agy --version` child processes.
+		// The login shell sources ~/.zshrc with the user's HOME; agy gets its own folder by flag (or a replaced HOME on
+		// its invocation only), so it reads no global hooks/MCP/skills from ~/.gemini/config and persists nothing into
+		// the real ~/.gemini/antigravity-cli. The updater stays off (matching modelRunAgyWarm), so cold runs never spawn
+		// `agy --bg-updater` and `agy --version` child processes.
 		script := "cd " + scriptPath(dir) + " && export AGY_CLI_DISABLE_AUTO_UPDATE=true"
-		if a := agyFileSignInAssignment(iso.dataDir()); a != "" {
+		if a := agyFileSignInAssignment(iso.DataDir()); a != "" {
 			script += " " + a
 		}
 		script += " && "
-		if !iso.byFlag() {
-			script += "HOME=" + scriptPath(iso.home) + " "
+		if !iso.ByFlag() {
+			script += "HOME=" + scriptPath(iso.Home()) + " "
 		}
 		script += launcherCmd + " " + strings.Join(args, " ") + " < " + scriptPath(inPath)
 		runCtx, cancelRun := context.WithCancelCause(ctx)
@@ -1020,16 +971,16 @@ func (n *Node) modelRunAgyCold(ctx context.Context, p proto.ModelRunParams, buil
 				return proto.ModelRunAnswer{}, false, openErr
 			}
 			defer input.Close()
-			cmd = loginShell(runCtx, powerShellAgyFileSignIn(iso.dataDir(), localEnvironment("AGY_CLI_DISABLE_AUTO_UPDATE", "true", launcherCmd+" "+strings.Join(args, " "))))
+			cmd = loginShell(runCtx, powerShellAgyFileSignIn(iso.DataDir(), localEnvironment("AGY_CLI_DISABLE_AUTO_UPDATE", "true", launcherCmd+" "+strings.Join(args, " "))))
 			cmd.Dir, cmd.Stdin = dir, input
 			env := append(withoutEnv(cmd.Environ(), []string{"AGY_CLI_DISABLE_AUTO_UPDATE"}), "AGY_CLI_DISABLE_AUTO_UPDATE=true")
-			if !iso.byFlag() {
-				env = append(withoutEnv(env, []string{"HOME", "USERPROFILE"}), "HOME="+iso.home, "USERPROFILE="+iso.home)
+			if !iso.ByFlag() {
+				env = append(withoutEnv(env, []string{"HOME", "USERPROFILE"}), "HOME="+iso.Home(), "USERPROFILE="+iso.Home())
 			}
-			cmd.Env = withAgyFileSignIn(env, iso.dataDir())
+			cmd.Env = withAgyFileSignIn(env, iso.DataDir())
 		}
 		killGroupOnCancel(cmd)
-		return runAgyModelCommandInDetailed(runCtx, cancelRun, cmd, p, iso.home, timedOut)
+		return runAgyModelCommandInDetailed(runCtx, cancelRun, cmd, p, iso.Home(), timedOut)
 	}
 
 	return runAgyColdIsolated(ctx, p, dir, realDataRoot, sourceHome, target, runCold)
@@ -1037,11 +988,11 @@ func (n *Node) modelRunAgyCold(ctx context.Context, p proto.ModelRunParams, buil
 
 // runAgyColdIsolated prepares the run's agy folder (by flag when the agy takes it), runs, repeats once without the
 // optional effort agy refused, and once under a replaced HOME when the agy refused the folder flag.
-func runAgyColdIsolated(ctx context.Context, p proto.ModelRunParams, dir, realDataRoot, sourceHome string, target agyGeminiDirTarget,
-	run func(iso agyIsolation, includeEffort bool) (proto.ModelRunAnswer, bool, error)) (proto.ModelRunAnswer, error) {
-	byFlag := agyTakesGeminiDir(ctx, target)
+func runAgyColdIsolated(ctx context.Context, p proto.ModelRunParams, dir, realDataRoot, sourceHome string, target agygeminidir.Target,
+	run func(iso agygeminidir.Isolation, includeEffort bool) (proto.ModelRunAnswer, bool, error)) (proto.ModelRunAnswer, error) {
+	byFlag := agygeminidir.Takes(ctx, target, runAgyGeminiDirProbe)
 	for {
-		iso, err := prepareAgyIsolation(dir, realDataRoot, sourceHome, false, byFlag)
+		iso, err := agygeminidir.Prepare(dir, realDataRoot, sourceHome, agySignInFiles, byFlag)
 		if err != nil {
 			return proto.ModelRunAnswer{}, err
 		}
@@ -1049,8 +1000,8 @@ func runAgyColdIsolated(ctx context.Context, p proto.ModelRunParams, dir, realDa
 		if err != nil && effortUnsupported && p.EffortOptional && p.Effort != "" && !proto.IsOrchestratorModelID(p.Model) && ctx.Err() == nil {
 			ans, _, err = run(iso, false)
 		}
-		if byFlag && errors.Is(err, errAgyGeminiDirRefused) && ctx.Err() == nil {
-			forgetAgyGeminiDir(target)
+		if byFlag && errors.Is(err, agygeminidir.ErrRefused) && ctx.Err() == nil {
+			agygeminidir.Forget(target)
 			byFlag = false
 			continue
 		}
@@ -1058,26 +1009,42 @@ func runAgyColdIsolated(ctx context.Context, p proto.ModelRunParams, dir, realDa
 	}
 }
 
+// runAgyGeminiDirProbe asks the target's agy for its `acp --help` (agygeminidir.Takes), a shell launcher through the
+// login shell as a run starts it.
+func runAgyGeminiDirProbe(ctx context.Context, t agygeminidir.Target) (string, bool) {
+	pctx, cancel := agygeminidir.ProbeContext(ctx)
+	defer cancel()
+	cmd := loginShell(pctx, "export AGY_CLI_DISABLE_AUTO_UPDATE=true && "+t.Command()+" acp --help </dev/null")
+	if t.Bin() != "" {
+		cmd = exec.CommandContext(pctx, t.Bin(), "acp", "--help")
+		cmd.Env, cmd.Dir = append(withoutEnv(os.Environ(), []string{"AGY_CLI_DISABLE_AUTO_UPDATE"}), "AGY_CLI_DISABLE_AUTO_UPDATE=true"), os.TempDir()
+	} else if runtime.GOOS == "windows" {
+		cmd = loginShell(pctx, localEnvironment("AGY_CLI_DISABLE_AUTO_UPDATE", "true", t.Command()+" acp --help"))
+	}
+	killGroupOnCancel(cmd)
+	return agygeminidir.Run(pctx, cmd)
+}
+
 func (n *Node) modelRunAgyProfileCold(ctx context.Context, p proto.ModelRunParams, id, dir, realDataRoot, settingsPath string, timedOut error) (proto.ModelRunAnswer, error) {
 	bin := n.builtinAgyExecutable()
 	if bin == "" {
 		return proto.ModelRunAnswer{}, errors.New("model.run: Antigravity CLI executable not found")
 	}
-	run := func(iso agyIsolation, includeEffort bool) (proto.ModelRunAnswer, bool, error) {
+	run := func(iso agygeminidir.Isolation, includeEffort bool) (proto.ModelRunAnswer, bool, error) {
 		params := p
 		if !includeEffort {
 			params.Effort = ""
 		}
 		runCtx, cancel := context.WithCancelCause(ctx)
 		defer cancel(nil)
-		cmd := exec.CommandContext(runCtx, bin, append(iso.topArgs(), agyModelRunArgs(params, settingsPath)...)...)
+		cmd := exec.CommandContext(runCtx, bin, append(iso.TopArgs(), agyModelRunArgs(params, settingsPath)...)...)
 		cmd.Dir = dir
 		cmd.Stdin = bytes.NewReader(agyModelRunInput(p.Prompt))
 		cmd.Env = agyProfileIsolatedEnv(cmd.Environ(), iso, id)
 		killGroupOnCancel(cmd)
-		return runAgyModelCommandInDetailed(runCtx, cancel, cmd, p, iso.home, timedOut)
+		return runAgyModelCommandInDetailed(runCtx, cancel, cmd, p, iso.Home(), timedOut)
 	}
-	return runAgyColdIsolated(ctx, p, dir, realDataRoot, "", agyGeminiDirTarget{bin: bin}, run)
+	return runAgyColdIsolated(ctx, p, dir, realDataRoot, "", agygeminidir.Binary(bin), run)
 }
 
 var errAgyInteractiveAuth = errors.New("agy requested interactive authentication")
@@ -1123,8 +1090,8 @@ func runAgyModelCommandInDetailed(ctx context.Context, cancel context.CancelCaus
 		return proto.ModelRunAnswer{}, false, &rpc.Error{Code: proto.CodeModelRunLoggedOut, Message: "model.run: " + p.Launcher + " is not logged in here"}
 	}
 	// An agy older than the cached probe answer: the caller repeats the run under a replaced HOME.
-	if agyGeminiDirRefused(errText, text) {
-		return proto.ModelRunAnswer{}, false, fmt.Errorf("model.run: %w: %s", errAgyGeminiDirRefused, checkOutput(errText))
+	if agygeminidir.Refused(errText, text) {
+		return proto.ModelRunAnswer{}, false, fmt.Errorf("model.run: %w: %s", agygeminidir.ErrRefused, checkOutput(errText))
 	}
 	// Fail closed if the installed agy CLI rejects any required isolation flag or the zero-tool custom agent.
 	if isIsolationFlagError(errText) || isIsolationFlagError(text) || isAgyMissingAgentError(errText) {

@@ -44,6 +44,98 @@ func ghShortValueFlags(cmd, sub string) string {
 	}
 }
 
+// ghLongValueFlag reports whether flag consumes the next argument for the
+// given gh <cmd> <sub> subcommand. Boolean [=true|false] flags are excluded so
+// they never skip a subsequent --web/-w/--watch/--output/-o flag.
+func ghLongValueFlag(cmd, sub, flag string) bool {
+	key := cmd + " " + sub
+	switch flag {
+	case "--jq", "--json", "--template":
+		return key != "pr diff" && key != "workflow view"
+	case "--repo":
+		return key != "repo view" && key != "repo list" && key != "search repos"
+	case "--limit":
+		switch key {
+		case "pr list", "issue list", "repo list", "label list",
+			"search code", "search commits", "search issues", "search prs", "search repos",
+			"run list", "release list", "workflow list":
+			return true
+		default:
+			return false
+		}
+	}
+	switch key {
+	case "pr diff":
+		return flag == "--color" || flag == "--exclude"
+	case "pr list":
+		switch flag {
+		case "--app", "--assignee", "--author", "--base", "--head", "--label", "--search", "--state":
+			return true
+		}
+	case "pr checks":
+		return flag == "--interval"
+	case "issue list":
+		switch flag {
+		case "--app", "--assignee", "--author", "--label", "--mention", "--milestone", "--search", "--state", "--type":
+			return true
+		}
+	case "repo view":
+		return flag == "--branch"
+	case "repo list":
+		return flag == "--language" || flag == "--topic" || flag == "--visibility"
+	case "label list":
+		return flag == "--order" || flag == "--search" || flag == "--sort"
+	case "search code":
+		switch flag {
+		case "--extension", "--filename", "--language", "--match", "--owner", "--size":
+			return true
+		}
+	case "search commits":
+		switch flag {
+		case "--author", "--author-date", "--author-email", "--author-name",
+			"--committer", "--committer-date", "--committer-email", "--committer-name",
+			"--hash", "--order", "--owner", "--parent", "--sort", "--tree", "--visibility":
+			return true
+		}
+	case "search issues":
+		switch flag {
+		case "--app", "--assignee", "--author", "--closed", "--commenter", "--comments",
+			"--created", "--interactions", "--involves", "--label", "--language", "--match",
+			"--mentions", "--milestone", "--order", "--owner", "--project", "--reactions",
+			"--search-type", "--sort", "--state", "--team-mentions", "--updated", "--visibility":
+			return true
+		}
+	case "search prs":
+		switch flag {
+		case "--app", "--assignee", "--author", "--base", "--checks", "--closed", "--commenter",
+			"--comments", "--created", "--head", "--interactions", "--involves", "--label",
+			"--language", "--match", "--mentions", "--merged-at", "--milestone", "--order",
+			"--owner", "--project", "--reactions", "--review", "--review-requested", "--reviewed-by",
+			"--sort", "--state", "--team-mentions", "--updated", "--visibility":
+			return true
+		}
+	case "search repos":
+		switch flag {
+		case "--created", "--followers", "--forks", "--good-first-issues", "--help-wanted-issues",
+			"--include-forks", "--language", "--license", "--match", "--number-topics", "--order",
+			"--owner", "--size", "--sort", "--stars", "--topic", "--updated", "--visibility":
+			return true
+		}
+	case "run view":
+		return flag == "--attempt" || flag == "--job"
+	case "run list":
+		switch flag {
+		case "--branch", "--commit", "--created", "--event", "--status", "--user", "--workflow":
+			return true
+		}
+	case "release list":
+		return flag == "--order"
+	case "workflow view":
+		return flag == "--ref"
+	}
+	return false
+}
+
 func safeReadonlyGHStatus(args []string) bool {
 	for i := 0; i < len(args); i++ {
 		a := args[i]
@@ -122,9 +214,14 @@ func GitHubQuery(args []string) bool {
 			break
 		}
 		if strings.HasPrefix(a, "--") {
-			flag, _, _ := strings.Cut(a, "=")
+			flag, _, inline := strings.Cut(a, "=")
 			if flag == "--web" || flag == "--output" || flag == "--watch" {
 				return false
+			}
+			// Only advance when a following token exists: trailing flags such as
+			// `gh pr list --json` have no subsequent token to mask and list fields.
+			if !inline && ghLongValueFlag(args[0], args[1], flag) && j+1 < len(args) {
+				j++
 			}
 			continue
 		}

@@ -96,6 +96,7 @@
 /server/scripts/transcribelive/
 /spec/ui-governance/ @chyroc @szupzj18
 /web/eslint.modules.config.mjs @chyroc @szupzj18
+/web/shell-imports.baseline.json @chyroc @szupzj18
 /web/src/core/module-boundary.lint.test.ts @chyroc @szupzj18
 /web/src/core/module-flags.ts @chyroc @szupzj18
 /web/src/core/module-host.test.ts @chyroc @szupzj18
@@ -106,6 +107,7 @@
 /web/src/core/module-settings.ts @chyroc @szupzj18
 /web/src/core/module-switch-write.ts @chyroc @szupzj18
 /web/src/core/module-switch.ts @chyroc @szupzj18
+/web/src/core/ui-contracts/ @chyroc @szupzj18
 /web/src/lib/agent-filter.ts @chyroc @szupzj18
 /web/src/lib/agent-groups.ts @chyroc @szupzj18
 /web/src/lib/agent-kind.ts @chyroc @szupzj18

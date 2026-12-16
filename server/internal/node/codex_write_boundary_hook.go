@@ -130,7 +130,7 @@ func (n *Node) handleCodexBoundaryHook(ctx context.Context, req sockRequest) nod
 		return nodeclient.NewCodexBoundaryReply(false, reason)
 	}
 	n.mu.Lock()
-	p := n.akeys[req.SessionID]
+	p := n.processes.Provisional(req.SessionID)
 	n.mu.Unlock()
 	if p == nil || p.agent != "codex" || p.cx == nil {
 		return reject(nodeclient.CodexBoundaryUnavailable)

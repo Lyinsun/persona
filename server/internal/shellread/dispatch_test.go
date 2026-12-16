@@ -163,6 +163,12 @@ func TestStreamFilterAndTreeReadsReadOnlyForms(t *testing.T) {
 		{"tree", "-L", "2", "-I", "node_modules", "--dirsfirst"},
 		{"tree", "-L2", "-P", "*.go", "--noreport", "--gitignore", "--prune", "--si", "--du"},
 		{"tree", "--", "src"},
+		{"tree", "-dL", "2"},
+		{"tree", "-aL", "2", "src"},
+		{"tree", "-adL", "3", "src"},
+		{"tree", "-aI", "node_modules", "src"},
+		{"tree", "-dP", "*.go", "src"},
+		{"tree", "-aL", "2", "-dI", "node_modules|.git", "src"},
 	}
 	for _, w := range allowedTree {
 		if !TreeReads(w) {
@@ -176,6 +182,16 @@ func TestStreamFilterAndTreeReadsReadOnlyForms(t *testing.T) {
 		{"tree", "-l"},
 		{"tree", "-I"},
 		{"tree", "-P"},
+		{"tree", "-dL"},
+		{"tree", "-dL", "abc"},
+		{"tree", "-aI"},
+		{"tree", "-aI", "-o", "out.txt"},
+		{"tree", "-Ifoo"},
+		{"tree", "-Pfoo"},
+		{"tree", "-dLo", "out.txt"},
+		{"tree", "-lL", "2"},
+		{"tree", "-RL", "2"},
+		{"tree", "-oL", "2"},
 	}
 	for _, w := range refusedTree {
 		if TreeReads(w) {

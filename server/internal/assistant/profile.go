@@ -27,6 +27,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistant/sidebar"
+	"github.com/nwverse/persona/server/internal/assistant/startops"
 	"github.com/nwverse/persona/server/internal/assistant/supervisionrole"
 	"github.com/nwverse/persona/server/internal/assistant/watchstall"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -52,6 +53,8 @@ const settingsKey = settings.ProfileKey
 type profileSave func(context.Context, settings.ProfileEdit, storedSettings) error
 
 type profileEditOptions struct {
+	menu        *settings.MenuIntent // menu-only edit, in place of the general callback
+	notify      *bool                // let the HTTP writer combine pin and settings notifications
 	save        profileSave
 	changed     *bool // conditional profile edit, including the first migration
 	check       func(Settings) error
@@ -640,25 +643,20 @@ func (s *Service) cachedSettingsRead() (Settings, bool) {
 	return p.Value(), true
 }
 
-// updateSettings changes the saved settings with fn (which may refuse) and saves them.
 func (s *Service) updateSettings(ctx context.Context, fn func(*Settings) error) (Settings, error) {
 	return s.updateSettingsSaveChecked(ctx, fn, profileEditOptions{})
 }
 
-// updateSettingsChecked also checks the freshly read saved state while holding the settings write lock. The automatic
-// reversible-setting path uses it to reject a concurrent edit instead of rebasing its recorded before-image.
+// Check the automatic edit's recorded before-image under the write lock.
 func (s *Service) updateSettingsChecked(ctx context.Context, fn func(*Settings) error, check func(Settings) error) (Settings, error) {
 	return s.updateSettingsSaveChecked(ctx, fn, profileEditOptions{check: check})
 }
 
-// updateSettingsSave is updateSettings with an optional atomic writer for state that must change with the settings.
-// The ordinary path still writes only the assistant setting; a custom writer receives the store and complete value.
+// A custom writer saves side rows atomically with the complete profile.
 func (s *Service) updateSettingsSave(ctx context.Context, fn func(*Settings) error, save profileSave) (Settings, error) {
 	return s.updateSettingsSaveChecked(ctx, fn, profileEditOptions{save: save})
 }
 
-// Read and compare the durable profile, carrying through members from newer managers.
-// The cache is the source of a mutation only when there is no database.
 func (s *Service) updateSettingsSaveChecked(ctx context.Context, fn func(*Settings) error, edit profileEditOptions) (Settings, error) {
 	return s.updateProfile(ctx, func(value *Settings, _ settings.ProfileEdit) error { return fn(value) }, edit)
 }
@@ -673,7 +671,9 @@ func (s *Service) updateProfile(ctx context.Context, fn func(*Settings, settings
 	var gateChanged, notify, migrated bool
 	defer func() {
 		b.change.Unlock()
-		if notify {
+		if edit.notify != nil {
+			*edit.notify = notify
+		} else if notify {
 			broadcastSettingsChanged(ctx, s)
 		}
 		if gateChanged {
@@ -691,11 +691,9 @@ func (s *Service) updateProfile(ctx context.Context, fn func(*Settings, settings
 	if edit.changed != nil {
 		edit.save = convpins.Save[storedSettings](edit.changed, &migrated)
 	}
-	change := func(v *Settings, write settings.ProfileEdit) error {
+	change := func(v *Settings, write settings.ProfileEdit, changes *settings.ChangeSet) error {
 		previous = *v
-		before, floor = mcpSettings(*v), deliveryGateOf(*v)
-		// Seed the previous leaders before applying the edit so even the first unpin wins.
-		// A side-row writer can skip saving the profile, so it must also defer the migration.
+		// Seed leaders before the first unpin. Side-row writers defer migration.
 		if !v.PinnedDirectionsMigrated && settings.Conditional(write.Store()) && edit.sideRowOnly == nil {
 			if err := convpins.Migrate(ctx, write, &v.PinnedConversations, v.Leaders, s.sameMachine, func(id string) string {
 				return s.directionMachine(ctx, s.effective(ctx, *v), id)
@@ -703,7 +701,15 @@ func (s *Service) updateProfile(ctx context.Context, fn func(*Settings, settings
 				return err
 			}
 			migrated, v.PinnedDirectionsMigrated = true, true
+			changes.RequireMigration()
 		}
+		if edit.menu != nil {
+			if migrated {
+				v.PinnedConversations = v.normalizedPins()
+			}
+			return changes.ApplyMenu(&v.UILabs, *edit.menu)
+		}
+		before, floor = mcpSettings(previous), deliveryGateOf(previous)
 		if err := fn(v, write); err != nil {
 			return err
 		}
@@ -718,11 +724,15 @@ func (s *Service) updateProfile(ctx context.Context, fn func(*Settings, settings
 		}
 		return nil
 	}
-	v, collided, err := settings.Update(ctx, &b.profile, s.store(), withProfileDigest, change, edit.check, edit.sideRowOnly, edit.save, errAssistantSettingsUnread, s.logf)
-	if err != nil {
-		return Settings{}, err
+	v, result, err := settings.Update(ctx, &b.profile, s.store(), withProfileDigest, change, edit.check, edit.sideRowOnly, edit.save, errAssistantSettingsUnread, s.logf)
+	if err != nil || result.NoOp() {
+		return v, err
 	}
-	if collided {
+	if edit.menu != nil {
+		notify = result.Menu().SavedChanged() || migrated && !slices.Equal(previous.normalizedPins(), v.PinnedConversations)
+		return v, nil
+	}
+	if result.Unpair() {
 		s.tags.Unpair() // still under change, never take the book lock while holding prefs.mu
 	}
 	priorLeads, currentLeads := previous.Leaders, v.Leaders
@@ -930,12 +940,7 @@ func (s *Service) profileDefaults(ctx context.Context, v Settings) Settings {
 	if v.MachineID == "" || !slices.Contains(def.Machines, v.MachineID) {
 		v.MachineID = def.MachineID
 	}
-	if v.Launcher == "" {
-		v.Launcher = def.Launcher
-	}
-	if v.Launcher == "" {
-		v.Launcher = "claude"
-	}
+	v.Launcher = cmp.Or(v.Launcher, def.Launcher, "claude")
 	if def.SupervisionBatchMinutes != nil {
 		v.SupervisionBatchMinutes = def.SupervisionBatchMinutes
 	}
@@ -1972,11 +1977,9 @@ func (s *Service) warm(launcher string) {
 	// started in the main chat's, on a carried pick too (startMain, startOn).
 	profiled := s.models().WithNewConversationProfile(ctx, machine, params)
 	ctx = context.WithValue(ctx, supervisionStartup{}, supervisionrole.RoleMain())
-	err = s.call(ctx, machine, DeviceAssistantWarm, params, nil)
-	if profiled && (nodeOutdated(err) || profileRefused(err)) { // as startOn: an old node, or another agent than Claude Code
-		delete(params, "config_dir")
-		err = s.call(ctx, machine, DeviceAssistantWarm, params, nil)
-	}
+	err = startops.Dispatch(ctx, params, profiled, func() error {
+		return s.call(ctx, machine, DeviceAssistantWarm, params, nil)
+	})
 	if err != nil {
 		s.logf("warm assistant: %v", err)
 	}

@@ -24,21 +24,28 @@ import (
 
 // memSearch is the index's store in memory, answering as the SQL does (db.SearchAssistantItems).
 type memSearch struct {
-	mu      sync.Mutex
-	rows    map[searchKey][]db.SearchItemRow
-	cursors map[searchKey]db.SearchCursorRow
-	resets  int
-	fail    error
-	emptied int // db.ResetSearch's count (search-reindex)
-	purges  int // PurgeSearch calls
+	mu           sync.Mutex
+	rows         map[searchKey][]db.SearchItemRow
+	cursors      map[searchKey]db.SearchCursorRow
+	stageRows    map[searchKey][]db.SearchItemRow
+	stageCursors map[searchKey]db.SearchCursorRow
+	rebuild      *db.SearchRebuildRow
+	resets       int
+	prunes       int
+	fail         error
+	emptied      int // db.ResetSearch's count (search-reindex)
+	purges       int // PurgeSearch calls
 }
 
-// resetIndex is db.ResetSearch: `assistant search-reindex` emptying the index under a manager that runs.
+// resetIndex is db.ResetSearch: `assistant search-reindex` requests an online staged rebuild under a manager that
+// runs; the live generation keeps serving until the stage swaps in.
 func (m *memSearch) resetIndex() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.rows, m.cursors = map[searchKey][]db.SearchItemRow{}, map[searchKey]db.SearchCursorRow{}
+	m.stageRows = map[searchKey][]db.SearchItemRow{}
+	m.stageCursors = map[searchKey]db.SearchCursorRow{}
 	m.emptied++
+	m.rebuild = &db.SearchRebuildRow{Generation: fmt.Sprintf("reset-%d", m.emptied), TargetReset: int64(m.emptied)}
 }
 
 func (m *memSearch) SearchReset(context.Context) (int64, error) {
@@ -51,12 +58,17 @@ func (m *memSearch) PurgeSearch(context.Context) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.rows, m.cursors = map[searchKey][]db.SearchItemRow{}, map[searchKey]db.SearchCursorRow{}
+	m.stageRows, m.stageCursors = map[searchKey][]db.SearchItemRow{}, map[searchKey]db.SearchCursorRow{}
+	m.rebuild = nil
 	m.purges++
 	return nil
 }
 
 func newMemSearch() *memSearch {
-	return &memSearch{rows: map[searchKey][]db.SearchItemRow{}, cursors: map[searchKey]db.SearchCursorRow{}}
+	return &memSearch{
+		rows: map[searchKey][]db.SearchItemRow{}, cursors: map[searchKey]db.SearchCursorRow{},
+		stageRows: map[searchKey][]db.SearchItemRow{}, stageCursors: map[searchKey]db.SearchCursorRow{},
+	}
 }
 
 func (m *memSearch) SearchCursors(context.Context) ([]db.SearchCursorRow, error) {
@@ -88,8 +100,152 @@ func (m *memSearch) PutSearchItems(_ context.Context, machine, session, history 
 func (m *memSearch) DropSearchConversation(_ context.Context, machine, session string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	delete(m.rows, searchKey{machine, session})
-	delete(m.cursors, searchKey{machine, session})
+	k := searchKey{machine, session}
+	delete(m.rows, k)
+	delete(m.cursors, k)
+	delete(m.stageRows, k)
+	delete(m.stageCursors, k)
+	return nil
+}
+
+func memUpsertRows(rows []db.SearchItemRow, items []db.SearchItemRow) []db.SearchItemRow {
+	for _, it := range items {
+		rows = slices.DeleteFunc(rows, func(r db.SearchItemRow) bool { return r.Seq == it.Seq && r.ItemID == it.ItemID })
+		rows = append(rows, it)
+	}
+	sort.Slice(rows, func(a, b int) bool {
+		if rows[a].Seq != rows[b].Seq {
+			return rows[a].Seq < rows[b].Seq
+		}
+		return rows[a].ItemID < rows[b].ItemID
+	})
+	return rows
+}
+
+func (m *memSearch) SearchStageCursors(context.Context) ([]db.SearchCursorRow, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []db.SearchCursorRow
+	for _, c := range m.stageCursors {
+		out = append(out, c)
+	}
+	return out, nil
+}
+
+func (m *memSearch) SearchRebuildState(context.Context) (db.SearchRebuildRow, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.rebuild == nil {
+		return db.SearchRebuildRow{}, false, nil
+	}
+	return *m.rebuild, true, nil
+}
+
+func (m *memSearch) BeginSearchRebuild(_ context.Context, generation string, targetReset int64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.stageRows, m.stageCursors = map[searchKey][]db.SearchItemRow{}, map[searchKey]db.SearchCursorRow{}
+	m.rebuild = &db.SearchRebuildRow{Generation: generation, TargetReset: targetReset}
+	return nil
+}
+
+func (m *memSearch) SwapSearchStage(context.Context) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.rows, m.cursors = m.stageRows, m.stageCursors
+	m.stageRows, m.stageCursors = map[searchKey][]db.SearchItemRow{}, map[searchKey]db.SearchCursorRow{}
+	m.rebuild = nil
+	return nil
+}
+
+func (m *memSearch) SearchIndexRowsAfter(_ context.Context, machine, session string, afterSeq int, afterItemID string, limit int) ([]db.SearchItemRow, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return memRowsAfter(m.rows[searchKey{machine, session}], afterSeq, afterItemID, limit), nil
+}
+
+func (m *memSearch) SearchStageIndexRowsAfter(_ context.Context, machine, session string, afterSeq int, afterItemID string, limit int) ([]db.SearchItemRow, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return memRowsAfter(m.stageRows[searchKey{machine, session}], afterSeq, afterItemID, limit), nil
+}
+
+func memRowsAfter(rows []db.SearchItemRow, afterSeq int, afterItemID string, limit int) []db.SearchItemRow {
+	var out []db.SearchItemRow
+	for _, r := range rows {
+		if r.Seq < afterSeq || (r.Seq == afterSeq && r.ItemID <= afterItemID) {
+			continue
+		}
+		out = append(out, r)
+		if limit > 0 && len(out) >= limit {
+			break
+		}
+	}
+	return out
+}
+
+func (m *memSearch) PutSearchPage(_ context.Context, machine, session, history string, afterSeq int, prefixHash string, items []db.SearchItemRow) error {
+	return m.putPage(false, machine, session, history, afterSeq, prefixHash, items)
+}
+
+func (m *memSearch) PutSearchStagePage(_ context.Context, machine, session, history string, afterSeq int, prefixHash string, items []db.SearchItemRow) error {
+	return m.putPage(true, machine, session, history, afterSeq, prefixHash, items)
+}
+
+func (m *memSearch) putPage(stage bool, machine, session, history string, afterSeq int, prefixHash string, items []db.SearchItemRow) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	k := searchKey{machine, session}
+	table, cursors := m.rows, m.cursors
+	if stage {
+		table, cursors = m.stageRows, m.stageCursors
+	}
+	table[k] = memUpsertRows(table[k], items)
+	cursors[k] = db.SearchCursorRow{MachineID: machine, SessionID: session, History: history, AfterSeq: afterSeq, PrefixHash: prefixHash}
+	return nil
+}
+
+func (m *memSearch) PruneSearchTail(_ context.Context, machine, session, history string, divergeSeq int, prefixHash string) error {
+	return m.prune(false, machine, session, history, divergeSeq, prefixHash)
+}
+
+func (m *memSearch) PruneSearchStageTail(_ context.Context, machine, session, history string, divergeSeq int, prefixHash string) error {
+	return m.prune(true, machine, session, history, divergeSeq, prefixHash)
+}
+
+func (m *memSearch) prune(stage bool, machine, session, history string, divergeSeq int, prefixHash string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	k := searchKey{machine, session}
+	table, cursors := m.rows, m.cursors
+	if stage {
+		table, cursors = m.stageRows, m.stageCursors
+	}
+	table[k] = slices.DeleteFunc(table[k], func(r db.SearchItemRow) bool { return r.Seq >= divergeSeq })
+	cursors[k] = db.SearchCursorRow{MachineID: machine, SessionID: session, History: history, AfterSeq: max(divergeSeq-1, 0), PrefixHash: prefixHash}
+	m.prunes++
+	return nil
+}
+
+func (m *memSearch) UpdateSearchHistory(_ context.Context, machine, session, history string, prefixHash string) error {
+	return m.updateHistory(false, machine, session, history, prefixHash)
+}
+
+func (m *memSearch) UpdateSearchStageHistory(_ context.Context, machine, session, history string, prefixHash string) error {
+	return m.updateHistory(true, machine, session, history, prefixHash)
+}
+
+func (m *memSearch) updateHistory(stage bool, machine, session, history string, prefixHash string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cursors := m.cursors
+	if stage {
+		cursors = m.stageCursors
+	}
+	k := searchKey{machine, session}
+	c := cursors[k]
+	c.MachineID, c.SessionID, c.History, c.PrefixHash = machine, session, history, prefixHash
+	cursors[k] = c
 	return nil
 }
 
@@ -353,8 +509,8 @@ func TestSearchIndexKeepsUp(t *testing.T) {
 	list.edit(t, "trip", func(c *proto.Session) { c.Rev = 3 })
 	feed.reads = nil
 	s.searchIndex().SweepIndex(ctx)
-	if store.resets != 1 || !slices.Equal(feed.reads, []string{"trip 7", "trip 0"}) {
-		t.Fatalf("resets %d reads %v", store.resets, feed.reads)
+	if store.resets != 0 || store.prunes != 1 || !slices.Equal(feed.reads, []string{"trip 7", "trip 0"}) {
+		t.Fatalf("resets %d prunes %d reads %v", store.resets, store.prunes, feed.reads)
 	}
 	if got := found(searchFor(t, s, "glacierpost")); got != nil {
 		t.Fatalf("a rewritten transcript's old words are still found: %v", got)
@@ -426,8 +582,8 @@ func TestSearchIndexStartsOverWhenTheHistoryMovedUnderARead(t *testing.T) {
 	retryNow()
 	feed.reads = nil
 	s.searchIndex().SweepIndex(ctx)
-	if store.resets != 1 || !slices.Equal(feed.reads, []string{"trip 0", "trip 0"}) {
-		t.Fatalf("resets %d reads %v", store.resets, feed.reads)
+	if store.resets != 0 || store.prunes != 1 || !slices.Equal(feed.reads, []string{"trip 0"}) {
+		t.Fatalf("resets %d prunes %d reads %v", store.resets, store.prunes, feed.reads)
 	}
 	if got := found(searchFor(t, s, "ferngate")); !slices.Equal(got, []string{"trip title=false hits=1"}) {
 		t.Fatalf("the rewritten transcript: %v", got)
@@ -463,13 +619,19 @@ func TestSearchIndexReadsAgainAfterAReset(t *testing.T) {
 	}
 	feed.offline = true
 	s.searchIndex().SweepIndex(ctx)
-	if store.purges != 1 || len(store.cursors) != 0 || len(store.rows) != 0 {
-		t.Fatalf("after the sweep that saw the reset: purged %d times, cursors %v, rows %v", store.purges, store.cursors, store.rows)
+	// Online rebuild: the live generation is never emptied; the stage starts empty and the live index keeps
+	// serving valid results while the rebuild cannot progress.
+	if store.purges != 0 || len(store.stageCursors) != 0 || len(store.cursors) != 4 {
+		t.Fatalf("after the sweep that saw the reset: purged %d times, live cursors %v, stage cursors %v", store.purges, store.cursors, store.stageCursors)
 	}
-	if a := searchFor(t, s, "bluelane"); !a.Partial || a.Indexed.Done != 0 {
+	a := searchFor(t, s, "bluelane")
+	if !a.Partial || a.Indexed.Done != 0 {
 		t.Fatalf("not read again yet: partial=%v indexed=%+v", a.Partial, a.Indexed)
 	}
-	if !slices.ContainsFunc(logged, func(l string) bool { return strings.Contains(l, "emptied (search-reindex)") }) {
+	if len(a.Results) == 0 {
+		t.Fatal("live index stopped serving results during the online rebuild")
+	}
+	if !slices.ContainsFunc(logged, func(l string) bool { return strings.Contains(l, "online rebuild started") }) {
 		t.Fatalf("logged %q", logged)
 	}
 
@@ -478,8 +640,11 @@ func TestSearchIndexReadsAgainAfterAReset(t *testing.T) {
 	feed.reads = nil
 	for s.searchIndex().SweepIndex(ctx) == 0 {
 	}
-	if !slices.Contains(feed.reads, "trip 0") || store.purges != 1 {
-		t.Fatalf("reads %v, purged %d times: want every conversation from 0, purged once", feed.reads, store.purges)
+	if !slices.Contains(feed.reads, "trip 0") || store.purges != 0 {
+		t.Fatalf("reads %v, purged %d times: want every conversation from 0, never purged", feed.reads, store.purges)
+	}
+	if len(store.stageRows) != 0 || len(store.stageCursors) != 0 || store.rebuild != nil {
+		t.Fatalf("stage not cleared after swap: rows %v cursors %v rebuild %+v", store.stageRows, store.stageCursors, store.rebuild)
 	}
 	if c := store.cursors[searchKey{"server", "trip"}]; c.AfterSeq != 6 {
 		t.Fatalf("trip read to %d, want 6", c.AfterSeq)

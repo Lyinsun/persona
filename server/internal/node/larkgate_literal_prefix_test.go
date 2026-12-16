@@ -222,7 +222,7 @@ func TestLarkLiteralPrefixPermissionModes(t *testing.T) {
 			cwd := t.TempDir()
 			n.setPolicy(olCfg(), time.Now().Add(time.Hour))
 			n.editPolicy(func(c *proto.AssistantLark) { c.Gates = []proto.CommandGate{exampleGate("")} })
-			n.procs[testThread] = &assistantProc{id: testThread, agent: "claude", origin: tc.origin, cwd: cwd, exited: make(chan struct{})}
+			n.processes.Register(testThread, "", &assistantProc{id: testThread, agent: "claude", origin: tc.origin, cwd: cwd, exited: make(chan struct{})})
 			n.persistModes(testThread, tc.mode, "")
 			if tc.health {
 				n.gates().markSpace(testThread)
@@ -554,7 +554,7 @@ func TestLarkLiteralConcatSubshellPermissionModes(t *testing.T) {
 			cwd := t.TempDir()
 			n.setPolicy(olCfg(), time.Now().Add(time.Hour))
 			n.editPolicy(func(c *proto.AssistantLark) { c.Gates = []proto.CommandGate{exampleGate("")} })
-			n.procs[testThread] = &assistantProc{id: testThread, agent: "claude", origin: tc.origin, cwd: cwd, exited: make(chan struct{})}
+			n.processes.Register(testThread, "", &assistantProc{id: testThread, agent: "claude", origin: tc.origin, cwd: cwd, exited: make(chan struct{})})
 			n.persistModes(testThread, tc.mode, "")
 			if tc.health {
 				n.gates().markSpace(testThread)
@@ -685,7 +685,7 @@ func TestLarkLiteralFileOutputPermissionModes(t *testing.T) {
 			cwd := t.TempDir()
 			n.setPolicy(olCfg(), time.Now().Add(time.Hour))
 			n.editPolicy(func(c *proto.AssistantLark) { c.Gates = []proto.CommandGate{exampleGate("")} })
-			n.procs[testThread] = &assistantProc{id: testThread, agent: "claude", origin: tc.origin, cwd: cwd, exited: make(chan struct{})}
+			n.processes.Register(testThread, "", &assistantProc{id: testThread, agent: "claude", origin: tc.origin, cwd: cwd, exited: make(chan struct{})})
 			n.persistModes(testThread, tc.mode, "")
 			if tc.health {
 				n.gates().markSpace(testThread)

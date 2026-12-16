@@ -170,7 +170,7 @@ func (n *Node) rewind(ctx context.Context, id string, o rewindOpts) (map[string]
 		return nil, err
 	}
 	// Typing into the pane: one thing at a time (a message sent meanwhile would land in the panel).
-	defer n.typing.lock(id)()
+	defer n.execution().Writes().Take(id)()
 	if err := n.awaitStateLoaded(ctx); err != nil {
 		return nil, err
 	}

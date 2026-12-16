@@ -167,7 +167,7 @@ func roundTestHub(t *testing.T, lines *roundLines, failRound bool) (n *Node, arg
 	n = kindTestNode(t)
 	hub = withFakeHub(t, n)
 	lines.write(t, filepath.Join(n.home, ".claude", "projects", "-assistant", roundConversation+".jsonl"))
-	n.state.put(roundConversation, sessionState{Launcher: "claude", Cwd: t.TempDir(), OriginKnown: true})
+	n.state.put(roundConversation, sessionState{Launcher: "claude", Cwd: t.TempDir(), OriginKnown: true, IsMain: true})
 	t.Cleanup(func() { n.stopAssistant(roundConversation) })
 	return n, argv, input, hub
 }
@@ -230,7 +230,7 @@ func sendRound(t *testing.T, n *Node, onceID string) map[string]any {
 // idleRound makes the conversation's process idle, as a while after its turn's result: settled (stopSettled).
 func idleRound(n *Node) *assistantProc {
 	n.mu.Lock()
-	p := n.procs[roundConversation]
+	p := n.processes.Session(roundConversation)
 	n.mu.Unlock()
 	if p != nil {
 		p.mu.Lock()

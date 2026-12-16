@@ -102,7 +102,7 @@ func TestProtectedConversationsNeverRecoverOnAnotherModel(t *testing.T) {
 			t.Run(role.name+"/"+failure, func(t *testing.T) {
 				n, sent := recoveryTestNode(t, id, role.main, role.leader)
 				p := &assistantProc{id: id, agent: "claude", launcher: "claude", model: modelExecution{Model: "primary-model"}}
-				n.procs[id] = p
+				n.processes.Register(id, "", p)
 				// Exercise repeated failures, including the old exhausted same-model budget.
 				for attempt := 0; attempt < 3; attempt++ {
 					if n.recoverAssistantResult(p, true, failure, proto.TurnErrorTransient, assistantRecordKind) {
@@ -386,7 +386,7 @@ func TestRecoveryMarkerOnlyForMainAndLeaders(t *testing.T) {
 	} {
 		n, sent := recoveryTestNode(t, id, c.isMain, c.follows)
 		p := &assistantProc{id: id, agent: "claude", launcher: "claude", model: modelExecution{Model: "primary-model"}}
-		n.procs[id] = p
+		n.processes.Register(id, "", p)
 		if c.want {
 			// Legacy records remain visible even though new protected turns cannot switch.
 			n.recordRecoverySwitch(id, "claude", "primary-model", "", "fallback-model", proto.ModelRecoveryReasonSafeguards, nil, []string{"primary-model", "fallback-model"})
@@ -589,7 +589,7 @@ func TestRecoveryHoldExpiryKeepsStickyFallback(t *testing.T) {
 		at: time.Now().Add(-assistantFallbackHold - time.Minute), until: time.Now().Add(-time.Minute)}}
 	n.unavailable = map[string]time.Time{unavailableKey("claude", "primary-model"): time.Now().Add(time.Hour)}
 	p := &assistantProc{id: id, agent: "claude", launcher: "claude", model: modelExecution{Model: "primary-model"}}
-	n.procs[id] = p
+	n.processes.Register(id, "", p)
 	sentinel := errors.New("stop after assistantSend chooses the configured model")
 	probeKey := n.home + "\x00claude\x00primary-model"
 	modelProbeCache.Lock()
@@ -843,7 +843,7 @@ func TestClearAssistantRecoveryReleasesWithoutDeadlock(t *testing.T) {
 	}
 	// A recovery that switched, now answered on the configured model again.
 	p := &assistantProc{id: id, agent: "claude", launcher: "claude", model: modelExecution{Model: "primary-model"}}
-	n.procs[id] = p
+	n.processes.Register(id, "", p)
 	n.recoveries = map[string]*assistantTurnRecovery{id: {
 		retried: map[string]bool{}, used: map[string]bool{}, launcher: "claude",
 		from: modelExecution{Model: "primary-model"}, switched: true}}
@@ -879,7 +879,7 @@ func TestClearAssistantRecoveryAcceptsLauncherDefault(t *testing.T) {
 	n.putModelRecovery(id, &proto.ModelRecovery{From: "", ProbeFrom: "primary-model", To: "fallback-model", Reason: proto.ModelRecoveryReasonServer})
 	n.unavailable = map[string]time.Time{unavailableKey("claude", "primary-model"): time.Now().Add(time.Hour)}
 	p := &assistantProc{id: id, agent: "claude", launcher: "claude", model: modelExecution{Model: ""}}
-	n.procs[id] = p
+	n.processes.Register(id, "", p)
 	n.recoveries = map[string]*assistantTurnRecovery{id: {
 		retried: map[string]bool{}, used: map[string]bool{}, launcher: "claude",
 		from: modelExecution{Model: ""}, switched: true}}
@@ -920,7 +920,7 @@ func TestProtectedExecutionBeforeSessionState(t *testing.T) {
 	} {
 		n, sent := recoveryTestNode(t, id, false, false)
 		p := &assistantProc{id: id, agent: "claude", launcher: "claude", model: execution}
-		n.procs[id] = p
+		n.processes.Register(id, "", p)
 		if n.recoverAssistantResult(p, true, "API Error: Request rejected (429) · upstream account quota usage limit has been reached; an account becomes available again at 23:59 UTC (in 32m)", proto.TurnErrorTransient, assistantRecordKind) || len(sent) != 0 {
 			t.Fatal("an unpersisted protected role entered quota fallback")
 		}
@@ -932,7 +932,7 @@ func TestQueuedProtectedRecoveryCannotSwitch(t *testing.T) {
 	n, sent := recoveryTestNode(t, id, false, true)
 	execution := modelExecution{Model: "primary-model"}
 	p := &assistantProc{id: id, agent: "claude", launcher: "claude", model: execution}
-	n.procs[id] = p
+	n.processes.Register(id, "", p)
 	r := n.newAssistantRecovery(id, "claude", execution, execution.Model, execution.Model, "")
 	n.runAssistantRecovery(p, r, "claude", "", execution, execution.Model, false)
 	if p.model.Model != execution.Model || len(sent) != 0 || n.recoveries[id] != nil {
@@ -999,7 +999,7 @@ func TestProtectedStrictTaskKeepsOneSameModelRetry(t *testing.T) {
 			n, sent := recoveryTestNode(t, id, main, !main)
 			execution := modelExecution{Strict: true, Model: "primary-model", IsMain: main, FollowsSetting: !main}
 			p := &assistantProc{id: id, agent: "claude", launcher: "claude", model: execution}
-			n.procs[id] = p
+			n.processes.Register(id, "", p)
 			if !n.recoverAssistantResult(p, true, failure, proto.TurnErrorTransient, assistantRecordKind) {
 				t.Fatalf("strict protected task lost its same-model retry: %s", failure)
 			}
@@ -1036,7 +1036,7 @@ func TestStrictTaskSkipsLocalNetworkRetry(t *testing.T) {
 	} {
 		n, sent := recoveryTestNode(t, id, false, true)
 		p := &assistantProc{id: id, agent: "claude", launcher: "claude", model: modelExecution{Strict: true, Model: "primary-model", FollowsSetting: true}}
-		n.procs[id] = p
+		n.processes.Register(id, "", p)
 		if n.recoverAssistantResult(p, true, failure, proto.TurnErrorTransient, assistantRecordKind) || len(sent) != 0 {
 			t.Fatalf("strict task retried local network failure %q (sent=%d)", failure, len(sent))
 		}

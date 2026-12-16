@@ -2,33 +2,33 @@ package node
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/sessionexec"
 )
 
-// checkRouteEpochForCall verifies an optional manager-supplied route_epoch before any write side effects run.
-// Calls without route_epoch (single-route writes or older managers) take a zero-allocation fast path (#12604).
-func (n *Node) checkRouteEpochForCall(sessionID string, params json.RawMessage) error {
-	if !bytes.Contains(params, []byte(`"route_epoch"`)) {
-		return nil
+// The legacy single-route form carries no epoch. Malformed leases are refused before dispatch.
+func (n *Node) admitSession(ctx context.Context, id string, params json.RawMessage) (context.Context, error) {
+	if n.logical != nil && !n.logical.Current() {
+		return ctx, context.Canceled
 	}
 	var p struct {
-		Route      *proto.SessionRouteRef  `json:"route"`
-		RouteEpoch proto.SessionRouteEpoch `json:"route_epoch"`
+		Route proto.SessionRouteRef   `json:"route"`
+		Epoch proto.SessionRouteEpoch `json:"route_epoch"`
 	}
-	if json.Unmarshal(params, &p) != nil {
-		return staleRoute("", "", proto.SessionRouteRef{})
+	if bytes.Contains(params, []byte(`"route_epoch"`)) && json.Unmarshal(params, &p) != nil {
+		return ctx, sessionexec.StaleRoute("", "", proto.SessionRouteRef{})
 	}
-	if p.RouteEpoch == "" {
-		return nil
+	if p.Epoch == "" && n.logical == nil {
+		return ctx, nil
 	}
-	var route proto.SessionRouteRef
-	hasRoute := false
-	if p.Route != nil && p.Route.Valid() {
-		route, hasRoute = *p.Route, true
+	a, err := n.execution().Routes().Admit(id, p.Route, p.Epoch)
+	if err != nil {
+		return ctx, err
 	}
-	return n.checkRouteEpoch(sessionID, route, hasRoute, p.RouteEpoch)
+	return context.WithValue(ctx, admissionKey{}, a.On(n.logical)), nil
 }
 
 // cleanRuntimeRouteParams strips the manager's `route` and `route_epoch` fields before forwarding to an external
