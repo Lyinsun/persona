@@ -188,15 +188,16 @@ func scheduledDraftText(t *testing.T, s *Component, key string) string {
 	return s.SchedState().StateDrafts[key].Text
 }
 
-// TestTaskStateRunTailNamesTextParameter locks the exact run-prompt line: it must name text as the parameter and
-// must not carry the misleading "state text" phrase that made models send state. The whole line is compared so a
-// silently dropped clause or a padded tail fails the test (#33593 review suggestion 1).
+// TestTaskStateRunTailNamesTextParameter locks the exact run-prompt line against a hard-coded literal: it must name
+// text as the parameter and must not carry the misleading "state text" phrase that made models send state. The
+// expected line is written out, not built from taskStateRunTail, so mutating the constant (dropping a clause or
+// padding it) fails the test (#33593 review suggestion 1).
 func TestTaskStateRunTailNamesTextParameter(t *testing.T) {
 	const key = "runkey123"
-	got := TaskStatePrompt(Task{Repeat: RepeatInterval, StateRunKey: key})
-	want := "\n" + taskStateRunHead + key + taskStateRunTail
-	if got != want {
-		t.Fatalf("run prompt line drifted:\n got %q\nwant %q", got, want)
+	const wantLine = "（At the end of this run, if the task state changed, call schedule_state_set with run_key " + key +
+		" and text set to the updated state (the parameter is named text, not state; up to 4096 bytes). Keep cursors and what was already reported.）"
+	if got := TaskStatePrompt(Task{Repeat: RepeatInterval, StateRunKey: key}); got != "\n"+wantLine {
+		t.Fatalf("run prompt line drifted:\n got %q\nwant %q", got, "\n"+wantLine)
 	}
 	for _, wantSub := range []string{
 		"the parameter is named text, not state",
@@ -205,9 +206,6 @@ func TestTaskStateRunTailNamesTextParameter(t *testing.T) {
 		if !strings.Contains(taskStateRunTail, wantSub) {
 			t.Errorf("tail missing %q", wantSub)
 		}
-	}
-	if !strings.Contains(got, "call schedule_state_set with run_key "+key+" and text set to the updated state") {
-		t.Errorf("full run line does not name run_key and text:\n%s", got)
 	}
 	if strings.Contains(taskStateRunTail, "updated state text") {
 		t.Errorf("tail still contains the misleading phrase %q", "updated state text")
