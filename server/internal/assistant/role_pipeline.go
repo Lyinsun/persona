@@ -215,7 +215,7 @@ func (s *Service) loadRolePipeline(ctx context.Context, todoID string) (*assista
 
 // rearmRolePipelineTimeouts restores persisted pending/running seat timers after a manager restart.
 func (s *Service) rearmRolePipelineTimeouts(ctx context.Context) {
-	if !s.rolePipelineOn(ctx) {
+	if s.hub == nil || !s.rolePipelineOn(ctx) { // a manager without a hub (self-check) has no role pipelines to rearm
 		return
 	}
 	s.todos.mu.RLock()
