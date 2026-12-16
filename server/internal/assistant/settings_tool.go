@@ -433,9 +433,9 @@ func (s *Service) allOwnSettings() []ownSetting {
 				return minutesDaysLabel(s.lang(ctx), s.minutesDays(ctx)), nil
 			},
 			set: s.setMinutesDays},
-		{Setting: settings.ManagerEntry("assistant.kb_topics", getSet),
-			get: func(ctx context.Context) (string, error) { return fmt.Sprint(s.kbTopics(ctx)), nil },
-			set: s.setKBTopics},
+		{Setting: settings.ManagerEntry("assistant.kb_topics", getSet), set: s.setKBTopics,
+			get: func(ctx context.Context) (string, error) { return fmt.Sprint(s.kbTopics(ctx)), nil }},
+		{Setting: settings.ManagerEntry(settings.KBRewritePacingKey, getSet), get: settings.KBRewritePacingGet(s.Store), set: settings.KBRewritePacingSet(s.Store, adaptSettingsChange)},
 		{Setting: settings.ManagerEntry("assistant.main_background_folded", getSet),
 			get: func(ctx context.Context) (string, error) { return fmt.Sprint(s.mainBackgroundFolded(ctx)), nil },
 			set: s.setMainBackgroundFolded},

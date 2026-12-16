@@ -266,6 +266,8 @@
   "model_profile_unchanged": "模型方案 {profile} 已经完全是这些值，无需保存。",
   "title_terminal_cooldown": "终端模型不可用冷却",
   "change_terminal_cooldown": "终端模型冷却：{changes}。对后续模型不可用暂停生效。",
+  "title_kb_rewrite_pacing": "知识库重写节奏",
+  "change_kb_rewrite_pacing": "知识库重写节奏：{before} → {after}。知识库会在五分钟内按新节奏运行。",
   "change_model_tier": "{profile} · {tier}：{before} → {after}",
   "change_model_group_provider": "{purpose}：{before} → {after}。换成不同的 provider 会清除旧 provider 的 model、effort 和 permission mode。重新设置为之前的 provider 即可回退。",
   "restore_model_group_default": "{purpose}将恢复跟随默认配置。{before} → {after}。",

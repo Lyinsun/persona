@@ -37,7 +37,8 @@ func jsonMaxNoThinking(ctx context.Context, m Model, system, user string, maxTok
 // only a config (a live check of the recordings' writers, which are outside this package and the core's client).
 func NewModel(cfg aiwire.Config) Model { return ai.New(cfg) }
 
-// When a chat is due for compression: enough new messages, or some new ones and a quiet while.
+// When a chat is due for compression: enough new messages, or some new ones and a quiet while (and the pacing's
+// least interval since its last compression, pacing.go).
 const (
 	compressBatch = 50
 	compressQuiet = 10 * time.Minute
@@ -89,14 +90,18 @@ type chatDigest struct {
 	} `json:"people"`
 }
 
-// DueForCompression lists chats with news to fold into their summary.
+// DueForCompression lists chats with news to fold into their summary: enough new messages (the pacing's chat_min_lines,
+// 50), or some that have been quiet a while, once the chat's last compression is the pacing's chat_min_interval ago
+// (pacing.go). A chat that waits keeps its pending messages; they go into its next compression.
 func (e *Engine) DueForCompression(now time.Time) []*Chat {
+	pace := e.pacing()
 	var out []*Chat
 	for _, c := range e.Store.Chats() {
 		if c.Pending == 0 || now.Before(c.CompressRetryAt) {
 			continue
 		}
-		if c.Pending >= compressBatch || now.Sub(c.LastAt) >= compressQuiet || c.CompressedAt.IsZero() && now.Sub(c.Created) >= compressQuiet {
+		quiet := now.Sub(c.LastAt) >= compressQuiet || c.CompressedAt.IsZero() && now.Sub(c.Created) >= compressQuiet
+		if c.Pending >= pace.lines() || quiet && pace.chatDue(c, now) {
 			out = append(out, c)
 		}
 	}
@@ -280,7 +285,7 @@ func (e *Engine) Compress(ctx context.Context, c *Chat) error {
 	// Whether compression links the chat goes by the chat as it is now: a lock made while the model wrote counts.
 	link := !heldOffProjects(fresh)
 	started := *c // the chat as the model read it; c gets what compression decides, and only that is written back
-	now := time.Now().UTC()
+	now := e.now().UTC()
 	if strings.TrimSpace(d.Summary) != "" {
 		if err := e.Store.PutSummary(KindChat, c.ID, "# "+c.Name+"\n\n"+d.Summary); err != nil {
 			return err

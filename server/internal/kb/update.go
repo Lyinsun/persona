@@ -543,6 +543,9 @@ func (e *Engine) applyUserFields(kind, id string, uu UserUpdate) (string, error)
 	if err := validateEntityInit(kind, id, uu); err != nil {
 		return "", err
 	}
+	if uu.Refresh && kind != KindProject {
+		return "", errors.New("refresh applies to projects")
+	}
 	uu = stripAllow(kind, uu)
 	u := stripUnsupported(kind, uu.Update) // what the kind does not use is neither applied nor locked (Unsupported says it)
 	if err := checkProfile(u.Profile); err != nil {
@@ -725,6 +728,10 @@ func (e *Engine) apply(kind, id string, uu UserUpdate, le linkEdit, writer strin
 			if u.Summary == "" {
 				p.Dirty = true
 			}
+		}
+		if uu.Refresh {
+			// Asked for by the owner or the assistant: the next round rewrites the summary, past the cooldown (pacing.go).
+			p.Dirty, p.RefreshAsked = true, true
 		}
 		p.Aliases = removeStrings(p.Aliases, u.RemoveAliases)
 		if keyed {

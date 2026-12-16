@@ -94,6 +94,9 @@ type Engine struct {
 	HandleKey []byte
 	// TopicsOn says whether the knowledge points curation runs (topics.go; assistant.kb_topics). nil: it does.
 	TopicsOn func() bool
+	// Pacing is the rewrite pacing in force (pacing.go; assistant.kb_rewrite_pacing), asked at every scan; nil: no
+	// waits, the steps as they ran before pacing (the hub's knowledge base always sets it).
+	Pacing func() Pacing
 	// ProjectsExistingOnly enables top-down project governance: when true, automatic chat compression only classifies
 	// into existing projects and never auto-creates new standalone top-level projects.
 	ProjectsExistingOnly func() bool

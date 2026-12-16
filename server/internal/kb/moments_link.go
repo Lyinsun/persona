@@ -3,8 +3,11 @@ package kb
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"math"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -263,12 +266,27 @@ func (e *Engine) projectMomentsForPrompt(p *Project, n int) []prompts.KBMoment {
 	return out
 }
 
+// seedKeywordsFile marks SeedKeywords done in the projects' directory. No .json suffix: entityIDs would list it as a
+// project.
+const seedKeywordsFile = ".keywords-seeded"
+
 // SeedKeywords marks the live projects without keywords that changed within recent dirty, so the next rewrites give
-// them keywords (projects from before keywords existed). Returns how many.
+// them keywords (projects from before keywords existed). Returns how many. It is a one-time migration: once it ran, a
+// marker in the projects' directory says so and later starts mark nothing (it ran at every start, and a project the
+// model gives no keywords was marked and rewritten again after every restart).
 func (e *Engine) SeedKeywords(recent time.Duration) int {
+	marker := filepath.Join(e.Store.Dir, KindProject, seedKeywordsFile)
+	if _, err := os.Lstat(marker); err == nil || !errors.Is(err, fs.ErrNotExist) {
+		return 0 // done, or the marker cannot be read now: nothing is marked on a guess
+	}
 	n := 0
+	defer func() {
+		if err := writeJSON(marker, map[string]any{"done": e.now().UTC(), "marked": n}); err != nil {
+			e.logf("keywords: the one-time backfill's marker: %v (it runs again at the next start)", err)
+		}
+	}()
 	for _, p := range e.Store.Projects() {
-		if !p.Live() || p.referenceOnly() || p.Status == "ignored" || p.Status == "done" || len(p.Keywords) > 0 || p.Dirty || time.Since(p.Updated) > recent {
+		if !p.Live() || p.referenceOnly() || p.Status == "ignored" || p.Status == "done" || len(p.Keywords) > 0 || p.Dirty || e.now().Sub(p.Updated) > recent {
 			continue
 		}
 		p.Dirty = true

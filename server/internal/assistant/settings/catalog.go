@@ -383,6 +383,18 @@ var managerCatalog = sync.OnceValue(func() map[string]assistantwire.Setting {
 				"from 1m to 2h (default 15m); the operator PERSONA_MODEL_TERMINAL_COOLDOWN override still wins for the term",
 			Value: `{"enabled":bool,"match":"strict"|"broad","notify":bool,"cooldown":"15m"}; omitted fields keep the current value`,
 		},
+		KBRewritePacingKey: {
+			Title: i18n.T(i18n.Default, "assistant-settings_tool.title_kb_rewrite_pacing"),
+			About: "How often the knowledge base may rewrite its summaries in the background. A chat is summarized again at most " +
+				"every chat_min_interval (default 3h) unless chat_min_lines new messages wait (default 50); a project's summary is " +
+				"rewritten at most every project_cooldown (default 4h), with the news in between folded into one rewrite (a " +
+				"kb_update of the project with refresh true goes first); a project's knowledge points are distilled at most every " +
+				"distill_cooldown (default 6h); a topic is merged once merge_batch candidates wait (default 20) or the oldest has " +
+				"waited merge_wait (default 12h). Nothing is dropped: what waits is rewritten when its wait ends. Durations are " +
+				"from 0s (no wait, as before pacing) to 168h. Applies within five minutes",
+			Value: `{"chat_min_interval":"3h","chat_min_lines":50,"project_cooldown":"4h","distill_cooldown":"6h",` +
+				`"merge_batch":20,"merge_wait":"12h"}; omitted fields take their defaults`,
+		},
 		"assistant.autopull_idle_directions": {
 			Title: "Idle direction autopull",
 			About: "off by default (false). Active only when assistant.orchestration_policy is autonomous and " +
@@ -1223,6 +1235,7 @@ var CardTitleKeys = map[string]string{
 	ScheduleLauncherFallbackKey:                     "title_schedule_launcher_fallback",
 	ReworkEscalationKey:                             "title_rework_escalation",
 	TerminalCooldownKey:                             "title_terminal_cooldown",
+	KBRewritePacingKey:                              "title_kb_rewrite_pacing",
 	"assistant.approval_plain_explain":              "title_approval_plain_explain",
 	"assistant.cross_space_borrow_enabled":          "title_cross_space_borrow",
 	PromptWorkerSlimKey:                             "title_prompt_worker_slim",

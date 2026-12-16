@@ -26,6 +26,9 @@ type UserUpdate struct {
 	Milestone  *MilestoneEdit `json:"milestone,omitempty"`
 	// Unmerge (projects): undo the merge that folded this project into another (Unmerge); nothing else applies.
 	Unmerge bool `json:"unmerge,omitempty"`
+	// Refresh (projects): rewrite the summary at the next round, ahead of the rewrite cooldown (pacing.go). Only the
+	// user's own paths send it; the background writers' news waits for the cooldown.
+	Refresh bool `json:"refresh,omitempty"`
 	// LockLists: a list a removal takes a link out of is locked whole too, on both entries, so automatic organizing
 	// changes nothing in it (locked_fields); false keeps out only the removed links (exclude.go). Unset: as lock says,
 	// what a removal did before exclusions, so a client that does not send it gets what it asked for.

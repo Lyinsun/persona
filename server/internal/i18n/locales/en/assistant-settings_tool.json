@@ -266,6 +266,8 @@
   "model_profile_unchanged": "Model profile {profile} already has exactly those values; nothing to save.",
   "title_terminal_cooldown": "Terminal model-unavailable cooldown",
   "change_terminal_cooldown": "Terminal model cooldown: {changes}. Applies to subsequent model-unavailable pauses.",
+  "title_kb_rewrite_pacing": "Knowledge base rewrite pacing",
+  "change_kb_rewrite_pacing": "Knowledge base rewrite pacing: {before} → {after}. The knowledge base goes by it within five minutes.",
   "change_model_tier": "{profile} · {tier}: {before} → {after}",
   "change_model_group_provider": "{purpose}: {before} → {after}. A different provider clears the previous provider's model, effort and permission mode. Roll back by setting the previous provider again.",
   "restore_model_group_default": "{purpose} will follow its default. {before} → {after}.",

@@ -150,6 +150,12 @@ type Project struct {
 	Milestones []Milestone `json:"milestones,omitempty"`
 	Created    time.Time   `json:"created"`
 	Updated    time.Time   `json:"updated"`
+	// RewrittenAt: when the model last rewrote its summary (commitProject). The rewrite cooldown counts from it
+	// (pacing.go); it is in the file, so a restart does not start the cooldown over.
+	RewrittenAt time.Time `json:"rewritten_at,omitempty"`
+	// RefreshAsked: the owner or the assistant asked for a rewrite (kb_update refresh): the next round rewrites it
+	// whatever the cooldown, and the rewrite clears it.
+	RefreshAsked bool `json:"refresh_asked,omitempty"`
 	Tagging
 }
 

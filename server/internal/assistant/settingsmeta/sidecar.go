@@ -124,7 +124,7 @@ var catalog = sync.OnceValue(func() assistantwire.SettingsMetadataCatalog {
 	add(account, experimental, medium, "choice:legacy", settings.ToolSurfaceKey)
 	assistant(advanced, medium, "int:2", "max_rework_rounds")
 	add(account, experimental, medium, "empty:object", settings.ReworkEscalationKey)
-	add(account, advanced, medium, "empty:object", settings.TerminalCooldownKey)
+	add(account, advanced, medium, "empty:object", settings.TerminalCooldownKey, settings.KBRewritePacingKey)
 	assistant(advanced, medium, "choice:prefer-existing", "task_workspace_preference")
 	assistant(basic, high, "int:14", "recording_audio_days")
 	assistant(basic, high, "int:0", "recording_text_days", "minutes_days")

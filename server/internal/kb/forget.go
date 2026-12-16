@@ -182,7 +182,9 @@ func (e *Engine) ForgetSourceWithIndex(source string, archiveSources []string, u
 		if err := e.Store.dropLogLines(p.Slug, names); err != nil {
 			return out, err
 		}
-		p.Dirty = true
+		// Forgetting is the owner's request: the summary that may still hold what was forgotten is rewritten at the
+		// next round, not at the end of the rewrite cooldown (pacing.go).
+		p.Dirty, p.RefreshAsked = true, true
 		if err := e.Store.putEntity(KindProject, p.Slug, p, &p.Tagging, true); err != nil {
 			return out, err
 		}

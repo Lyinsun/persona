@@ -341,6 +341,26 @@ the failure times and notice receipt in `assistant.kb_outage` so they survive a 
    knowledge points) and 2 merges (a topic's candidates folded into its points) per run, two calls at a time, while `assistant.kb_topics` is on.
 3c. **Daily tidy of topics** (`assistant/knowledge/kb_organize.go`; "Daily tidying of topics (Labs)" below): in the organize lane, beside the topics lane, once a day after the user's day is over,
    while `kb.organizing` is on (off by default): new points under the subtopics a topic has, small subtopics folded, new topics filed under a parent.
+3d. **Rewrite pacing** (`kb/pacing.go`, `assistant.kb_rewrite_pacing`): each step that rewrites a summary also waits its own
+   time since it last wrote, so the news that comes in meanwhile is folded into one later rewrite. Before it, the steps had only
+   triggers and one busy chat ran the chain (compression, project rewrite, distill, merge) end to end several times an hour; an
+   owner's hub rewrote 81 chat, 85 project and 57 topic summaries in a day.
+   - A chat compressed less than `chat_min_interval` (3h) ago waits while fewer than `chat_min_lines` (50) new messages wait;
+     50 or more compress it at once, as before. A summary is read as context; the messages themselves are read live.
+   - A project rewritten less than `project_cooldown` (4h) ago stays dirty; every mark inside the window is one rewrite at its end.
+     `rewritten_at` in its `meta.json` keeps the cooldown across restarts, as `dirty` keeps the mark. A `kb_update` (or
+     `PUT /api/v1/kb/projects/{id}`) with `refresh: true`, the owner's or the assistant's request, sets `refresh_asked` and the next
+     round rewrites it whatever the cooldown, as it does a project whose timeline lost a forgotten source's lines; the
+     background writers' log lines (Agents' turns, to-dos' outcomes) wait for it.
+   - A project distilled to the end of its timeline less than `distill_cooldown` (6h) ago waits; a pass its input cap cut short goes on
+     at once. Chats are distilled at most every 12 hours, as before.
+   - A topic's candidates are merged once `merge_batch` (20, half of one merge call's 40) wait or the oldest has waited `merge_wait`
+     (12h); `waiting` and `waiting_since` in the topic's `meta.json` say so. A topic written before them merges as before.
+   Nothing is dropped: the marks (a chat's pending count, a project's dirty flag, a topic's candidates) stay set and persisted until
+   the step runs, and every wait ends. The document is read every five minutes; a field left out takes its default, and `0s` waits
+   (with `merge_batch` 1) are the rules before pacing. A synthetic busy day (`TestPacingBusyDayReplay`: 1,012 messages in 12 chats about
+   4 projects) went from 200 compressions, 197 project rewrites, 81 distill calls and 81 merges to 73, 21, 52 and 12, counting what
+   waited past the day until everything settled.
 4. **Documents / meetings / events**: every 30 minutes read Lark calendar (yesterday through 8 days ahead, busy events) and the latest 30 meetings, fill titles for 10 documents (first line of Markdown export),
    and send new or changed items to the model in batches of 40 for tags and project links, at most 3 calls per round; items left over are tagged in the next rounds without reading the sources again.
    The items of a batch whose call failed wait like a chat whose compression failed, and the next batch goes on; an item whose title, time or place changed since is tried at once (#4246; before, tagging had no per-round limit and the same failing batch was sent every half hour).
@@ -1024,7 +1044,8 @@ Rather than sending every full Moments archive post (5c above) to the model, pro
 - Project profile length follows project size (limits relaxed as requested 2026-11-04, #1001): short-term projects up to 1500 characters, long-term directions up to 2500 (`prompts/kb/project.md`);
   existing overlong profiles are shortened on their next rewrite. `kb.project` allows 8000 output tokens, doubling and retrying once on truncation (#1000), with room for "body + thinking".
 - While rewriting the profile, the model also produces `keywords` (3–8 terms used in public discussion: product names, features, public names; not internal codenames or overly generic terms).
-  After keywords were added, active projects touched within 60 days but lacking keywords are marked dirty at manager startup and filled over a few rounds.
+  After keywords were added, active projects touched within 60 days but lacking keywords are marked dirty at the first manager startup and filled over a few rounds.
+  It runs once: `projects/.keywords-seeded` marks it done, so a project the model gives no keywords is not marked and rewritten again after every restart.
 - Every 30 minutes, for the 3 most relevant projects with keywords: rank posts from the last year by keyword hits, comment count and recency; take the top 20 unjudged posts
   with the project profile and ask the model (`kb/moments_link`) whether each discusses this work and for one line explaining the relationship. Keywords are noisy (165 archived posts mention
   codex, almost none related to the "Codex integration proposal"), so model checking is essential. Ignore ASCII keywords shorter than 3 characters or Chinese keywords shorter than 2 ("AB" matches half the posts).
