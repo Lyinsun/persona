@@ -1,12 +1,17 @@
 package node
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -63,6 +68,7 @@ func (s *stubLarkSelfDMVerifier) GetMessageChatID(_ context.Context, messageID s
 
 func newSelfDMTestCfg(enabled bool) proto.AssistantLark {
 	cfg := olCfg()
+	cfg.Gates[0].Plugin = "lark"
 	cfg.LarkSelfDMAutoApprove = enabled
 	cfg.CLI = &proto.LarkCLI{Bin: "/nonexistent/lark-cli"}
 	return cfg
@@ -364,4 +370,88 @@ func TestLarkSelfDMCLIDecodeContractsAndExplicitConfirm(t *testing.T) {
 	if err != nil || out.decision == "allow" || len(fh.interactions()) != 1 {
 		t.Fatalf("explicit confirm rule must beat self-DM auto-approve: out=%+v cards=%d err=%v", out, len(fh.interactions()), err)
 	}
+
+	// Non-Feishu plugin HTTP gate must never qualify for Lark self-DM auto-approve (P1-R3-01).
+	t.Run("non_feishu_plugin_gate_rejected", func(t *testing.T) {
+		nonLarkCfg := newSelfDMTestCfg(true)
+		nonLarkCfg.Gates[0].Plugin = "github"
+		n2, fh2 := setupSelfDMNode(t, nonLarkCfg)
+		out2, err := n2.larkCheckOutcome(context.Background(), testThread, t.TempDir(),
+			`ex POST /conversations/oc_self/messages '{"text":"note"}'`,
+			proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)})
+		if err != nil || out2.decision == "allow" || len(fh2.interactions()) != 1 {
+			t.Fatalf("non-Feishu plugin gate must fail closed: out=%+v cards=%d err=%v", out2, len(fh2.interactions()), err)
+		}
+	})
+
+	// Toggling LarkSelfDMAutoApprove off mid-verification must fail closed (P2-R3-01).
+	t.Run("concurrent_disable_mid_verify_fails_closed", func(t *testing.T) {
+		cfg2 := newSelfDMTestCfg(true)
+		n2, fh2 := setupSelfDMNode(t, cfg2)
+		larkSelfDMNewVerifier = func(_ *Node, _ proto.AssistantLark) larkSelfDMVerifier {
+			return &toggleDuringVerifyStub{
+				stubLarkSelfDMVerifier: newSelfDMStub(),
+				onListMembers: func() {
+					n2.mu.Lock()
+					n2.larkCfg.LarkSelfDMAutoApprove = false
+					n2.mu.Unlock()
+				},
+			}
+		}
+		out2, err := n2.larkCheckOutcome(context.Background(), testThread, t.TempDir(),
+			`lark-cli im +messages-send --as user --chat-id oc_self --text "note"`,
+			proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)})
+		if err != nil || out2.decision == "allow" || len(fh2.interactions()) != 1 {
+			t.Fatalf("disabling setting mid-verification must fail closed: out=%+v cards=%d err=%v", out2, len(fh2.interactions()), err)
+		}
+	})
+
+	// Verified self-DM through prepared CLI runtime shim mints and consumes one-use grant (P2-R3-01).
+	t.Run("prepared_cli_shim_self_dm_one_use_grant", func(t *testing.T) {
+		larkSelfDMNewVerifier = func(_ *Node, _ proto.AssistantLark) larkSelfDMVerifier {
+			return newSelfDMStub()
+		}
+		cfg3 := newSelfDMTestCfg(true)
+		cfg3.Gates[0].Command = "ol"
+		n3, fh3 := setupSelfDMNode(t, cfg3)
+		gp := n3.gates()
+		gp.mu.Lock()
+		gp.keys["self-shim"] = gateKey{command: "lark-cli", session: testThread}
+		gp.mu.Unlock()
+		key := gateKey{command: "lark-cli", session: testThread}
+
+		cmd := `lark-cli im +messages-send --as user --chat-id oc_self --text "note to self"`
+		out3, err := n3.larkCheckOutcome(context.Background(), testThread, t.TempDir(), cmd,
+			proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)})
+		if err != nil || out3.decision != "" {
+			t.Fatalf("expected prepared shim self-DM to defer, got out=%+v err=%v", out3, err)
+		}
+		callShim := func(args []string) nodeproto.CLIApproval {
+			raw, _ := json.Marshal(nodeproto.CLIInvocation{Args: args, Cwd: t.TempDir()})
+			rec := httptest.NewRecorder()
+			n3.serveLarkCLIApproval(rec, httptest.NewRequest(http.MethodPost, "/self-shim", bytes.NewReader(raw)), key, "")
+			var got nodeproto.CLIApproval
+			_ = json.Unmarshal(rec.Body.Bytes(), &got)
+			return got
+		}
+		args := []string{"im", "+messages-send", "--as", "user", "--chat-id", "oc_self", "--text", "note to self"}
+		if got := callShim(args); !got.Allow || len(fh3.interactions()) != 0 {
+			t.Fatalf("expected verified self-DM shim call to be allowed once, got %+v cards=%d", got, len(fh3.interactions()))
+		}
+		if got := callShim(args); got.Allow {
+			t.Fatalf("self-DM one-use shim grant must not replay: %+v", got)
+		}
+	})
+}
+
+type toggleDuringVerifyStub struct {
+	*stubLarkSelfDMVerifier
+	onListMembers func()
+}
+
+func (s *toggleDuringVerifyStub) ListChatMembers(ctx context.Context, chatID string) (larkSelfDMChatMembers, error) {
+	if s.onListMembers != nil {
+		s.onListMembers()
+	}
+	return s.stubLarkSelfDMVerifier.ListChatMembers(ctx, chatID)
 }

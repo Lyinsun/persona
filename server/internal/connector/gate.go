@@ -90,7 +90,7 @@ func LarkRules(rules []Rule, larkGate []proto.LarkRule) []proto.LarkRule {
 			continue
 		}
 		if r.FeishuAllowTargets != nil {
-			// Structured FeishuAllowTargets rules are carried via LarkFeishuAllowTargets, never flattened into bare LarkRules.
+			// Structured FeishuAllowTargets rules are carried via LarkFeishuAllowRules, never flattened into bare LarkRules.
 			continue
 		}
 		if r.Decision == Allow && !r.use.available(now) {

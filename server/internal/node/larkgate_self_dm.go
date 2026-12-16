@@ -90,6 +90,9 @@ func (n *Node) verifyStandaloneLarkSelfDM(
 		return false
 	}
 	c := v.calls[0]
+	if !c.CLI && (c.Gate < 0 || c.Gate >= len(cfg.Gates) || !isFeishuCommandGate(cfg.Gates[c.Gate])) {
+		return false
+	}
 	if larkDecision(cfg, c) == "deny" || larkExplicitConfirm(cfg, c) || larkCallHasVoiceHardBlocks(cfg, c) {
 		return false
 	}

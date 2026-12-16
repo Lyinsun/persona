@@ -4,7 +4,7 @@ MODULE CHARTER: Ambiguous Read-Only Script Gate Relaxation (AST-Verified)
 ================================================================================
 1. Responsibilities & Boundaries:
    - Implements the opt-in assistant.command_gate.relax_ambiguous_script_gate
-     policy (and built-in rule ID "ambiguous_script_gate") inside package node.
+     policy inside package node.
    - Eliminates false-positive "script_unknown" Feishu approval cards on purely
      read-only local inspection/probe commands that merely mention a gated tool
      name (such as `which ol lark-cli`, `command -v lark-cli`, `type -a ol`,
@@ -15,12 +15,12 @@ MODULE CHARTER: Ambiguous Read-Only Script Gate Relaxation (AST-Verified)
      boundaries, and never alters default behavior when disabled.
 
 2. Extension Points:
-   - Controlled via proto.CommandGatePolicy.RelaxAmbiguousScriptGate (default
-     false) or BuiltinRuleDisabled(BuiltinRuleAmbiguousScriptGate).
+   - Controlled exclusively via proto.CommandGatePolicy.RelaxAmbiguousScriptGate
+     (default false).
 
 3. Legacy Compatibility:
-   - Complete no-op when RelaxAmbiguousScriptGate is false and built-in rule
-     "ambiguous_script_gate" is not disabled, preserving 100% legacy behavior.
+   - Complete no-op when RelaxAmbiguousScriptGate is false, preserving 100%
+     legacy behavior.
 
 4. Failure Modes & Security Invariants:
    - AST-first fail-closed design (mvdan.cc/sh/v3/syntax): unparseable shell
@@ -60,10 +60,6 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 	"mvdan.cc/sh/v3/syntax"
 )
-
-// BuiltinRuleAmbiguousScriptGate is the named built-in rule ID for the conservative
-// ambiguous script_unknown gate on read-only probe scripts mentioning gated tool names.
-const BuiltinRuleAmbiguousScriptGate = "ambiguous_script_gate"
 
 var ambiguousScriptReadOnlyProbes = map[string]bool{
 	"which": true, "type": true, "command": true,

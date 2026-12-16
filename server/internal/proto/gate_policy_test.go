@@ -539,6 +539,13 @@ func TestCommandGatePolicyT82ExtensionsWireAndValidation(t *testing.T) {
 	if got := MergeFeishuAllowTargets(&FeishuAllowTargets{ConversationIDs: []FeishuTargetID{"*"}}, nil); got != nil {
 		t.Fatalf("invalid wildcard targets must be ignored fail-closed, got %+v", got)
 	}
+	// One valid + one invalid input must fail closed as a whole.
+	if got := MergeFeishuAllowTargets(
+		&FeishuAllowTargets{ConversationIDs: []FeishuTargetID{"7704735334747082004"}},
+		&FeishuAllowTargets{ConversationIDs: []FeishuTargetID{"*"}},
+	); got != nil {
+		t.Fatalf("one valid + one invalid input must fail closed to nil, got %+v", got)
+	}
 	// Overflow across merged sets (> MaxFeishuAllowTargetIDs) fails closed to nil.
 	halfA := make([]FeishuTargetID, 200)
 	halfB := make([]FeishuTargetID, 200)

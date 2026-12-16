@@ -230,11 +230,15 @@ func cloneAnyValue(v any) any {
 }
 
 // MergeFeishuAllowTargets merges two optional FeishuAllowTargets into a deduplicated union.
-// Invalid inputs or merged sets exceeding MaxFeishuAllowTargetIDs fail closed (returns nil).
+// If either non-nil input is invalid or the merged result exceeds MaxFeishuAllowTargetIDs,
+// it fails closed and returns nil.
 func MergeFeishuAllowTargets(a, b *FeishuAllowTargets) *FeishuAllowTargets {
+	if (a != nil && a.Validate() != nil) || (b != nil && b.Validate() != nil) {
+		return nil
+	}
 	var out FeishuAllowTargets
 	merge := func(src *FeishuAllowTargets) {
-		if src.IsZero() || src.Validate() != nil {
+		if src.IsZero() {
 			return
 		}
 		if src.AllowDocsWrite {
