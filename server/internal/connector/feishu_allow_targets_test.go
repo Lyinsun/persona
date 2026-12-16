@@ -54,12 +54,13 @@ func TestConnectorGateFeishuAllowTargetsValidationAndIsolation(t *testing.T) {
 func TestConnectorGateFeishuAllowTargetsDecide(t *testing.T) {
 	rules := []Rule{
 		{Connector: "feishu", Action: "lark_send_message", Match: map[string]any{"conversation_id": "oc_explicit_deny"}, Decision: Deny},
+		{Connector: "feishu", Action: "lark_send_message", Match: map[string]any{"conversation_id": "oc_explicit_confirm"}, Decision: Confirm},
 		{
 			Connector: "feishu",
 			Action:    "*",
 			Decision:  Allow,
 			FeishuAllowTargets: &proto.FeishuAllowTargets{
-				ConversationIDs: []proto.FeishuTargetID{"7704735334747082004", "oc_explicit_deny"},
+				ConversationIDs: []proto.FeishuTargetID{"7704735334747082004", "oc_explicit_deny", "oc_explicit_confirm"},
 				OpenIDs:         []proto.FeishuTargetID{"ou_self"},
 				BotIDs:          []proto.FeishuTargetID{"cli_bot_1"},
 				AllowDocsWrite:  true,
@@ -95,6 +96,7 @@ func TestConnectorGateFeishuAllowTargetsDecide(t *testing.T) {
 		want   string
 	}{
 		{"explicit deny wins", "lark_send_message", `{"conversation_id":"oc_explicit_deny","text":"hi"}`, Deny},
+		{"explicit confirm wins over allowlist", "lark_send_message", `{"conversation_id":"oc_explicit_confirm","text":"hi"}`, Confirm},
 		{"stranger group", "lark_send_message", `{"conversation_id":"999999999999","text":"hi"}`, Confirm},
 		{"stranger DM", "lark_send_message", `{"open_id":"ou_stranger","text":"hi"}`, Confirm},
 		{"cross-bucket bot_id in conversation_id", "lark_send_message", `{"conversation_id":"cli_bot_1","text":"hi"}`, Confirm},

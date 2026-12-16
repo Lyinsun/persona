@@ -39,9 +39,11 @@ REF="${PERSONA_FORK_REF:-von/main}"
 PH="${PERSONA_HOME_DEPLOY:-$HOME/.persona-hub}"
 HUB_URL="${PERSONA_HUB_URL:-http://127.0.0.1:18660}"
 D2="${PERSONA_REMOTE_HOST:-devbox2}"
-LOCAL_NODE_ID="$(hostname -s 2>/dev/null || echo local-node)"
-MACHINES_RAW="${PERSONA_MACHINES:-$LOCAL_NODE_ID $D2}"
-read -r -a MACHINES <<<"$MACHINES_RAW"
+MACHINES_RAW="${PERSONA_MACHINES:-}"
+MACHINES=()
+if [ -n "$MACHINES_RAW" ]; then
+  read -r -a MACHINES <<<"$MACHINES_RAW"
+fi
 STATE="${PERSONA_FORK_DEPLOY_STATE:-$HOME/.local/state/persona-fork-deploy}"
 WT=""
 OUTPUT_DIR=""
@@ -105,6 +107,7 @@ usage() {
   --state-dir <dir>        日志/锁/构建缓存目录（默认 ~/.local/state/persona-fork-deploy）
   --persona-home <dir>     现网 Hub 数据目录（默认 ~/.persona-hub）
   --hub-url <url>          现网 Hub URL（默认 http://127.0.0.1:18660，可用 PERSONA_HUB_URL 覆盖）
+  --machines "<id1 id2>"   需验活的 Hub 注册节点 ID 列表（也可用 PERSONA_MACHINES；未设时停服前自动从 /api/v1/machines 发现）
   --no-fetch               不联网 fetch，直接使用本地 ref（仍校验 Fork URL）
   --skip-web               跳过前端构建（仅 --build-only / --dry-run）
   --skip-remote            跳过 devbox2 检查（仅 --dry-run）
@@ -153,6 +156,12 @@ while [ "$#" -gt 0 ]; do
     --state-dir) require_arg "$1" "${2:-}"; STATE="$2"; shift 2 ;;
     --persona-home) require_arg "$1" "${2:-}"; PH="$2"; shift 2 ;;
     --hub-url) require_arg "$1" "${2:-}"; HUB_URL="$2"; shift 2 ;;
+    --machines)
+      require_arg "$1" "${2:-}"
+      MACHINES_RAW="$2"
+      read -r -a MACHINES <<<"$MACHINES_RAW"
+      shift 2
+      ;;
     --no-fetch) NO_FETCH=1; shift ;;
     --skip-web) SKIP_WEB=1; shift ;;
     --skip-remote) SKIP_REMOTE=1; shift ;;
@@ -1110,6 +1119,30 @@ install_default_signal_traps
 if [ "$MODE" = "rollback" ]; then
   log "=== start manual rollback from $ROLLBACK_DIR ==="
   validate_backup_dir "$ROLLBACK_DIR" || fail_pre_cutover rollback "备份快照完整性校验失败（停服前已拒绝，线上未改动）"
+  # 停服前解析并校验验活节点列表（绝不用 hostname -s 猜测注册 ID）
+  local_rb_m=""
+  if local_rb_m=$(machines_status 5); then
+    if [ "${#MACHINES[@]}" -eq 0 ]; then
+      while IFS= read -r _mid; do
+        [ -n "$_mid" ] && MACHINES+=("$_mid")
+      done < <(awk '$2=="true"{print $1}' <<<"$local_rb_m")
+      if [ "${#MACHINES[@]}" -eq 0 ]; then
+        fail_pre_cutover rollback "未指定 --machines/PERSONA_MACHINES 且现网 /api/v1/machines 无在线节点，请显式指定后重试"
+      fi
+      log "resolved rollback machines from live hub: ${MACHINES[*]}"
+    else
+      for _mid in "${MACHINES[@]}"; do
+        if ! awk -v id="$_mid" '$1==id{found=1} END{exit(found?0:1)}' <<<"$local_rb_m"; then
+          fail_pre_cutover rollback "指定的节点 ID $_mid 不在现网 /api/v1/machines 注册列表中（停服前已拒绝）"
+        fi
+      done
+    fi
+  else
+    if [ "${#MACHINES[@]}" -eq 0 ]; then
+      fail_pre_cutover rollback "未指定 --machines/PERSONA_MACHINES 且无法从 $HUB_URL/api/v1/machines 读取注册节点（停服前已拒绝；若现网已停服请显式传入 --machines）"
+    fi
+    log "rollback pre-check: live /api/v1/machines unreachable; using explicit MACHINES=${MACHINES[*]}"
+  fi
   db_list >/dev/null || fail_pre_cutover rollback "连不上数据库（persona-postgres）"
   "${SSH[@]}" "$D2" true || fail_pre_cutover rollback "ssh $D2 不通"
   [ "$(df -Pk "$PH" | awk 'NR==2{print $4}')" -gt "$MIN_FREE_KB" ] || fail_pre_cutover rollback "$PH 磁盘剩余不足以建立回滚前恢复点"
@@ -1280,6 +1313,16 @@ check_live_preconditions() {
   if ! pre_m=$(machines_status 5); then
     record_precheck_issue "$strict" "无法通过 HTTP 200 读取 /api/v1/machines"
   else
+    if [ "${#MACHINES[@]}" -eq 0 ]; then
+      while IFS= read -r id; do
+        [ -n "$id" ] && MACHINES+=("$id")
+      done < <(awk '$2=="true"{print $1}' <<<"$pre_m")
+      if [ "${#MACHINES[@]}" -eq 0 ]; then
+        record_precheck_issue "$strict" "未指定 --machines/PERSONA_MACHINES 且 /api/v1/machines 中无在线节点"
+      else
+        log "resolved machines from live hub: ${MACHINES[*]}"
+      fi
+    fi
     for id in "${MACHINES[@]}"; do
       if [ "$SKIP_REMOTE" = 1 ] && [ "$id" = "$D2" ]; then
         DRY_NOTES+=("已跳过 $id 节点检查（--skip-remote）")

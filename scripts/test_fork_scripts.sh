@@ -380,6 +380,10 @@ case "\$url" in
     printf '{"version":"%s"}\n200' "\$local_v"
     ;;
   */api/v1/machines)
+    if [ "\${MOCK_MACHINES_HTTP_500:-0}" = "1" ]; then
+      printf '{"error":"down"}\n500'
+      exit 0
+    fi
     printf '{"machines":[{"id":"node-primary","online":true,"node_version":"%s"},{"id":"devbox2","online":true,"node_version":"%s"}]}\n200' "\$local_v" "\$d2_v"
     ;;
   */api/v1/hub/update)
@@ -563,7 +567,7 @@ run_mock_deploy() {
   shift 2
   run_capture "$out_file" env \
     PERSONA_TEST_FAKE_BUILD=1 \
-    PERSONA_MACHINES="node-primary devbox2" \
+    PERSONA_MACHINES="${MOCK_PERSONA_MACHINES-node-primary devbox2}" \
     PERSONA_SYSTEMCTL_BIN="$envdir/bin/systemctl" \
     PERSONA_CURL_BIN="$envdir/bin/curl" \
     PERSONA_PGX_BIN="$envdir/bin/pgx" \
@@ -960,6 +964,30 @@ if [ "$rc" -eq 0 ] && [ "$cur_v" = "$old_v" ] && [ "$pre_rb_after" -eq "$((pre_r
   pass "mock manual --rollback creates new COMPLETE pre-rollback snapshot (+1), preserves unknown DBs, restores $old_v (R6-02)"
 else
   fail "mock manual --rollback ok" "rc=$rc cur=$cur_v want=$old_v pre_rb_before=$pre_rb_before pre_rb_after=$pre_rb_after"
+fi
+
+# 5q. 未设置 PERSONA_MACHINES 时停服前自动从 /api/v1/machines 发现注册节点 ID
+e_auto=$(setup_mock_env "auto-machines")
+rc=0; MOCK_PERSONA_MACHINES="" run_mock_deploy "$e_auto" "$e_auto/dry.out" --dry-run || rc=$?
+if [ "$rc" -eq 0 ] && grep -q 'resolved machines from live hub: node-primary devbox2' "$e_auto/dry.out"; then
+  pass "mock --dry-run auto-discovers registered machine IDs when PERSONA_MACHINES is unset"
+else
+  fail "mock auto-discover machines" "rc=$rc out=$(cat "$e_auto/dry.out")"
+fi
+
+# 5r. 手工 --rollback 未配置节点且 /api/v1/machines 不可达，或显式节点不在注册表，均停服前 Fail-Closed 拒绝
+: > "$e/logs/systemctl.log"
+: > "$e/logs/pg.log"
+rc=0; MOCK_PERSONA_MACHINES="" MOCK_MACHINES_HTTP_500=1 \
+  run_mock_deploy "$e" "$e/rb-nomachines.out" --rollback "$bk_valid" --confirm-manual || rc=$?
+stops_nm=$(grep -c '^stop ' "$e/logs/systemctl.log" || true)
+rc2=0; MOCK_PERSONA_MACHINES="" \
+  run_mock_deploy "$e" "$e/rb-badmachine.out" --rollback "$bk_valid" --machines "unknown-node-xyz" --confirm-manual || rc2=$?
+stops_bm=$(grep -c '^stop ' "$e/logs/systemctl.log" || true)
+if [ "$rc" -eq 1 ] && [ "$rc2" -eq 1 ] && [ "$stops_nm" -eq 0 ] && [ "$stops_bm" -eq 0 ] && [ "$(cat "$e/service.state")" = "active" ]; then
+  pass "mock manual --rollback fails closed pre-stop when machines cannot be discovered or explicit ID is unregistered"
+else
+  fail "mock rollback machines pre-stop guard" "rc=$rc rc2=$rc2 stops=$stops_nm/$stops_bm out1=$(cat "$e/rb-nomachines.out") out2=$(cat "$e/rb-badmachine.out")"
 fi
 
 echo "=== 6. E2E 脱敏、身份强校验、隔离 Go 环境、Docker 清理失败与多级进程清理测试 ==="

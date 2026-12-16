@@ -6,7 +6,7 @@
 
 ## 1. 仓库与分支模型
 
-本地仓库默认位于 `<FORK_REPO>`。
+本地仓库默认由 `$FORK_REPO` 指定（例如 `export FORK_REPO="$HOME/Code/persona-fork"`）。
 
 ### 远端配置
 
@@ -18,7 +18,8 @@
 检查并锁定 `upstream` 禁推：
 
 ```bash
-cd <FORK_REPO>
+FORK_REPO="${PERSONA_FORK_REPO:-$HOME/Code/persona-fork}"
+cd "$FORK_REPO"
 git remote -v
 git remote set-url --push upstream DISABLED
 ```
@@ -39,7 +40,8 @@ git remote set-url --push upstream DISABLED
 禁止直接用 `git merge upstream/main` 整仓覆盖 `von/main`，禁止任何 cron 或 BotMux 自动更新现网。引入上游单个功能按以下流程执行：
 
 ```bash
-cd <FORK_REPO>
+FORK_REPO="${PERSONA_FORK_REPO:-$HOME/Code/persona-fork}"
+cd "$FORK_REPO"
 
 # 1. 只读拉取上游最新提交
 git fetch upstream
@@ -56,7 +58,7 @@ git cherry-pick -x <upstream_commit_sha>
 ./scripts/fork-isolated-e2e.sh --strict-contracts
 
 # 5. 验证全绿后合入 von/main 并推送到自有 Fork origin
-cd <FORK_REPO>
+cd "$FORK_REPO"
 git checkout von/main
 git merge --no-ff feat/cp-xxxx
 git push origin von/main
@@ -139,7 +141,8 @@ git worktree remove /tmp/persona-cherrypick
 ### 标准上线 4 步流程（二进制与 E2E 源码同步锁定至同一 `TARGET_SHA`）
 
 ```bash
-cd <FORK_REPO>
+FORK_REPO="${PERSONA_FORK_REPO:-$HOME/Code/persona-fork}"
+cd "$FORK_REPO"
 
 # 第 0 步：拉取自有 Fork 最新代码，锁定精确提交 SHA，并建立同提交独立只读验收 worktree
 git fetch origin von/main
