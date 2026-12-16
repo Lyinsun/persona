@@ -46,7 +46,7 @@ func TestKBUpdateRetireMemoryReceipt(t *testing.T) {
 // A bound direction lead's tombstones are stamped leader.
 func TestKBUpdateRetireMemoryLeaderTag(t *testing.T) {
 	h := retireHostWithMemory(t)
-	h.retireFacts = CallerFacts{Conversation: "lead", IsLeader: true, BoundProject: "proj"}
+	h.retireFacts = CallerFacts{conversation: "lead", isLeader: true, boundProject: "proj"}
 	if _, err := New(h).Tool(context.Background(), "kb_update", json.RawMessage(
 		`{"kind":"projects","id":"proj","retire_memory":[{"id":"pit-1"}]}`)); err != nil {
 		t.Fatal(err)
@@ -74,7 +74,7 @@ func TestKBUpdateRetireMemoryListsMissing(t *testing.T) {
 // A denied caller fails before any tombstone is written.
 func TestKBUpdateRetireMemoryScopeDenied(t *testing.T) {
 	h := retireHostWithMemory(t)
-	h.retireFacts = CallerFacts{Conversation: "worker"} // neither main nor leader
+	h.retireFacts = CallerFacts{conversation: "worker"} // neither main nor leader
 	if _, err := New(h).Tool(context.Background(), "kb_update", json.RawMessage(
 		`{"kind":"projects","id":"proj","retire_memory":[{"id":"pit-1"}]}`)); err == nil ||
 		!errors.Is(err, ErrRetireForbidden) {
@@ -138,11 +138,11 @@ func TestAuthorizeRetireRoleMatrix(t *testing.T) {
 		wantBy  string
 		wantErr bool
 	}{
-		{"main any project", "anything", CallerFacts{Conversation: "m", IsMain: true}, kb.ProjectMemoryOwner, false},
-		{"bound lead slug", "proj", CallerFacts{Conversation: "l", IsLeader: true, BoundProject: "proj"}, kb.ProjectMemoryLeader, false},
-		{"bound lead display name", "proj", CallerFacts{Conversation: "l", IsLeader: true, BoundProject: "Proj Name"}, kb.ProjectMemoryLeader, false},
-		{"other lead", "proj", CallerFacts{Conversation: "l2", IsLeader: true, BoundProject: "other"}, "", true},
-		{"worker", "proj", CallerFacts{Conversation: "w"}, "", true},
+		{"main any project", "anything", CallerFacts{conversation: "m", isMain: true}, kb.ProjectMemoryOwner, false},
+		{"bound lead slug", "proj", CallerFacts{conversation: "l", isLeader: true, boundProject: "proj"}, kb.ProjectMemoryLeader, false},
+		{"bound lead display name", "proj", CallerFacts{conversation: "l", isLeader: true, boundProject: "Proj Name"}, kb.ProjectMemoryLeader, false},
+		{"other lead", "proj", CallerFacts{conversation: "l2", isLeader: true, boundProject: "other"}, "", true},
+		{"worker", "proj", CallerFacts{conversation: "w"}, "", true},
 		{"no caller", "proj", CallerFacts{}, "", true},
 	}
 	for _, tc := range cases {

@@ -72,12 +72,14 @@ func (h kbToolsHost) RetireCallerFacts(ctx context.Context) (kbtools.CallerFacts
 	if !ok || caller.conversation == "" {
 		return kbtools.CallerFacts{}, nil
 	}
-	facts := kbtools.CallerFacts{Conversation: caller.conversation, IsMain: h.s.isMain(ctx, caller.conversation)}
+	isMain := h.s.isMain(ctx, caller.conversation)
+	var isLeader bool
+	var bound string
 	if h.s.supervisionRoleOf(ctx, caller.conversation).IsLeader() {
-		facts.IsLeader = true
-		facts.BoundProject, _ = h.s.leaderBoundProject(ctx, caller.conversation)
+		isLeader = true
+		bound, _ = h.s.leaderBoundProject(ctx, caller.conversation)
 	}
-	return facts, nil
+	return kbtools.NewCallerFacts(caller.conversation, isMain, isLeader, bound), nil
 }
 
 func (h kbToolsHost) MinutesActionLines(ctx context.Context, id string, m *kb.Minutes) string {

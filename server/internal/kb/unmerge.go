@@ -8,9 +8,9 @@ import (
 	"time"
 )
 
-// MemoryRetire is one retire_memory entry: tombstone the project memory record with ID (an outcome, decision or
+// memoryRetire is one retire_memory entry: tombstone the project memory record with ID (an outcome, decision or
 // pitfall id from kb_get section=memory), optionally saying why. The tombstone is append-only and idempotent.
-type MemoryRetire struct {
+type memoryRetire struct {
 	ID     string `json:"id"`
 	Reason string `json:"reason,omitempty"`
 }
@@ -24,7 +24,7 @@ type UserUpdate struct {
 	// RetireMemory asks the kb_update tool to append memory_retired tombstones for project memory.jsonl records
 	// (#33599). It is handled before ApplyUser and never reaches the entity fields; the HTTP PUT route rejects it
 	// until the owner memory route lands in the follow-up PR.
-	RetireMemory []MemoryRetire `json:"retire_memory,omitempty"`
+	RetireMemory []memoryRetire `json:"retire_memory,omitempty"`
 	// ExpectedPinned guards a recording correction; omission keeps the original unconditional update.
 	ExpectedPinned *string `json:"expected_pinned,omitempty"`
 	// ProjectMode and SourceURLs are the owner's project settings. An empty SourceURLs list clears the pointers.

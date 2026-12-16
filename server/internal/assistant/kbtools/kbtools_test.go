@@ -44,7 +44,7 @@ func newHost(t *testing.T) *fakeHost {
 	b := platformtest.NewBase(t)
 	b.SetLocation(time.FixedZone("UTC+8", 8*3600))
 	return &fakeHost{FakeBase: b, e: &kb.Engine{Store: st, EarlierMeetingsInAnswers: true},
-		retireFacts: CallerFacts{Conversation: "main", IsMain: true}}
+		retireFacts: CallerFacts{conversation: "main", isMain: true}}
 }
 
 func (h *fakeHost) note(s string) {

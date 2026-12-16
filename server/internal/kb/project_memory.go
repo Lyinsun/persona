@@ -737,10 +737,10 @@ func projectMemoryDecisionText(r ProjectMemoryRecord) string {
 	return body
 }
 
-// ProjectMemoryEntry is one effective, retirable memory line for kb_get section=memory: an outcome, decision or
+// projectMemoryEntry is one effective, retirable memory line for kb_get section=memory: an outcome, decision or
 // pitfall with the exact id the model passes back to retire_memory. A legacy inline decision keeps its synthesized
 // ":legacy-decision" id.
-type ProjectMemoryEntry struct {
+type projectMemoryEntry struct {
 	ID         string
 	Kind       string
 	Text       string
@@ -750,7 +750,7 @@ type ProjectMemoryEntry struct {
 // ProjectMemoryEffective reads memory.jsonl and returns the outcome/decision/pitfall records that currently reach
 // dispatches and snapshots: records no supersedes link hides, newest first. Tombstones and lessons are excluded;
 // M1 inline decisions are exposed with their synthesized id beside their outcome row.
-func (e *Engine) ProjectMemoryEffective(slug string) []ProjectMemoryEntry {
+func (e *Engine) ProjectMemoryEffective(slug string) []projectMemoryEntry {
 	s := e.Store
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -764,7 +764,7 @@ func (e *Engine) ProjectMemoryEffective(slug string) []ProjectMemoryEntry {
 			superseded[r.SupersedesID] = true
 		}
 	}
-	var out []ProjectMemoryEntry
+	var out []projectMemoryEntry
 	for i := len(all) - 1; i >= 0; i-- {
 		r := all[i]
 		switch r.Type {
@@ -773,12 +773,12 @@ func (e *Engine) ProjectMemoryEffective(slug string) []ProjectMemoryEntry {
 				continue
 			}
 			if text := collapseMemoryLine(r.Conclusion); text != "" {
-				out = append(out, ProjectMemoryEntry{ID: r.ID, Kind: ProjectMemoryOutcome, Text: text, RecordedAt: r.RecordedAt})
+				out = append(out, projectMemoryEntry{ID: r.ID, Kind: ProjectMemoryOutcome, Text: text, RecordedAt: r.RecordedAt})
 			}
 			if r.Decision != "" {
 				legacyID := r.ID + legacyDecisionIDSuffix
 				if !superseded[legacyID] {
-					out = append(out, ProjectMemoryEntry{ID: legacyID, Kind: ProjectMemoryDecision,
+					out = append(out, projectMemoryEntry{ID: legacyID, Kind: ProjectMemoryDecision,
 						Text: projectMemoryDecisionText(r), RecordedAt: r.RecordedAt})
 				}
 			}
@@ -787,14 +787,14 @@ func (e *Engine) ProjectMemoryEffective(slug string) []ProjectMemoryEntry {
 				continue
 			}
 			if text := projectMemoryDecisionText(r); text != "" {
-				out = append(out, ProjectMemoryEntry{ID: r.ID, Kind: ProjectMemoryDecision, Text: text, RecordedAt: r.RecordedAt})
+				out = append(out, projectMemoryEntry{ID: r.ID, Kind: ProjectMemoryDecision, Text: text, RecordedAt: r.RecordedAt})
 			}
 		case ProjectMemoryPitfall:
 			if superseded[r.ID] {
 				continue
 			}
 			if text := collapseMemoryLine(r.Conclusion); text != "" {
-				out = append(out, ProjectMemoryEntry{ID: r.ID, Kind: ProjectMemoryPitfall, Text: text, RecordedAt: r.RecordedAt})
+				out = append(out, projectMemoryEntry{ID: r.ID, Kind: ProjectMemoryPitfall, Text: text, RecordedAt: r.RecordedAt})
 			}
 		}
 	}
