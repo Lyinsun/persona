@@ -545,14 +545,14 @@ func TestFastDoneReportGuardsBlockPrematureSettle(t *testing.T) {
 			mutateRow: func(_ time.Time, row *proto.Session) {
 				row.Queued = []string{"please also check edge case"}
 			},
-			expectAtFull: 1,
+			expectAtFull: 0,
 		},
 		{
 			name: "queued relayed input",
 			mutateRow: func(_ time.Time, row *proto.Session) {
 				row.QueuedRelayed = 1
 			},
-			expectAtFull: 1,
+			expectAtFull: 0,
 		},
 		{
 			name: "undelivered input",
@@ -575,7 +575,7 @@ func TestFastDoneReportGuardsBlockPrematureSettle(t *testing.T) {
 			mutateRow: func(_ time.Time, row *proto.Session) {
 				row.Starting = true
 			},
-			expectAtFull: 1,
+			expectAtFull: 0,
 		},
 		{
 			name: "session still working",

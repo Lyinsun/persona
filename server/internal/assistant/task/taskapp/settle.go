@@ -116,6 +116,52 @@ func ProvenStoppedRow(c proto.Session) bool {
 		(c.Capabilities.Terminal || isTerminalStopCause(c.Capabilities.StopCause))
 }
 
+// NonRunnableStoppedChild reports whether c is a proven-stopped, read-only session that cannot run
+// again (such as a Codex spawned sub-agent converted to codex_history or an archived read-only row).
+func NonRunnableStoppedChild(c proto.Session) bool {
+	return ProvenStoppedRow(c) && (c.Capabilities == nil || !c.Capabilities.Send)
+}
+
+// ReconnectBackoff returns exponential backoff starting at base and capped at maxDelay.
+func ReconnectBackoff(retryCount int, base, maxDelay time.Duration) time.Duration {
+	if base <= 0 {
+		return 0
+	}
+	d := base
+	for i := 0; i < retryCount && d < maxDelay; i++ {
+		d *= 2
+	}
+	if maxDelay > 0 && d > maxDelay {
+		return maxDelay
+	}
+	return d
+}
+
+// AnnotateAbortedSubagentReply prepends a factual marker for the completion judge when a stopped
+// non-representative sub-agent's last turn was interrupted/aborted.
+func AnnotateAbortedSubagentReply(text string) string {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return "[sub-agent stopped: last turn was interrupted/aborted with no reply]"
+	}
+	return "[sub-agent stopped: last turn was interrupted/aborted]\n" + text
+}
+
+// AnnotateAbortedSubagentReceipt appends a concise note to a done receipt summary when one or more
+// non-representative stopped sub-agents ended their last turn with a native interruption.
+func AnnotateAbortedSubagentReceipt(summary string, aborted []string) string {
+	if len(aborted) == 0 {
+		return summary
+	}
+	sorted := slices.Clone(aborted)
+	slices.Sort(sorted)
+	note := "(Stopped sub-agent ended with an interrupted turn: " + strings.Join(sorted, ", ") + ")"
+	if strings.TrimSpace(summary) == "" {
+		return note
+	}
+	return summary + "\n" + note
+}
+
 // SessionActiveWork reports whether c is actively running a turn, starting, compacting, or running
 // foreground/background work.
 func SessionActiveWork(c proto.Session) bool {
@@ -228,6 +274,17 @@ func FormatResumedAcceptWaitWithState(
 	count int,
 	agentAt func(i int) (machine, sessionID, title string, listed, unreachable, settled, activeWork bool, stateOverride string, row proto.Session),
 ) string {
+	return FormatResumedAcceptWaitForRound(count, agentAt, false)
+}
+
+// FormatResumedAcceptWaitForRound is FormatResumedAcceptWaitWithState, also accounting for a latest
+// round whose ledger outcome was interrupted so acceptance refusal never promises a judgment that
+// will not run.
+func FormatResumedAcceptWaitForRound(
+	count int,
+	agentAt func(i int) (machine, sessionID, title string, listed, unreachable, settled, activeWork bool, stateOverride string, row proto.Session),
+	lastRoundInterrupted bool,
+) string {
 	unconfirmed := false
 	for i := range count {
 		_, _, _, listed, unreachable, _, activeWork, _, _ := agentAt(i)
@@ -247,6 +304,9 @@ func FormatResumedAcceptWaitWithState(
 			return "waiting to confirm agent status; settle held by " + holders
 		}
 		return "all agents have stopped; waiting on settle held by " + holders
+	}
+	if lastRoundInterrupted {
+		return "the latest round was interrupted; continue or re-dispatch work"
 	}
 	return "all agents have stopped; waiting for completion judgment on the latest round"
 }
@@ -826,4 +886,405 @@ func TurnSignalMatches(sigKind, sigKey, sigRecipient, gKind, gKey, gRecipient, g
 	}
 	at, err := time.Parse(time.RFC3339Nano, raw)
 	return err == nil && "review@"+at.UTC().Truncate(time.Microsecond).Format(time.RFC3339Nano) == stored
+}
+
+// NormalJSON marshals raw as a canonical sorted-key JSON object string when possible.
+func NormalJSON(raw json.RawMessage) string {
+	var m map[string]json.RawMessage
+	if json.Unmarshal(raw, &m) != nil {
+		return string(raw)
+	}
+	out, _ := json.Marshal(m)
+	return string(out)
+}
+
+// InterruptCause maps a classified turn error code (or silent turn) to its receipt cause string.
+func InterruptCause(code string, silent bool) string {
+	if silent {
+		return "no_output"
+	}
+	switch code {
+	case proto.TurnErrorRateLimited:
+		return "rate_limited"
+	case proto.TurnErrorNotLoggedIn, proto.TurnErrorAuthFailed:
+		return "auth"
+	case proto.TurnErrorModelRoute, proto.TurnErrorModelFallbackUnavailable:
+		return "model_route"
+	}
+	return "model_error"
+}
+
+// DeriveInterruptions computes updated receipt JSON bodies (resolution, cause, group, batch) for
+// every interrupted receipt among the feed items provided via itemAt.
+func DeriveInterruptions(
+	count int,
+	itemAt func(i int) (id, kind, ref string, at time.Time, rawBody json.RawMessage),
+	resolve func(i int, wentOn bool) string,
+	causeOf func(errText string, silent bool) string,
+) map[string]json.RawMessage {
+	type cutBody struct {
+		Title   string `json:"title"`
+		State   string `json:"state"`
+		Machine string `json:"machine"`
+		Error   string `json:"error"`
+		Cause   string `json:"cause"`
+		Group   string `json:"group"`
+	}
+	type cutItem struct {
+		idx  int
+		id   string
+		ref  string
+		at   time.Time
+		raw  json.RawMessage
+		body cutBody
+		res  string
+	}
+	type batchEntry struct {
+		Receipt    string `json:"receipt"`
+		TodoID     string `json:"todo_id"`
+		Title      string `json:"title"`
+		Resolution string `json:"resolution"`
+		At         string `json:"at"`
+	}
+	type receiptBatch struct {
+		Cause    string       `json:"cause"`
+		Machine  string       `json:"machine,omitempty"`
+		Total    int          `json:"total"`
+		Pending  int          `json:"pending"`
+		Resolved int          `json:"resolved"`
+		Tasks    []batchEntry `json:"tasks"`
+	}
+	var cuts []*cutItem
+	later := map[string]time.Time{}
+	for i := range count {
+		id, kind, ref, at, rawBody := itemAt(i)
+		if kind == "receipt" && ref != "" && at.After(later[ref]) {
+			later[ref] = at
+		}
+		if kind != "receipt" {
+			continue
+		}
+		var rb cutBody
+		if json.Unmarshal(rawBody, &rb) == nil && rb.State == "interrupted" {
+			cuts = append(cuts, &cutItem{idx: i, id: id, ref: ref, at: at, raw: rawBody, body: rb})
+		}
+	}
+	if len(cuts) == 0 {
+		return nil
+	}
+	slices.SortFunc(cuts, func(a, b *cutItem) int {
+		if c := a.at.Compare(b.at); c != 0 {
+			return c
+		}
+		return strings.Compare(a.id, b.id)
+	})
+	for _, c := range cuts {
+		c.res = resolve(c.idx, later[c.ref].After(c.at))
+	}
+	members := map[string][]*cutItem{}
+	for _, c := range cuts {
+		head := c.body.Group
+		if head == "" {
+			head = c.id
+		}
+		members[head] = append(members[head], c)
+	}
+	distinctTasks := func(group []*cutItem) int {
+		seen := map[string]bool{}
+		for _, c := range group {
+			seen[c.ref] = true
+		}
+		return len(seen)
+	}
+	buildBatch := func(all []*cutItem) receiptBatch {
+		latest := map[string]int{}
+		for i, c := range all {
+			latest[c.ref] = i
+		}
+		group := make([]*cutItem, 0, len(all))
+		for i, c := range all {
+			if latest[c.ref] == i {
+				group = append(group, c)
+			}
+		}
+		cause := all[0].body.Cause
+		if cause == "" {
+			cause = causeOf(all[0].body.Error, false)
+		}
+		b := receiptBatch{Cause: cause, Total: len(group), Tasks: make([]batchEntry, 0, len(group))}
+		same := true
+		for _, c := range group {
+			b.Tasks = append(b.Tasks, batchEntry{
+				Receipt: c.id, TodoID: c.ref, Title: c.body.Title, Resolution: c.res,
+				At: c.at.UTC().Format(time.RFC3339Nano),
+			})
+			if c.res == "pending" {
+				b.Pending++
+			} else {
+				b.Resolved++
+			}
+			if c.body.Machine != group[0].body.Machine {
+				same = false
+			}
+		}
+		if same {
+			b.Machine = group[0].body.Machine
+		}
+		return b
+	}
+	out := make(map[string]json.RawMessage, len(cuts))
+	for _, c := range cuts {
+		var raw map[string]json.RawMessage
+		_ = json.Unmarshal(c.raw, &raw)
+		if raw == nil {
+			raw = map[string]json.RawMessage{}
+		}
+		raw["resolution"], _ = json.Marshal(c.res)
+		if c.body.Cause == "" {
+			raw["cause"], _ = json.Marshal(causeOf(c.body.Error, false))
+		}
+		delete(raw, "batch")
+		if c.body.Group != "" && distinctTasks(members[c.body.Group]) < 2 {
+			delete(raw, "group")
+		}
+		if group := members[c.id]; c.body.Group == "" && len(group) > 1 && distinctTasks(group) > 1 {
+			raw["batch"], _ = json.Marshal(buildBatch(group))
+		}
+		out[c.id], _ = json.Marshal(raw)
+	}
+	return out
+}
+
+// SameTaskRequest reports whether ask matches the task prompt (up to the first 80 runes).
+func SameTaskRequest(ask, prompt string) bool {
+	ask, prompt = textfmt.OneLine(ask), textfmt.OneLine(prompt)
+	if ask == "" || prompt == "" {
+		return ask == prompt
+	}
+	if r := []rune(prompt); len(r) > 80 {
+		prompt = string(r[:80])
+	}
+	return strings.Contains(ask, prompt)
+}
+
+// AutoDoneSkip returns why automatic done judgment should be skipped, or "" when eligible.
+func AutoDoneSkip(origin string, cancelled, done bool, supState string, reopenedAt *time.Time, work time.Time, worked bool) string {
+	switch {
+	case origin == "":
+		return "not_a_task"
+	case cancelled:
+		return "cancelled"
+	case done:
+		return "done"
+	case supState == reviewTimedOutState || supState == reviewClosingState:
+		return "held"
+	case reopenedAt != nil && !(worked && work.After(*reopenedAt)):
+		return "reopened"
+	}
+	return ""
+}
+
+// TaskDoneWithoutModel classifies deterministic non-model done verdicts (side turn, no reply,
+// cut-off reply, or sentinel placeholder). Returns ok=false when the model judge should decide.
+func TaskDoneWithoutModel(
+	replyCount int,
+	replyText func(i int) string,
+	cutOff func(string) bool,
+	sideTurnBlocked, sentinelEnabled, criteriaMet bool,
+) (verdict, reasonKey string, sentinelTurn, ok bool) {
+	if sideTurnBlocked {
+		return "not_done", "assistant-tasks.check_side_turn", false, true
+	}
+	if replyCount == 0 {
+		return "unsure", "assistant-tasks.check_no_reply", false, true
+	}
+	for i := range replyCount {
+		if cutOff(replyText(i)) {
+			return "not_done", "assistant-tasks.check_interrupted", false, true
+		}
+	}
+	if sentinelEnabled && !criteriaMet && replyCount > 0 && transcript.ReplyPlaceholder(replyText(replyCount-1)) {
+		return "not_done", "assistant-tasks.check_interrupted", true, true
+	}
+	return "", "", false, false
+}
+
+// FilterTaskRouteAgents filters routeable task sessions, removing stopped sub-agents and non-sendable
+// sessions when restricted is true.
+func FilterTaskRouteAgents(agents []proto.Session, restricted bool, liveOf func([]proto.Session) ([]proto.Session, proto.Session)) (live []proto.Session, last proto.Session) {
+	if restricted {
+		agents = slices.DeleteFunc(agents, func(c proto.Session) bool {
+			return c.IsSubagent && (c.Status == proto.StatusDone || c.Status == proto.StatusOffline || c.Status == proto.StatusInterrupted)
+		})
+	}
+	live, last = liveOf(agents)
+	if restricted {
+		live = slices.DeleteFunc(live, func(c proto.Session) bool { return c.Capabilities != nil && !c.Capabilities.Send })
+	}
+	return live, last
+}
+
+// HasLivePeer reports whether any session in agents is not a ProvenStoppedRow.
+func HasLivePeer(agents []proto.Session) bool {
+	for _, c := range agents {
+		if !ProvenStoppedRow(c) {
+			return true
+		}
+	}
+	return false
+}
+
+// ReceiptResolution classifies how an interrupted receipt was resolved given its todo state.
+func ReceiptResolution(
+	loaded, hasRef, found, cancelled, rerouted, done, accepted, newAgentLinked, wentOn, workingAfter bool,
+) string {
+	if !loaded || !hasRef {
+		return "pending"
+	}
+	if !found {
+		return "cancelled"
+	}
+	if cancelled {
+		if rerouted {
+			return "rerouted"
+		}
+		return "cancelled"
+	}
+	if done {
+		if accepted {
+			return "accepted"
+		}
+		return "done"
+	}
+	if newAgentLinked {
+		return "rerouted"
+	}
+	if wentOn || workingAfter {
+		return "resumed"
+	}
+	return "pending"
+}
+
+// MergeUniqueByID returns a followed by items in b whose ID is not already present in a.
+func MergeUniqueByID[T any](a, b []T, idOf func(T) string) []T {
+	seen := make(map[string]bool, len(a))
+	out := append([]T(nil), a...)
+	for _, it := range a {
+		seen[idOf(it)] = true
+	}
+	for _, it := range b {
+		if !seen[idOf(it)] {
+			out = append(out, it)
+		}
+	}
+	return out
+}
+
+// SortFeedItemsStable sorts feed items stably by timestamp then ID.
+func SortFeedItemsStable[T any](items []T, atOf func(T) time.Time, idOf func(T) string) {
+	slices.SortStableFunc(items, func(a, b T) int {
+		if c := atOf(a).Compare(atOf(b)); c != 0 {
+			return c
+		}
+		return strings.Compare(idOf(a), idOf(b))
+	})
+}
+
+// NormalizeDoneVerdict normalizes a model judge verdict string, falling back to "unsure".
+func NormalizeDoneVerdict(raw string) string {
+	switch v := strings.ToLower(strings.TrimSpace(raw)); v {
+	case "done", "not_done", "waiting", "needs_user":
+		return v
+	default:
+		return "unsure"
+	}
+}
+
+// ComputeDoneSignals derives merged-PR and build-number signals from unstructured replies.
+func ComputeDoneSignals(
+	count int,
+	replyAt func(i int) (structured bool, pr string, otherPR bool, text string),
+	hasMergedWords func(string) bool,
+	hasBuildNumbers func(string) bool,
+) (mergedPR, build bool) {
+	for i := range count {
+		structured, pr, otherPR, text := replyAt(i)
+		if structured {
+			continue
+		}
+		if pr != "" && !otherPR && hasMergedWords(text) {
+			mergedPR = true
+		}
+		if hasBuildNumbers(text) {
+			build = true
+		}
+	}
+	return mergedPR, build
+}
+
+// AllCriteriaEvidenced reports whether criteria is non-empty and every criterion is "met".
+func AllCriteriaEvidenced(count int, stateAt func(i int) string) bool {
+	if count == 0 {
+		return false
+	}
+	for i := range count {
+		if stateAt(i) != "met" {
+			return false
+		}
+	}
+	return true
+}
+
+// ApplyRuntimeDoneRules enforces structured runtime delivery and owner-action verdict overrides.
+func ApplyRuntimeDoneRules(verdict, reason, ownerAction string, hasRuntimeDelivery, delivery, deliveryClosable bool) (string, string) {
+	reason = textfmt.Clip(textfmt.OneLine(reason), 40)
+	if verdict != "needs_user" && ownerAction != "" {
+		verdict, reason = "needs_user", textfmt.Clip(textfmt.OneLine(ownerAction), 40)
+	}
+	if hasRuntimeDelivery {
+		if verdict == "waiting" || verdict == "needs_user" {
+			verdict = "not_done"
+		}
+		if delivery && verdict == "done" && !deliveryClosable {
+			verdict = "undelivered"
+		}
+	}
+	return verdict, reason
+}
+
+// ReconnectRowUnchanged reports whether row still matches its reconnect snapshot version.
+func ReconnectRowUnchanged(row proto.Session, rev int64, updatedAt time.Time) bool {
+	if rev != 0 {
+		return row.Rev == rev
+	}
+	return updatedAt.IsZero() || row.UpdatedAt.Equal(updatedAt)
+}
+
+// PruneProofCache removes entries from m whose keys are absent from active.
+func PruneProofCache[K comparable, V any](m map[K]V, active map[K]bool) {
+	if active == nil {
+		return
+	}
+	for k := range m {
+		if !active[k] {
+			delete(m, k)
+		}
+	}
+}
+
+// DeleteMatching removes every entry in m for which match(k, v) is true.
+func DeleteMatching[K comparable, V any](m map[K]V, match func(K, V) bool) {
+	for k, v := range m {
+		if match(k, v) {
+			delete(m, k)
+		}
+	}
+}
+
+// AppendMapKeys appends every key of m to dst.
+func AppendMapKeys[K comparable, V any](dst []K, m map[K]V) []K {
+	for k := range m {
+		dst = append(dst, k)
+	}
+	return dst
 }

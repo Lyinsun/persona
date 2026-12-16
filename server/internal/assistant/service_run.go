@@ -89,6 +89,14 @@ func (s *Service) Run(ctx context.Context) {
 	s.drainInflight(s.shutdownDrainBudget())
 }
 
+// Close stops background timers and drains in-flight work for callers/tests that did not drive Run.
+func (s *Service) Close() {
+	s.stopReceiptRechecks()
+	s.todoViewsStop()
+	s.stopIdleArchiveAuditRetry()
+	s.drainInflight(2 * time.Second)
+}
+
 // runSuperviseLoop executes one catch-up sweep immediately on startup so a newly promoted slot does not wait a full
 // superviseTick (30 s) before checking pending signals, parked watches, and held relays, then enters superviseLoop.
 func (s *Service) runSuperviseLoop(ctx context.Context) {

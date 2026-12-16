@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -107,17 +106,7 @@ func (s *Service) sessionsReached(ctx context.Context, machine string) ([]proto.
 }
 
 func (s *Service) machineFresh(machine string) bool {
-	if s.devs == nil || machine == "" {
-		return true
-	}
-	sum, ok := s.devs.Summary(machine)
-	if !ok || !sum.Reachable {
-		return false
-	}
-	if shown, hasShown := s.devs.Shown(machine); hasShown && (!shown.Listed || !shown.Until.IsZero()) {
-		return false
-	}
-	return true
+	return currentConnectionFresh(s.devs, machine)
 }
 
 func (s *Service) sessionsReachedState(ctx context.Context, machine string) (list []proto.Session, reached, gone bool) {
@@ -989,9 +978,6 @@ func (s *Service) settleTurnReporting(ctx context.Context, machine, sid, unheard
 		if cut.SessionID == "" && taskTurnAwaitingAnswer(items) && quietTurnKind(items, stopped) == "" {
 			return settleHeld // stopped between its tools and its answer: held as below, with no start taken for it
 		}
-		if taskapp.TurnEndInterrupted(items) {
-			return settleRefused
-		}
 		if !heard {
 			s.logf("task %s: its agent %s/%s ended a turn with no start heard: taken up", t.ID, last.MachineID, short(last.SessionID))
 			missedStart = true
@@ -1058,8 +1044,13 @@ func (s *Service) settleTurnReporting(ctx context.Context, machine, sid, unheard
 	end, named := turnEndForSession(last, items)
 	nativeInterrupted := read && taskapp.TurnEndInterrupted(items)
 	if unheard == "" && cut.SessionID == "" && (len(provenStopped) > 0 || last.SessionID != sid) && taskapp.RequiresNativeTurnEnd(last) {
-		if !read || !named {
+		if !read {
 			s.releaseReceipt(ctx, t.ID, machine, sid, reserved)
+			return settleLater
+		}
+		if !named {
+			s.noteOpenRowAt(last)
+			s.releaseReceiptOnly(t.ID, reserved)
 			return settleLater
 		}
 	}
@@ -1067,12 +1058,6 @@ func (s *Service) settleTurnReporting(ctx context.Context, machine, sid, unheard
 	// The Stop that interrupted this turn, if one did: read once, it classifies the turn and is the one its receipt
 	// spends, never a newer one (stopFor, forgetStop).
 	stop, stopped := s.stopFor(last.MachineID, last.SessionID, since)
-	if nativeInterrupted && cut.SessionID == "" {
-		s.forgetStop(last.MachineID, last.SessionID, stop)
-		s.takeTurn(cctx, t, last, items, end, named, since, turnInterrupted)
-		s.logf("task %s: interrupted: native turn abort on %s/%s", t.ID, last.MachineID, short(last.SessionID))
-		return settleTaken
-	}
 	if read {
 		quiet = quietTurnKind(items, stopped)
 	}
@@ -1102,6 +1087,7 @@ func (s *Service) settleTurnReporting(ctx context.Context, machine, sid, unheard
 			body.Summary = i18n.T(s.lang(cctx), "assistant-tasks.supervised_launcher_failure")
 		}
 		s.appendInterrupted(cctx, t, SessionRef{MachineID: cut.MachineID, SessionID: cut.SessionID}, body, false)
+		s.turnReceipted(cctx, t.ID)
 		if s.closedWhileRead(t.ID) {
 			return settleTaken
 		}
@@ -1117,6 +1103,18 @@ func (s *Service) settleTurnReporting(ctx context.Context, machine, sid, unheard
 		if !providerFailure {
 			s.taskReport(t, reportInterrupted, name, where, body.Error, nil)
 		}
+		return settleTaken
+	}
+	if nativeInterrupted && quiet != proto.TurnErrorStopped {
+		s.forgetStop(last.MachineID, last.SessionID, stop)
+		e, again := s.takeTurn(cctx, t, last, items, end, named, since, turnInterrupted)
+		if again && (e.Receipt || e.Signal != nil) {
+			if read && turnread.Silent(items) {
+				s.taskInboxTurnEnded(cctx, t, last, items, true)
+			}
+			return settleTaken
+		}
+		s.emitNativeInterruptedTurn(cctx, t, last, name, items, read)
 		return settleTaken
 	}
 	if read && taskTurnAwaitingAnswer(items) && quiet == "" {
@@ -1180,6 +1178,7 @@ func (s *Service) settleTurnReporting(ctx context.Context, machine, sid, unheard
 			body := receiptBody{Title: t.Title, State: "interrupted", Summary: i18n.T(l, "assistant-tasks.stopped"), Machine: name,
 				Error: quietTurnText(l, quiet), Cause: causeStopped}
 			s.appendInterrupted(cctx, t, SessionRef{MachineID: last.MachineID, SessionID: last.SessionID}, body, true)
+			s.turnReceipted(cctx, t.ID)
 			return settleTaken
 		}
 		// No reply and no tool call, yet no error either (the model service answered 200 with nothing in it): no end
@@ -1189,6 +1188,7 @@ func (s *Service) settleTurnReporting(ctx context.Context, machine, sid, unheard
 		body := receiptBody{Title: t.Title, State: "interrupted", Summary: i18n.T(l, "assistant-tasks.interrupted"), Machine: name,
 			Error: silentTurnErrorIn(l)}
 		s.appendInterrupted(cctx, t, SessionRef{MachineID: last.MachineID, SessionID: last.SessionID}, body, true)
+		s.turnReceipted(cctx, t.ID)
 		if s.closedWhileRead(t.ID) {
 			return settleTaken
 		}
@@ -1268,6 +1268,9 @@ func (s *Service) settleTurnReporting(ctx context.Context, machine, sid, unheard
 	if body.Summary == "" {
 		body.Summary = i18n.T(s.lang(cctx), "assistant-tasks.done")
 	}
+	if aborted := s.abortedStoppedChildLabels(curRaw, last); len(aborted) > 0 {
+		body.Summary = taskapp.AnnotateAbortedSubagentReceipt(body.Summary, aborted)
+	}
 	// One receipt, one judgment and one supervision signal for each turn the runtime closed, whatever tells of its end
 	// and however often. The ledger says whether this turn was taken up before; its receipt has one id, so the feed
 	// says it too where a manager stopped between the two (task_turns.go).
@@ -1332,6 +1335,37 @@ func (s *Service) closedWhileRead(id string) bool {
 // stretch keeps its claim to a receipt, and the turn end is looked at once more after receiptRetryAfter: without
 // that, a link that dropped for a moment left the stretch with no receipt and no judgment for good, since nothing
 // tells of the same turn end again. A look that finds an agent at work ends there; its own turn end follows.
+func (s *Service) emitNativeInterruptedTurn(ctx context.Context, t Todo, last proto.Session, machineName string, items []proto.Item, read bool) {
+	s.logf("task %s: interrupted: native turn abort on %s/%s", t.ID, last.MachineID, short(last.SessionID))
+	where := [2]string{last.MachineID, last.SessionID}
+	body := receiptBody{
+		Title:   t.Title,
+		State:   "interrupted",
+		Summary: i18n.T(s.lang(ctx), "assistant-tasks.interrupted"),
+		Machine: machineName,
+		Error:   userStoppedNotice,
+		Cause:   causeUserStopped,
+	}
+	s.appendInterrupted(ctx, t, SessionRef{MachineID: last.MachineID, SessionID: last.SessionID}, body, false)
+	s.turnReceipted(ctx, t.ID)
+	if s.closedWhileRead(t.ID) {
+		return
+	}
+	if read && turnread.Silent(items) && s.taskInboxTurnEnded(ctx, t, last, items, true) {
+		return
+	}
+	s.taskInterruptedNotice(ctx, t, machineName, body, false)
+	s.taskReport(t, reportInterrupted, machineName, where, body.Error, nil)
+}
+
+func (s *Service) releaseReceiptOnly(id string, reserved time.Time) {
+	s.tasks.mu.Lock()
+	if s.tasks.receipted[id].Equal(reserved) {
+		delete(s.tasks.receipted, id)
+	}
+	s.tasks.mu.Unlock()
+}
+
 func (s *Service) releaseReceipt(ctx context.Context, id, machine, sid string, reserved time.Time) {
 	s.tasks.mu.Lock()
 	mine := s.tasks.receipted[id].Equal(reserved)
@@ -1485,16 +1519,7 @@ func (s *Service) relayToTask(ctx context.Context, conversation, todoID, text, a
 }
 
 func filterTaskRouteAgents(agents []proto.Session, restricted bool) (live []proto.Session, last proto.Session) {
-	if restricted {
-		agents = slices.DeleteFunc(agents, func(c proto.Session) bool {
-			return c.IsSubagent && (c.Status == proto.StatusDone || c.Status == proto.StatusOffline || c.Status == proto.StatusInterrupted)
-		})
-	}
-	live, last = liveTaskAgents(agents)
-	if restricted {
-		live = slices.DeleteFunc(live, func(c proto.Session) bool { return c.Capabilities != nil && !c.Capabilities.Send })
-	}
-	return live, last
+	return taskapp.FilterTaskRouteAgents(agents, restricted, liveTaskAgents)
 }
 
 // routeToTaskAs is routeToTaskChecked; relay marks the routed item it leaves ("": the owner's own words), and answer

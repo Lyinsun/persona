@@ -30,15 +30,7 @@ import (
 // ---- the assistant's task_review tool ----
 
 func isFormerMain(cfg Settings, id string) bool {
-	if id == "" {
-		return false
-	}
-	for _, f := range cfg.Former {
-		if f.SessionID == id {
-			return true
-		}
-	}
-	return false
+	return id != "" && slices.ContainsFunc(cfg.Former, func(f FormerMain) bool { return f.SessionID == id })
 }
 
 // canReviewLedger reports whether conversation self is the single conversation currently allowed to review task t
@@ -1503,18 +1495,12 @@ func (s *Service) ReworkOwner(ctx context.Context, id, reason string) error {
 	return err
 }
 
-// withdrawNeedsUserError refuses task_review withdraw_needs_user on task t from conversation self unless self
-// supervises t (its ledger names it, or it is the main conversation) and t still waits for the user (needs_user).
 func withdrawNeedsUserError(t Todo, self string, isMain bool) error {
-	if t.Supervision == nil || !isMain && t.Supervision.Supervisor != self {
-		return fmt.Errorf("task %s: only its supervisor or the main conversation withdraws its needs_user", t.ID)
+	sup := ""
+	if t.Supervision != nil {
+		sup = t.Supervision.Supervisor
 	}
-	// A judge's owner wait the supervisor holds (noteOwnerWait) is withdrawn the same way: the supervisor found it is
-	// not the user's and the work is done.
-	if t.DoneAt != nil || t.Supervision.state(t) != reviewNeedsUser && t.Supervision.Waits == nil {
-		return fmt.Errorf("task %s does not wait for the user (needs_user): nothing to withdraw; review it as usual", t.ID)
-	}
-	return nil
+	return taskapp.WithdrawNeedsUserError(t.ID, t.Supervision != nil, isMain, sup, self, t.DoneAt != nil, t.Supervision.state(t), t.Supervision != nil && t.Supervision.Waits != nil)
 }
 
 // followUpDecisionPiece permits an authorized supervisor of an ordinary supervised parent to open needs_user on a linked child.
@@ -1939,70 +1925,24 @@ func (s *Service) resumeStoppedTaskAgent(ctx context.Context, t Todo, c proto.Se
 // ownerWaitError refuses accepting task id while its latest stretch of work stopped on a decision only the owner can
 // make (OwnerWait, #1277): closing it would drop the decision, the way a task whose drafts wait for the owner to pick one
 // was once accepted as done.
-func ownerWaitError(id string, w *OwnerWait) error {
-	why := ""
-	if w.Reason != "" {
-		why = fmt.Sprintf(" (the done judge: %q)", w.Reason)
-	}
-	return fmt.Errorf("task %s stopped on a decision its agent says only the owner can make%s: accepting it would close "+
-		"the task and lose that decision. If it is the owner's (goals, what only they know, speaking as them, spending, "+
-		"an irreversible step they have not agreed to, an action only they can do), review it needs_user as a decision "+
-		"they can answer (why_owner, reason, recommend, options, cost_of_waiting); otherwise decide it yourself, or if "+
-		"the owner already decided, send the answer to its agent with agent_send and review the work it does next; or "+
-		"cancelled when it is no longer wanted", id, why)
-}
+func ownerWaitError(id string, w *OwnerWait) error { return taskapp.OwnerWaitError(id, w.Reason) }
 
-// reworkCapError refuses a rework past its cap (either the strict stalled/low-ROI cap or the overall
-// safety valve) that states no decision: the task goes to the owner only as a decision they can answer (#3804).
 func reworkCapError(id string, safetyCap bool, count, stalledCap int) error {
-	if safetyCap {
-		return fmt.Errorf("task %s was sent back %d times already (overall rework safety cap %d): further rework is refused regardless of rework_kind. "+
-			"Review it needs_user with why_owner, reason (what is to be decided: how it should go on), recommend, options "+
-			"(2 to 4, each {label, leads_to}: one more round, taking it as it is, dropping it) and cost_of_waiting; or accept it as it "+
-			"is (accepted), or end it (cancelled)", id, count, maxTotalReworkRounds)
-	}
-	limit := effectiveMaxReworkRounds(stalledCap)
-	sentCount := cmp.Or(count, limit)
-	nextRound := "another"
-	if limit == maxReworkRounds && sentCount == maxReworkRounds {
-		nextRound = "a third"
-	}
-	return fmt.Errorf("task %s was sent back %d times already (stalled/low-ROI cap %d): %s stalled/low-ROI rework goes to the user, and only as a decision they can "+
-		"answer. Review it needs_user with why_owner, reason (what is to be decided: how it should go on), recommend, options "+
-		"(2 to 4, each {label, leads_to}: one more round, taking it as it is, dropping it) and cost_of_waiting; or accept it as it "+
-		"is (accepted; prefer accepted with a brief note over low-ROI edge cases), or end it (cancelled)", id, sentCount, limit, nextRound)
+	return taskapp.ReworkCapError(id, safetyCap, count, effectiveMaxReworkRounds(stalledCap), maxReworkRounds)
 }
 
-// restated checks a needs_user against what the owner answered the task's decision before (decision.go): after "You
-// decide" the same question is not asked again, and one that cannot be undone or that others will see comes back only
-// as a plain approval (two options: go ahead or not).
 func restated(t Todo, verdict string, d reviewDecision) error {
 	v := t.Supervision
 	if verdict != reviewNeedsUser || v == nil || len(v.Reviews) == 0 {
 		return nil
 	}
 	prev := v.Reviews[len(v.Reviews)-1]
-	if prev.Verdict != reviewNeedsUser || prev.OwnerResponse != respondDecideYourself {
-		return nil
-	}
-	if neverDefault(prev.WhyOwner) {
-		if len(d.Options) != 2 {
-			return fmt.Errorf("the user answered this decision \"You decide\", and it cannot be taken for them (%s): restate it as a "+
-				"plain approval with exactly two options (go ahead, or not), each leads_to spelling out the consequence", prev.WhyOwner)
-		}
-		return nil
-	}
 	prevHead := prev.Headline
 	if prevHead == "" && prev.Reason != "" {
 		prevHead, _ = splitDecisionText(prev.Reason, decisionHeadlineMaxRunes)
 	}
-	sameQuestion := (d.Headline != "" && prevHead != "" && strings.EqualFold(d.Headline, prevHead)) ||
-		(d.Reason != "" && prev.Reason != "" && strings.EqualFold(d.Reason, prev.Reason))
-	if sameQuestion {
-		return errors.New("the user answered this decision \"You decide\": don't ask them the same thing again. Decide it, tell the " +
-			"task's agent (agent_send) and say in a line what you assumed. " + decisionElse)
-	}
-	return nil
+	return taskapp.RestatedDecisionError(verdict, prev.Verdict, prev.OwnerResponse, prev.WhyOwner,
+		prevHead, prev.Reason, d.Headline, d.Reason, decisionElse, neverDefault(prev.WhyOwner), len(d.Options))
 }
 
 // pushOwnerAccepted tells the owner on their phone that work they asked for themselves is accepted and closed (the

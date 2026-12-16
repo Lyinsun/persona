@@ -2,8 +2,10 @@ package taskapp
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/usagelimit"
@@ -247,6 +249,75 @@ func PendingSince(before, after string, since *time.Time, now time.Time) *time.T
 		return &now
 	}
 	return since
+}
+
+// OwnerWaitError formats the refusal error when accepting a task paused on an owner decision.
+func OwnerWaitError(id, reason string) error {
+	why := ""
+	if reason != "" {
+		why = fmt.Sprintf(" (the done judge: %q)", reason)
+	}
+	return fmt.Errorf("task %s stopped on a decision its agent says only the owner can make%s: accepting it would close "+
+		"the task and lose that decision. If it is the owner's (goals, what only they know, speaking as them, spending, "+
+		"an irreversible step they have not agreed to, an action only they can do), review it needs_user as a decision "+
+		"they can answer (why_owner, reason, recommend, options, cost_of_waiting); otherwise decide it yourself, or if "+
+		"the owner already decided, send the answer to its agent with agent_send and review the work it does next; or "+
+		"cancelled when it is no longer wanted", id, why)
+}
+
+// ReworkCapError formats the refusal error when rework exceeds either the safety cap or the stalled/low-ROI cap.
+func ReworkCapError(id string, safetyCap bool, count, limit, defaultLimit int) error {
+	if safetyCap {
+		return fmt.Errorf("task %s was sent back %d times already (overall rework safety cap %d): further rework is refused regardless of rework_kind. "+
+			"Review it needs_user with why_owner, reason (what is to be decided: how it should go on), recommend, options "+
+			"(2 to 4, each {label, leads_to}: one more round, taking it as it is, dropping it) and cost_of_waiting; or accept it as it "+
+			"is (accepted), or end it (cancelled)", id, count, maxTotalReworkRounds)
+	}
+	sentCount := cmp.Or(count, limit)
+	nextRound := "another"
+	if limit == defaultLimit && sentCount == defaultLimit {
+		nextRound = "a third"
+	}
+	return fmt.Errorf("task %s was sent back %d times already (stalled/low-ROI cap %d): %s stalled/low-ROI rework goes to the user, and only as a decision they can "+
+		"answer. Review it needs_user with why_owner, reason (what is to be decided: how it should go on), recommend, options "+
+		"(2 to 4, each {label, leads_to}: one more round, taking it as it is, dropping it) and cost_of_waiting; or accept it as it "+
+		"is (accepted; prefer accepted with a brief note over low-ROI edge cases), or end it (cancelled)", id, sentCount, limit, nextRound)
+}
+
+// RestatedDecisionError checks a needs_user review against an earlier "You decide" owner response.
+func RestatedDecisionError(
+	verdict, prevVerdict, prevOwnerResponse, prevWhyOwner, prevHead, prevReason, headline, reason, decisionElse string,
+	neverDefault bool,
+	optionCount int,
+) error {
+	if verdict != reviewNeedsUserState || prevVerdict != reviewNeedsUserState || prevOwnerResponse != "decide_yourself" {
+		return nil
+	}
+	if neverDefault {
+		if optionCount != 2 {
+			return fmt.Errorf("the user answered this decision \"You decide\", and it cannot be taken for them (%s): restate it as a "+
+				"plain approval with exactly two options (go ahead, or not), each leads_to spelling out the consequence", prevWhyOwner)
+		}
+		return nil
+	}
+	sameQuestion := (headline != "" && prevHead != "" && strings.EqualFold(headline, prevHead)) ||
+		(reason != "" && prevReason != "" && strings.EqualFold(reason, prevReason))
+	if sameQuestion {
+		return errors.New("the user answered this decision \"You decide\": don't ask them the same thing again. Decide it, tell the " +
+			"task's agent (agent_send) and say in a line what you assumed. " + decisionElse)
+	}
+	return nil
+}
+
+// WithdrawNeedsUserError validates task_review withdraw_needs_user authorization and task state.
+func WithdrawNeedsUserError(id string, hasSup, isMain bool, supervisor, self string, done bool, state string, hasWaits bool) error {
+	if !hasSup || !isMain && supervisor != self {
+		return fmt.Errorf("task %s: only its supervisor or the main conversation withdraws its needs_user", id)
+	}
+	if done || state != reviewNeedsUserState && !hasWaits {
+		return fmt.Errorf("task %s does not wait for the user (needs_user): nothing to withdraw; review it as usual", id)
+	}
+	return nil
 }
 
 // ReviewSince is when a task in pending_review began to wait for its review: since (its PendingSince), or its last

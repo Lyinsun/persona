@@ -90,8 +90,11 @@ func (s *Service) deviceSummaryNoDB(machine string) (devices.Summary, bool) {
 	if m, found := ld.Devices.Summary(machine); found {
 		m.ID = ld.Canonical(machine)
 		if !m.Online {
-			if _, live := ld.liveTarget(machine); live {
+			if target, live := ld.liveTarget(machine); live {
 				m.Online = true
+				if tm, ok := ld.Devices.Summary(target); ok {
+					m.Reachable = tm.Reachable
+				}
 			}
 		}
 		return m, true
@@ -172,8 +175,11 @@ func (d *logicalDevices) machineSummary(machine string, useLastGood bool) (devic
 	if m, ok := d.Devices.Summary(machine); ok {
 		m.ID = d.Canonical(machine)
 		if !m.Online {
-			if _, live := d.liveTarget(machine); live {
+			if target, live := d.liveTarget(machine); live {
 				m.Online = true
+				if tm, found := d.Devices.Summary(target); found {
+					m.Reachable = tm.Reachable
+				}
 			}
 		}
 		return m, true
@@ -183,6 +189,45 @@ func (d *logicalDevices) machineSummary(machine string, useLastGood bool) (devic
 		return devices.Summary{}, false
 	}
 	return fleetinventory.ProjectedSummary(rows, machine, d.Devices.Summary)
+}
+
+func (d *logicalDevices) CurrentConnectionListed(machine string) bool {
+	target := machine
+	if t, ok := d.liveTarget(machine); ok {
+		target = t
+	} else if !d.Devices.Has(machine) {
+		if rows, _, err := d.s.readLogicalIndex(false); err == nil {
+			for _, c := range rows {
+				if c.MachineID == machine {
+					if a, ok := c.Active(); ok {
+						target = a.MachineID
+						break
+					}
+				}
+			}
+		}
+	}
+	return currentConnectionFresh(d.Devices, target)
+}
+
+func currentConnectionFresh(devs Devices, machine string) bool {
+	if devs == nil || machine == "" {
+		return true
+	}
+	if ld, ok := devs.(*logicalDevices); ok {
+		return ld.CurrentConnectionListed(machine)
+	}
+	if real, ok := devs.(*devices.Devices); ok {
+		return real.CurrentConnectionListed(machine)
+	}
+	sum, ok := devs.Summary(machine)
+	if !ok || !sum.Reachable {
+		return false
+	}
+	if shown, hasShown := devs.Shown(machine); hasShown && (!shown.Listed || !shown.Until.IsZero()) {
+		return false
+	}
+	return true
 }
 
 func (d *logicalDevices) Shown(machine string) (devices.Shown, bool) {

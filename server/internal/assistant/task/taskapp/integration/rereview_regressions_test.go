@@ -20,6 +20,8 @@ type rrHub struct {
 	*settleIntegrationHub
 	itemReads       atomic.Int32
 	failItemsCount  atomic.Int32
+	failSessGetCnt  atomic.Int32
+	readSIDs        []string
 	retainedMachine map[string]bool // machine is unreachable for RPC/Summary, but Sessions() still returns retained cached list
 }
 
@@ -44,8 +46,19 @@ func (h *rrHub) setRetainedOffline(machine string, offline bool) {
 }
 
 func (h *rrHub) DeviceCall(ctx context.Context, p assistant.DeviceCall) (json.RawMessage, error) {
+	if p.Method == assistantwire.DeviceSessionGet && h.failSessGetCnt.Add(-1) >= 0 {
+		return nil, errors.New("transient session.get RPC error")
+	}
 	if p.Method == assistantwire.DeviceSessionItems {
 		h.itemReads.Add(1)
+		var args struct {
+			SessionID string `json:"session_id"`
+		}
+		raw, _ := json.Marshal(p.Params)
+		_ = json.Unmarshal(raw, &args)
+		h.mu.Lock()
+		h.readSIDs = append(h.readSIDs, args.SessionID)
+		h.mu.Unlock()
 		if h.failItemsCount.Add(-1) >= 0 {
 			return nil, errors.New("transient session.items read error")
 		}
@@ -95,6 +108,19 @@ func (d *rrDevices) Sessions(id string) ([]proto.Session, bool) {
 	return append([]proto.Session(nil), d.rr.resumeFakeHub.sessions[id]...), true
 }
 
+func (d *rrDevices) Session(id, sid string) (proto.Session, bool) {
+	list, ok := d.Sessions(id)
+	if !ok {
+		return proto.Session{}, false
+	}
+	for _, c := range list {
+		if c.SessionID == sid {
+			return c, true
+		}
+	}
+	return proto.Session{}, false
+}
+
 func (d *rrDevices) Call(ctx context.Context, id, method string, params any) (json.RawMessage, error) {
 	raw, _ := json.Marshal(params)
 	return d.rr.DeviceCall(ctx, assistant.DeviceCall{Device: id, Method: method, Params: raw})
@@ -135,6 +161,7 @@ func setupRRTaskWithDB(t *testing.T, withFleet bool) (*assistant.Service, *rrHub
 		opts.Devices = &rrDevices{settleIntegrationDevices: baseDevs, rr: hub}
 	}
 	s := assistant.New(opts)
+	t.Cleanup(s.Close)
 	if _, err := runToolOn(t, s, "server", "main0001", "agent_send", map[string]any{
 		"machine": "box", "session_id": parentID, "text": "Fix the bug",
 		"task": map[string]any{"title": "Fix bug", "done_when": []string{"tests pass"}},
@@ -267,9 +294,11 @@ func TestRRSubagentDoneOpen(t *testing.T) {
 	}
 }
 
-// P0-B (child & single): native InterruptedNotice (Codex turn_aborted without TurnError) must NOT settle as done.
+// P0-B & R-1: a non-representative read-only codex_history child whose last turn aborted does not
+// hold settle forever (parent's native close settles once and notes the aborted child), whereas a
+// sole interrupted codex_history session must NOT settle as done.
 func TestRRAbortedHistoryChildAndSingle(t *testing.T) {
-	t.Run("aborted history child holds settle", func(t *testing.T) {
+	t.Run("non-representative aborted history child allows parent settle once", func(t *testing.T) {
 		s, hub, todoID, parentID := setupRRTask(t, false)
 		ctx := t.Context()
 		childID := "01a27901-aborted-child"
@@ -294,13 +323,21 @@ func TestRRAbortedHistoryChildAndSingle(t *testing.T) {
 				Capabilities: &proto.SessionCapabilities{Read: true}, ReadOnlyReason: "Agent stopped", UpdatedAt: t2, Rev: 8},
 		)
 		s.TurnEnded(ctx, assistant.SessionRef{MachineID: "box", SessionID: parentID})
-		time.Sleep(200 * time.Millisecond) // sleep-ok: negative assertion confirming aborted history child does not settle
-
-		if delta := hub.judgeCalls.Load() - callsBefore; delta != 0 {
-			t.Fatalf("aborted history child settled: delta=%d want 0", delta)
+		waitSettleUntil(t, "round 2 settled despite non-representative aborted child", 5*time.Second, func() bool {
+			cur := readStaleTodo(t, s, todoID)
+			return cur.Supervision.ResumedAt == nil && cur.Supervision.State == "pending_review"
+		})
+		if delta := hub.judgeCalls.Load() - callsBefore; delta != 1 {
+			t.Fatalf("expected 1 judgment, got delta=%d", delta)
 		}
-		if cur := readStaleTodo(t, s, todoID); cur.Supervision.ResumedAt == nil || cur.Supervision.State == "pending_review" {
-			t.Fatalf("aborted child pushed task to pending_review: %+v", cur.Supervision)
+		hub.mu.Lock()
+		lastJudge := ""
+		if len(hub.judgeBodies) > 0 {
+			lastJudge = hub.judgeBodies[len(hub.judgeBodies)-1]
+		}
+		hub.mu.Unlock()
+		if !stringContains(lastJudge, "interrupted/aborted") {
+			t.Fatalf("expected judge prompt to record aborted sub-agent, got: %s", lastJudge)
 		}
 	})
 
@@ -634,6 +671,10 @@ func TestRRReadFailureToOpenReconnectPG(t *testing.T) {
 		return false
 	})
 
+	// Stop the first service before restoring on s2 so only s2's reconnect_confirm recheck executes the retry read.
+	s.Close()
+	readsBeforeRecheck := hub.itemReads.Load()
+
 	// Backdate the persisted wait so a restarted service immediately claims and executes the reconnect retry.
 	for i := range doc.Waits {
 		doc.Waits[i]["at"] = time.Now().UTC().Add(-time.Minute).Format(time.RFC3339Nano)
@@ -649,6 +690,7 @@ func TestRRReadFailureToOpenReconnectPG(t *testing.T) {
 		Devices: &rrDevices{settleIntegrationDevices: baseDevs2, rr: hub},
 		Logf:    safeTestLogf(t),
 	})
+	t.Cleanup(s2.Close)
 	runCtx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() {
@@ -670,6 +712,9 @@ func TestRRReadFailureToOpenReconnectPG(t *testing.T) {
 	cancel()
 	<-done
 
+	if readsDuringRecheck := hub.itemReads.Load() - readsBeforeRecheck; readsDuringRecheck < 1 {
+		t.Fatalf("expected reconnect_confirm recheck itself to read open transcript (readsDuringRecheck=%d, want >= 1)", readsDuringRecheck)
+	}
 	if reads := hub.itemReads.Load() - readsBefore; reads < 2 {
 		t.Fatalf("expected retry to re-read transcript (reads=%d, want >= 2)", reads)
 	}

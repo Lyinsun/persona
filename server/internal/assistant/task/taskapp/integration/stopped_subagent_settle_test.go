@@ -33,6 +33,7 @@ type settleIntegrationHub struct {
 	judgeReply  string
 	judgeStatus int
 	judgeCalls  atomic.Int32
+	judgeBodies []string
 	connected   map[string]time.Time
 }
 
@@ -56,6 +57,9 @@ func newSettleIntegrationHub(t *testing.T, judgeReply string) *settleIntegration
 			h.judgeCalls.Add(1)
 		}
 		h.mu.Lock()
+		if isJudge {
+			h.judgeBodies = append(h.judgeBodies, string(body))
+		}
 		reply, status := h.judgeReply, h.judgeStatus
 		h.mu.Unlock()
 		if isJudge && status >= 400 {
@@ -149,6 +153,31 @@ func (h *settleIntegrationHub) DeviceCall(ctx context.Context, p assistant.Devic
 		h.resumeFakeHub.mu.Unlock()
 		return nil, errors.New("session not found")
 	}
+	if p.Method == assistantwire.DeviceSessionGet {
+		var args struct {
+			SessionID string `json:"session_id"`
+		}
+		raw, _ := json.Marshal(p.Params)
+		_ = json.Unmarshal(raw, &args)
+		h.resumeFakeHub.mu.Lock()
+		for _, s := range h.resumeFakeHub.sessions[p.Device] {
+			if s.SessionID == args.SessionID {
+				h.resumeFakeHub.mu.Unlock()
+				return json.Marshal(map[string]any{"session": s, "ok": true})
+			}
+		}
+		h.resumeFakeHub.mu.Unlock()
+		return json.Marshal(map[string]any{"ok": false})
+	}
+	if p.Method == assistantwire.DeviceSessionSendOnce || p.Method == assistantwire.DeviceAssistantSend {
+		var m map[string]any
+		b, _ := json.Marshal(p.Params)
+		_ = json.Unmarshal(b, &m)
+		h.resumeFakeHub.mu.Lock()
+		h.resumeFakeHub.sends = append(h.resumeFakeHub.sends, m)
+		h.resumeFakeHub.mu.Unlock()
+		return json.RawMessage(`{}`), nil
+	}
 	return h.resumeFakeHub.DeviceCall(ctx, p)
 }
 
@@ -202,6 +231,18 @@ func (d *settleIntegrationDevices) Sessions(id string) ([]proto.Session, bool) {
 	d.hub.resumeFakeHub.mu.Lock()
 	defer d.hub.resumeFakeHub.mu.Unlock()
 	return append([]proto.Session(nil), d.hub.resumeFakeHub.sessions[id]...), true
+}
+func (d *settleIntegrationDevices) Session(id, sid string) (proto.Session, bool) {
+	list, ok := d.Sessions(id)
+	if !ok {
+		return proto.Session{}, false
+	}
+	for _, c := range list {
+		if c.SessionID == sid {
+			return c, true
+		}
+	}
+	return proto.Session{}, false
 }
 func (d *settleIntegrationDevices) PhysicalAliases(id string) []string { return nil }
 func (d *settleIntegrationDevices) Call(ctx context.Context, id, method string, params any) (json.RawMessage, error) {
@@ -294,6 +335,7 @@ func setupRealStoreSupervisedTask(t *testing.T, withFleet bool) (*assistant.Serv
 		opts.Devices = &settleIntegrationDevices{Devices: devices.New(devices.Options{}), hub: hub}
 	}
 	s := assistant.New(opts)
+	t.Cleanup(s.Close)
 	if _, err := runToolOn(t, s, "server", "main0001", "agent_send", map[string]any{
 		"machine": "box", "session_id": parentID, "text": "Fix the bug",
 		"task": map[string]any{"title": "Fix bug", "done_when": []string{"tests pass"}},
@@ -343,6 +385,7 @@ func TestStuckAndAllStoppedSupervisionMessagesNameSettleHolder(t *testing.T) {
 	hub.setItems(childID, openCodexItems(old, "Child left open.")...)
 
 	s1 := assistant.New(assistant.Options{Hub: hub, Store: func() assistant.Store { return database }, Logf: safeTestLogf(t)})
+	t.Cleanup(s1.Close)
 	if _, err := runToolOn(t, s1, "server", "main0001", "agent_send", map[string]any{
 		"machine": "box", "session_id": parentID, "text": "Fix the bug",
 		"task": map[string]any{"title": "Fix visibility bug", "done_when": []string{"tests pass"}},
@@ -395,6 +438,7 @@ func TestStuckAndAllStoppedSupervisionMessagesNameSettleHolder(t *testing.T) {
 	hub.resumeFakeHub.mu.Unlock()
 
 	s2 := assistant.New(assistant.Options{Hub: hub, Store: func() assistant.Store { return database }, Logf: safeTestLogf(t)})
+	t.Cleanup(s2.Close)
 	runCtx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() {

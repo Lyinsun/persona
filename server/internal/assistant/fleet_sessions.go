@@ -246,7 +246,7 @@ func (s *Service) reconnectedTurnEnd(machine string, sess proto.Session, observe
 	if !read || !closed || taskapp.TurnEndInterrupted(items) {
 		if !read {
 			if _, ok := s.taskOf(ctx, machine, sess.SessionID); ok {
-				s.scheduleReconnectEndRecheck(ctx, machine, sess, conn, time.Now().Add(receiptRetryAfter))
+				s.scheduleReconnectEndRecheck(ctx, machine, sess, nil, conn, time.Now().Add(receiptRetryAfter))
 			}
 		}
 		s.logf("agent %s/%s listed stopped as its node connected again, with no turn end in its transcript: not taken as one", machine, short(sess.SessionID))
@@ -273,20 +273,24 @@ func (s *Service) reconnectedTaskEnd(machine string, conn time.Time, todoID stri
 		return
 	}
 	prev := s.fleetPrevious(machine)
+	livePeer := hasLivePeer(group)
 	for _, sess := range group {
 		if taskapp.SessionSettleVeto(sess, time.Now()) || taskapp.SessionPendingWorkVeto(sess) {
 			return
 		}
 		items, read := s.lastTurnItems(ctx, machine, sess.SessionID)
 		_, closed := turnEndForSession(sess, items)
-		if !read || !closed || taskapp.TurnEndInterrupted(items) || taskTurnAwaitingAnswer(items) {
+		interrupted := closed && taskapp.TurnEndInterrupted(items)
+		if !read || !closed || taskTurnAwaitingAnswer(items) || interrupted && !(livePeer && taskapp.NonRunnableStoppedChild(sess)) {
 			if !read {
-				s.scheduleReconnectEndRecheck(ctx, machine, sess, curConn, time.Now().Add(receiptRetryAfter))
+				s.scheduleReconnectEndRecheck(ctx, machine, sess, group, curConn, time.Now().Add(receiptRetryAfter))
 			}
 			s.logf("agent %s/%s listed stopped as its node connected again, with no turn end in its transcript: not taken as one", machine, short(sess.SessionID))
 			return
 		}
-		if taskapp.ProvenStoppedRow(sess) || sess.Status == proto.StatusUnknown {
+		if interrupted {
+			s.noteAbortedStoppedRowAt(sess, curConn, gen)
+		} else if taskapp.ProvenStoppedRow(sess) || sess.Status == proto.StatusUnknown {
 			s.noteClosedRowAt(sess, curConn, gen)
 		}
 		if p, ok := prev[sess.SessionID]; !ok || p.Status == proto.StatusWorking {

@@ -98,7 +98,7 @@ func taskAgentSettled(c proto.Session) bool {
 // or stalled do not hold it (backgroundLeftOver). A turn that stopped on a person also settles with its background
 // work left running (#14899). A structured wait on a single-worker task serves the same purpose.
 func taskAgentSettledReported(c proto.Session, reportedDone bool, reportAt time.Time, reportedWait bool) bool {
-	if taskapp.SessionSettleVeto(c, time.Now()) || (!reportedDone && taskapp.SessionPendingWorkVeto(c)) || c.Status != proto.StatusDone && c.Status != proto.StatusIdle {
+	if taskapp.SessionSettleVeto(c, time.Now()) || taskapp.SessionPendingWorkVeto(c) || c.Status != proto.StatusDone && c.Status != proto.StatusIdle {
 		return false
 	}
 	if (c.State == proto.StateWorking || backgroundRunning(c)) &&
@@ -269,7 +269,11 @@ func (s *Service) resumedAcceptWaitDetail(ctx context.Context, t Todo) string {
 		}
 	}
 	now := time.Now()
-	return taskapp.FormatResumedAcceptWaitWithState(len(active), func(i int) (string, string, string, bool, bool, bool, bool, string, proto.Session) {
+	lastRoundInterrupted := false
+	if e, known := s.turnOf(ctx, t.ID); known && e.State == turnInterrupted && !e.At.Before(t.Supervision.ResumedAt.Add(-time.Second)) {
+		lastRoundInterrupted = true
+	}
+	return taskapp.FormatResumedAcceptWaitForRound(len(active), func(i int) (string, string, string, bool, bool, bool, bool, string, proto.Session) {
 		a := active[i]
 		if !s.machineFresh(a.MachineID) || lists[a.MachineID].err != nil {
 			return a.MachineID, a.SessionID, a.Title, false, true, false, false, "", proto.Session{}
@@ -289,7 +293,7 @@ func (s *Service) resumedAcceptWaitDetail(ctx context.Context, t Todo) string {
 		}
 		settled := taskAgentSettledIn(t, cur, c) && !limitWait && !rateWait
 		return a.MachineID, a.SessionID, a.Title, true, false, settled, taskapp.SessionActiveWork(c), override, c
-	})
+	}, lastRoundInterrupted)
 }
 
 // A turn that starts before this lock invalidates the judgment. One that starts

@@ -317,4 +317,30 @@ func TestTurnEndInterruptedAndSettleVeto(t *testing.T) {
 	if ProvenStoppedRow(proto.Session{Status: proto.StatusOffline, Archived: true, Capabilities: &proto.SessionCapabilities{Read: true, StopCause: proto.StopTransientError}}) {
 		t.Fatal("archived with StopTransientError must not be proven stopped")
 	}
+	if !NonRunnableStoppedChild(proto.Session{Status: proto.StatusOffline, SourceKind: "codex_history", Capabilities: &proto.SessionCapabilities{Read: true}}) {
+		t.Fatal("read-only codex_history should satisfy NonRunnableStoppedChild")
+	}
+	if NonRunnableStoppedChild(proto.Session{Status: proto.StatusOffline, Archived: true, Capabilities: &proto.SessionCapabilities{Read: true, Send: true}}) {
+		t.Fatal("sendable archived row must not satisfy NonRunnableStoppedChild")
+	}
+	if got := ReconnectBackoff(0, 30*time.Second, 10*time.Minute); got != 30*time.Second {
+		t.Fatalf("backoff(0) = %v, want 30s", got)
+	}
+	if got := ReconnectBackoff(3, 30*time.Second, 10*time.Minute); got != 4*time.Minute {
+		t.Fatalf("backoff(3) = %v, want 4m", got)
+	}
+	if got := ReconnectBackoff(10, 30*time.Second, 10*time.Minute); got != 10*time.Minute {
+		t.Fatalf("backoff(10) = %v, want 10m cap", got)
+	}
+	if got := FormatResumedAcceptWaitForRound(1, func(int) (string, string, string, bool, bool, bool, bool, string, proto.Session) {
+		return "box", "s1", "Worker", true, false, true, false, "", proto.Session{Status: proto.StatusDone, State: proto.StateIdle}
+	}, true); !strings.Contains(got, "interrupted") || strings.Contains(got, "waiting for completion judgment") {
+		t.Fatalf("interrupted round refusal = %q", got)
+	}
+	if got := AnnotateAbortedSubagentReply("partial"); !strings.Contains(got, "interrupted/aborted") || !strings.Contains(got, "partial") {
+		t.Fatalf("AnnotateAbortedSubagentReply = %q", got)
+	}
+	if got := AnnotateAbortedSubagentReceipt("Parent done", []string{"box / Aborted child"}); !strings.Contains(got, "Aborted child") {
+		t.Fatalf("AnnotateAbortedSubagentReceipt = %q", got)
+	}
 }

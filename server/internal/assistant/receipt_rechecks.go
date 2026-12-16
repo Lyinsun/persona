@@ -10,11 +10,16 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-func (s *Service) scheduleReconnectEndRecheck(ctx context.Context, machine string, row proto.Session, connAt, at time.Time) {
+const reconnectConfirmMaxRetries = 5
+
+func (s *Service) scheduleReconnectEndRecheck(ctx context.Context, machine string, row proto.Session, batch []proto.Session, connAt, at time.Time) {
 	w := s.newReceiptRecheck(ctx, machine, row.SessionID, at)
 	w.Receipt.ReconnectConfirm = true
 	w.Receipt.ConnAt = connAt
 	w.Receipt.RowStatus, w.Receipt.RowRev, w.Receipt.RowUpdatedAt = row.Status, row.Rev, row.UpdatedAt
+	for _, m := range batch {
+		w.Receipt.AddReconnectBatchMember(m.SessionID, m.Status, m.Rev, m.UpdatedAt)
+	}
 	persisted := false
 	if w.Receipt.TodoID != "" && s.store() != nil {
 		pctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
@@ -32,39 +37,84 @@ func (s *Service) scheduleReconnectEndRecheck(ctx context.Context, machine strin
 	s.armReceiptRecheck(w, persisted)
 }
 
-func (s *Service) runReconnectEndRecheck(ctx context.Context, machine, sid string, connAt time.Time, rowRev int64, rowUpdatedAt time.Time) (retry bool) {
+func (s *Service) runReconnectEndRecheck(ctx context.Context, w schedule.DelayedWait) (retry bool) {
+	rec := w.Receipt
+	if rec == nil {
+		return false
+	}
+	machine, connAt := rec.MachineID, rec.ConnAt
+	if s.devs != nil && !connAt.IsZero() && !s.devs.ConnectedAt(machine).Equal(connAt) {
+		return false
+	}
+	if s.devs != nil {
+		if sum, ok := s.devs.Summary(machine); !ok || !sum.Reachable {
+			return false // connection connAt is dead; a future reconnect establishes a new connection and handles it
+		}
+	}
 	if !s.machineFresh(machine) {
 		return true
 	}
-	if s.devs != nil && !connAt.IsZero() && !s.devs.ConnectedAt(machine).Equal(connAt) {
-		return false
+	type member struct {
+		sid       string
+		rev       int64
+		updatedAt time.Time
 	}
-	row, ok := s.session(ctx, machine, sid)
-	if !ok || row.Status == proto.StatusWorking || taskapp.SessionSettleVeto(row, time.Now()) || taskapp.SessionPendingWorkVeto(row) {
-		return false
+	var members []member
+	if n := rec.ReconnectBatchCount(); n > 0 {
+		members = make([]member, 0, n)
+		for i := range n {
+			sid, _, rev, uat := rec.ReconnectBatchAt(i)
+			members = append(members, member{sid: sid, rev: rev, updatedAt: uat})
+		}
+	} else {
+		members = []member{{sid: rec.SessionID, rev: rec.RowRev, updatedAt: rec.RowUpdatedAt}}
 	}
-	if rowRev != 0 && row.Rev != rowRev || rowRev == 0 && !rowUpdatedAt.IsZero() && !row.UpdatedAt.Equal(rowUpdatedAt) {
-		return false
+	now := time.Now()
+	rows := make([]proto.Session, 0, len(members))
+	for _, m := range members {
+		row, presence, err := s.sessionState(ctx, machine, m.sid)
+		if presence == sessionPresenceUnknown || err != nil && presence != sessionPresenceMissing {
+			return true
+		}
+		if presence != sessionPresencePresent || row.Status == proto.StatusWorking ||
+			taskapp.SessionSettleVeto(row, now) || taskapp.SessionPendingWorkVeto(row) {
+			return false
+		}
+		if !taskapp.ReconnectRowUnchanged(row, m.rev, m.updatedAt) {
+			return false
+		}
+		rows = append(rows, row)
 	}
 	gen, curConn := s.machineProofEpoch(machine)
-	items, read := s.lastTurnItems(ctx, machine, sid)
-	if !read {
-		return true
+	livePeer := hasLivePeer(rows)
+	prev := s.fleetPrevious(machine)
+	for _, row := range rows {
+		items, read := s.lastTurnItems(ctx, machine, row.SessionID)
+		if !read {
+			return true
+		}
+		if s.devs != nil && !connAt.IsZero() && !s.devs.ConnectedAt(machine).Equal(connAt) {
+			return false
+		}
+		_, closed := turnEndForSession(row, items)
+		interrupted := closed && taskapp.TurnEndInterrupted(items)
+		if !closed || taskTurnAwaitingAnswer(items) || interrupted && !(livePeer && taskapp.NonRunnableStoppedChild(row)) {
+			return false
+		}
+		if interrupted {
+			s.noteAbortedStoppedRowAt(row, curConn, gen)
+		} else if taskapp.ProvenStoppedRow(row) || row.Status == proto.StatusUnknown {
+			s.noteClosedRowAt(row, curConn, gen)
+		}
+		if p, ok := prev[row.SessionID]; ok && p.Status == proto.StatusWorking {
+			return false
+		}
 	}
-	if s.devs != nil && !connAt.IsZero() && !s.devs.ConnectedAt(machine).Equal(connAt) {
+	rep, ok := taskapp.SelectRepresentativeSession(rows, func(c proto.Session) bool { return !taskapp.ProvenStoppedRow(c) })
+	if !ok {
 		return false
 	}
-	_, closed := turnEndForSession(row, items)
-	if !closed || taskapp.TurnEndInterrupted(items) || taskTurnAwaitingAnswer(items) {
-		return false
-	}
-	if taskapp.ProvenStoppedRow(row) || row.Status == proto.StatusUnknown {
-		s.noteClosedRowAt(row, curConn, gen)
-	}
-	if p, ok := s.fleetPrevious(machine)[sid]; ok && p.Status == proto.StatusWorking {
-		return false
-	}
-	s.turnEndSeen(machine, row, time.Now())
+	s.turnEndSeen(machine, rep, time.Now())
 	return false
 }
 
@@ -170,10 +220,11 @@ func (s *Service) runReceiptRecheck(ctx context.Context, w schedule.DelayedWait,
 	}
 	if !persisted {
 		if w.Receipt.ReconnectConfirm {
-			if s.runReconnectEndRecheck(ctx, w.Receipt.MachineID, w.Receipt.SessionID, w.Receipt.ConnAt, w.Receipt.RowRev, w.Receipt.RowUpdatedAt) {
-				s.scheduleReconnectEndRecheck(ctx, w.Receipt.MachineID, proto.Session{
-					SessionID: w.Receipt.SessionID, Status: w.Receipt.RowStatus, Rev: w.Receipt.RowRev, UpdatedAt: w.Receipt.RowUpdatedAt,
-				}, w.Receipt.ConnAt, time.Now().Add(receiptRetryAfter))
+			if s.runReconnectEndRecheck(ctx, w) && w.Receipt.RetryCount < reconnectConfirmMaxRetries {
+				delay := taskapp.ReconnectBackoff(w.Receipt.RetryCount, receiptRetryAfter, turnRetryMost)
+				w.Receipt.RetryCount++
+				w.At, w.Replace = time.Now().Add(delay), true
+				s.armReceiptRecheck(w, false)
 			}
 			return
 		}
@@ -199,12 +250,13 @@ func (s *Service) runReceiptRecheck(ctx context.Context, w schedule.DelayedWait,
 		return
 	}
 	if claimed.Receipt.ReconnectConfirm {
-		retry := s.runReconnectEndRecheck(ctx, claimed.Receipt.MachineID, claimed.Receipt.SessionID, claimed.Receipt.ConnAt, claimed.Receipt.RowRev, claimed.Receipt.RowUpdatedAt)
+		retry := s.runReconnectEndRecheck(ctx, claimed)
 		if ctx.Err() != nil {
 			return
 		}
-		if retry {
-			s.retryClaimedReceiptRecheck(ctx, claimed, token)
+		if retry && claimed.Receipt.RetryCount < reconnectConfirmMaxRetries {
+			delay := taskapp.ReconnectBackoff(claimed.Receipt.RetryCount, receiptRetryAfter, turnRetryMost)
+			s.retryClaimedReceiptRecheckAfter(ctx, claimed, token, delay)
 			return
 		}
 		s.completeReceiptRecheck(claimed, token)
@@ -235,7 +287,7 @@ func (s *Service) receiptRecheckCurrent(ctx context.Context, w schedule.DelayedW
 	}
 	for _, a := range t.Agents {
 		if a.MachineID == r.MachineID && a.SessionID == r.SessionID && a.ReleasedAt == nil && a.DismissedAt == nil {
-			return a.LinkedAt.Equal(r.LinkedAt), nil
+			return a.LinkedAt.Truncate(time.Microsecond).Equal(r.LinkedAt.Truncate(time.Microsecond)), nil
 		}
 	}
 	return false, nil
@@ -245,7 +297,7 @@ func sameOptionalTime(a, b *time.Time) bool {
 	if a == nil || b == nil {
 		return a == nil && b == nil
 	}
-	return a.Equal(*b)
+	return a.Truncate(time.Microsecond).Equal(b.Truncate(time.Microsecond))
 }
 
 func (s *Service) rearmReceiptRecheckAfterClaimError(ctx context.Context, w schedule.DelayedWait, why error) {
@@ -269,20 +321,27 @@ func (s *Service) rearmReceiptRecheckAfterClaimError(ctx context.Context, w sche
 }
 
 func (s *Service) retryClaimedReceiptRecheck(ctx context.Context, w schedule.DelayedWait, token string) {
+	s.retryClaimedReceiptRecheckAfter(ctx, w, token, receiptRetryAfter)
+}
+
+func (s *Service) retryClaimedReceiptRecheckAfter(ctx context.Context, w schedule.DelayedWait, token string, delay time.Duration) {
 	if ctx.Err() != nil {
 		return
 	}
-	nextAt := time.Now().Add(receiptRetryAfter)
+	nextAt := time.Now().Add(delay)
 	released, err := s.schedule().ReleaseReceiptRecheck(ctx, w, token, nextAt)
 	if err != nil {
 		s.logf("retain receipt recheck %s: %v", w.ID, err)
 		// This manager still owns the claim. Retry the release instead of arming a second local callback or
 		// leaving the claimed row stranded until an unrelated restart.
-		s.afterReceiptRecheck(s.schedule().RecoveryDelay(), func(ctx context.Context) { s.retryClaimedReceiptRecheck(ctx, w, token) })
+		s.afterReceiptRecheck(s.schedule().RecoveryDelay(), func(ctx context.Context) { s.retryClaimedReceiptRecheckAfter(ctx, w, token, delay) })
 		return
 	}
 	if released {
 		w.Claim, w.At = "", nextAt
+		if w.Receipt != nil {
+			w.Receipt.RetryCount++
+		}
 		s.armReceiptRecheck(w, true)
 	}
 }
