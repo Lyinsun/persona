@@ -197,6 +197,7 @@ func (c *conversation) pause(now time.Time) {
 	c.closeAsst()
 	c.closeUser()
 	c.closeReply(true)
+	c.listenCloseLocked("the call paused")  // billed by wall-clock time: the wake opens it again (avatar_listen.go)
 	c.avatarStopLocked(avatarPaused, false) // a service that bills by the minute bills nothing while paused; the wake builds it again
 	c.owed = owedAnswer{}                   // nothing is owed by a session that is gone after a minute's quiet (nudge.go)
 	c.sendApp(map[string]any{"type": "link", "state": linkPaused})

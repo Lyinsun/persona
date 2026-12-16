@@ -251,7 +251,8 @@ func TestVoiceManifest(t *testing.T) {
 		`{"tts_url":"http://[::1]:8880","tts_sample_rate":48000}`,
 		`{"avatar_url":"https://avatar.example.com/launch","avatar_dialect":"generic","avatar_id":"anna","avatar_room_url":"wss://rooms.example.com","avatar_video":"720@25"}`,
 		`{"avatar_video":"448x768@25"}`,
-		`{"avatar_url":"http://127.0.0.1:8790/launch","avatar_room_url":"ws://127.0.0.1:7880"}`} {
+		`{"avatar_url":"http://127.0.0.1:8790/launch","avatar_room_url":"ws://127.0.0.1:7880"}`,
+		`{"avatar_listen":true,"avatar_listen_models":["m1","custom/live-1.5"]}`, `{"avatar_listen":false,"avatar_listen_models":[]}`} {
 		if err := schema.Check(json.RawMessage(ok)); err != nil {
 			t.Errorf("%s: %v", ok, err)
 		}
@@ -266,7 +267,8 @@ func TestVoiceManifest(t *testing.T) {
 		`{"tts_default_voice":"has space"}`, `{"tts_sample_rate":7999}`, `{"tts_sample_rate":48001}`, `{"tts_send_language":"no"}`,
 		`{"avatar_url":"wss://avatar.example.com"}`, `{"avatar_url":"https://user:pass@avatar.example.com"}`,
 		`{"avatar_dialect":"acme"}`, `{"avatar_id":"has space"}`, `{"avatar_room_url":"https://rooms.example.com"}`,
-		`{"avatar_video":"720p"}`, `{"avatar_video":"448x768"}`, `{"avatar_video":"448*768@25"}`, `{"avatar_key":"in the config"}`, `{"avatar_room_api_secret":"in the config"}`} {
+		`{"avatar_video":"720p"}`, `{"avatar_video":"448x768"}`, `{"avatar_video":"448*768@25"}`, `{"avatar_key":"in the config"}`, `{"avatar_room_api_secret":"in the config"}`,
+		`{"avatar_listen":"yes"}`, `{"avatar_listen_models":"m1"}`, `{"avatar_listen_models":["has space"]}`, `{"avatar_listen_models":["m1","m1"]}`} {
 		if err := schema.Check(json.RawMessage(bad)); err == nil {
 			t.Errorf("%s: taken", bad)
 		}
@@ -285,7 +287,7 @@ func TestVoiceManifest(t *testing.T) {
 			}
 		}
 		loc := ts.Schema(l, schema)
-		var foundSTTURL, foundSTTModel, foundPipelineChoice, foundTTSURL, foundTTSSendLanguage, foundAvatarURL bool
+		var foundSTTURL, foundSTTModel, foundPipelineChoice, foundTTSURL, foundTTSSendLanguage, foundAvatarURL, foundListen, foundListenModels bool
 		for _, f := range loc.Fields {
 			switch f.Name {
 			case "dialect":
@@ -304,11 +306,16 @@ func TestVoiceManifest(t *testing.T) {
 				foundTTSSendLanguage = f.Title == i18n.T(l, "hub-voice_extension.manifest_tts_send_language_title")
 			case "avatar_url":
 				foundAvatarURL = f.Title == i18n.T(l, "hub-voice_extension.manifest_avatar_url_title")
+			case "avatar_listen":
+				foundListen = f.Title == i18n.T(l, "hub-voice_extension.manifest_avatar_listen_title") &&
+					f.Description == i18n.T(l, "hub-voice_extension.manifest_avatar_listen_description")
+			case "avatar_listen_models":
+				foundListenModels = f.Title == i18n.T(l, "hub-voice_extension.manifest_avatar_listen_models_title")
 			}
 		}
-		if !foundSTTURL || !foundSTTModel || !foundPipelineChoice || !foundTTSURL || !foundTTSSendLanguage || !foundAvatarURL {
-			t.Errorf("%s field translation missing: stt_url=%v stt_model=%v pipeline=%v tts_url=%v tts_send_language=%v avatar_url=%v",
-				l, foundSTTURL, foundSTTModel, foundPipelineChoice, foundTTSURL, foundTTSSendLanguage, foundAvatarURL)
+		if !foundSTTURL || !foundSTTModel || !foundPipelineChoice || !foundTTSURL || !foundTTSSendLanguage || !foundAvatarURL || !foundListen || !foundListenModels {
+			t.Errorf("%s field translation missing: stt_url=%v stt_model=%v pipeline=%v tts_url=%v tts_send_language=%v avatar_url=%v avatar_listen=%v avatar_listen_models=%v",
+				l, foundSTTURL, foundSTTModel, foundPipelineChoice, foundTTSURL, foundTTSSendLanguage, foundAvatarURL, foundListen, foundListenModels)
 		}
 	}
 	if m := voiceManifest(h, v, "talk", "语音"); m.ID != "talk" || m.Name != "语音" || m.Items("voice")[0] != "talk" {

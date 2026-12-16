@@ -415,6 +415,7 @@ func (c *conversation) avatarJoined(s int, began time.Time, link avatarLink, ev 
 	}
 	c.logf("avatar: session %d joined in %v%s", s, took, sends)
 	c.avatarCtlJoined(s, link)
+	c.listenMaybeOpenLocked("the avatar's session is up") // hybrid listening, when the call may have it (avatar_listen.go)
 	if c.started && a.expected() != a.video {
 		c.sendApp(c.avatarFrame()) // the size the app lays out by, before the session's first frame: the state is unchanged
 	}
@@ -447,6 +448,8 @@ func (c *conversation) avatarStopLocked(reason string, flush bool) {
 	if a == nil {
 		return
 	}
+	// Nothing would show a listener's motions (avatar_listen.go).
+	c.listenCloseLocked("the avatar's session ended")
 	a.session++ // its callbacks are stale from now
 	a.dialing, a.video1, a.cancel = false, false, nil
 	if a.first != nil {
@@ -1065,6 +1068,11 @@ func (c *conversation) avatarView(on bool) {
 		case a.out != nil:
 			a.out.restart() // what waits for the socket is not sent once the app stops showing the video
 		}
+	}
+	if on {
+		c.listenMaybeOpenLocked("the app shows the avatar") // hybrid listening (avatar_listen.go)
+	} else {
+		c.listenCloseLocked("the app stopped showing the avatar")
 	}
 	switch hidden := c.avatarHidden(); {
 	case hidden && !was:

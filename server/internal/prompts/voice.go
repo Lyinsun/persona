@@ -235,6 +235,11 @@ type VoiceReadAloud struct {
 
 func RenderVoiceReadAloud(d VoiceReadAloud) string { return render("voice/read_aloud", d) }
 
+// RenderVoiceListen is the instructions of a hybrid-listening call's listen-only session (voice/listen, #33626): it hears
+// only the user, never speaks or writes, and shows a listening reaction with the avatar_motion tool. The same in every
+// language, as it never speaks.
+func RenderVoiceListen() string { return render("voice/listen", nil) }
+
 // VoiceRefused is what the voice model is told when what it handed over was not sent (voice/refused).
 type VoiceRefused struct {
 	Lang string
