@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/modapi"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -300,8 +301,10 @@ func TestHeldDecisionsCardIsRetriedFromThePush(t *testing.T) {
 	}
 }
 
-// A lead's decision that can wait stays quiet until its deferred push, then escalates to main once.
-func TestLeaderConversationHeldDecisionEscalatesWhenPushed(t *testing.T) {
+// A lead's decision that can wait is held quietly toward the phone, but when it is the direction's
+// only active work (#33596 A) the main conversation is told once immediately, with the held variant.
+// The deferred push after 24 hours then does not tell main a second time (MainToldAt).
+func TestLeaderConversationHeldDecisionEscalatesImmediatelyWhenOnlyWork(t *testing.T) {
 	for _, space := range []bool{false, true} {
 		t.Run(map[bool]string{false: "original", true: "USM03"}[space], func(t *testing.T) {
 			s, f, todo := newLeaderService(t)
@@ -314,24 +317,26 @@ func TestLeaderConversationHeldDecisionEscalatesWhenPushed(t *testing.T) {
 			args := waitingDecision()
 			args["todo_id"] = todo.ID
 			res, err := runJSON(t, s, "lead1", "task_review", args)
-			if a := askOf(s, todo.ID); err != nil || a == nil || !a.ForBriefing || a.RaisedBy != "lead1" {
+			a := askOf(s, todo.ID)
+			if err != nil || a == nil || !a.ForBriefing || a.RaisedBy != "lead1" {
 				t.Fatalf("leader's needs_user: %s %v, ask %+v", res, err, a)
 			}
-			escalated := func() bool {
-				id := superviseSignal{Todo: todo.ID, Kind: sigEscalated}.id()
-				s.supervise.mu.Lock()
-				defer s.supervise.mu.Unlock()
-				_, waits := s.supervise.pending[id]
-				return waits || s.supervise.sent[id] != ""
+			if a.MainToldAt.IsZero() {
+				t.Fatal("the held ask was not marked as told to main")
 			}
-			if escalated() || len(f.noticesTo("conv1")) != 0 {
-				t.Fatalf("a held decision added a supervision stream: %q", f.noticesTo("conv1"))
+			waitFor(t, "the immediate held escalation", func() bool { return len(f.noticesTo("conv1")) == 1 })
+			if !space {
+				if n := f.noticesTo("conv1")[0]; !strings.Contains(n, "没推手机") {
+					t.Fatalf("the immediate main notice lacks the held/not-pushed wording:\n%s", n)
+				}
 			}
+			// The 24-hour deferred push still happens (the briefing did not list it), but tells main
+			// no second time: it was already told.
 			s.sweepWaitingDecisions(time.Now().Add(decisionWaitFor))
 			if n := deadlinePushes(f, todo.ID); n != 1 {
 				t.Fatalf("%d pushes, want 1", n)
 			}
-			waitFor(t, "the deferred escalation", func() bool { return escalated() && len(f.noticesTo("conv1")) == 1 })
+			waitFor(t, "no duplicate escalation", func() bool { return len(f.noticesTo("conv1")) == 1 })
 		})
 	}
 }
@@ -577,5 +582,184 @@ func TestUSM03Immediate(t *testing.T) {
 	waitFor(t, "escalation to main", func() bool { return strings.Contains(strings.Join(f.noticesTo("conv1"), " "), "space-alpha") })
 	if len(f.noticesTo("lead1")) != 0 {
 		t.Fatal("unexpected side delivery")
+	}
+}
+
+// #33596: a held can_wait decision that blocks the direction's only active work tells main at once (no phone push, no
+// card). With other work remaining, a follow-up, a watch or a future park, main is not told. All names are placeholders.
+func heldDirectionWake(t *testing.T) (*Service, *fakeHub, Todo) {
+	t.Helper()
+	s, f, todo := newLeaderService(t)
+	briefingOn(s, true)
+	waitsForReview(t, s, f, todo.ID, "两种走法。")
+	return s, f, todo
+}
+
+func TestHeldDecisionTellsMainOnlyWhenOnlyWork(t *testing.T) {
+	t.Run("only active work: told once, no push, receipt says so", func(t *testing.T) {
+		s, f, todo := heldDirectionWake(t)
+		args := waitingDecision()
+		args["todo_id"] = todo.ID
+		res, err := runJSON(t, s, "lead1", "task_review", args)
+		if err != nil {
+			t.Fatalf("task_review: %v", err)
+		}
+		if !strings.Contains(res, "main conversation was told (no push)") {
+			t.Fatalf("receipt lacks the only-work note: %s", res)
+		}
+		if a := askOf(s, todo.ID); a == nil || !a.ForBriefing || a.MainToldAt.IsZero() {
+			t.Fatalf("ask = %+v", a)
+		}
+		if n := deadlinePushes(f, todo.ID); n != 0 {
+			t.Fatalf("%d pushes, want 0", n)
+		}
+		waitFor(t, "main told once", func() bool { return len(f.noticesTo("conv1")) == 1 })
+		if n := f.noticesTo("conv1")[0]; !strings.Contains(n, "没推手机") || !strings.Contains(n, "先灰度 10%") {
+			t.Fatalf("main notice = %s", n)
+		}
+		// Sweeping again later does not tell main a second time, and never pushes the phone here.
+		s.sweepWaitingDecisions(time.Now().Add(3 * time.Hour))
+		if got := len(f.noticesTo("conv1")); got != 1 {
+			t.Fatalf("main told %d times, want 1", got)
+		}
+	})
+	t.Run("another running task: not told", func(t *testing.T) {
+		s, f, todo := heldDirectionWake(t)
+		other := Todo{ID: "todo-other", Title: "Other", Supervision: &Supervision{Supervisor: "lead1"},
+			Agents: []TodoAgent{{MachineID: "server", SessionID: "s-other", Source: "manual"}}}
+		s.todos.mu.Lock()
+		if s.todos.todos == nil {
+			s.todos.todos = map[string]*Todo{}
+		}
+		cp := copyTodoLocked(&other)
+		s.todos.todos[other.ID] = &cp
+		s.todos.todos[other.ID].Supervision.State = reviewPending
+		s.todos.mu.Unlock()
+		f.setSessions("server", proto.Session{SessionID: "s-other", MachineID: "server", Status: proto.StatusWorking})
+		args := waitingDecision()
+		args["todo_id"] = todo.ID
+		res, err := runJSON(t, s, "lead1", "task_review", args)
+		if err != nil {
+			t.Fatalf("task_review: %v", err)
+		}
+		if strings.Contains(res, "main conversation was told") {
+			t.Fatalf("receipt claimed main was told with another task: %s", res)
+		}
+		if a := askOf(s, todo.ID); a == nil || !a.MainToldAt.IsZero() {
+			t.Fatalf("ask = %+v", a)
+		}
+		if n := len(f.noticesTo("conv1")); n != 0 {
+			t.Fatalf("main got %d notices, want 0: %q", n, f.noticesTo("conv1"))
+		}
+	})
+	t.Run("a follow-up left for itself: not told", func(t *testing.T) {
+		s, f, todo := heldDirectionWake(t)
+		setTasks(s, schedule.Task{ID: "fu1", Title: "fu", Prompt: "p", Repeat: schedule.RepeatOnce,
+			At: time.Now().Add(time.Hour), Enabled: true, SessionID: "lead1"})
+		args := waitingDecision()
+		args["todo_id"] = todo.ID
+		if _, err := runJSON(t, s, "lead1", "task_review", args); err != nil {
+			t.Fatalf("task_review: %v", err)
+		}
+		if n := len(f.noticesTo("conv1")); n != 0 {
+			t.Fatalf("main got %d notices with a follow-up scheduled, want 0", n)
+		}
+	})
+	t.Run("no briefing on: fallback tells main after the hold matures, once", func(t *testing.T) {
+		// A follow-up the leader left for itself keeps A (only-work) from firing, so B is what tells main.
+		s, f, todo := newLeaderService(t)
+		setTasks(s,
+			schedule.Task{ID: "morning", Title: "morning", Prompt: "p", Repeat: schedule.RepeatDaily, Time: "09:00", Enabled: false, Facts: true},
+			schedule.Task{ID: "fu1", Title: "fu", Prompt: "p", Repeat: schedule.RepeatOnce, At: time.Now().Add(time.Hour), Enabled: true, SessionID: "lead1"})
+		waitsForReview(t, s, f, todo.ID, "两种走法。")
+		args := waitingDecision()
+		args["todo_id"] = todo.ID
+		if _, err := runJSON(t, s, "lead1", "task_review", args); err != nil {
+			t.Fatalf("task_review: %v", err)
+		}
+		a := askOf(s, todo.ID)
+		if a == nil || !a.ForBriefing || !a.MainToldAt.IsZero() {
+			t.Fatalf("ask = %+v", a)
+		}
+		if n := len(f.noticesTo("conv1")); n != 0 {
+			t.Fatalf("main told before the hold matured: %d", n)
+		}
+		// Within 2h: main not told yet.
+		s.sweepWaitingDecisions(a.AskedAt.Add(heldMainFallbackAfter - time.Minute))
+		if n := len(f.noticesTo("conv1")); n != 0 {
+			t.Fatalf("main told too early: %d", n)
+		}
+		// Past 2h: told once, marked, still no phone push.
+		s.sweepWaitingDecisions(a.AskedAt.Add(heldMainFallbackAfter + time.Minute))
+		waitFor(t, "fallback notice", func() bool { return len(f.noticesTo("conv1")) == 1 })
+		if got := askOf(s, todo.ID); got.MainToldAt.IsZero() {
+			t.Fatal("fallback did not mark MainToldAt")
+		}
+		if n := deadlinePushes(f, todo.ID); n != 0 {
+			t.Fatalf("fallback pushed the phone %d times, want 0", n)
+		}
+		// Another hour: no repeat.
+		s.sweepWaitingDecisions(a.AskedAt.Add(heldMainFallbackAfter + time.Hour))
+		if got := len(f.noticesTo("conv1")); got != 1 {
+			t.Fatalf("fallback repeated: main told %d times", got)
+		}
+		// Answered in Needs you: later sweeps do nothing.
+		if rec := answerAsk(s, todo.ID, map[string]string{}); rec.Code != 200 {
+			t.Fatalf("answer: %d %s", rec.Code, rec.Body.String())
+		}
+		s.sweepWaitingDecisions(time.Now().Add(48 * time.Hour))
+		if got := len(f.noticesTo("conv1")); got != 1 {
+			t.Fatalf("answered decision told main again: %d", got)
+		}
+	})
+	t.Run("non-direction conversation held decision: main is not told for only-work", func(t *testing.T) {
+		s, f, todo, _, _ := conclusionService(t, false)
+		briefingOn(s, true)
+		waitsForReview(t, s, f, todo.ID, "两种走法。")
+		res := reviewTask(t, s, todo.ID, waitingDecision())
+		if strings.Contains(res, "main conversation was told") {
+			t.Fatalf("main's own held decision told main: %s", res)
+		}
+		if a := askOf(s, todo.ID); a == nil || !a.MainToldAt.IsZero() {
+			t.Fatalf("ask = %+v", a)
+		}
+	})
+}
+
+// #33596: a private-space direction's held escalation reaches main with the question/recommendation redacted, and
+// MainToldAt survives a ledger reload (a restart does not tell main twice).
+func TestHeldMainNoticePrivateAndDurable(t *testing.T) {
+	st := planUpdateStore{&planMemStore{memStore: &memStore{}, plans: map[string]db.TaskPlanRow{}}}
+	s, f, todo := newLeaderServiceOn(t, st)
+	setSettings(t, s, func(v *Settings) { v.Leaders = nil })
+	spaceSupervised(s, "space-alpha", "lead1")
+	s.trackReg.mu.Lock()
+	for i := range s.trackReg.list {
+		if s.trackReg.list[i].Slug == "space-alpha" {
+			s.trackReg.list[i].Config.SpacePrivacy = true
+		}
+	}
+	s.trackReg.mu.Unlock()
+	briefingOn(s, true)
+	waitsForReview(t, s, f, todo.ID, "两种走法。")
+	args := waitingDecision()
+	args["todo_id"] = todo.ID
+	if _, err := runJSON(t, s, "lead1", "task_review", args); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "private held notice", func() bool { return len(f.noticesTo("conv1")) == 1 })
+	if n := f.noticesTo("conv1")[0]; strings.Contains(n, "先灰度还是直接全量") || strings.Contains(n, "先灰度 10%") {
+		t.Fatalf("private notice leaked the decision: %s", n)
+	}
+	// Reload the acceptance ledger from the store as a restart would.
+	s.accept.mu.Lock()
+	s.accept.loaded = false
+	ok := s.loadAcceptLocked(context.Background())
+	s.accept.mu.Unlock()
+	if !ok {
+		t.Fatal("reload acceptance ledger failed")
+	}
+	if a := askOf(s, todo.ID); a == nil || a.MainToldAt.IsZero() {
+		t.Fatalf("MainToldAt did not survive reload: %+v", a)
 	}
 }

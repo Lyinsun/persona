@@ -149,7 +149,10 @@ type superviseSignal struct {
 	WakeDelivery    *stuckWakeDelivery `json:"wake_delivery,omitempty"`
 	WorkerSet       string             `json:"worker_set,omitempty"` // accepted child generation of an orphaned leader
 	Todo, Kind, Key string
-	TaskResultID    string `json:"task_result_id,omitempty"`
+	// Held marks a sigEscalated whose decision is still held for the briefing (can_wait, no phone
+	// push and no card yet): the main digest renders the not-pushed variant (#33596).
+	Held         bool   `json:"held,omitempty"`
+	TaskResultID string `json:"task_result_id,omitempty"`
 	// Handoff is an idle-shaped report that an owner's decision or review rework did not reach the agent.
 	// It is not a turn-end stop, so a native wakeup must not defer it.
 	Handoff bool

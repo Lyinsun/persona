@@ -116,6 +116,10 @@ type acceptAsk struct {
 	// to hear of it once it is pushed after all: the task's leader conversation, or the background supervisor, whose
 	// tasks' ledgers name the main conversation (heldEscalates, supervise_background.go).
 	RaisedBy string `json:"raised_by,omitempty"`
+	// MainToldAt: the main conversation was already told about this held decision because it blocked
+	// the direction's only active work (#33596), or by the no-briefing fallback. The later push-time
+	// escalation skips an ask with this set, so each decision is told once. Zero on old ledgers.
+	MainToldAt time.Time `json:"main_told_at,omitzero"`
 	// OutsideID identifies a script or extension's decision. Its durable caller
 	// record lives beside this book (outside_decisions.go), so replacing this
 	// card cannot erase an answer the caller has not polled yet.

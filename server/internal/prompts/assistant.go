@@ -945,6 +945,7 @@ type SuperviseEntry struct {
 	LeaderGone      bool                // decide: its task leader agent cannot be reached, so the supervisor takes the task over
 	SupervisorGone  bool                // decide: its assigned Assistant supervisor cannot receive the relay, so main takes over
 	Background      bool                // escalated: by the background supervisor, not a leader conversation (#4927)
+	Held            bool                // escalated: the decision is still held for the briefing (can_wait, no push or card yet) (#33596)
 	DoneWhen        []string            // what done means
 	Round           int                 // reworks so far
 	Machine         string              // where its agent runs (a name)

@@ -4,8 +4,10 @@ import (
 	"cmp"
 	"context"
 	"slices"
+	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/directionwake"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistant/schedulebackoff"
 )
@@ -141,10 +143,19 @@ func (s *Service) sweepWaitingDecisions(now time.Time) {
 	slices.Sort(ids)
 	for _, id := range ids {
 		a := held[id]
-		why := waitOver(&a, briefed, now)
 		t, ok := s.todoNow(id)
-		if why == "" || !ok || acceptAskEnded(&a, t) || acceptAskStale(&a, t) || !a.RecheckAt.IsZero() {
-			continue // it still waits, is over, or is back with its supervisor for fresh facts
+		if !ok || acceptAskEnded(&a, t) || acceptAskStale(&a, t) || !a.RecheckAt.IsZero() {
+			continue // it is over, or is back with its supervisor for fresh facts
+		}
+		if !briefed {
+			// No briefing on: the decision stays in Needs you and is never pushed, but after a
+			// long enough hold main is told once (#33596 B), still without a phone push.
+			s.heldMainFallbackNotify(ctx, id, &a, t, now)
+			continue
+		}
+		why := waitOver(&a, briefed, now)
+		if why == "" {
+			continue // it still waits
 		}
 		dismissed, err := s.decisionDismissed(ctx, t)
 		if err != nil {
@@ -165,8 +176,8 @@ func (s *Service) sweepWaitingDecisions(now time.Time) {
 			continue
 		}
 		s.logf("task %s: its decision could wait, but %s: pushed", id, why)
-		if s.heldEscalates(ctx, t, &a) { // held back when it was raised (supervise_review.go)
-			s.escalateToMain(ctx, cmp.Or(a.RaisedBy, t.Supervision.Supervisor), t, t.Supervision.Round, a.Reason, a.Recommend)
+		if s.heldEscalates(ctx, t, &a) && a.MainToldAt.IsZero() { // held back when it was raised (supervise_review.go); told once already skips
+			s.escalateToMain(ctx, cmp.Or(a.RaisedBy, t.Supervision.Supervisor), t, t.Supervision.Round, a.Reason, a.Recommend, false)
 		}
 	}
 }
@@ -236,4 +247,147 @@ func (s *Service) briefListed(f *briefFacts) {
 	if changed {
 		s.saveAcceptLocked(ctx)
 	}
+}
+
+// heldMainFallbackAfter is how long a held decision with no briefing on waits before the main
+// conversation is told once (#33596 B). The supervisor's can_wait call still governs the phone:
+// nothing is pushed, only main is informed.
+const heldMainFallbackAfter = 2 * time.Hour
+
+// directionWakeCheck reads, without writing, what would wake leader's direction now: running or
+// queued tasks, follow-up schedules sourced from the leader conversation, watches, future parks and
+// open decisions. excludeTodoID removes the decision under review from the scheduled counters (the
+// "remove this task, what remains" check). ok is false when the schedule or the todo ledger cannot
+// be read; callers then fail closed and do not notify (#33595/#33596).
+func (s *Service) directionWakeCheck(ctx context.Context, leader, excludeTodoID string, now time.Time) (directionwake.State, bool) {
+	tasks, _, _, err := s.schedule().PeekSchedule(ctx)
+	if err != nil {
+		return directionwake.State{}, false
+	}
+	loc := s.location(ctx)
+	followups := 0
+	for _, t := range tasks {
+		if strings.TrimSpace(t.SessionID) == leader && directionFollowupActive(t, now, loc) {
+			followups++
+		}
+	}
+	if err := s.ensureTodosLoaded(ctx); err != nil {
+		return directionwake.State{}, false
+	}
+	b := &s.accept
+	b.mu.Lock()
+	acceptOK := s.loadAcceptLocked(ctx)
+	asks := make(map[string]acceptAsk, len(b.asks))
+	if acceptOK {
+		for id, a := range b.asks {
+			if a != nil {
+				asks[id] = *a
+			}
+		}
+	}
+	b.mu.Unlock()
+	leaders := s.settings(ctx).Leaders
+	items := make([]directionwake.Todo, 0)
+	s.todos.mu.RLock()
+	for _, t := range s.todos.todos {
+		if t == nil || t.DoneAt != nil || t.Cancelled() || !todoMatchesSupervisorDirection(*t, leader, leader, leaders) {
+			continue
+		}
+		item := directionwake.Todo{ID: t.ID}
+		item.Active = t.planPending || !directionIdle(t) && todoHasActiveAgent(*t)
+		if v := t.Supervision; v != nil {
+			if p := v.parking(); p != nil && !p.WatchStopped {
+				if !p.Until.IsZero() {
+					item.ParkedUntil = p.Until
+				}
+				if p.Evidence != nil && (p.Evidence.Watch != nil || p.Evidence.Kind == "watch") || p.AgentWait != nil {
+					item.Watch = true
+				}
+			}
+		}
+		if pendingAgentWaitReview(*t, now) != nil || undispatchedExternalWait(*t) {
+			item.Watch = true
+		}
+		if a, ok := asks[t.ID]; ok {
+			switch {
+			case heldForBriefing(&a):
+				item.HeldAsk = true
+			case decideAsk(&a) && a.AcceptedAt.IsZero() && a.AgentReply == nil:
+				item.OwnerAsk = true
+			}
+		}
+		items = append(items, item)
+	}
+	s.todos.mu.RUnlock()
+	if !acceptOK {
+		return directionwake.State{}, false
+	}
+	w := directionwake.Count(directionwake.Inputs{Now: now, Todos: items, Followups: followups, ExcludeTodo: excludeTodoID})
+	s.admission.mu.Lock()
+	w.Active += s.admission.directionClaims[leader]
+	s.admission.mu.Unlock()
+	return w, true
+}
+
+// directionFollowupActive reports an enabled schedule task with a next run, like staleScheduleHasNext
+// but without the required todo_id: an independent schedule_followup has none. An overdue enabled
+// task still counts because the scheduler owns its deferred run.
+func directionFollowupActive(t schedule.Task, now time.Time, loc *time.Location) bool {
+	if !t.Enabled || t.Done() {
+		return false
+	}
+	next := schedulebackoff.ClampNext(t.Enabled, t.Next(now, loc), t.FailureBackoffUntil, now)
+	if next.IsZero() {
+		return false
+	}
+	if t.Repeat != schedule.RepeatOnce && !t.Until.IsZero() && (!now.Before(t.Until) || !next.Before(t.Until)) {
+		return false
+	}
+	return true
+}
+
+// markAskMainTold records that id's held decision was told to main; false when it was already told,
+// is not held, or the ledger cannot be written.
+func (s *Service) markAskMainTold(ctx context.Context, id string) bool {
+	b := &s.accept
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !s.loadAcceptLocked(ctx) {
+		return false
+	}
+	a := b.asks[id]
+	if a == nil || !a.MainToldAt.IsZero() {
+		return false
+	}
+	a.MainToldAt = time.Now().UTC()
+	s.saveAcceptLocked(ctx)
+	return true
+}
+
+// heldMainFallbackNotify is the no-briefing fallback (#33596 B): a held leader/background decision
+// that no briefing will bring to the owner is told to main once after heldMainFallbackAfter, still
+// without a phone push. The held semantics and the owner's Needs-you answer are unchanged.
+func (s *Service) heldMainFallbackNotify(ctx context.Context, id string, a *acceptAsk, t Todo, now time.Time) {
+	if !s.heldEscalates(ctx, t, a) {
+		return
+	}
+	if !directionwake.HeldFallbackDue(a.AskedAt, a.MainToldAt, now, heldMainFallbackAfter) {
+		return
+	}
+	cur, ok := s.askCopy(id)
+	if !ok || !heldForBriefing(&cur) || !cur.AskedAt.Equal(a.AskedAt) || !cur.MainToldAt.IsZero() {
+		return
+	}
+	dismissed, err := s.decisionDismissed(ctx, t)
+	if err != nil {
+		return // not known: the next sweep asks again
+	}
+	if dismissed {
+		s.endWait(ctx, id, cur.AskedAt, time.Time{})
+		return
+	}
+	if !s.markAskMainTold(ctx, id) {
+		return
+	}
+	s.escalateToMain(ctx, cmp.Or(cur.RaisedBy, t.Supervision.Supervisor), t, t.Supervision.Round, cur.Reason, cur.Recommend, true)
 }
