@@ -66,7 +66,7 @@ func Routes(handle func(string, http.HandlerFunc), h Host) {
 			return
 		}
 		var in assistantwire.ConversationOrganizeRequest
-		if err := reqbody.Decode(w, r, &in, bodyMax); err != nil || !slices.Contains(assistantwire.ConversationOrganizeHours, in.Hours) {
+		if err := reqbody.Decode(w, r, &in, bodyMax); err != nil || in.Hours == assistantwire.ConversationOrganizeWindowUnknown {
 			apierr.Write(w, http.StatusBadRequest, i18n.Err("http-status.bad_request"))
 			return
 		}
@@ -108,9 +108,9 @@ type chat struct {
 }
 
 // Propose answers the groups Sorting's model proposes for the chats Recent shows in no group and active in the last
-// hours before now. Fewer than minChats such chats is an empty proposal, without a model call.
-func Propose(ctx context.Context, h Host, hours int, now time.Time) (assistantwire.ConversationOrganizeProposal, error) {
-	out := assistantwire.ConversationOrganizeProposal{Hours: hours, Groups: []assistantwire.ConversationOrganizeGroup{}}
+// window before now. Fewer than minChats such chats is an empty proposal, without a model call.
+func Propose(ctx context.Context, h Host, window assistantwire.ConversationOrganizeWindow, now time.Time) (assistantwire.ConversationOrganizeProposal, error) {
+	out := assistantwire.ConversationOrganizeProposal{Hours: window, Groups: []assistantwire.ConversationOrganizeGroup{}}
 	raw, supervisors, err := h.Snapshot(ctx)
 	if err != nil { // the groups and their members unread: no proposal from a stale picture, as GET answers 503 then
 		h.Logf("organize chats: read the assistant: %v", err)
@@ -121,7 +121,7 @@ func Propose(ctx context.Context, h Host, hours int, now time.Time) (assistantwi
 		return out, err
 	}
 	groups := convtags.Groups(v.Groups, v.Filters)
-	chats := candidates(v, supervisors, groups, now.Add(-time.Duration(hours)*time.Hour))
+	chats := candidates(v, supervisors, groups, now.Add(-window.Duration()))
 	out.Considered = len(chats)
 	if len(chats) < minChats {
 		return out, nil
