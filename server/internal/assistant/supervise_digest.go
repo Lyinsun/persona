@@ -1226,6 +1226,10 @@ func (s *Service) digestEntryRecheck(ctx context.Context, g superviseSignal, web
 		if g.Todo == "" {
 			return prompts.SuperviseEntry{Kind: g.Kind, Title: s.originDisplayName(ctx, s.settings(ctx), g.To), Detail: g.Detail}, g.To != ""
 		}
+	case sigLeaderDown: // direction-level launcher failure (#33594): no to-do, rendered like a leader's own line
+		if g.Todo == "" {
+			return s.leaderDownDigestEntry(ctx, g), true
+		}
 	}
 	t, ok := s.todoNow(g.Todo)
 	acceptedFeedback := g.Kind == sigInbox && g.Inbox != nil && g.Inbox.AfterAcceptance
@@ -1602,7 +1606,7 @@ func (s *Service) digestEntryRecheck(ctx context.Context, g superviseSignal, web
 	if driftCheck != "" && !triedQueued && !s.driftCheckStillValid(ctx, "", t, prompts.SuperviseEntry{}, g) {
 		driftCheck = ""
 	}
-	if g.Kind == sigEscalated || g.Kind == sigLeaderStuck || g.Unreachable || g.Kind == sigStuckEscalated {
+	if g.Kind == sigEscalated || g.Kind == sigLeaderStuck || g.Kind == sigLeaderDown || g.Unreachable || g.Kind == sigStuckEscalated {
 		seat, _ := s.activeSupervisor(ctx, v.Supervisor)
 		if s.privateSupervisor(ctx, cmp.Or(g.SpaceSlug, seat.Space)) {
 			return prompts.SuperviseEntry{ID: t.ID, Kind: g.Kind, Title: s.privateSpaceName(ctx), Detail: g.Kind, SupervisorGone: g.Unreachable}, true

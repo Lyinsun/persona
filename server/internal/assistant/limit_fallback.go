@@ -130,6 +130,8 @@ func (s *Service) limitFallbackTurnSettled(ctx context.Context, machine, sid str
 	switch {
 	case known:
 		if reset.Sub(now) < limitFallbackMinWait {
+			s.limitFallbackNotStarted(ctx, machine, sid, sess,
+				convswitch.ConversationSwitchFallback{ResetsAt: reset.UTC()}, leaderDownShortReset, "")
 			return
 		}
 		fb.ResetsAt = reset.UTC()
@@ -143,6 +145,7 @@ func (s *Service) limitFallbackTurnSettled(ctx context.Context, machine, sid str
 	}
 	v := s.settings(ctx)
 	if !agy && !autonomy.LimitFallbacksOn(v.OrchestrationPolicy, v.LimitFallbacksOff, v.LimitFallbacks) {
+		s.limitFallbackNotStarted(ctx, machine, sid, sess, fb, leaderDownOff, "")
 		return
 	}
 	ctx, cancel := context.WithTimeout(ctx, limitFallbackStartTimeout)
@@ -152,7 +155,12 @@ func (s *Service) limitFallbackTurnSettled(ctx context.Context, machine, sid str
 
 // tryGatewayFallback is called after the transient wake was cleared and the stopped work state was stored.
 func (s *Service) tryGatewayFallback(ctx context.Context, machine string, c proto.Session) {
-	if v := s.settings(ctx); c.UpdatedAt.IsZero() || !autonomy.LimitFallbacksOn(v.OrchestrationPolicy, v.LimitFallbacksOff, v.LimitFallbacks) {
+	if c.UpdatedAt.IsZero() {
+		return
+	}
+	if v := s.settings(ctx); !autonomy.LimitFallbacksOn(v.OrchestrationPolicy, v.LimitFallbacksOff, v.LimitFallbacks) {
+		s.limitFallbackNotStarted(ctx, machine, c.SessionID, c,
+			convswitch.ConversationSwitchFallback{FailedTurnAt: c.UpdatedAt.UTC()}, leaderDownOff, "")
 		return
 	}
 	ctx, cancel := context.WithTimeout(ctx, limitFallbackStartTimeout)
@@ -315,48 +323,72 @@ func (s *Service) limitFallbackStartLauncher(ctx context.Context, machine, purpo
 }
 
 // limitFallbackStart moves a stopped conversation to a backup launcher in a durable FirstTurn batch. The continuation
-// is queued behind the switch in the same pass (limitFallbacksLocked).
+// is queued behind the switch in the same pass (limitFallbacksLocked). Notices to the main conversation are sent after
+// the switch-state lock is released.
 func (s *Service) limitFallbackStart(ctx context.Context, machine, sid string, now time.Time, fb convswitch.ConversationSwitchFallback) {
 	st, ok := s.store().(logicalSwitchStore)
 	if !ok {
 		return
 	}
 	resolve := s.conversationSwitchResolver(machine)
+	notify, started, restoreAt, launcher, batchID, current, row := s.limitFallbackStartLocked(ctx, st, resolve, machine, sid, now, fb)
+	if notify != nil {
+		notify()
+	}
+	if started {
+		s.limitFallbackSwitched(ctx, machine, sid, row, current, launcher, restoreAt, batchID)
+	}
+}
+
+// limitFallbackStartLocked holds the switch-state lock for limitFallbackStart. It returns the notice to send for a
+// stretch that did not switch (nil when the failure does not qualify or a batch is already moving), and the facts of a
+// started switch for the caller to tell after unlock.
+func (s *Service) limitFallbackStartLocked(ctx context.Context, st logicalSwitchStore, resolve convswitch.Resolver, machine, sid string, now time.Time, fb convswitch.ConversationSwitchFallback,
+) (notify func(), started bool, restoreAt time.Time, launcher, batchID string, current models.ConversationExecution, row proto.Session) {
 	s.convswitch().Lock()
 	defer s.convswitch().Unlock()
 	state, _, err := s.convswitch().Load(ctx)
 	if err != nil {
 		s.logf("limit fallback %s/%s: switch state: %v", machine, short(sid), err)
-		return
+		return nil, false, time.Time{}, "", "", current, row
 	}
 	if s.convswitch().RunLocked(ctx, &state) {
 		if err := s.convswitch().Save(ctx, state); err != nil {
 			s.logf("limit fallback %s/%s: switch state: %v", machine, short(sid), err)
-			return
+			return nil, false, time.Time{}, "", "", current, row
 		}
 	}
 	defer func() { s.convswitch().Settle(state) }()
 	if why := state.LimitFallbackBlocked(machine, sid, now, fb.FailedTurnAt); why != "" {
 		s.logf("limit fallback %s/%s: %s", machine, short(sid), why)
-		return
+		// An active batch already moved or is moving the conversation: the switched notice covers it. Only a refused
+		// or reset-waiting stretch is a genuine "could not switch" to report.
+		if !leaderDownActiveSwitchReason(why) {
+			if r, err := resolve(ctx, machine, sid); err == nil {
+				return func() { s.limitFallbackNotStarted(ctx, machine, sid, r, fb, leaderDownBlocked, why) }, false, time.Time{}, "", "", current, r
+			}
+		}
+		return nil, false, time.Time{}, "", "", current, row
 	}
-	row, err := resolve(ctx, machine, sid)
+	r, err := resolve(ctx, machine, sid)
 	if err != nil {
-		return
+		return nil, false, time.Time{}, "", "", current, row
 	}
-	if !fb.FailedTurnAt.IsZero() && !s.gatewayFallbackStillStopped(ctx, machine, sid, row, fb.FailedTurnAt) {
-		return
+	row = r
+	if !fb.FailedTurnAt.IsZero() && !s.gatewayFallbackStillStopped(ctx, machine, sid, r, fb.FailedTurnAt) {
+		return nil, false, time.Time{}, "", "", current, row
 	}
 	c, err := st.LogicalConversation(ctx, machine, sid)
 	if err != nil {
 		s.logf("limit fallback %s/%s: %v", machine, short(sid), err)
-		return
+		return nil, false, time.Time{}, "", "", current, row
 	}
-	current := conversationExecutionNow(machine, row, c)
-	launcher, passed := s.limitFallbackTarget(ctx, machine, sid, current, limitOfTurn(row).TurnErrorKind == proto.TurnErrorUsageLimit)
+	current = conversationExecutionNow(machine, r, c)
+	launcher, passed := s.limitFallbackTarget(ctx, machine, sid, current, limitOfTurn(r).TurnErrorKind == proto.TurnErrorUsageLimit)
 	if launcher == "" {
-		s.logf("limit fallback %s/%s: no backup launcher can take it (%s)", machine, short(sid), cmp.Or(passed, "none listed but its own"))
-		return
+		reason := cmp.Or(passed, "none listed but its own")
+		s.logf("limit fallback %s/%s: no backup launcher can take it (%s)", machine, short(sid), reason)
+		return func() { s.limitFallbackNotStarted(ctx, machine, sid, r, fb, leaderDownNoTarget, reason) }, false, time.Time{}, "", "", current, row
 	}
 	// Launcher default model and effort, as an explicit switch to it would be; the permission mode goes with it as
 	// the switch carries it, so the restore's fence finds the target as it was prepared.
@@ -367,7 +399,7 @@ func (s *Service) limitFallbackStart(ctx context.Context, machine, sid string, n
 	item := s.convswitch().PlanItem(ctx, state, st, machine, sid, target, false, nil, resolve)
 	if item.Outcome == convswitch.Refused {
 		s.logf("limit fallback %s/%s: not switched to %s: %s", machine, short(sid), launcher, item.Reason)
-		return
+		return func() { s.limitFallbackNotStarted(ctx, machine, sid, r, fb, leaderDownBlocked, item.Reason) }, false, time.Time{}, "", "", current, row
 	}
 	item.OperationID, item.Outcome = randomHex(16), convswitch.Queued
 	fb.ReturnRepeats = limitFallbackReturnRepeats(ctx, st, state, item, now)
@@ -387,7 +419,7 @@ func (s *Service) limitFallbackStart(ctx context.Context, machine, sid string, n
 	// The before-image and operation ID are durable before the switch starts (as convswitch's own batches are).
 	if err := s.convswitch().Save(ctx, state); err != nil {
 		s.logf("limit fallback %s/%s: switch state: %v", machine, short(sid), err)
-		return
+		return nil, false, time.Time{}, "", "", current, row
 	}
 	s.logf("limit fallback %s/%s: %s: %s → %s, back about %s (batch %s)", machine, short(sid),
 		reason, current.Launcher, launcher, fb.RestoreAt.Format(time.RFC3339), batch.ID)
@@ -396,6 +428,7 @@ func (s *Service) limitFallbackStart(ctx context.Context, machine, sid string, n
 			s.logf("limit fallback %s/%s: switch state: %v", machine, short(sid), err)
 		}
 	}
+	return nil, true, fb.RestoreAt, launcher, batch.ID, current, row
 }
 
 // conversationSwitchResolver finds a conversation on targetMachine (defaulting to defaultMachine) for a batch the

@@ -160,7 +160,8 @@ func keyIsNews(kind string) bool {
 	switch kind {
 	case sigAcceptanceRecheck, sigLoopNoop, sigParkedDue, sigParkDecided, sigInbox, sigOwnerCannot, sigRecheck, sigUndecidable, sigDeliveryHold, sigFailed, sigStarted, sigAllStopped, sigDecisionReply, sigHandoffResult, sigAgentSendReplies, sigEstimateDue, sigOverdue, sigTimedOut, sigCardlessWait, sigReviewNudge, sigTodoReady, sigPRMerged, sigParentCloseout, sigCoveredByDone, sigNeedsUserExternalInfo, sigOutageRecovery, sigRecovered, sigOwnerWords, sigBgJobAlert, sigBgJobEscalated, sigBgJobCompleted,
 		sigStuck, sigStuckEscalated, // each stuck stretch and its escalation is news (stuck_watch.go)
-		sigCheck: // a check's run, or the owner's answer to its decision: an Agent that only runs tools says the same all along
+		sigLeaderDown, // each launcher-down stretch (its key names the failed turn/reset) is news (#33594)
+		sigCheck:      // a check's run, or the owner's answer to its decision: an Agent that only runs tools says the same all along
 		return true
 	}
 	return false
