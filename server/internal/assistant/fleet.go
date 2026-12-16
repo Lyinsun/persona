@@ -426,6 +426,32 @@ func agentState(sess proto.Session, seenAt time.Time) string {
 	return fleetstate.AgentState(sess, seenAt)
 }
 
+// supersededNeedYouKeys maps the in-memory to-do book onto fleetstate's pure
+// supersession rule: sessions whose stale needs-you wait a closed/cancelled to-do
+// or a hand-off has overtaken. Read-only and never loads the book, so the hot list
+// path stays side-effect free.
+func (s *Service) supersededNeedYouKeys() map[[2]string]struct{} {
+	s.todos.mu.RLock()
+	tasks := make([]fleetstate.OwnedTask, 0, len(s.todos.todos))
+	for _, t := range s.todos.todos {
+		if t == nil {
+			continue
+		}
+		task := fleetstate.OwnedTask{Closed: t.DoneAt != nil && !t.failedStart()}
+		for _, a := range t.Agents {
+			task.Agents = append(task.Agents, fleetstate.OwnedAgent{Machine: a.MachineID, Session: a.SessionID, Active: a.ReleasedAt == nil && a.DismissedAt == nil})
+		}
+		tasks = append(tasks, task)
+	}
+	s.todos.mu.RUnlock()
+	keys := fleetstate.SupersededKeys(tasks)
+	out := make(map[[2]string]struct{}, len(keys))
+	for k := range keys {
+		out[[2]string{s.canonical(k[0]), k[1]}] = struct{}{}
+	}
+	return out
+}
+
 func (s *Service) supervisedWorkerLauncherFailure(ctx context.Context, sess proto.Session) bool {
 	if !launcherTurnFailed(sess) {
 		return false

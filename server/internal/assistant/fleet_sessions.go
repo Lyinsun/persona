@@ -17,6 +17,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/convtags"
 	"github.com/nwverse/persona/server/internal/assistant/convwork/convworkapply"
 	"github.com/nwverse/persona/server/internal/assistant/fleetinventory"
+	"github.com/nwverse/persona/server/internal/assistant/fleetstate"
 	"github.com/nwverse/persona/server/internal/assistant/fleetview"
 	"github.com/nwverse/persona/server/internal/assistant/logicalrow"
 	"github.com/nwverse/persona/server/internal/assistant/models"
@@ -638,16 +639,13 @@ func (s *Service) decorateInventory(machine string, list []proto.Session, comple
 	upstream := s.upstreamMarks(machine) // consecutive no-work upstream 5xx turns (fleet_upstream.go)
 	bgMatch := s.backgroundMatcher(context.Background(), machine)
 	startedMatch := s.startedAssistantMatcher(context.Background(), m)
-	superseded := s.supersededNeedsYouKeys() // tasks closed/reassigned that stale needs-you waits belong to
-	supersededMachine := s.canonical(machine)
+	superseded := s.supersededNeedYouKeys()
 	for i := range list {
 		list[i].MachineID = machine
 		list[i].PendingInteractions = counts[list[i].SessionID]
-		_, supersededWait := superseded[[2]string{supersededMachine, list[i].SessionID}]
+		_, supersededWait := superseded[[2]string{machine, list[i].SessionID}]
 		if supersededWait {
-			// Its to-do closed or moved to another agent: the stale cards and blocked
-			// terminal must not keep the row in Needs you (needsyou_supersede.go).
-			list[i].PendingInteractions = 0
+			list[i].PendingInteractions = 0 // its to-do closed or moved on: stale wait leaves Needs you
 		}
 		if !list[i].LogicalPlaceholder {
 			list[i].Assistant = isAssistantSession(&list[i], dir, m.manager) || startedMatch.Matches(&list[i])
@@ -715,7 +713,7 @@ func (s *Service) decorateInventory(machine string, list []proto.Session, comple
 		}
 		state := agentState(list[i], list[i].SeenAt)
 		if supersededWait && state == proto.StateNeedsYou {
-			state = supersededWaitState(list[i], list[i].SeenAt)
+			state = fleetstate.DowngradeState(list[i], list[i].SeenAt)
 		}
 		list[i].State, list[i].BackgroundWorking = stateWithBackground(state, list[i])
 		if waiting[list[i].SessionID] && list[i].PendingInteractions == 0 && list[i].State == proto.StateNeedsYou {
