@@ -85,7 +85,7 @@
 | `assistant.command_gate.relax_ambiguous_script_gate` | `bool` | `false` | 放行经 AST 严格判定为只读探测的命令（如 `which ol lark-cli`），消除 `script_unknown` 误杀；任何写操作或非透明解释器仍维持拦截 |
 | `assistant.command_gate.disable_builtin_rules` | `bool` | `false` | 关闭非红线的内置启发式路径拦截规则，仅按 `rules` 显式列表放行/拦截（硬红线始终生效）；建议按需先通过 `disabled_builtin_rules` 精细禁用单个规则 |
 | `assistant.command_gate.disabled_builtin_rules` | `string[]`（最多 64 项） | `[]` | 按规则 ID 精准关闭指定非红线内置规则 |
-| `assistant.branch_default_permission_mode` | `""` \| `"default"` \| `"plan"` \| `"bypassPermissions"` | `""` | 非主会话（分支会话）新建时的默认权限模式，不影响主会话或显式指定的模式；当 `PUT /api/v1/assistant` 传入空串 `""` 时会回退继承此处配置 |
+| `assistant.branch_default_permission_mode` | `""` \| `"default"` \| `"plan"` \| `"bypassPermissions"` | `""` | 非主会话（分支会话）新建时的默认权限模式，不影响主会话或显式指定的模式；当 `PUT /api/v1/assistant` 传入空串 `""` 时会回退继承此处配置，若两处均为空则继续回退到通用 `default_permission_mode`（未配置时默认为 `"bypassPermissions"`） |
 | `assistant.approval_mirror_exclude_internal` | `bool` | `false` | 审批镜像到主会话时自动过滤内部自管理类工具（如 `schedule_*`、`todo_*`、`agent_*`、`task_*`、`kb_update`、`watch_source`、`persona_settings`），仅保留文件编辑与对外写入审批 |
 
 ---
@@ -96,7 +96,7 @@
 
 ```bash
 # 示例调用（请自行从本机 hub.json 安全读取认证凭证，切勿将 token 写入历史或文档）
-# 注意：包含 Stream B 管理器级字段时必须携带 X-Persona-Manager（或 ?manager=...），否则服务端返回 HTTP 400 manager_required
+# 注意：包含 Stream B 管理器级字段时必须携带 X-Persona-Manager（或 ?manager=...），否则服务端返回 HTTP 400（code: "bad_request"，消息键 manager_required）
 curl -fsS -X PUT "http://127.0.0.1:18660/api/v1/assistant" \
   -H "Authorization: Bearer <YOUR_HUB_TOKEN>" \
   -H "X-Persona-Manager: <YOUR_MANAGER_NAME>" \
@@ -125,7 +125,7 @@ curl -fsS -X PUT "http://127.0.0.1:18660/api/v1/assistant" \
 | `approval_inline_preview_max_chars` | `int`（Go API 接受 `0` 重置为默认 `8000`，或 `200`–`16000`；Web 输入框范围 `200`–`16000`） | `8000` | 首屏平铺预览正文的最大字符（rune）数 |
 | `lark_self_dm_auto_approve` | `bool` | `false` | 仅对经严格身份核验的「1:1 飞书私发本人」免确认放行；任何他人私聊、群聊、校验失败或无法确认接收方均 Fail-Closed 回落人工审批卡 |
 | `approval_mirror_exclude_internal` | `bool` | `false` | 运行时开关：过滤内部自管理类工具的主会话审批镜像（未显式覆盖 `approval_mirror_tools` 时生效） |
-| `branch_default_permission_mode` | `""` \| `"default"` \| `"plan"` \| `"bypassPermissions"` | `""` | 运行时覆盖分支会话默认权限模式；传入空串 `""` 时会继承 `manager.json` 中的 `assistant.branch_default_permission_mode`（若 `manager.json` 配了 `"bypassPermissions"`，需在 API 显式改为 `"default"` 或同时清理 `manager.json` 才能彻底退出） |
+| `branch_default_permission_mode` | `""` \| `"default"` \| `"plan"` \| `"bypassPermissions"` | `""` | 运行时覆盖分支会话默认权限模式；传入空串 `""` 时依次回退继承 `manager.json` 的 `assistant.branch_default_permission_mode` 与通用 `default_permission_mode`（后者未设置时仍可能回退为 `"bypassPermissions"`），因此如需确保退出自动放行必须显式设为 `"default"` |
 | `preserve_question_replies` | `bool` | `false` | 卡片问句原地保活：用户在审批/决策卡片下回复疑问句（如「为什么改这里？」）时，仅记录问题并原卡保活，不误触发默认选项或提前关闭卡片 |
 | `branch_ask_user_mode` | `"owner_direct"` \| `"route_to_main"` | `"owner_direct"` | 分支会话 `ask_user` 防骚扰路由；设为 `"route_to_main"` 后，分支 `ask_user` 不再直接推送阻塞式手机卡片或创建 `todo_ask_*`，改为向主会话路由非阻塞摘要收敛 |
 | `branch_ask_user_guidance` | `string`（最多 600 字符，空串清空） | 未设置 | `branch_ask_user_mode="route_to_main"` 时返回给分支会话的自定义收敛指引 |
@@ -139,11 +139,15 @@ curl -fsS -X PUT "http://127.0.0.1:18660/api/v1/assistant" \
 ## 3. `MEMORY.md` 膨胀监控与安全回滚
 
 - **自动只读审计（无须额外配置开关）**：自检模块（`internal/assistant/selfcheck` 与 node `assistant.memory.audit`）以只读、防 symlink 逃逸、防 FIFO 阻塞方式审计记忆目录，在超过 24 KiB 水位或存在孤立文件时输出告警，绝不自动删除或篡改用户记忆文件。
-- **安全回滚步骤（务必逐项完整清理）**：
-  1. **回滚 `PUT /api/v1/assistant`**：携带 `X-Persona-Manager: <YOUR_MANAGER_NAME>` 将 Opt-in 开关恢复为上游默认：
+- **安全回滚步骤（务必逐项完整清理并重启生效）**：
+  1. **回滚 `PUT /api/v1/assistant`**：携带 `X-Persona-Manager: <YOUR_MANAGER_NAME>` 将配置显式恢复：
      - `lark_self_dm_auto_approve: false`、`approval_mirror_exclude_internal: false`、`preserve_question_replies: false`、`allow_oral_outside_decision_settle: false`、`ask_todo_close_on_progress: false`、`ask_todo_supersede_same_root: false`；
      - `branch_ask_user_mode: "owner_direct"`、`branch_ask_user_guidance: ""`、`ask_todo_ttl_hours: 0`；
-     - `approval_inline_preview` 默认即 `true`（仅在需要彻底关闭首屏预览时才设 `false`），`approval_inline_preview_max_chars` 传 `0` 或 `8000` 恢复默认长度；
-     - `branch_default_permission_mode` 显式设为 `"default"`（或同时清理 `manager.json` 中的 `assistant.branch_default_permission_mode` 后再设为 `""`，避免继续继承 `"bypassPermissions"`）。
+     - 显式写入 `approval_inline_preview: true`（省略字段会保留已有 `false` 值）与 `approval_inline_preview_max_chars: 0`（或 `8000`）恢复默认预览行为；
+     - 显式写入 `branch_default_permission_mode: "default"` 以确保退出 `"bypassPermissions"`（勿仅依赖写空串 `""`，因两处皆空时会继续回退继承通用 `default_permission_mode`，后者未配置时仍可能回退至 `"bypassPermissions"`）。
   2. **回滚 `manager.json` 中的 `connector_gate`**：**直接删除整条包含 `feishu_allow_targets` 的规则对象**（禁止只删 `feishu_allow_targets` 而保留 `"action": "*"` + `"decision": "allow"`，否则会扩大成通配放行）。
-  3. **回滚 `manager.json` 中的 `assistant.command_gate` 与 `assistant` 字段**：删除 `assistant.command_gate.feishu_allow_targets`，并将启用的例外字段（`allow_local_download_paths`、`relax_non_gated_bypass_scripts`、`allow_inbox_local_readonly_bash`、`relax_ambiguous_script_gate`、`disable_builtin_rules`）全部改回 `false`（或整段移除自定义例外块）；同步移除或清空 `assistant.branch_default_permission_mode` 与 `assistant.approval_mirror_exclude_internal`。
+  3. **回滚 `manager.json` 中的 `assistant.command_gate` 与 `assistant` 字段**：删除 `assistant.command_gate.feishu_allow_targets`，清空 `"disabled_builtin_rules": []`（即使 `disable_builtin_rules` 为 `false`，该列表仍会独立禁用对应内置规则），并将启用的例外字段（`allow_local_download_paths`、`relax_non_gated_bypass_scripts`、`allow_inbox_local_readonly_bash`、`relax_ambiguous_script_gate`、`disable_builtin_rules`）全部改回 `false`（或整段移除自定义例外块）；同步移除或清空 `assistant.branch_default_permission_mode` 与 `assistant.approval_mirror_exclude_internal`。
+  4. **重启加载并验证生效（必做）**：`connector_gate` 等 `manager.json` 规则由扩展管理器在启动时加载，仅修改磁盘文件不会撤销运行中进程已加载的放行规则。修改完毕后：
+     - 内置管理器：重启 Hub（`personad` 服务）；
+     - 独立管理器：重启对应管理器进程本身；
+     - 重启完成后，复核管理器启动日志或触发一次非白名单目标探测，确认原放行规则已撤销。
