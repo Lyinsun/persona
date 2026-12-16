@@ -53,6 +53,9 @@ func (c *Component) describeModelPurpose(ctx context.Context, p ModelPurpose, pr
 		p.Override = assistantwire.ModelBinding{}
 	}
 	p.Effective = resolution.effective
+	if p.CanDisable = assistantwire.PurposeCanDisable(id); p.CanDisable {
+		p.Disabled = c.PurposeDisabled(ctx, id)
+	}
 	p.InheritedFrom = inheritedLabel(c.RequestCtxLang(ctx), p, resolution, providers)
 	if isExtensionPurpose(p.ID) && !readOnly {
 		p.Candidates = c.purposeCandidates(ctx, p.ID, r.Candidates, p.Effective)
@@ -512,6 +515,21 @@ func (c *Component) ModelConfigRoutes() {
 				return
 			}
 		}
+		var disable *bool
+		if in.Disabled != nil {
+			var v bool
+			if string(in.Disabled) != "null" {
+				if err := json.Unmarshal(in.Disabled, &v); err != nil {
+					apierr.Write(w, 400, i18n.Err("assistant-models.err_disabled_type"))
+					return
+				}
+			}
+			if v && !assistantwire.PurposeCanDisable(id) {
+				apierr.Write(w, 400, i18n.Err("assistant-models.err_cannot_disable"))
+				return
+			}
+			disable = &v
+		}
 		var poolPatch *proto.ExecutionPoolID
 		if in.Pool != nil {
 			if poolPatch, err = c.patchPurposePool(ctx, id, in.Pool); err != nil {
@@ -567,6 +585,13 @@ func (c *Component) ModelConfigRoutes() {
 			}
 			apierr.Write(w, status, err)
 			return
+		}
+		// The switch follows the record's revision-checked write, so two devices switching at once conflict as edits do.
+		if disable != nil {
+			if err = c.setPurposeDisabled(ctx, id, *disable); err != nil {
+				apierr.Write(w, 500, err)
+				return
+			}
 		}
 		if id == PurposeReviewPlan {
 			c.host.ProfileChanged(ctx)

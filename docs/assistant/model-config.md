@@ -637,6 +637,56 @@ compatibility and the effective model the card showed.
 
 `test` takes the same provider ID string, for example `{"action":"test","key":"model_config.kb","value":"launcher.example"}`. It reuses the existing bounded Direct API or computer-launcher connection check and returns its structured result without creating an approval card or changing the model-group record. It is intentionally separate from `set`: Model Settings permits saving an unverified or offline provider, so a successful probe is not a new save requirement. Neither `get` nor `test` returns credentials, sealed credentials, tokens, or secret header values.
 
+## Sorting's operations
+
+Sorting (`inbox.triage`) used to be the one purpose behind many small background calls, so its usage told the owner
+nothing about which of them cost what, and none of them could be re-modelled or stopped on its own. Seven of them are
+now uses of their own under Sorting, in the catalog's `group_triage` group (`assistantwire.TriageOperations`):
+
+| Purpose | What it does | Can be switched off |
+|---|---|---|
+| `inbox.triage.item` | Sorts one Inbox item: tier, summary, reason | No |
+| `inbox.triage.group` | Relates a conversation's new messages to its events (up to 4 tool calls and one correction a batch) | Yes |
+| `inbox.triage.recheck` | Rechecks an open "Needs you" event against what came after it ("Handled elsewhere") | Yes |
+| `inbox.triage.promise` | Judges whether the owner's own reply promised a follow-up | Yes |
+| `inbox.triage.title` | Names a row merged from several | Yes |
+| `inbox.triage.route` | Routes external updates to the Inbox and to the Agents watching them | No |
+| `agent.naming` | Names an Agent session from its dialogue | Yes |
+
+They are child purposes rather than an operation column in `model_usage`: the purpose is already the key of every
+control that matters (model records and overrides, `assistant.purpose_fallbacks`, the error-rate circuit, the spending
+cap's `purpose:<id>` source, the usage the catalog shows), so one id gives each operation counting and control at once,
+with no migration of the usage table and nothing new for clients to learn. The free-form `operation` stays in the
+`model_usage` log line.
+
+- **Upgrade keeps behaviour.** With nothing saved for it, an operation resolves to exactly Sorting's effective binding
+  (provider, model, effort), follows Sorting's fallbacks (they are looked up by the category, `ModelCategoryID`), and
+  falls under the same global spending cap and connection holds. Each operation keeps its own error-rate window, so one
+  failing operation does not open the circuit for the others; the terminal model cooldown stays shared by connection
+  and model.
+- **Override.** Each operation has its own record, edited like any other purpose
+  (`PATCH /api/v1/model-config/purposes/{id}`). One set to a connection of its own with no effort does not think, as
+  Sorting does not. Clearing the override follows Sorting again.
+- **Switching off.** `{"revision": n, "disabled": true}` switches an operation off, `false` or `null` back on; the
+  switch is written with the record's revision check, and the set is stored in `assistant.purposes_disabled`. A
+  switched-off operation's calls fail at once as having no model (`ai.IsNotConfigured`, `models.IsPurposeDisabled`):
+  nothing is sent, counted or fed to the circuit, and each caller takes its path without a model. Grouping falls back to
+  the connector's own grouping, a recheck leaves the event open, a follow-up only the model would confirm is not raised,
+  a merged row keeps its title and an Agent session keeps its name. Sorting one item cannot be switched off: it is what
+  the Inbox is for, and without it every item would be sorted by rules and retried. Routing cannot either: external
+  updates would wait to be routed and never reach the Inbox or the Agents watching them. Any other purpose answers 400.
+- **Counting.** Each operation's calls are counted under its own id in `model_usage`, the spending cap's per-source
+  breakdown and the `model_usage` log line. The inheritance catalog (`?view=inheritance`) lists each operation with its
+  own `usage`, so the operations and Sorting's remaining calls can be read apart. The legacy catalog still lists Sorting
+  alone and adds its operations' calls to its row, so apps that draw it show the same totals as before. Rows from before
+  the upgrade stay under `inbox.triage`.
+- **Knowledge base.** The knowledge base's engine used to hold Sorting's model as its default. Its steps run on their
+  own purposes (`kb.compress`, `kb.items`, …), and the default is now Information processing's (`kb`), so no knowledge
+  base call can be counted as Sorting.
+
+Sorting's other calls (reply policy, folder suggestions, guest research, approval explanations and the rest) stay on
+`inbox.triage` itself.
+
 ## Lark /agent override (#5921)
 
 `lark.agent` is an editable headless launcher purpose with `parent: "assistant"` and `category_id: "assistant"` since #25834 (older catalogs said `agent.new`), not one of the six profile slots. It supports the provider (including launcher providers), model, effort and permission fields of a background assistant conversation. Nonempty fields override the Conversation defaults binding; choosing a different provider drops the inherited model and effort before applying this purpose's selections. The permission mode is the exception: with none saved on `lark.agent` itself it still follows Agents (`agent.new`), as before #25834 (`models.PermissionParent`). Moving the model to the Conversation defaults did not change what Lark /agent may do without asking: Agents on `plan` starts Lark /agent in `plan`, not in the Conversation defaults' `bypassPermissions`. A provider of its own other than Agents' drops the inherited mode, as it did before, and the row's permission source names Agents. With an empty binding, separately opened `larkx` `/agent` and self-mention conversations inherit Conversation defaults, including subsequent changes there. The main chat's own `assistant.main` override, ordinary new chats, other channels and scheduled tasks do not read this record. An explicit `target: {kind: "main"}` Lark turn stays on the main chat.
@@ -1123,7 +1173,9 @@ Extensions can supply their own purposes (`extension.<id>`, see "Extensions' own
 `Purpose` includes `id`, `name`, `group`, `kind` and the localized `description` for built-in purposes.
 `fields` and `provider_ids` constrain the editor. `override` and `revision` describe the saved choice.
 `effective`, `effective_resolved`, and `inherited_from` describe what the next call will use and where that choice comes from.
-`status` and `limit` describe availability (see “Upstream rate limits”). Responses contain no secrets.
+`status` and `limit` describe availability (see “Upstream rate limits”). `can_disable` marks a purpose the owner may
+switch off on its own and `disabled` one that is (“Sorting's operations”); the inheritance view reports such a purpose's
+`model_state` as `disabled`. Responses contain no secrets.
 
 Each category has its own `category_id` and a `uses` list. For compatibility, Information screening, Question delegation,
 and Translation omit `parent` and use their own IDs as `category_id`. The existing source jump under `effective_resolved`
@@ -1145,7 +1197,8 @@ Saving one item:
 }
 ```
 
-Only `assistant` may write `config_dir` (`"private"` or `"legacy"`, see “Main chat's profile for new conversations”). A `runtime` an older client sends is accepted and ignored on every purpose (“How the main chat runs (#9799)”).
+`disabled` (`true`, `false` or `null`) switches a purpose that has `can_disable` off or back on; any other purpose
+answers 400. Only `assistant` may write `config_dir` (`"private"` or `"legacy"`, see “Main chat's profile for new conversations”). A `runtime` an older client sends is accepted and ignored on every purpose (“How the main chat runs (#9799)”).
 
 Plugins using Inbox screening without a fallback require a callable Information screening model. Edits to Information
 processing or screening and Model Profile apply or rollback check the screening binding that would take effect.

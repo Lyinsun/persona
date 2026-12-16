@@ -34,6 +34,9 @@ type ModelPatch struct {
 	Candidates json.RawMessage `json:"candidates"`
 	// Pool: optional node execution pool reference for core purposes (purpose_pools.go); null or "" clears it.
 	Pool json.RawMessage `json:"pool"`
+	// Disabled switches a purpose off (true) or back on (false or null): only one ModelPurpose.CanDisable marks
+	// (triage_operations.go).
+	Disabled json.RawMessage `json:"disabled"`
 }
 
 func PatchModel(b assistantwire.ModelBinding, in ModelPatch) (assistantwire.ModelBinding, error) {

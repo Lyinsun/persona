@@ -461,6 +461,6 @@ func (s *Service) askExternalInboxTriage(ctx context.Context, input externalTria
 		Results []externalVerdict `json:"results"`
 	}
 	system := prompts.RenderExternalInboxTriage(answerLanguage(s.hello(ctx).Locale))
-	err = s.inboxModelJSON(ctx, purposeTriage, system, string(raw), 400+len(input.Summaries)*250, &answer)
+	err = s.inboxModelJSON(ctx, w.PurposeInboxTriageRoute, system, string(raw), 400+len(input.Summaries)*250, &answer)
 	return answer.Results, err
 }

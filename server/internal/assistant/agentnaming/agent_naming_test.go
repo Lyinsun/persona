@@ -182,3 +182,28 @@ func TestAgentNameNoDialogueDefersUntilActivityWithoutBurningFailures(t *testing
 		t.Fatalf("expected no_dialogue fields cleared after naming: %+v", rec)
 	}
 }
+
+// Agent session naming is counted as its own use (agent.naming), not as Sorting, while it still runs on Sorting's
+// model until it is given its own.
+func TestAgentNamingCountedUnderItsOwnPurpose(t *testing.T) {
+	s, _, calls := namingFixtureAN1(t, func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if body["model"] != "sorting" {
+			t.Errorf("naming left Sorting's model: %+v", body["model"])
+		}
+		namingReplyAN1(w, "Fix export")
+	})
+	if got, reason := s.NameFromDialogue(context.Background(), "Fix the PDF export", ""); got != "Fix export" || reason != "" || calls.Load() != 1 {
+		t.Fatalf("named %q (%q) after %d calls", got, reason, calls.Load())
+	}
+	var counted []string
+	for _, l := range s.host.(hostAN1).Logs() {
+		if strings.Contains(l, "model_usage purpose=") {
+			counted = append(counted, l)
+		}
+	}
+	if len(counted) != 1 || !strings.Contains(counted[0], `model_usage purpose="agent.naming"`) {
+		t.Fatalf("model_usage lines: %q", counted)
+	}
+}

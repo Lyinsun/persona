@@ -319,7 +319,7 @@ func (s *Service) triageModelIn(ctx context.Context, input, rules string, timeou
 		Urgent       bool   `json:"urgent"`
 	}
 	cctx, cancel := context.WithTimeout(ctx, timeout)
-	err := s.inboxModelJSON(cctx, purposeTriage, system, input, 0, &out)
+	err := s.inboxModelJSON(cctx, assistantwire.PurposeInboxTriageItem, system, input, 0, &out)
 	slow := errors.Is(cctx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
 	cancel()
 	paused, quota := modelPaused(err)

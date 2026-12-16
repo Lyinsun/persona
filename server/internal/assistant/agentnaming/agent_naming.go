@@ -593,7 +593,7 @@ func (c *Component) NameFromDialogue(ctx context.Context, first, recent string) 
 	}
 	lang := titlelang.Hint(titlelang.Source(first, recent))
 	reason = "model_call_failed"
-	reply, err := c.host.Models().PurposeModel("inbox.triage").Chat(ctx, ai.Request{System: prompts.RenderAgentSessionName(), Messages: []ai.Message{{Role: ai.RoleUser, Content: prompts.RenderAgentSessionNameInput(prompts.AgentSessionNameInput{First: first, Recent: recent, Language: lang})}}, MaxTokens: 256, BoundOutput: true})
+	reply, err := c.host.Models().PurposeModel(assistantwire.PurposeAgentNaming).Chat(ctx, ai.Request{System: prompts.RenderAgentSessionName(), Messages: []ai.Message{{Role: ai.RoleUser, Content: prompts.RenderAgentSessionNameInput(prompts.AgentSessionNameInput{First: first, Recent: recent, Language: lang})}}, MaxTokens: 256, BoundOutput: true})
 	if ai.IsNotConfigured(err) {
 		reason = "model_not_configured"
 	}

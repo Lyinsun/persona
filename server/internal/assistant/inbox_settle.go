@@ -406,7 +406,7 @@ func (s *Service) askSettledVerdict(ctx context.Context, title, summary, context
 		Reason string `json:"reason"`
 		Todo   string `json:"todo"`
 	}
-	if err := s.inboxModelJSON(ctx, purposeTriage, system, input, 0, &out); err != nil {
+	if err := s.inboxModelJSON(ctx, purposeTriageRecheck, system, input, 0, &out); err != nil {
 		s.logf("inbox: asking whether %q is over: %v", clip(title, 40), err)
 		return settledVerdict{}, false
 	}

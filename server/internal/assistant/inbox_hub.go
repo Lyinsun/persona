@@ -18,12 +18,12 @@ import (
 // the knowledge base's. The models are the assistant's own (models.go), reached in this file only (inboxModelJSON,
 // inboxModelComplete).
 
-// The model configuration's purposes the inbox uses.
-const (
+const ( // The model configuration's purposes the inbox uses; Sorting's operations are assistantwire.TriageOperations.
 	purposeTriage = "inbox.triage" // model 1: triage and summary, relating batches to events
 	purposeJudge  = "inbox.judge"  // model 2: which "Needs you" items the AI twin takes
 	purposeDraft  = "inbox.draft"  // "AI draft reply"
 )
+const purposeTriageRecheck, purposeTriageTitle = assistantwire.PurposeInboxTriageRecheck, assistantwire.PurposeInboxTriageTitle
 
 // inboxModelJSON asks purpose's model (the assistant's model configuration, models.go) for a JSON object into out;
 // maxTokens is the room the answer needs (0: the model's default). ctx's deadline bounds the call.

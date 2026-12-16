@@ -826,6 +826,10 @@ func (c *Component) ResolveDirectPurposeClientFailFast(ctx context.Context, id, 
 }
 
 func (s *Component) resolvePurposeClientMode(ctx context.Context, id, operation string, directOnly, failFastOnOpen, requireImages bool) (*ai.Client, ai.Config, error) {
+	if s.PurposeDisabled(ctx, id) {
+		// Switched off by the owner (triage_operations.go): nothing is sent, counted or fed to the circuit.
+		return nil, ai.Config{}, purposeDisabledError{}
+	}
 	b, err := s.ResolveModel(ctx, id)
 	if err != nil {
 		return nil, ai.Config{}, err

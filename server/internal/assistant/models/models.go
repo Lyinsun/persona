@@ -122,6 +122,10 @@ type ModelPurpose struct {
 	Circuit *assistantwire.PurposeModelHealth `json:"circuit,omitempty"`
 	// Pool is the node execution pool reference saved on this purpose, omitted when unset or when execution-pools is off.
 	Pool proto.ExecutionPoolID `json:"pool,omitempty"`
+	// CanDisable: the owner may switch this purpose off on its own (assistantwire.PurposeCanDisable); Disabled: it is.
+	// A switched-off purpose makes no calls; its callers go on as they do without a model (triage_operations.go).
+	CanDisable bool `json:"can_disable,omitempty"`
+	Disabled   bool `json:"disabled,omitempty"`
 
 	// Parent and CategoryID describe the legacy catalog. These are the two edges used to evaluate the model.
 	modelParent string
@@ -279,6 +283,15 @@ var ModelPurposes = []ModelPurpose{
 	sharedModelPurpose(ModelPurpose{ID: PurposeOrganize, Group: "group_triage", Kind: "api"}, "inbox.triage"),
 	// The owner-words triage (ownerwords/triage): Sorting's model until it is given its own (OwnModelRecord, #28773).
 	inheritedModelPurpose(ModelPurpose{ID: assistantwire.PurposeOwnerWordsTriage, Group: "group_triage", Kind: "api"}, "inbox.triage"),
+	// Sorting's operations (triage_operations.go): each with its own record and its own count, on Sorting's model
+	// until it is given its own.
+	triageOperation(assistantwire.PurposeInboxTriageItem),
+	triageOperation(assistantwire.PurposeInboxTriageGroup),
+	triageOperation(assistantwire.PurposeInboxTriageRecheck),
+	triageOperation(assistantwire.PurposeInboxTriagePromise),
+	triageOperation(assistantwire.PurposeInboxTriageTitle),
+	triageOperation(assistantwire.PurposeInboxTriageRoute),
+	triageOperation(assistantwire.PurposeAgentNaming),
 	sharedModelPurpose(ModelPurpose{ID: assistantwire.PurposeOwnerWordsProgressRead, Group: "group_processing", Kind: "api"}, "kb"), // ownerwords/progress
 	sharedModelPurpose(ModelPurpose{ID: "inbox.draft", Group: "group_processing", Kind: "api"}, "kb"),
 	sharedModelPurpose(ModelPurpose{ID: "kb.compress", Group: "group_processing", Kind: "api"}, "kb"),
