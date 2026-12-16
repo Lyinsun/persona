@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/compaction"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -16,7 +17,7 @@ import (
 func TestCompactRecoveryDeliveryRetryAndRestart(t *testing.T) {
 	n := assistantNode(t)
 	const id = "11111111-2222-3333-4444-555555555555"
-	n.state.put(id, sessionState{Launcher: "claude", Cwd: "/example"})
+	n.state.put(id, sessionState{Launcher: "claude", Cwd: "/example", CompactProfile: compaction.Discussion(), CompactInstructions: "discussion"})
 	n.contextCompacted(id)
 	st, _ := n.state.get(id)
 	if st.RecoveryPending == "" {
@@ -40,7 +41,7 @@ func TestCompactRecoveryDeliveryRetryAndRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	loaded := reloaded[id]
-	if loaded.RecoveryPending != st.RecoveryPending || loaded.RecoveryHookPending != st.RecoveryHookPending {
+	if loaded.CompactProfile != st.CompactProfile || loaded.CompactInstructions != st.CompactInstructions || loaded.RecoveryPending != st.RecoveryPending || loaded.RecoveryHookPending != st.RecoveryHookPending {
 		t.Fatalf("hub copy lost the checkpoint: %q/%v, want %q/%v", loaded.RecoveryPending, loaded.RecoveryHookPending, st.RecoveryPending, st.RecoveryHookPending)
 	}
 	n.state = newState()
@@ -113,7 +114,7 @@ func TestCompactRecoverySummaryInstructionsReachRuntimes(t *testing.T) {
 func TestCompactRecoveryDoesNotFetchIntentionallyOmittedContext(t *testing.T) {
 	n, asked := closeoutHookNode(t, func(string, json.RawMessage) (any, error) { return contextAnswer{Text: "PRIVATE_OWNER_STATE"}, nil })
 	const id = "11111111-2222-3333-4444-555555555555"
-	n.state.put(id, sessionState{Launcher: "claude", Cwd: "/example"})
+	n.state.put(id, sessionState{Launcher: "claude", Cwd: "/example", CompactProfile: compaction.Discussion(), CompactInstructions: "discussion"})
 	n.contextCompacted(id)
 	block, commit := n.turnContext(id, contextAnswer{}) // guest/public delivery intentionally supplied no context
 	commit()

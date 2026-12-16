@@ -456,6 +456,7 @@ func (c *Component) finishTaskStateRun(baseCtx context.Context, window *schedule
 		d.promptStatus, d.promptFound = status, status == promptStatusCurrent || status == promptStatusSuperseded
 		if status == promptStatusSuperseded {
 			if c.newestItemInPage(ctx, machine, run.SessionID, items) {
+				cancelVerify()
 				d.exitReason = "prompt_superseded"
 				return sess, d
 			}
@@ -471,6 +472,7 @@ func (c *Component) finishTaskStateRun(baseCtx context.Context, window *schedule
 			if sess.TurnError == "" && c.LastTurnAPIError(ctx, machine, run.SessionID) == "" {
 				c.FinishTaskState(ctx, t, run)
 			}
+			cancelVerify()
 			d.exitReason = "turn_ended"
 			return sess, d
 		}

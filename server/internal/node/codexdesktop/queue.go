@@ -1,4 +1,4 @@
-// Package codexdesktop checks Desktop delivery targets and handles the native queue protocol.
+// Package codexdesktop handles Desktop thread history and the native queue protocol.
 //
 //persona:layer library
 package codexdesktop

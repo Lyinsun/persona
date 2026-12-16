@@ -117,12 +117,7 @@ func (policy scope) safeReadonlySegment(words []string, cwd string) bool {
 	case "df":
 		return policy.safeReadonlyDf(words[1:], cwd)
 	case "readlink", "realpath":
-		for _, arg := range words[1:] {
-			if strings.HasPrefix(arg, "-") || !policy.readPath(arg, cwd, false) {
-				return false
-			}
-		}
-		return true
+		return policy.safeReadonlyRealpathReadlink(words[0], words[1:], cwd)
 	case "git":
 		return policy.safeReadonlyGit(words[1:], cwd)
 	case "gh":
@@ -2015,4 +2010,78 @@ func (policy scope) safeReadonlyDf(args []string, cwd string) bool {
 		}
 	}
 	return true
+}
+
+func (policy scope) safeReadonlyRealpathReadlink(cmd string, args []string, cwd string) bool {
+	shortFlags := "femnqsvz"
+	if cmd == "realpath" {
+		// Omit -L/--logical because it resolves ".." before expanding symlinks,
+		// which diverges from policy.readPath's physical-path validation.
+		shortFlags = "emqszP"
+	}
+	afterEnd := false
+	found := false
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if !afterEnd && a == "--" {
+			if found {
+				return false
+			}
+			afterEnd = true
+			continue
+		}
+		if !afterEnd && strings.HasPrefix(a, "--") {
+			if found {
+				return false
+			}
+			key, val, inline := strings.Cut(a, "=")
+			switch key {
+			case "--canonicalize-existing", "--canonicalize-missing", "--quiet", "--zero":
+				if inline {
+					return false
+				}
+			case "--canonicalize", "--no-newline", "--silent", "--verbose":
+				if cmd != "readlink" || inline {
+					return false
+				}
+			case "--strip", "--no-symlinks", "--physical":
+				if cmd != "realpath" || inline {
+					return false
+				}
+			case "--relative-to", "--relative-base":
+				if cmd != "realpath" {
+					return false
+				}
+				if !inline {
+					if i+1 >= len(args) {
+						return false
+					}
+					i++
+					val = args[i]
+				}
+				if val == "" || !policy.readPath(val, cwd, false) {
+					return false
+				}
+			default:
+				return false
+			}
+			continue
+		}
+		if !afterEnd && strings.HasPrefix(a, "-") && len(a) > 1 {
+			if found {
+				return false
+			}
+			for j := 1; j < len(a); j++ {
+				if strings.IndexByte(shortFlags, a[j]) < 0 {
+					return false
+				}
+			}
+			continue
+		}
+		found = true
+		if !policy.readPath(a, cwd, false) {
+			return false
+		}
+	}
+	return found || policy.readPath(".", cwd, false)
 }

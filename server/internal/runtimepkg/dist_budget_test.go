@@ -639,7 +639,14 @@ func TestDistBudget(t *testing.T) {
 	// emitting them at the tail of their turn (`integrations/antigravity/src/prompt-notice.ts`,
 	// `integrations/antigravity/lib/{prompt-notice,map,runtime}.js`) and mapping PLANNER_RESPONSE errors in map.js add
 	// 2,090 B packed (501,628 B -> 503,718 B, exact measured size with Go 1.27.4).
-	const budget = 503_718
+	// Extracting ExitPlanMode plan text from edit_file Replacement/Edits, multi_replace_file_content
+	// ReplacementChunks, and ArtifactMetadata.Summary in `integrations/antigravity/lib/map.js` (#33608) adds 180 B
+	// packed (503,718 B -> 503,898 B, exact measured size with Go 1.27.4).
+	// Reconciling stale OpenCode 2.x running background shell jobs via DB settlement proof, framed opencode-pty pipe
+	// probing, cross-platform PID liveness, and ACP/server process lifecycle boundaries
+	// (`integrations/opencode/{index.js,lib/{acp,companion,db,map,opencode}.js}`, #33603) adds 3,820 B packed
+	// (503,718 B -> 507,538 B, exact measured size).
+	const budget = 507_718
 	_, out := generateIntegrations(t)
 	entries, err := os.ReadDir(out)
 	if err != nil {

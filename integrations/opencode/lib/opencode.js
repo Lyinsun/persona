@@ -22,7 +22,7 @@ import { homedir } from 'node:os'
 import { basename, resolve } from 'node:path'
 import { createRuntime, interactionId, light, page, RpcError, snippet } from '../../runtime-sdk/index.js'
 import { isAssistantDir } from '../../runtime-sdk/lib/identity.js'
-import { contextTokens, fromRow, hydrateSessionParts, imageOf, lastText, liveText, loadBackgroundShells, loadBlobImage, messageItems, permissionCard, promptWithContext, visibleUserText } from './map.js'
+import { contextTokens, fromRow, hydrateSessionParts, imageOf, isProcessAlive, lastText, liveText, loadBackgroundShells, loadBlobImage, messageItems, permissionCard, probeOpencodePtyPipes, promptWithContext, visibleUserText } from './map.js'
 import { createMcpProxy, extractShellGates, matchShellGate } from './mcp.js'
 import { isMemoryWritePath } from './memory-write.js'
 import { buildLauncher, normalizeModels, PERSONA_EFFORTS, resolveModel } from './models.js'
@@ -49,6 +49,10 @@ const SUPERVISION_ERROR_CODE = 'assistant_supervision_runtime'
  * @property {(path: string) => import('node:net').Socket} [connect] - tests.
  * @property {number} [pid]
  * @property {() => number} [now]
+ * @property {number} [startedAt] - process start epoch ms for reconciling pre-restart running jobs.
+ * @property {string} [ptyDir] - opencode-pty state directory for live pipe probing.
+ * @property {() => Promise<{ available: boolean, complete: boolean, liveDaemons: number, pipes: Map<string, any> }>} [probePtyPipes]
+ * @property {(pid: number) => boolean | null} [isPidAlive]
  */
 
 /**
@@ -61,6 +65,13 @@ export function createOpencodeHost(deps, options = {}) {
   const log = deps.log ?? (() => {})
   const now = deps.now ?? Date.now
   const home = options.home ?? homedir()
+  const isPidAlive = typeof deps.isPidAlive === 'function' ? deps.isPidAlive : isProcessAlive
+  const probePtyPipes = typeof deps.probePtyPipes === 'function'
+    ? deps.probePtyPipes
+    : (typeof deps.ptyDir === 'string' && deps.ptyDir ? () => probeOpencodePtyPipes(deps.ptyDir, { isPidAlive }) : undefined)
+  const hostStartedAt = typeof deps.startedAt === 'number' && Number.isFinite(deps.startedAt) && deps.startedAt > 0
+    ? deps.startedAt
+    : (!deps.now && typeof process.uptime === 'function' ? Math.round(Date.now() - process.uptime() * 1000) : 0)
   const listDays = options.listDays ?? 7
   const maxSessions = options.maxSessions ?? 80
   const launcherName = options.launcher === undefined ? 'opencode' : String(options.launcher).trim()
@@ -357,6 +368,14 @@ export function createOpencodeHost(deps, options = {}) {
     return list
   }
 
+  const bgShellOptions = {
+    hasPartTable: hasSessionPartTable,
+    checkMessages: true,
+    isPidAlive,
+    probePtyPipes,
+    sessionProcess: () => (hostStartedAt > 0 ? { alive: true, startedAt: hostStartedAt } : null),
+  }
+
   async function sessionRow(r, bgMap) {
     const [m] = await rows('select max(seq) as seq from session_message where session_id = ?', r.id)
     const rev = m?.seq ?? 0
@@ -409,7 +428,7 @@ export function createOpencodeHost(deps, options = {}) {
     }
     const mode = s?.mode || assistants.get(r.id)?.mode || created?.mode
     if (mode && mode !== 'default') row.permission_mode = mode
-    const bg = bgMap !== undefined ? bgMap.get(r.id) : (await loadBackgroundShells(rows, [r.id], hasJobTable, now())).get(r.id)
+    const bg = bgMap !== undefined ? bgMap.get(r.id) : (await loadBackgroundShells(rows, [r.id], hasJobTable, now(), bgShellOptions)).get(r.id)
     if (bg?.running.length) row.background = bg.running
     if (bg?.ended.length) row.background_ended = bg.ended
     return row
@@ -472,7 +491,7 @@ export function createOpencodeHost(deps, options = {}) {
       })
     }
     const candidates = [...recent, ...extra]
-    const bgMap = await loadBackgroundShells(rows, candidates.map((r) => r.id), hasJobTable, now())
+    const bgMap = await loadBackgroundShells(rows, candidates.map((r) => r.id), hasJobTable, now(), bgShellOptions)
     const picked = rt.recent(candidates, {
       days: listDays,
       max: maxSessions,

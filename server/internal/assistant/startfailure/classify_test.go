@@ -11,6 +11,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/taskworkspace"
@@ -37,6 +38,9 @@ func TestClassifyCodedStarts(t *testing.T) {
 		{proto.CodeLauncherIncompatible, KindRequestRejected(), ScopeRequest(), AttemptOnly(), CommandUnknown(), false},
 		{"codex_takeover_busy", KindRequestRejected(), ScopeRequest(), AttemptOnly(), CommandUnknown(), false},
 		{"bad_request", KindRequestRejected(), ScopeRequest(), AttemptOnly(), CommandUnknown(), false},
+		{proto.CodeCodexInvalidConfigModel, KindRequestRejected(), ScopeRequest(), AttemptOnly(), CommandUnknown(), false},
+		{devicewire.CodeDeadline, KindWaitTimeout(), ScopeTransport(), Transient(), CommandUnknown(), false},
+		{devicewire.CodeNodeClosed, KindDisconnected(), ScopeTransport(), Transient(), CommandUnknown(), false},
 		{"cancelled", KindWaitCanceled(), ScopeTransport(), Transient(), CommandUnknown(), false},
 		{"timeout", KindWaitTimeout(), ScopeTransport(), Transient(), CommandUnknown(), false},
 		{"engine_missing", KindEngineUnavailable(), ScopeMachine(), Persistent(), CommandUnknown(), false},
@@ -252,6 +256,38 @@ func TestClassifyEvidenceOrder(t *testing.T) {
 	} {
 		if got := Classify(tc.o); got.kind != tc.kind || got.evidence != tc.evidence {
 			t.Errorf("%+v: got %+v, want kind %v, evidence %v", tc.o, got, tc.kind, tc.evidence)
+		}
+	}
+}
+
+func TestClassifyAppResume(t *testing.T) {
+	r := assistantwire.StartEnded{SessionID: "s", Error: "Failed to resume session: invalid API key"}
+	if got := Classify(ObserveAppStart(r)); !got.Is(KindRequestRejected()) || got.evidence != EvidenceLegacy() {
+		t.Fatalf("resume: %+v", got)
+	}
+	r.Code = proto.CodeAgyStartTimeout
+	if got := Classify(ObserveAppStart(r)); !got.Is(KindAgyStartTimeout()) {
+		t.Fatalf("coded failure: %+v", got)
+	}
+	r.Code, r.SessionID = "", ""
+	if got := Classify(ObserveAppStart(r)); !got.Is(KindAuth()) {
+		t.Fatalf("new start: %+v", got)
+	}
+}
+
+func TestClassifySignInEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		o    Observation
+		want bool
+	}{
+		{ObserveLauncher("⚠ Verification Required"), true},
+		{ObserveLauncher("401 unauthorized"), true},
+		{ObserveLauncher("403 forbidden"), false},
+		{Observe(nil, &proto.Session{StartErrorCode: proto.CodeClaudeNotLoggedIn}, ""), true},
+		{Observe(nil, &proto.Session{StartErrorCode: "future_code", StartError: "Authentication required"}, ""), false},
+	} {
+		if got := Classify(tc.o); got.SuggestsSignIn() != tc.want {
+			t.Errorf("%+v: got %+v, want sign-in hint %v", tc.o, got, tc.want)
 		}
 	}
 }

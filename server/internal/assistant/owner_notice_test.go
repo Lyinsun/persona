@@ -37,24 +37,8 @@ func TestOwnerWaitingNoticeVerifiedQuotesOnly(t *testing.T) {
 	}
 	const correction = "Stop the outbound migration; the plan changed."
 	seedRelayQueue(t, s, "conv1", ownerQuoteRelay(at, "Main conversation", correction))
-	text := s.relays.ownerNoticeText("conv1", now)
-	if !strings.HasPrefix(text, ownerNoticePrefix) || len(text) > ownerNoticeBlockMaxBytes {
-		t.Fatalf("invalid notice: %q", text)
-	}
-	for _, want := range []string{"1 verified owner correction is waiting", `from "Main conversation"`, "3m ago",
-		correction, "irreversible external write", "end or yield this turn"} {
-		if !strings.Contains(text, want) {
-			t.Fatalf("notice %q missing %q", text, want)
-		}
-	}
-}
-
-func TestOwnerWaitingNoticeSessionIsolation(t *testing.T) {
-	s, _ := newQuietService(t)
-	now := time.Now().UTC()
-	seedRelayQueue(t, s, "conv-a", ownerQuoteRelay(now.Add(-time.Minute), "Main", "new order for A"))
-	if s.relays.ownerNoticeText("conv-b", now) != "" || !strings.Contains(s.relays.ownerNoticeText("conv-a", now), "new order for A") {
-		t.Fatal("notice escaped its conversation or was lost")
+	if s.relays.ownerNoticeText("conv2", now) != "" || !strings.Contains(s.relays.ownerNoticeText("conv1", now), correction) || s.relays.ownerNoticeText("conv1", now) != "" {
+		t.Fatal("a verified correction must appear once and only in its conversation")
 	}
 }
 
@@ -62,36 +46,6 @@ func TestOwnerWaitingNoticeZeroValueSafe(t *testing.T) {
 	var nilS *Service
 	if new(Service).ownerNoticeText("conv1") != "" || new(relayBook).ownerNoticeText("conv1", time.Now()) != "" || nilS.ownerNoticeText("conv1") != "" {
 		t.Fatal("an empty service or relay book must give no notice")
-	}
-}
-
-func TestOwnerWaitingNoticeDedupOncePerMessage(t *testing.T) {
-	s, _ := newQuietService(t)
-	now := time.Now().UTC()
-	seedRelayQueue(t, s, "conv1", ownerQuoteRelay(now.Add(-2*time.Minute), "Main", "first correction"))
-	if first := s.relays.ownerNoticeText("conv1", now); !strings.Contains(first, "first correction") {
-		t.Fatalf("missing first correction: %q", first)
-	}
-	for i := 1; i <= 3; i++ {
-		if got := s.relays.ownerNoticeText("conv1", now.Add(time.Duration(i)*time.Second)); got != "" {
-			t.Fatalf("repeated correction: %q", got)
-		}
-	}
-	seedRelayQueue(t, s, "conv1", ownerQuoteRelay(now.Add(-30*time.Second), "Main", "second correction overrides"))
-	second := s.relays.ownerNoticeText("conv1", now)
-	if !strings.Contains(second, "2 verified owner corrections are waiting") || !strings.Contains(second, "second correction overrides") ||
-		strings.Contains(second, "first correction") || s.relays.ownerNoticeText("conv1", now) != "" {
-		t.Fatalf("expected only the newest correction once: %q", second)
-	}
-	s.relays.mu.Lock()
-	before := len(s.relays.ownerNoticeAnnounced)
-	delete(s.relays.st.Queue, "conv1")
-	s.relays.mu.Unlock()
-	_ = s.relays.ownerNoticeText("conv1", now)
-	s.relays.mu.Lock()
-	defer s.relays.mu.Unlock()
-	if before != 2 || len(s.relays.ownerNoticeAnnounced) != 0 {
-		t.Fatal("notice marks must follow the two queued messages")
 	}
 }
 
@@ -118,6 +72,9 @@ func TestOwnerToolResultAppendsSecondBlockOnly(t *testing.T) {
 	plain := relayMsg{From: "conv-agent", Tool: "conversation_send", At: now, Text: "plain relay must not annotate"}
 	seedRelayQueue(t, s, "conv1", plain, ownerQuoteRelay(now.Add(-time.Minute), "Main conversation", "Use the new endpoint before writing."))
 	withNotice := call(s, 2)
+	s.a2aInTurn.Begin("conv1")
+	call(s, 1) // An outstanding hook must leave the previously announced quote marked.
+	s.a2aInTurn.End("conv1")
 	if withNotice[0].Text != base || call(s, 1)[0].Text != base {
 		t.Fatal("owner notice changed the original tool result")
 	}

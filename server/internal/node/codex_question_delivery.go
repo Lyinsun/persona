@@ -127,9 +127,7 @@ func (n *Node) deliverCodexQuestion(ctx context.Context, session string, card *c
 	} else if joined {
 		err = n.sendCodex(ctx, session, msg, nil)
 	} else {
-		err = n.codexType(ctx, card.pane, msg, func(draft string) bool {
-			return strings.HasSuffix(strings.Join(strings.Fields(draft), ""), "</send_user_message_question_reply>") || codexPasted(draft, msg)
-		})
+		err = n.codexType(ctx, card.pane, msg, codexBoxShows)
 	}
 	if err != nil {
 		if interrupt {

@@ -14,6 +14,11 @@ export function defaultDbPath(env = process.env, home = homedir()) {
   return join(env.XDG_DATA_HOME || join(home, '.local', 'share'), 'opencode', 'opencode.db')
 }
 
+/** Where opencode keeps per-process opencode-pty daemon registrations: $XDG_STATE_HOME/opencode/pty (default ~/.local/state). */
+export function defaultPtyDir(env = process.env, home = homedir()) {
+  return join(env?.XDG_STATE_HOME || join(home, '.local', 'state'), 'opencode', 'pty')
+}
+
 /**
  * Opens the database read-only: { all(sql, ...params) → rows, close() }. Throws when it is not there or no sqlite
  * binding is available.

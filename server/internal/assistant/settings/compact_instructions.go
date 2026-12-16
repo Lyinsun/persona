@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/nwverse/persona/server/internal/compaction"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 )
@@ -16,9 +17,7 @@ var errCompactNoStore = errors.New("no database on this manager")
 // Compact instructions owner settings (#32648). The additional instruction appended to /compact (and the equivalent
 // Codex/Antigravity compact prompts) is configurable without changing the upstream default:
 //
-//   - CompactInstructionsModeDefault: the shipped Persona template. Its size clause is rendered from
-//     CompactSummaryMaxBytes, whose default is the historical 4096 bytes, so the default text is byte-identical to
-//     the upstream template.
+//   - CompactInstructionsModeDefault: the shipped profile for the current conversation.
 //   - CompactInstructionsModeCustom: the owner's own instruction text (CompactInstructionsCustom), used verbatim.
 //   - CompactInstructionsModeNone: no additional instruction; the runtime's built-in compact prompt is used.
 const (
@@ -137,6 +136,16 @@ func ReadCompact(ctx context.Context, st CompactStore) prompts.CompactInstructio
 		v.MaxBytes = NormalizeCompactSummaryMaxBytes(*legacy.MaxBytes, true)
 	}
 	return v
+}
+
+// ForProfile applies profile defaults only when the owner uses the shipped instructions.
+func ForProfile(ctx context.Context, st CompactStore, language string, p compaction.CompactionProfile) *string {
+	c := ReadCompact(ctx, st)
+	c.Language = language
+	if c.Mode == CompactInstructionsModeDefault && p == compaction.Discussion() {
+		return CompactStringPtr(prompts.RenderDiscussion(language))
+	}
+	return CompactStringPtr(prompts.RenderConfiguredCompactInstructions(c))
 }
 
 // RenderCompact renders the configured additional instruction for a language.

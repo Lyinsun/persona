@@ -274,7 +274,13 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		machine = in.MachineID
 	}
+	var launcherEdit models.DefaultLauncherEdit
 	if in.Launcher != "" {
+		launcherEdit, err = s.models().PrepareDefaultLauncher(ctx, machine, in.Launcher)
+		if err != nil {
+			apierr.Write(w, http.StatusInternalServerError, err)
+			return
+		}
 		if err := s.checkLauncher(ctx, machine, in.Launcher); err != nil {
 			apierr.Write(w, http.StatusBadRequest, err)
 			return
@@ -510,12 +516,11 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if in.Launcher != "" {
-		rec, err := s.models().ModelRecord(ctx, "assistant")
-		if err == nil {
-			rec.Binding = models.MergeModel(rec.Binding, ModelBinding{Provider: "launcher." + in.Launcher})
-			err = s.models().SaveModel(ctx, "assistant", rec)
-		}
-		if err != nil {
+		if err := s.models().ChangeDefaultLauncher(ctx, launcherEdit); err != nil {
+			if errors.Is(err, models.ErrModelConflict) {
+				apierr.Write(w, http.StatusConflict, err)
+				return
+			}
 			apierr.Write(w, http.StatusInternalServerError, err)
 			return
 		}

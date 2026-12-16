@@ -924,6 +924,9 @@ may legitimately repeat an earlier answer, so retirement follows the landed stre
   other rc files print greetings, and an `EXIT` trap prints after the script. The launcher scan read that as helper output ("To", "See" listed as launchers) and lost the last PATH entry.
   The script now frames its output with begin/end markers and node parses only between them (`launcherOutput`); a test's fake rc file should print noise before and after the definitions.
 
+- Orca can omit blank rows, and Codex hides its shortcuts hint while the composer holds text (#33588). This leaves the model and directory
+  directly below a pasted answer. Keep that ambiguous row in the draft during preflight. After pasting, use `codexBoxShows` to check the
+  expected reply above a possible status row. A closing tag alone cannot identify the answer.
 - Codex has two kinds of questions (source read + measurements on 0.153.4 / 0.163.0, 2026-11-02): in Default mode, current models receive `request_user_input_async`; the call immediately returns
   `{"accepted":true}`, the turn ends normally, and the answer later arrives as a user message carrying `<send_user_message_question_reply>`. "Call without output" can't recognize this;
   inspect the AgentMessage with `delivery: "async"` in `item_completed`. The 0.163 TUI clears the question panel as soon as the turn ends, leaving only text. Only Plan mode uses blocking

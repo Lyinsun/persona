@@ -1000,6 +1000,21 @@ func (s *summaryStore) PutConversationSummary(ctx context.Context, machine, sid,
 	return nil
 }
 
+func (s *summaryStore) PutConversationSummaryAtTail(ctx context.Context, machine, sid, history string, revision int64, tail int, summary string) error {
+	h, err := s.pageStore.ConversationHistory(ctx, machine, sid)
+	if err != nil {
+		return err
+	}
+	if h == nil || h.History != history || h.Revision != revision || h.TailSeq == nil || *h.TailSeq != tail {
+		return db.ErrConversationHistoryChanged
+	}
+	s.smu.Lock()
+	k := searchKey{machine, sid}
+	s.summary[k], s.known[k] = summary, true
+	s.smu.Unlock()
+	return nil
+}
+
 func (s *summaryStore) ConversationHistory(ctx context.Context, machine, sid string) (*db.ConversationHistory, error) {
 	h, err := s.pageStore.ConversationHistory(ctx, machine, sid)
 	if h == nil || err != nil {
@@ -1359,5 +1374,146 @@ func TestHistorySyncEarlyExitRequiresSummaryKnown(t *testing.T) {
 	}
 	if node.handoffCalls() != 1 {
 		t.Fatalf("handoff calls = %d, want 1", node.handoffCalls())
+	}
+}
+
+func TestHistoryDeltaCompactSummarySurvivesPayloadUpgrade(t *testing.T) {
+	c, host, node, base := newDeltaFixture(t)
+	st := newSummaryStore(base)
+	host.SetStore(st)
+	seedDeltaHistory(t, base, deltaItems(6), 100)
+	if err := st.PutConversationSummary(t.Context(), "pc", "s1", "h1", 100, "old summary"); err != nil {
+		t.Fatal(err)
+	}
+	host.setSession(proto.Session{SessionID: "s1", Assistant: true, Rev: 101})
+	const fullText = "the whole upgraded item text"
+	gate := make(chan struct{})
+	var upgrades atomic.Int32
+	node.setItemAnswer(func(ctx context.Context, p Params) (any, error) {
+		if p.ItemID != "i8" {
+			return nil, fmt.Errorf("unexpected item %q", p.ItemID)
+		}
+		upgrades.Add(1)
+		select {
+		case <-gate:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		return proto.Item{ID: "i8", Seq: 8, Role: "assistant", Kind: proto.KindText, Text: fullText}, nil
+	})
+	compact := proto.Item{ID: "compact-1", Seq: 7, Role: "system", Kind: "compact_boundary", Compact: &proto.Compact{Trigger: "auto"}}
+	truncated := proto.Item{ID: "i8", Seq: 8, Role: "assistant", Kind: proto.KindText, Text: "cut", FullSize: len(fullText)}
+	node.setAnswer(func(_ context.Context, p Params) (any, error) {
+		if p.After == nil {
+			return nil, errors.New("full session.items unavailable")
+		}
+		if *p.After == 6 && p.Limit > 1 {
+			return map[string]any{
+				"items":      []proto.Item{compact, truncated},
+				"history":    "h1",
+				"from_seq":   6,
+				"to_seq":     8,
+				"has_more":   false,
+				"more_after": false,
+			}, nil
+		}
+		return map[string]any{
+			"items":      []proto.Item{},
+			"history":    "h1",
+			"from_seq":   *p.After,
+			"to_seq":     *p.After,
+			"has_more":   false,
+			"more_after": false,
+		}, nil
+	})
+	node.setHandoffAnswer(func(context.Context, Params) (any, error) {
+		return map[string]any{"summary": "refreshed summary"}, nil
+	})
+	stored := make(chan error, 1)
+	OnStored(c, func(err error) { stored <- err })
+	page := deltaAnswerT(t, c, map[string]any{"session_id": "s1", "turns": 2, "lazy_images": true})
+	if len(page.Items) == 0 || page.Items[len(page.Items)-1].ID != "i8" {
+		t.Fatalf("compact delta page = %+v", page)
+	}
+	h := deltaStored(t, st)
+	if !h.SummaryKnown || h.Summary != "refreshed summary" {
+		t.Fatalf("summary not refreshed before payload upgrade: %+v", h)
+	}
+	waitDelta(t, "the background payload upgrade", func() bool { return upgrades.Load() == 1 })
+	close(gate)
+	select {
+	case err := <-stored:
+		if err != nil {
+			t.Fatalf("payload upgrade store: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("payload upgrade never stored")
+	}
+	h = deltaStored(t, st)
+	if !h.SummaryKnown || h.Summary != "refreshed summary" {
+		t.Fatalf("payload upgrade cleared refreshed summary: %+v", h)
+	}
+}
+
+func TestHistorySyncHandoffFailureBacksOff(t *testing.T) {
+	c, host, node, base := newDeltaFixture(t)
+	st := newSummaryStore(base)
+	host.SetStore(st)
+	seedDeltaHistory(t, base, deltaItems(6), 100)
+	host.setSession(proto.Session{SessionID: "s1", Assistant: true, Rev: 100})
+	var clock atomic.Int64
+	clock.Store(time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC).UnixNano())
+	UseClock(c, func() time.Time { return time.Unix(0, clock.Load()) })
+	MarkProbed(c, "pc", "s1", time.Unix(0, clock.Load()))
+	var handoffFail atomic.Bool
+	handoffFail.Store(true)
+	node.setAnswer(func(_ context.Context, p Params) (any, error) {
+		if p.After == nil {
+			return nil, errors.New("full session.items unavailable")
+		}
+		return map[string]any{
+			"items":      []proto.Item{},
+			"history":    "h1",
+			"from_seq":   *p.After,
+			"to_seq":     *p.After,
+			"has_more":   false,
+			"more_after": false,
+		}, nil
+	})
+	node.setHandoffAnswer(func(context.Context, Params) (any, error) {
+		if handoffFail.Load() {
+			return nil, errors.New("handoff unavailable")
+		}
+		return map[string]any{"summary": "recovered summary"}, nil
+	})
+	sess := proto.Session{SessionID: "s1", Assistant: true, Rev: 100}
+	if err := c.Sync(t.Context(), st, "pc", sess); err != nil {
+		t.Fatalf("optional summary failure failed Sync: %v", err)
+	}
+	if !Retrying(c, "pc", "s1") {
+		t.Fatal("failed summary rebuild did not install retry backoff")
+	}
+	handoffs, reads := node.handoffCalls(), len(node.deltaCalls())
+	if handoffs != 1 || reads != 1 {
+		t.Fatalf("first Sync calls: handoff=%d reads=%d, want 1/1", handoffs, reads)
+	}
+	if err := c.Sync(t.Context(), st, "pc", sess); err != nil {
+		t.Fatal(err)
+	}
+	if node.handoffCalls() != handoffs || len(node.deltaCalls()) != reads {
+		t.Fatalf("backed-off Sync read the source again: handoff %d->%d reads %d->%d",
+			handoffs, node.handoffCalls(), reads, len(node.deltaCalls()))
+	}
+	handoffFail.Store(false)
+	clock.Store(clock.Load() + int64(2*time.Minute))
+	if err := c.Sync(t.Context(), st, "pc", sess); err != nil {
+		t.Fatal(err)
+	}
+	h := deltaStored(t, st)
+	if !h.SummaryKnown || h.Summary != "recovered summary" {
+		t.Fatalf("summary not rebuilt after backoff: %+v", h)
+	}
+	if Retrying(c, "pc", "s1") {
+		t.Fatal("retry backoff remained after summary recovered")
 	}
 }

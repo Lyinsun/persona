@@ -991,6 +991,32 @@ class CoreUIGovernanceTests(CommandCase):
                     self.assertIn(path + ":", error)
 
     @unittest.skipUnless(WEB_TS.is_file(), "requires the trusted Web TypeScript install")
+    def test_registered_text_marks_keep_their_binding_and_visibility(self):
+        path = "web/src/views/SidebarRows.tsx"
+        source = (ROOT / path).read_text(encoding="utf-8")
+
+        def seed():
+            for file in (path, web.SIDEBAR, placement.parity.WEB):
+                self.write(file, (ROOT / file).read_text(encoding="utf-8"))
+
+        self.on_main(seed)
+        self.git("merge", "-q", "main")
+        self.write(path, source.replace("{unarchivedCount}</span>", "<strong>{unarchivedCount}</strong></span>"))
+        self.commit("Restyle the text of a conversation count")
+        code, _, error = self.ui()
+        self.assertEqual(code, 0, error)
+        for removed in ("rowDisplay.machineBadge && ", "rowDisplay.secondaryHints && ",
+                        "data-ui-placement={NAV_CONVERSATION_ROW_MACHINE}",
+                        "data-ui-placement={NAV_CONVERSATION_ROW_SECONDARY_HINTS}"):
+            with self.subTest(removed=removed):
+                self.assertIn(removed, source)
+                self.write(path, source.replace(removed, "", 1))
+                self.commit("Remove a text mark binding or its display condition")
+                code, _, error = self.ui()
+                self.assertEqual(code, 1, error)
+                self.assertIn("row mark", error)
+
+    @unittest.skipUnless(WEB_TS.is_file(), "requires the trusted Web TypeScript install")
     def test_moved_row_mark_must_still_import_the_sidebar_placement(self):
         old = "web/src/views/assistant/AllChatsPopover.tsx"
         new = "web/src/views/assistant/history/AllChatsPopover.tsx"

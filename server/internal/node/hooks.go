@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/compaction"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/hooks"
 	"github.com/nwverse/persona/server/internal/hooks/hookwire"
@@ -53,6 +54,10 @@ func questionInteraction(in hookInput, ix *proto.Interaction) bool {
 // handleHook returns the JSON Claude Code should read from the hook's stdout, or nil to let the TUI decide;
 // errNodeGone when this node lost the hub before the phone answered.
 func (n *Node) handleHook(ctx context.Context, req sockRequest) (any, error) {
+	return n.handleHookWithResult(ctx, req, nil)
+}
+
+func (n *Node) handleHookWithResult(ctx context.Context, req sockRequest, attach func(string, string, any) any) (any, error) {
 	var in hookInput
 	if json.Unmarshal(req.Input, &in) != nil {
 		return nil, nil
@@ -87,6 +92,16 @@ func (n *Node) handleHook(ctx context.Context, req sockRequest) (any, error) {
 	}
 	if !req.ReportOnly {
 		switch in.HookEventName {
+		case "PreCompact":
+			if !req.Resume && in.AgentID == "" && validID(sid) && n.isAssistantSession(sid) {
+				st, ok := n.state.get(sid)
+				if guest, _, _, _, _ := n.guestSessionInfo(sid, in.Cwd); ok && !guest {
+					if !compaction.Capture(ctx, n.dir, sid, n.claudeTranscript(sid, true), st.CompactProfile) {
+						n.logger.Printf("pre-compaction checkpoint unavailable")
+					}
+				}
+			}
+			return nil, nil
 		case "Stop", "SessionStart":
 			n.receipts.Boundary(in.HookEventName, sid, string(in.AgentID), req.Resume)
 		case "PostToolUse", "PostToolUseFailure":
@@ -97,7 +112,11 @@ func (n *Node) handleHook(ctx context.Context, req sockRequest) (any, error) {
 				n.rememberTranscript(in)
 				n.notifyHookEvent(ctx, req, in, stopSig)
 			}
-			return n.receipts.Result(in.HookEventName, hooks.PermissionScope(in), string(in.ToolUseID), hooks.PermissionKey(in)), nil
+			out := n.receipts.Result(in.HookEventName, hooks.PermissionScope(in), string(in.ToolUseID), hooks.PermissionKey(in))
+			if attach != nil && in.HookEventName == "PostToolUse" && in.AgentID == "" && !req.Resume && n.peer != nil {
+				out = attach(sid, in.ToolName, out)
+			}
+			return out, nil
 		}
 	}
 	if n.peer == nil {

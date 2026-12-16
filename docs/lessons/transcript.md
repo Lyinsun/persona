@@ -491,6 +491,9 @@ step's creation time for completion. Cron iterations and heartbeat messages leav
 - Terminal Codex paginated history needs the database originator and CLI source to include its running turn. Keep the
   old-schema sidebar fallback, decode compressed rollout metadata as a stream, and bump the projection cache version
   when adding item types so existing history rebuilds instead of retaining dropped items (#17768).
+- A Codex desktop chat without a live subscription can report Working while its history projection still ends at the
+  previous turn. Read the latest stored assistant text from the active continuation's database key and send it as
+  live text. Keep the completed history on its append path so each update avoids rereading the full conversation (#33065).
 
 ## Antigravity can defer task completions until the next turn (#25468)
 

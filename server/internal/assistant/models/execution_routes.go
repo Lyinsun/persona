@@ -10,7 +10,6 @@ import (
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/requestrole"
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/extmgr"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -133,18 +132,10 @@ func (s *Component) ExecutionRoutes() {
 		}
 		name := r.PathValue("name")
 		differs, err := s.rotateChannelKey(r.Context(), name, in.Revision)
-		var se *extmgr.SecretError
+		var se *SecretResolutionError
 		switch {
 		case errors.As(err, &se):
-			// The provider did not give the value: the channel keeps the one it has, which goes on working (kept).
-			status := http.StatusServiceUnavailable
-			switch se.Code {
-			case "not_found", "refused", "no_provider", "not_reference":
-				status = http.StatusConflict
-			}
-			body := apierr.CodeBody(w, status, proto.CodeLauncherKeyUnresolved, err)
-			body["secret_code"], body["kept"] = se.Code, true
-			apierr.WriteBody(w, status, body)
+			writeKeyRefreshError(w, se, "", true)
 			return
 		case errors.Is(err, errChannelKeyManual):
 			apierr.Write(w, http.StatusBadRequest, i18n.Err("assistant-execution.err_rotate_manual", i18n.Args{"channel": name}))

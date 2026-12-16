@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -83,12 +82,8 @@ func newRestoreEnv(t *testing.T, lines ...string) *rsEnv {
 	fh.mu.Lock()
 	fh.model = map[string]any{"launcher": "claude", "model": "configured-model"}
 	fh.mu.Unlock()
-	path := filepath.Join(t.TempDir(), rsID+".jsonl")
-	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	n.mu.Lock()
-	n.paths[rsID] = path
+	path := writeRefusalTranscript(t, n, rsID, lines...)
 	n.mu.Unlock()
 	return &rsEnv{n: n, fh: fh, path: path}
 }
@@ -544,6 +539,7 @@ func TestRestoreModelCancelledDuringReads(t *testing.T) {
 // compactIdle leaves a process a send, a restore or the user's compaction holds, and one no longer listed.
 func TestCompactIdleTakesTurns(t *testing.T) {
 	e := newRestoreEnv(t, rsUser)
+	e.n.state.put(rsID, sessionState{IsMain: true})
 	p, c := rsProc(rsID)
 	e.setProc(p)
 	unlock := e.n.assistantLife.lock(rsID)

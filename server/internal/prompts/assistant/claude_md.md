@@ -10,7 +10,7 @@
 
 ## 你能访问的数据（优先用 persona 的 MCP 工具：快、结构化、不用找 token）
 
-{{if eq .CompactMode "none"}}{{else if eq .CompactMode "custom"}}{{.CompactCustom}}{{else}}{{template "assistant/compact_instructions" .}}{{end}}
+{{template "assistant/compact_auto" .}}
 
 {{if not .PromptRuntimeSlim}}旧名 `mcp__jarvis__X`/`jarvis_settings` 分别换 `mcp__persona__X`/`persona_settings`。
 

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/compaction"
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -381,8 +382,24 @@ func (n *Node) compactIdle(p *assistantProc) {
 		n.recycleTrippedCacheWarm(p)
 		return
 	}
+	// The life lock is already held. Recheck activity before releasing without a compact.
+	if !state.CompactProfile.Known() && !state.IsMain && !state.IsLeader && state.TaskID == "" {
+		n.reapIdleHeld(p.id, p, true)
+		return
+	}
+	command := n.assistantCompactCommand(p.id)
+	fresh, _ := n.state.get(p.id)
+	if fresh.CompactProfile == compaction.Discussion() {
+		if fresh.CompactInstructions == "" || !compaction.Capture(context.Background(), n.dir, p.id, n.claudeTranscript(p.id, true), fresh.CompactProfile) {
+			n.reapIdleHeld(p.id, p, true)
+			return
+		}
+	} else if !fresh.CompactProfile.Known() && !fresh.IsMain && !fresh.IsLeader && fresh.TaskID == "" {
+		n.reapIdleHeld(p.id, p, true)
+		return
+	}
 	n.forgetCacheWarm(p.id)
-	line, _ := json.Marshal(map[string]any{"type": "user", "message": map[string]any{"role": "user", "content": n.assistantCompactCommand(p.id)}})
+	line, _ := json.Marshal(map[string]any{"type": "user", "message": map[string]any{"role": "user", "content": command}})
 	if n.reload.Preparing() {
 		return
 	}
@@ -433,6 +450,8 @@ func (n *Node) compactIdle(p *assistantProc) {
 // connection did) a resident node hands its conversations over; any other node stops them and returns once they have
 // exited (stopAtConnectionEnd).
 func (n *Node) reapAssistants(ctx context.Context) {
+	prune := time.NewTicker(time.Hour)
+	defer prune.Stop()
 	t := time.NewTicker(time.Minute)
 	defer t.Stop()
 	for {
@@ -456,6 +475,9 @@ func (n *Node) reapAssistants(ctx context.Context) {
 			n.cacheWarmPool().close()
 			n.stopAtConnectionEnd(ids, spare)
 			return
+		case now := <-prune.C:
+			compaction.Prune(ctx, n.dir, now)
+			continue
 		case <-t.C:
 		}
 		n.sweepAssistants()
@@ -537,6 +559,10 @@ func (n *Node) reapIdleProcess(id string, p *assistantProc) {
 		return
 	}
 	defer unlock()
+	n.reapIdleHeld(id, p, false)
+}
+
+func (n *Node) reapIdleHeld(id string, p *assistantProc, skipped bool) {
 	now := time.Now()
 	subActive := p.agent == "claude" && n.hasRunningSubagent(id)
 	n.mu.Lock()
@@ -549,6 +575,9 @@ func (n *Node) reapIdleProcess(id string, p *assistantProc) {
 	p.mu.Lock()
 	attributable := p.attributable()
 	reap := p.reapableWith(now, subActive) && (!attributable || (!recovering && !hookActive))
+	if reap && skipped {
+		p.compacted = true
+	}
 	p.mu.Unlock()
 	if !reap {
 		n.mu.Unlock()
