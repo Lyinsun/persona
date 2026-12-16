@@ -74,19 +74,43 @@ func RenderKBGet(
 	recapActions func(id string, rc *kb.DayRecap) string,
 	recordingsAt func(kind, id string) string,
 ) string {
+	return renderSection(e, kind, d, section, limit, offset, loc, lang, reviewText, minutesActions, recapActions, recordingsAt, false)
+}
+
+func renderSection(
+	e *kb.Engine,
+	kind string,
+	d *kb.Detail,
+	section string,
+	limit, offset int,
+	loc *time.Location,
+	lang i18n.Lang,
+	reviewText string,
+	minutesActions func(id string, m *kb.Minutes) string,
+	recapActions func(id string, rc *kb.DayRecap) string,
+	recordingsAt func(kind, id string) string,
+	restricted bool,
+) string {
+	prefix := ""
+	switch section {
+	case "meta", "summary", "log", "messages", "compact":
+		if info := detailBody(e, kind, d, restricted); info != "" {
+			prefix = info + "\n"
+		}
+	}
 	switch section {
 	case "meta":
-		return FitKBGet(renderKBGetMeta(e, kind, d, reviewText), d.Path)
+		return FitKBGet(prefix+renderKBGetMeta(e, kind, d, reviewText), d.Path)
 	case "summary":
-		return FitKBGet(renderKBGetSummary(e, kind, d, limit, offset, minutesActions, recapActions), d.Path)
+		return FitKBGet(prefix+renderKBGetSummary(e, kind, d, limit, offset, minutesActions, recapActions), d.Path)
 	case "log":
-		return FitKBGet(renderKBGetLog(e, kind, d, limit, offset), d.Path)
+		return FitKBGet(prefix+renderKBGetLog(e, kind, d, limit, offset), d.Path)
 	case "messages":
-		return FitKBGet(renderKBGetMessages(kind, d, limit, offset, loc), d.Path)
+		return FitKBGet(prefix+renderKBGetMessages(kind, d, limit, offset, loc), d.Path)
 	case "compact":
-		return FitKBGet(renderKBGetCompact(e, kind, d, limit, reviewText, minutesActions, recapActions), d.Path)
+		return FitKBGet(prefix+renderKBGetCompact(e, kind, d, limit, reviewText, minutesActions, recapActions), d.Path)
 	default:
-		return renderKBGetFull(e, kind, d, limit, offset, loc, lang, reviewText, minutesActions, recapActions, recordingsAt)
+		return FitKBGet(renderKBGetFullRaw(e, kind, d, limit, offset, loc, lang, reviewText, minutesActions, recapActions, recordingsAt, restricted), d.Path)
 	}
 }
 
@@ -117,6 +141,9 @@ func RenderKBGetOutward(
 	recapActions func(id string, rc *kb.DayRecap) string,
 	recordingsAt func(kind, id string) string,
 ) string {
+	if kind == kb.KindRecording {
+		d = restrictedRecording(d)
+	}
 	return renderKBGetBoundedWithPath(e, kind, d, section, limit, maxBytes, offset, loc, lang, reviewText, minutesActions, recapActions, recordingsAt, true)
 }
 
@@ -161,13 +188,13 @@ func renderKBGetBoundedWithPath(
 		displayPath = ""
 	}
 	if (section == "" || section == "all") && limit == 0 {
-		raw := renderKBGetFullRaw(e, kind, d, 0, 0, loc, lang, reviewText, minutesActions, recapActions, recordingsAt)
+		raw := renderKBGetFullRaw(e, kind, d, 0, 0, loc, lang, reviewText, minutesActions, recapActions, recordingsAt, hideLocalPath)
 		if hideLocalPath {
 			raw = stripKBGetPathHeader(raw, d.Path)
 		}
 		return FitKBGetBounded(raw, displayPath, maxBytes, offset)
 	}
-	out := RenderKBGet(e, kind, d, section, limit, offset, loc, lang, reviewText, minutesActions, recapActions, recordingsAt)
+	out := renderSection(e, kind, d, section, limit, offset, loc, lang, reviewText, minutesActions, recapActions, recordingsAt, hideLocalPath)
 	if hideLocalPath {
 		out = stripKBGetPathHeader(out, d.Path)
 	}
@@ -188,21 +215,6 @@ func stripKBGetPathHeader(out, localPath string) string {
 	return strings.TrimLeft(out, "\n")
 }
 
-func renderKBGetFull(
-	e *kb.Engine,
-	kind string,
-	d *kb.Detail,
-	limit, offset int,
-	loc *time.Location,
-	lang i18n.Lang,
-	reviewText string,
-	minutesActions func(id string, m *kb.Minutes) string,
-	recapActions func(id string, rc *kb.DayRecap) string,
-	recordingsAt func(kind, id string) string,
-) string {
-	return FitKBGet(renderKBGetFullRaw(e, kind, d, limit, offset, loc, lang, reviewText, minutesActions, recapActions, recordingsAt), d.Path)
-}
-
 func renderKBGetFullRaw(
 	e *kb.Engine,
 	kind string,
@@ -214,9 +226,13 @@ func renderKBGetFullRaw(
 	minutesActions func(id string, m *kb.Minutes) string,
 	recapActions func(id string, rc *kb.DayRecap) string,
 	recordingsAt func(kind, id string) string,
+	restricted bool,
 ) string {
 	meta, folded := formatMetaJSON(kind, d)
 	var b strings.Builder
+	if info := detailBody(e, kind, d, restricted); info != "" {
+		b.WriteString(info + "\n")
+	}
 	review := reviewText
 	if review != "" && EstTokens(d.Summary)+EstTokens(string(meta))+EstTokens(review) > GetMaxTokens/2 {
 		b.WriteString(review)

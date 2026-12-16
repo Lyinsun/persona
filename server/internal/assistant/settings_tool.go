@@ -321,6 +321,9 @@ func (s *Service) allOwnSettings() []ownSetting {
 		s.offByDefaultBoolSetting("assistant.cross_space_borrow_enabled", "assistant-settings_tool.change_cross_space_borrow", getSet,
 			func(v *Settings) **bool { return &v.CrossSpaceBorrow }),
 		sidebarDerivedNavSetting(s, getSet),
+		// New key is absent from autonomy's autonomousOn map, so offByDefault stays off even under autonomous.
+		s.offByDefaultBoolSetting(settings.VisualEvidenceAnyPathKey, "assistant-settings_tool.change_visual_evidence_any_path", getSet,
+			func(v *Settings) **bool { return &v.VisualEvidenceAnyPath }),
 		s.promptSlimSetting(settings.PromptWorkerSlimKey, "assistant-settings_tool.change_prompt_worker_slim", getSet,
 			func(v *Settings) **bool { return &v.PromptWorkerSlim }),
 		s.promptDirectSetting(getSet),

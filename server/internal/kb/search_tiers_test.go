@@ -449,3 +449,48 @@ func TestDerivedQuotaBoundaries(t *testing.T) {
 		}
 	}
 }
+
+// Count visible matches beyond the rendered page, but never build an unbounded tool header.
+func TestSearchCoverageBounded(t *testing.T) {
+	e := testEngine(t, nil)
+	for i := range 60 {
+		if err := e.Store.PutItem(&Item{Kind: KindDoc, ID: fmt.Sprintf("doc-%03d", i), Title: "stubtoken"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, kind := range []string{"", KindDoc} {
+		_, n, ids, cut := e.SearchCoverageText("stubtoken", kind, false, 1, nil)
+		if n != 60 || len(ids) != 50 || !cut {
+			t.Fatalf("%q: count=%d ids=%d cut=%t", kind, n, len(ids), cut)
+		}
+	}
+	if err := e.Store.PutItem(&Item{Kind: KindEvent, ID: "legacy", Title: "calendartoken"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, n, ids, _ := e.SearchCoverageText("calendartoken", KindEvent, false, 10, nil); n != 1 || len(ids) != 0 {
+		t.Fatal(n, ids)
+	}
+}
+
+func TestSearchCoverageTextP95Budget(t *testing.T) {
+	e := buildTierPerfEngine(t)
+	for _, kind := range []string{"", KindTopic} {
+		samples := make([]time.Duration, 100)
+		for i := range samples {
+			start := time.Now()
+			text, n, ids, cut := e.SearchCoverageText(tierPerfTerm, kind, true, 10, nil)
+			samples[i] = time.Since(start)
+			if kind == "" && (!strings.Contains(text, "[original]") || !strings.Contains(text, "[derived]")) {
+				t.Fatal("a full layer starved the other layer")
+			}
+			if !cut || n != 500 || len(ids) > 50 || len(text) > 8192 || strings.Count(text, "\n") != 10 {
+				t.Fatalf("kind=%q count=%d ids=%d bytes=%d cut=%t", kind, n, len(ids), len(text), cut)
+			}
+		}
+		p95 := tierP95(samples)
+		t.Logf("SearchCoverageText kind=%q samples=%d p95=%s", kind, len(samples), p95)
+		if p95 > 100*time.Millisecond {
+			t.Fatalf("coverage P95 exceeded 100ms: %s", p95)
+		}
+	}
+}

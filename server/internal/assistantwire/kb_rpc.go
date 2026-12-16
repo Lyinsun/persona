@@ -122,11 +122,13 @@ type KBConflict struct {
 }
 
 type KBListParams struct {
-	Kind   KBEntityKind `json:"kind"`
-	Tag    string       `json:"tag,omitempty"`
-	Limit  int          `json:"limit,omitempty"`  // default 30, at most 200
-	Offset int          `json:"offset,omitempty"` // default 0; pages reflect the current ranking, without a snapshot
-	Since  string       `json:"since,omitempty"`  // RFC 3339: only entities updated at or after it
+	BodyState       []string     `json:"body_state,omitempty"`
+	IncludeUntitled bool         `json:"include_untitled,omitempty"`
+	Kind            KBEntityKind `json:"kind"`
+	Tag             string       `json:"tag,omitempty"`
+	Limit           int          `json:"limit,omitempty"`  // default 30, at most 200
+	Offset          int          `json:"offset,omitempty"` // default 0; pages reflect the current ranking, without a snapshot
+	Since           string       `json:"since,omitempty"`  // RFC 3339: only entities updated at or after it
 }
 
 type KBListResult struct {

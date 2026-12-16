@@ -41,6 +41,9 @@ const (
 	// TerminalCooldownKey is the terminal-model-unavailable cooldown document (#32524); the resolved config and
 	// validation live in internal/assistant/models.
 	TerminalCooldownKey = "assistant.model_terminal_cooldown"
+	// VisualEvidenceAnyPathKey permits task_review screenshot paths anywhere on the manager host after the
+	// content/size/symlink/credential checks. Default off; the historical fixed roots stay the default.
+	VisualEvidenceAnyPathKey = "assistant.visual_evidence_any_path"
 )
 
 // promptSlimTierNote ends the catalog entry of each prompt-slimming switch (autonomy.PromptSlimSetting).
@@ -505,6 +508,15 @@ var managerCatalog = sync.OnceValue(func() map[string]assistantwire.Setting {
 				"and Local tabs with origin filters, inline derived work popovers, and session lineage links across connected clients. " +
 				"Display only: no conversations, to-dos, or sessions are altered",
 			Value: "true or false",
+		},
+		VisualEvidenceAnyPathKey: {
+			Title: i18n.T(i18n.Default, "assistant-settings_tool.title_visual_evidence_any_path"),
+			About: "off (the default): task_review screenshot paths are limited to the task agent workspace, the hub artifact root " +
+				"and the manager scratch directory. on: any absolute path on this computer is admitted after magic-byte image checks " +
+				"(PNG, JPEG, WebP, GIF, BMP), the 5 MiB cap, symlink/directory/empty-file refusal and credential-location denial " +
+				"(.ssh, .env, keys/certificates, the Persona data directory except its assistant scratch tree). Validated bytes are " +
+				"copied into the task's private evidence store",
+			Value: "true or false (default false)",
 		},
 		"assistant.meeting_attendance_default": {
 			Title: "Persona in recorded meetings",
@@ -1241,6 +1253,7 @@ var CardTitleKeys = map[string]string{
 	"assistant.memory_extension_standing_bytes":     "title_memory_extension_standing_bytes",
 	"assistant.recent_task_chats":                   "title_recent_task_chats",
 	"assistant.sidebar_derived_nav":                 "title_sidebar_derived_nav",
+	VisualEvidenceAnyPathKey:                        "title_visual_evidence_any_path",
 	"assistant.admission":                           "title_admission",
 	"tasks.trust":                                   "title_task_trust",
 	"assistant.dashboards":                          "title_dashboards",

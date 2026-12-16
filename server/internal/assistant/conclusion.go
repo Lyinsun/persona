@@ -15,6 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistant/todo/projection"
+	"github.com/nwverse/persona/server/internal/assistant/visualevidence"
 	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -292,7 +293,7 @@ func (s *Service) decisionConclusionCard(ctx context.Context, t Todo, a acceptAs
 	}
 	hasVisual := visual.HasAny() && visualEvidenceSummary(l, visual) != ""
 	if hasVisual {
-		visualCue = visualEvidenceMetaCue(l, visual)
+		visualCue = visualevidence.MetaCue(l, visualEvidenceSummary(l, visual))
 	}
 	originShort := decisionOriginShort(l, loc, &a)
 
@@ -350,7 +351,7 @@ func (s *Service) decisionConclusionCard(ctx context.Context, t Todo, a acceptAs
 	}
 	switch {
 	case hasVisual:
-		detailsTitle = visualEvidencePanelTitle(l, visual, hasFollowUpSection)
+		detailsTitle = visualevidence.PanelTitle(l, visualEvidenceSummary(l, visual), hasFollowUpSection)
 	case hasFollowUpSection:
 		detailsTitle = i18n.T(l, "assistant-reports.decision_details_with_send_title")
 	}

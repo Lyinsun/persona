@@ -198,6 +198,9 @@ func (c *Component) kbBarePutDoc(context.Context, json.RawMessage) (*kbwire.DocW
 
 func (c *Component) kbListRPC(ctx context.Context, list assistantwire.KBListParams) (*assistantwire.KBListResult, error) {
 	const method = assistantwire.MethodKBList
+	if !kbwire.ValidBodyFilter(list.BodyState) {
+		return nil, kbInvalidParams(method, "invalid body_state filter")
+	}
 	if !list.Kind.Valid() || list.Limit < 0 || list.Limit > 200 || list.Offset < 0 {
 		return nil, kbInvalidParams(method, "kind must name an entity kind; limit must be between 0 and 200; offset must be nonnegative")
 	}
@@ -215,7 +218,7 @@ func (c *Component) kbListRPC(ctx context.Context, list assistantwire.KBListPara
 	if err != nil {
 		return nil, kbRPCError(err)
 	}
-	all := e.List(list.Kind.String(), "")
+	all := e.ListByBodyState(list.Kind.String(), "", list.IncludeUntitled, list.BodyState)
 	items := kb.Tagged(all, list.Tag)
 	if list.Kind == kb.KindDoc {
 		grant := c.kbRPCReaderGrant(ctx)

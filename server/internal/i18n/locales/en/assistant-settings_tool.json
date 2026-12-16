@@ -298,6 +298,8 @@
   "title_recent_task_chats": "Show scheduled task chats in Recent",
   "change_recent_task_chats": "“Show scheduled task chats in Recent”: {before} → {after}",
   "title_sidebar_derived_nav": "Separate chats and work in the sidebar",
+  "title_visual_evidence_any_path": "Allow any local image path for decision screenshots",
+  "change_visual_evidence_any_path": "Allow arbitrary local image paths for visual evidence: {before} → {after}",
   "change_sidebar_derived_nav": "“Separate chats and work in the sidebar”: {before} → {after}",
   "title_standing_authorizations": "Standing authorizations",
   "title_meeting_transcription_default": "Meeting transcription",
