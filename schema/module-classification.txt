@@ -747,6 +747,7 @@ go server/internal/node/readonlyguard core
 go server/internal/node/runtimeextras core
 go server/internal/node/screenport core
 go server/internal/node/sessionsearch core
+go server/internal/node/startreceipt core
 go server/internal/node/subagentlife core
 go server/internal/node/subagentlife/integration core
 go server/internal/node/t3codestatus core

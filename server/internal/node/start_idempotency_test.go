@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/startreceipt"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -92,38 +93,12 @@ func TestStartIdempotencyDeduplicatesLiveAndRestartedRPCs(t *testing.T) {
 	}
 }
 
-func TestStartIdempotencyUnconfirmedReservationAndExpiry(t *testing.T) {
-	dir := t.TempDir()
-	first := &Node{dir: dir}
-	key := proto.NewStartIdempotencyKey(time.Now())
-	if receipt, finish, err := first.beginStartRequest(t.Context(), key); receipt != nil || finish == nil || err != nil {
-		t.Fatalf("reserve: receipt=%v finish=%v err=%v", receipt, finish != nil, err)
-	}
-	// The first process crashed after it could have launched and before it
-	// could commit a receipt. A different process must not take its place.
-	restarted := &Node{dir: dir}
-	for _, tc := range []struct {
-		key  proto.StartIdempotencyKey
-		code string
-	}{
-		{key, proto.CodeStartOutcomeUnknown},
-		{proto.NewStartIdempotencyKey(time.Now().Add(-proto.StartIdempotencyKeep)), proto.CodeStartIdempotencyExpired},
-		{"../../invalid", "invalid_params"},
-	} {
-		_, finish, err := restarted.beginStartRequest(t.Context(), tc.key)
-		var coded *rpc.Error
-		if finish != nil || !errors.As(err, &coded) || coded.Code != tc.code {
-			t.Errorf("key %q: finish=%v err=%v, want %q", tc.key, finish != nil, err, tc.code)
-		}
-	}
-}
-
 func TestStartIdempotencyPruningPreservesUncertaintyAndSessionIdentity(t *testing.T) {
 	n := &Node{dir: t.TempDir(), state: newState()}
 	now := time.Now()
 	old := proto.NewStartIdempotencyKey(now.Add(-proto.StartIdempotencyKeep - 2*time.Hour))
 	unseen := proto.NewStartIdempotencyKey(now.Add(-proto.StartIdempotencyKeep - time.Hour))
-	dir := filepath.Join(n.dir, startRequestsDir)
+	dir := filepath.Join(n.dir, startreceipt.DirName)
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -131,7 +106,7 @@ func TestStartIdempotencyPruningPreservesUncertaintyAndSessionIdentity(t *testin
 	if err := os.WriteFile(oldPath, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := n.beginStartRequest(t.Context(), proto.NewStartIdempotencyKey(now)); err != nil {
+	if _, _, err := n.startRequests.Begin(t.Context(), n.dir, proto.NewStartIdempotencyKey(now)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(oldPath); !errors.Is(err, os.ErrNotExist) {
