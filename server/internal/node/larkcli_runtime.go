@@ -105,7 +105,11 @@ func (n *Node) serveLarkCLIApproval(w http.ResponseWriter, r *http.Request, key 
 		ix := proto.Interaction{SessionID: key.session, Cwd: in.Cwd, ExecutionCwd: in.Cwd, Kind: proto.IxPermission, ToolName: callTitle(cfg.Gates, c), CreatedAt: time.Now().UTC(), ExpiresAt: time.Now().Add(nodeclient.HookTimeout).UTC()}
 		ix.ToolInput, _ = json.Marshal(map[string]any{"command": command})
 		ix.GatedCommand = summarizeGatedCommand(cfg.Gates, v, command)
-		ix.Summary = larkSummaryWithContext(cfg.Gates, []larkCall{c}, n.larkCardContexts(r.Context(), cfg, []larkCall{c}), lang)
+		contexts := n.larkCardContexts(r.Context(), cfg, []larkCall{c})
+		ix.Summary = larkSummaryWithContext(cfg.Gates, []larkCall{c}, contexts, lang)
+		if known {
+			ix.MessagePreview = larkMessagePreviewForCalls(cfg, []larkCall{c}, contexts)
+		}
 		ix.WriteOperation = larkKnownWrite(c)
 		ix.OutwardWrite = !known || larkCallOutwardWrite(cfg.Gates, c)
 		describeLarkDownloadApproval(&ix, cfg.Gates, v, command, false, lang)

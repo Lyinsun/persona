@@ -48,7 +48,7 @@ func StripNodeOwnedFields(ix proto.Interaction) proto.Interaction {
 	ix.NoHandBack = false
 	ix.OutwardWrite = ix.OutwardWrite && ix.Kind == proto.IxPermission
 	if ix.Kind != proto.IxPermission {
-		ix.GatedCommand = nil
+		ix.GatedCommand, ix.MessagePreview = nil, nil
 	}
 	ix.DecisionClass, ix.ContextView, ix.ReadOnlyCommand = "", nil, false
 	ix = ix.WithoutQuestionBodies()

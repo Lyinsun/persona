@@ -131,6 +131,7 @@ func (n *Node) larkCheckOutcome(ctx context.Context, session, cwd, command strin
 	// manager's exact-call continuation fingerprint.
 	ix.ExecutionCwd = cwd
 	ix.OutwardWrite = false
+	ix.MessagePreview = nil // only the node's own parse of this command may fill it
 	cfg := n.assistantLark(ctx)
 	if slices.ContainsFunc(cfg.Gates, func(g proto.CommandGate) bool { return g.Auth != nil }) {
 		n.gates() // the proxy goes by this Node's config from now on (a resident node's next connection)
@@ -421,6 +422,7 @@ func (n *Node) larkCheckOutcome(ctx context.Context, session, cwd, command strin
 			}
 			ix.WriteOperation = knownGateWrite || slices.ContainsFunc(v.calls, larkKnownWrite)
 			ix.OutwardWrite = wholeCommandOutwardWrite(cfg.Gates, v, write, title)
+			ix.MessagePreview = n.larkMessagePreviewForVerdict(ctx, cfg, v)
 			describeLarkDownloadApproval(&ix, cfg.Gates, v, command, write, i18n.From(ctx))
 			if gatewayTier2 != nil && strings.TrimSpace(ix.Summary) == "" {
 				ix.Summary = i18n.T(i18n.From(ctx), "node-larkgate.gateway_approval_needed")
@@ -491,6 +493,9 @@ func (n *Node) larkCheckOutcome(ctx context.Context, session, cwd, command strin
 		}
 		return larkCheckOutcome{decision: "allow", reason: "读操作"}, nil
 	}
+	if outcome, ok := n.tryAutoApproveLarkSelfDM(ctx, cfg, session, mode, origin, command, confirmWrites, gatewayTier2 != nil, v, ask, covered, bypassed); ok {
+		return outcome, nil
+	}
 	title := callTitle(cfg.Gates, ask[0])
 	ix.Kind, ix.ToolName = proto.IxPermission, cmp.Or(title, "Bash")
 	ix.GatedCommand = summarizeGatedCommand(cfg.Gates, v, command)
@@ -498,7 +503,11 @@ func (n *Node) larkCheckOutcome(ctx context.Context, session, cwd, command strin
 	if ix.GatedCommand.Risk == proto.GatedCommandUnknown {
 		ix.Summary = gatedCommandFallback(lang, ix.GatedCommand, command)
 	} else {
-		ix.Summary = larkSummaryWithContext(cfg.Gates, ask, n.larkCardContexts(ctx, cfg, ask), lang)
+		contexts := n.larkCardContexts(ctx, cfg, ask)
+		ix.Summary = larkSummaryWithContext(cfg.Gates, ask, contexts, lang)
+		if larkPreviewVerdictEligible(v) && len(ask) == 1 && ask[0].Gate == v.calls[0].Gate && larkPreviewCallStatic(ask[0]) {
+			ix.MessagePreview = larkMessagePreviewForCalls(cfg, ask, contexts)
+		}
 	}
 	ix.WriteOperation = slices.ContainsFunc(ask, larkKnownWrite)
 	remember := ask
@@ -569,6 +578,7 @@ func (n *Node) confirmCustomRule(
 	}
 	ix.WriteOperation = knownGateWrite || slices.ContainsFunc(v.calls, larkKnownWrite)
 	ix.OutwardWrite = wholeCommandOutwardWrite(cfg.Gates, v, write, title)
+	ix.MessagePreview = n.larkMessagePreviewForVerdict(ctx, cfg, v)
 	out, err := n.confirmLark(ctx, session, ix, nil, confirmWrites, title)
 	if err != nil || out.decision != "allow" {
 		return out, err
@@ -859,13 +869,20 @@ func (n *Node) confirmLark(ctx context.Context, session string, ix proto.Interac
 }
 
 func larkCallHasVoiceHardBlocks(cfg proto.AssistantLark, c larkCall) bool {
-	if c.CLI || c.Gate < 0 || c.Gate >= len(cfg.Gates) || cfg.Gates[c.Gate].Auth == nil || c.relFile || c.fileBody || c.dataInQuery || c.queryUnknown {
+	if c.relFile || c.fileBody || c.dataInQuery || c.queryUnknown || c.unverified || c.opaqueBody {
 		return false
 	}
-	if kind, _, _ := larkMessageTarget(c); kind == "" {
+	if c.CLI {
+		text, ok := extractLarkCLIMessageText(c)
+		if !ok || strings.TrimSpace(text) == "" {
+			return false
+		}
+		return len(voicelint.LintMessage(text, voicelint.WithHardBlocksOnly()).HardBlocks) > 0
+	}
+	if c.Gate < 0 || c.Gate >= len(cfg.Gates) || cfg.Gates[c.Gate].Auth == nil {
 		return false
 	}
-	_, text, ok := editableTextFields(c.Body)
+	text, ok := extractLarkHTTPMessageText(c)
 	if !ok || strings.TrimSpace(text) == "" {
 		return false
 	}

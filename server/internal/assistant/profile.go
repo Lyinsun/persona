@@ -117,8 +117,11 @@ type Settings struct {
 	PromptWorkerSlim           *bool `json:"prompt_worker_slim,omitempty"`
 	// ApprovalMirrorMain shows eligible non-main assistant permission cards in Main too. Nil is on;
 	// changing it applies to new cards, and every existing copy still resolves with its authoritative card.
-	ApprovalMirrorMain   *bool `json:"approval_mirror_main,omitempty"`
-	ApprovalPlainExplain *bool `json:"approval_plain_explain,omitempty"`
+	ApprovalMirrorMain            *bool `json:"approval_mirror_main,omitempty"`
+	ApprovalPlainExplain          *bool `json:"approval_plain_explain,omitempty"`
+	ApprovalInlinePreview         *bool `json:"approval_inline_preview,omitempty"`
+	ApprovalInlinePreviewMaxChars *int  `json:"approval_inline_preview_max_chars,omitempty"`
+	LarkSelfDMAutoApprove         *bool `json:"lark_self_dm_auto_approve,omitempty"`
 	// ApprovalMirrorTools replaces the write-tool allowlist for new main-conversation and direct-bot
 	// copies. Nil uses the default; an empty list disables both routes. Existing copies still finish.
 	ApprovalMirrorTools    *[]string `json:"approval_mirror_tools,omitempty"`
@@ -856,27 +859,8 @@ func persistentOwnerActionCardsOn(v Settings) bool {
 	return v.PersistentOwnerActionCards != nil && *v.PersistentOwnerActionCards
 }
 
-// ownerApprovalPhrases returns the exact affirmative replies in effect. Nil
-// means the documented defaults; an explicitly empty list disables chat
-// approval without touching ordinary Allow/Deny cards or existing grants.
 func ownerApprovalPhrases(v Settings) ([]string, error) {
-	phrases := v.OwnerApprovalPhrases
-	if phrases == nil {
-		phrases = defaultOwnerApprovalPhrases
-	}
-	seen := map[string]bool{}
-	out := make([]string, 0, len(phrases))
-	if len(phrases) > 8 {
-		return nil, errors.New("owner_reply_approval_phrases accepts at most 8 phrases")
-	}
-	for _, phrase := range phrases {
-		if phrase == "" || strings.TrimSpace(phrase) != phrase || len([]rune(phrase)) > 32 || seen[phrase] {
-			return nil, errors.New("owner_reply_approval_phrases must contain unique, trimmed phrases of 1–32 characters")
-		}
-		seen[phrase] = true
-		out = append(out, phrase)
-	}
-	return out, nil
+	return settings.OwnerApprovalPhrasesWithDefaults(v.OwnerApprovalPhrases, defaultOwnerApprovalPhrases)
 }
 
 func ownerApprovalPhrase(v Settings, text string) bool {
@@ -884,36 +868,11 @@ func ownerApprovalPhrase(v Settings, text string) bool {
 		return false
 	}
 	phrases, err := ownerApprovalPhrases(v)
-	if err != nil {
-		return false // invalid persisted configuration fails closed
-	}
-	text = ownerApprovalFoldLatin(strings.TrimSpace(text))
-	for _, phrase := range phrases {
-		if text == ownerApprovalFoldLatin(phrase) {
-			return true
-		}
-	}
-	return false
-}
-
-// ownerApprovalFoldLatin folds ASCII Latin capitals only. Unicode simple
-// folding would make distinct non-Latin code points (for example long s and s)
-// authorize one another, which is broader than an exact reply.
-func ownerApprovalFoldLatin(text string) string {
-	return strings.Map(func(r rune) rune {
-		if r >= 'A' && r <= 'Z' {
-			return r + ('a' - 'A')
-		}
-		return r
-	}, text)
+	return err == nil && settings.OwnerApprovalPhrase(phrases, text)
 }
 
 func ownerApprovalPhrasesForView(v Settings) []string {
-	phrases, err := ownerApprovalPhrases(v)
-	if err != nil {
-		return v.OwnerApprovalPhrases
-	}
-	return phrases
+	return settings.OwnerApprovalPhrasesForView(v.OwnerApprovalPhrases, defaultOwnerApprovalPhrases)
 }
 
 func (s *Service) interjectBackground(ctx context.Context) bool {
@@ -1267,11 +1226,14 @@ type assistantView struct {
 	SupervisedTasksQuietUnread bool               `json:"supervised_tasks_quiet_unread"`
 	// InternalFleetAutonomy is manager.json's assistant.internal_fleet_autonomy in effect (read only: the settings
 	// page shows the switch's state here, and only PUT /api/v1/settings/fleet-autonomy changes it).
-	InternalFleetAutonomy     bool     `json:"internal_fleet_autonomy"`
-	ApprovalPlainExplain      bool     `json:"approval_plain_explain"`
-	PromptWorkerSlim          bool     `json:"prompt_worker_slim"`
-	ApprovalMirrorMain        bool     `json:"approval_mirror_main"`
-	ApprovalMirrorTools       []string `json:"approval_mirror_tools"`
+	InternalFleetAutonomy         bool     `json:"internal_fleet_autonomy"`
+	ApprovalInlinePreview         bool     `json:"approval_inline_preview"`
+	ApprovalInlinePreviewMaxChars int      `json:"approval_inline_preview_max_chars"`
+	ApprovalPlainExplain          bool     `json:"approval_plain_explain"`
+	PromptWorkerSlim              bool     `json:"prompt_worker_slim"`
+	ApprovalMirrorMain            bool     `json:"approval_mirror_main"`
+	LarkSelfDMAutoApprove         bool     `json:"lark_self_dm_auto_approve"`
+	ApprovalMirrorTools           []string `json:"approval_mirror_tools"`
 	IdleAutoCompact           bool     `json:"idle_auto_compact"`
 	IdleAutoCompactMinutes    int      `json:"idle_auto_compact_minutes"`
 	IdleAutoCompactTokens     int      `json:"idle_auto_compact_tokens"`
@@ -1466,12 +1428,15 @@ func (s *Service) viewWithSettingsAndTopics(ctx context.Context, v Settings, wit
 	policy := supervisionDigestPolicyOf(v)
 	staleThresholds := staleTodoThresholdsOf(v)
 	out := assistantView{MachineHandoffs: machineHandoffs && sp == "", WorkspaceNamingVersion: workspacenaming.Version, EffectiveWorkspaceRules: effectiveRules, SystemDefaults: new(workspacenaming.Defaults()), Settings: v, Manager: s.managerIdentity(), PermissionDefaults: s.permissionDefaults(), Conversations: []proto.Session{}, NotesEffective: s.notes(ctx), MainTasksQuiet: quietOn(v.MainTasksQuiet), SupervisedTasksQuietUnread: v.supervisedTasksQuietUnreadOn(),
-		InternalFleetAutonomy: s.hello(ctx).Assistant.InternalFleetAutonomy,
-		TodoReadMetadata:      todoReadMetadataOf(v),
-		ApprovalPlainExplain:  v.ApprovalPlainExplain != nil && *v.ApprovalPlainExplain,
-		PromptWorkerSlim:      autonomy.BoolSetting(v.OrchestrationPolicy, settings.PromptWorkerSlimKey, v.PromptWorkerSlim),
-		ApprovalMirrorMain:    quietOn(v.ApprovalMirrorMain),
-		ApprovalMirrorTools:   approvalMirrorToolNames(v),
+		InternalFleetAutonomy:         s.hello(ctx).Assistant.InternalFleetAutonomy,
+		TodoReadMetadata:              todoReadMetadataOf(v),
+		ApprovalPlainExplain:          v.ApprovalPlainExplain != nil && *v.ApprovalPlainExplain,
+		PromptWorkerSlim:              autonomy.BoolSetting(v.OrchestrationPolicy, settings.PromptWorkerSlimKey, v.PromptWorkerSlim),
+		ApprovalMirrorMain:            quietOn(v.ApprovalMirrorMain),
+		ApprovalInlinePreview:         quietOn(v.ApprovalInlinePreview),
+		ApprovalInlinePreviewMaxChars: proto.ApprovalInlinePreviewMaxChars(v.ApprovalInlinePreviewMaxChars),
+		LarkSelfDMAutoApprove:         v.LarkSelfDMAutoApprove != nil && *v.LarkSelfDMAutoApprove,
+		ApprovalMirrorTools:           approvalMirrorToolNames(v),
 		StartRequestedTasks:   quietOn(v.StartRequestedTasks), RecordingDays: recordingAudioDaysOf(v), RecordingAudioDays: recordingAudioDaysOf(v),
 		HerdrTerminalReclaim:      quietOn(v.HerdrTerminalReclaim),
 		HerdrTerminalGraceMinutes: herdrTerminalGraceMinutes(v),

@@ -42,3 +42,11 @@ func plainProfileGET(r *http.Request) bool {
 	q := r.URL.Query()
 	return r.Method == http.MethodGet && (len(q) == 0 || len(q) == 1 && q.Has("manager"))
 }
+
+// ZoneWritten preserves a picked timezone during device synchronization. An empty zone changes nothing.
+func ZoneWritten(saved string, savedPicked *bool, zone string, picked *bool) string {
+	if zone == "" || (picked == nil && savedPicked != nil && *savedPicked) {
+		return saved
+	}
+	return zone
+}

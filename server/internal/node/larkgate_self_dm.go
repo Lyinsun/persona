@@ -1,0 +1,575 @@
+package node
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"net/url"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/voicelint"
+	"mvdan.cc/sh/v3/syntax"
+)
+
+const larkSelfDMVerifyTimeout = 2 * time.Second
+
+type larkSelfDMChat struct {
+	ChatType string
+}
+
+type larkSelfDMChatMembers struct {
+	Users     []string
+	Bots      int
+	UserTotal int
+	BotTotal  int
+	HasMore   bool
+	Truncated bool
+}
+
+type larkSelfDMVerifier interface {
+	SelfOpenID(ctx context.Context) (string, error)
+	GetChat(ctx context.Context, chatID string) (larkSelfDMChat, error)
+	ListChatMembers(ctx context.Context, chatID string) (larkSelfDMChatMembers, error)
+	GetMessageChatID(ctx context.Context, messageID string) (string, error)
+}
+
+var larkSelfDMNewVerifier = func(_ *Node, cfg proto.AssistantLark) larkSelfDMVerifier {
+	return &cliLarkSelfDMVerifier{cfg: cfg}
+}
+
+func (n *Node) tryAutoApproveLarkSelfDM(
+	ctx context.Context,
+	cfg proto.AssistantLark,
+	session, mode, origin, command string,
+	confirmWrites, hasGatewayTier2 bool,
+	v larkVerdict,
+	ask, covered, bypassed []larkCall,
+) (larkCheckOutcome, bool) {
+	if !cfg.LarkSelfDMAutoApprove || confirmWrites || origin == originInbox || mode == proto.ModePlan || hasGatewayTier2 {
+		return larkCheckOutcome{}, false
+	}
+	// Classification can omit harmless commands; self-DM approval requires one standalone call.
+	tree, err := syntax.NewParser().Parse(strings.NewReader(command), "")
+	if err != nil || len(tree.Stmts) != 1 {
+		return larkCheckOutcome{}, false
+	}
+	stmt := tree.Stmts[0]
+	call, ok := stmt.Cmd.(*syntax.CallExpr)
+	if !ok || stmt.Background || stmt.Coprocess || stmt.Negated || len(stmt.Redirs) != 0 || len(call.Assigns) != 0 {
+		return larkCheckOutcome{}, false
+	}
+	if v.deny != "" || v.other || v.unparsed || v.unknown || v.unsure || v.dynamic || v.executableEnv || len(v.unread) > 0 {
+		return larkCheckOutcome{}, false
+	}
+	if len(v.calls) != 1 || len(ask) != 1 || len(covered) != 0 || len(bypassed) != 0 {
+		return larkCheckOutcome{}, false
+	}
+	c := v.calls[0]
+	if larkDecision(cfg, c) == "deny" || larkCallHasVoiceHardBlocks(cfg, c) {
+		return larkCheckOutcome{}, false
+	}
+	if c.unverified || c.queryUnknown || c.dataInQuery || c.fileBody || c.opaqueBody || c.relFile {
+		return larkCheckOutcome{}, false
+	}
+	text, ok := extractLarkMessageText(c)
+	if !ok || strings.TrimSpace(text) == "" {
+		return larkCheckOutcome{}, false
+	}
+	if len(voicelint.LintMessage(text, voicelint.WithHardBlocksOnly()).HardBlocks) > 0 {
+		return larkCheckOutcome{}, false
+	}
+	if !n.verifyLarkSelfDM(ctx, cfg, c) {
+		return larkCheckOutcome{}, false
+	}
+	n.grantGateCalls(cfg, session, []larkCall{c}, proto.LarkLetThrough{Kind: proto.LarkThroughBypass})
+	return larkCheckOutcome{
+		decision:   "allow",
+		reason:     "Verified 1:1 Lark self-DM is auto-approved by settings.",
+		reasonCode: "lark_self_dm_auto_approve",
+	}, true
+}
+
+func (n *Node) verifyLarkSelfDM(ctx context.Context, cfg proto.AssistantLark, c larkCall) bool {
+	kind, targetChatID, targetMsgID, ok := extractLarkSelfDMTarget(c)
+	if !ok {
+		return false
+	}
+	verifier := larkSelfDMNewVerifier(n, cfg)
+	if verifier == nil {
+		return false
+	}
+	verifyCtx, cancel := context.WithTimeout(ctx, larkSelfDMVerifyTimeout)
+	defer cancel()
+
+	// Step 1: Resolve authoritative authenticated user open_id.
+	selfOpenID, err := verifier.SelfOpenID(verifyCtx)
+	if err != nil || !validLarkOpenID(selfOpenID) {
+		return false
+	}
+	if kind == "reply" {
+		if targetMsgID == "" {
+			return false
+		}
+		msgChatID, err := verifier.GetMessageChatID(verifyCtx, targetMsgID)
+		if err != nil || !safeGatePathID(msgChatID) || !strings.HasPrefix(msgChatID, "oc_") {
+			return false
+		}
+		if targetChatID != "" && msgChatID != targetChatID {
+			return false
+		}
+		targetChatID = msgChatID
+	}
+	if !safeGatePathID(targetChatID) || !strings.HasPrefix(targetChatID, "oc_") {
+		return false
+	}
+
+	// Step 2: Verify the target chat is strictly p2p.
+	chat, err := verifier.GetChat(verifyCtx, targetChatID)
+	if err != nil || chat.ChatType != "p2p" {
+		return false
+	}
+
+	// Step 3: Verify the p2p chat has zero bots and exactly one user matching selfOpenID.
+	members, err := verifier.ListChatMembers(verifyCtx, targetChatID)
+	if err != nil || members.HasMore || members.Truncated {
+		return false
+	}
+	if members.Bots != 0 || members.BotTotal != 0 {
+		return false
+	}
+	if len(members.Users) != 1 || (members.UserTotal > 0 && members.UserTotal != 1) {
+		return false
+	}
+	return members.Users[0] == selfOpenID
+}
+
+func extractLarkSelfDMTarget(c larkCall) (kind, chatID, messageID string, ok bool) {
+	if c.CLI {
+		if !hasExplicitLarkCLIUserActor(c.Args) {
+			return "", "", "", false
+		}
+		switch c.Path {
+		case "/im/+messages-send":
+			if flagValue(c.Args, "--open-id") != "" || flagValue(c.Args, "--user-id") != "" || flagValue(c.Args, "--email") != "" || flagValue(c.Args, "--union-id") != "" {
+				return "", "", "", false
+			}
+			cid := flagValue(c.Args, "--chat-id")
+			if cid != "" && safeGatePathID(cid) && strings.HasPrefix(cid, "oc_") {
+				return "send", cid, "", true
+			}
+			return "", "", "", false
+		case "/im/+messages-reply":
+			mid := flagValue(c.Args, "--message-id")
+			if !safeGatePathID(mid) || !strings.HasPrefix(mid, "om_") {
+				return "", "", "", false
+			}
+			return "reply", "", mid, true
+		}
+		if c.Method == "POST" {
+			return extractOpenAPIMessageTarget(c.Path, c.Query, c.Body)
+		}
+		return "", "", "", false
+	}
+	if c.Method == "POST" && strings.Trim(c.Path, "/") == "open-apis/im/v1/messages" {
+		return extractOpenAPIMessageTarget("/"+strings.Trim(c.Path, "/"), c.Query, c.Body)
+	}
+	k, cid, mid := larkMessageTarget(c)
+	switch k {
+	case "send":
+		if safeGatePathID(cid) && strings.HasPrefix(cid, "oc_") {
+			return "send", cid, "", true
+		}
+	case "reply":
+		if safeGatePathID(mid) {
+			return "reply", cid, mid, true
+		}
+	}
+	return "", "", "", false
+}
+
+func extractOpenAPIMessageTarget(cleanPath, query, body string) (kind, chatID, messageID string, ok bool) {
+	if cleanPath == "/open-apis/im/v1/messages" {
+		q, err := url.ParseQuery(query)
+		if err != nil {
+			return "", "", "", false
+		}
+		var payload struct {
+			ReceiveID string `json:"receive_id"`
+		}
+		if json.Unmarshal([]byte(body), &payload) != nil || payload.ReceiveID == "" {
+			return "", "", "", false
+		}
+		if q.Get("receive_id_type") == "chat_id" && safeGatePathID(payload.ReceiveID) && strings.HasPrefix(payload.ReceiveID, "oc_") {
+			return "send", payload.ReceiveID, "", true
+		}
+		return "", "", "", false
+	}
+	if strings.HasPrefix(cleanPath, "/open-apis/im/v1/messages/") && strings.HasSuffix(cleanPath, "/reply") {
+		rest := strings.TrimPrefix(cleanPath, "/open-apis/im/v1/messages/")
+		mid := strings.TrimSuffix(rest, "/reply")
+		if !strings.Contains(mid, "/") && safeGatePathID(mid) && strings.HasPrefix(mid, "om_") {
+			return "reply", "", mid, true
+		}
+	}
+	return "", "", "", false
+}
+
+func hasExplicitLarkCLIUserActor(args []string) bool {
+	if flagValue(args, "--as") != "user" {
+		return false
+	}
+	count := 0
+	for _, a := range args {
+		if a == "--" {
+			break
+		}
+		if a == "--as" || strings.HasPrefix(a, "--as=") {
+			count++
+		}
+	}
+	return count == 1
+}
+
+func extractLarkMessageText(c larkCall) (string, bool) {
+	if c.CLI {
+		return extractLarkCLIMessageText(c)
+	}
+	return extractLarkHTTPMessageText(c)
+}
+
+func extractLarkHTTPMessageText(c larkCall) (string, bool) {
+	if kind, _, _ := larkMessageTarget(c); kind != "" {
+		if _, text, ok := editableTextFields(c.Body); ok && strings.TrimSpace(text) != "" {
+			return text, true
+		}
+	}
+	cleanPath := "/" + strings.Trim(c.Path, "/")
+	if c.Method == "POST" && isOpenAPIMessagePath(cleanPath) {
+		return extractOpenAPITextContent(c.Body)
+	}
+	return "", false
+}
+
+func extractLarkCLIMessageText(c larkCall) (string, bool) {
+	switch c.Path {
+	case "/im/+messages-send", "/im/+messages-reply":
+		return extractLarkCLIShortcutText(c.Args)
+	}
+	if c.Method == "POST" && isOpenAPIMessagePath(c.Path) {
+		return extractOpenAPITextContent(c.Body)
+	}
+	return "", false
+}
+
+func isOpenAPIMessagePath(cleanPath string) bool {
+	if cleanPath == "/open-apis/im/v1/messages" {
+		return true
+	}
+	if strings.HasPrefix(cleanPath, "/open-apis/im/v1/messages/") && strings.HasSuffix(cleanPath, "/reply") {
+		rest := strings.TrimPrefix(cleanPath, "/open-apis/im/v1/messages/")
+		mid := strings.TrimSuffix(rest, "/reply")
+		return !strings.Contains(mid, "/") && safeGatePathID(mid) && strings.HasPrefix(mid, "om_")
+	}
+	return false
+}
+
+func extractOpenAPITextContent(body string) (string, bool) {
+	if !inspectableJSONObject([]byte(body)) {
+		return "", false
+	}
+	var payload struct {
+		MsgType string          `json:"msg_type"`
+		Content json.RawMessage `json:"content"`
+	}
+	if json.Unmarshal([]byte(body), &payload) != nil {
+		return "", false
+	}
+	if payload.MsgType != "text" || len(payload.Content) == 0 {
+		return "", false
+	}
+	var contentJSON string
+	if json.Unmarshal(payload.Content, &contentJSON) != nil {
+		return "", false
+	}
+	_, text, ok := editableTextFields(contentJSON)
+	if !ok || strings.TrimSpace(text) == "" {
+		return "", false
+	}
+	return text, true
+}
+
+func extractLarkCLIShortcutText(args []string) (string, bool) {
+	var bodyFlag string
+	bodyCount := 0
+	for _, a := range args {
+		if a == "--" {
+			break
+		}
+		if !strings.HasPrefix(a, "-") {
+			continue
+		}
+		key, _, _ := strings.Cut(a, "=")
+		switch key {
+		case "--card", "--post", "--image", "--image-key", "--file", "--file-key",
+			"--audio", "--video", "--media", "--sticker", "--share-chat", "--share-user",
+			"--interactive", "--data", "--body":
+			return "", false
+		case "--text", "--markdown", "--content":
+			bodyFlag = key
+			bodyCount++
+		}
+	}
+	if bodyCount != 1 {
+		return "", false
+	}
+	if msgType := flagValue(args, "--msg-type"); msgType != "" && msgType != "text" && msgType != "markdown" {
+		return "", false
+	}
+	val := flagValue(args, bodyFlag)
+	if strings.TrimSpace(val) == "" || strings.HasPrefix(val, "@") {
+		return "", false
+	}
+	if bodyFlag == "--content" && strings.HasPrefix(strings.TrimSpace(val), "{") {
+		_, text, ok := editableTextFields(val)
+		if !ok || strings.TrimSpace(text) == "" {
+			return "", false
+		}
+		return text, true
+	}
+	return val, true
+}
+
+func validLarkOpenID(id string) bool {
+	if !strings.HasPrefix(id, "ou_") || len(id) < 4 || len(id) > 128 || strings.TrimSpace(id) != id {
+		return false
+	}
+	for i := 3; i < len(id); i++ {
+		ch := id[i]
+		if !(ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9' || ch == '_' || ch == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+type cliLarkSelfDMVerifier struct {
+	cfg proto.AssistantLark
+}
+
+func (v *cliLarkSelfDMVerifier) runCLI(ctx context.Context, args ...string) ([]byte, error) {
+	bin := "lark-cli"
+	if v.cfg.CLI != nil && v.cfg.CLI.Bin != "" {
+		bin = v.cfg.CLI.Bin
+	}
+	if !filepath.IsAbs(bin) {
+		p, err := exec.LookPath(bin)
+		if err != nil {
+			return nil, err
+		}
+		bin = p
+	}
+	cli := v.cfg.CLI
+	if cli == nil {
+		cli = &proto.LarkCLI{}
+	}
+	fullArgs := append(larkCLIProfile(cli), args...)
+	cmd := exec.CommandContext(ctx, bin, fullArgs...)
+	cmd.Env = larkCLIEnv(bin)
+	return cmd.Output()
+}
+
+func (v *cliLarkSelfDMVerifier) SelfOpenID(ctx context.Context) (string, error) {
+	out, err := v.runCLI(ctx, "auth", "status", "--json")
+	if err != nil {
+		return "", err
+	}
+	var w struct {
+		Identities struct {
+			User struct {
+				Status           string `json:"status"`
+				Available        *bool  `json:"available"`
+				OpenID           string `json:"openId"`
+				OpenIDSnake      string `json:"open_id"`
+				TokenStatus      string `json:"tokenStatus"`
+				TokenStatusSnake string `json:"token_status"`
+				RefreshExpiresAt string `json:"refreshExpiresAt"`
+				RefreshExpSnake  string `json:"refresh_expires_at"`
+			} `json:"user"`
+		} `json:"identities"`
+		User struct {
+			Status           string `json:"status"`
+			Available        *bool  `json:"available"`
+			OpenID           string `json:"openId"`
+			OpenIDSnake      string `json:"open_id"`
+			TokenStatus      string `json:"tokenStatus"`
+			TokenStatusSnake string `json:"token_status"`
+			RefreshExpiresAt string `json:"refreshExpiresAt"`
+			RefreshExpSnake  string `json:"refresh_expires_at"`
+		} `json:"user"`
+	}
+	if err := json.Unmarshal(out, &w); err != nil {
+		return "", err
+	}
+	u := w.Identities.User
+	if u.Status == "" && u.TokenStatus == "" && u.TokenStatusSnake == "" && u.OpenID == "" && u.OpenIDSnake == "" {
+		u = w.User
+	}
+	if u.Available != nil && !*u.Available {
+		return "", errors.New("user identity unavailable")
+	}
+	status := strings.NewReplacer("-", "_", " ", "_").Replace(strings.ToLower(strings.TrimSpace(u.Status)))
+	tok := strings.ToLower(strings.TrimSpace(u.TokenStatus))
+	if tok == "" {
+		tok = strings.ToLower(strings.TrimSpace(u.TokenStatusSnake))
+	}
+	if strings.Contains(tok, "expired") || strings.Contains(tok, "invalid") || strings.Contains(tok, "revoked") ||
+		strings.Contains(status, "expired") || strings.Contains(status, "invalid") || strings.Contains(status, "revoked") {
+		return "", errors.New("user token expired or revoked")
+	}
+	if status != "" {
+		switch status {
+		case "ready", "ok", "authenticated", "needs_refresh", "refresh_needed":
+		default:
+			return "", errors.New("user identity not ready")
+		}
+	} else if !strings.Contains(tok, "valid") && !strings.Contains(tok, "ready") {
+		return "", errors.New("user identity status unknown")
+	}
+	refreshStr := u.RefreshExpiresAt
+	if refreshStr == "" {
+		refreshStr = u.RefreshExpSnake
+	}
+	if refreshStr != "" {
+		if t, err := time.Parse(time.RFC3339Nano, refreshStr); err == nil && !t.After(time.Now()) {
+			return "", errors.New("user refresh token expired")
+		}
+	}
+	openID := u.OpenID
+	if openID == "" {
+		openID = u.OpenIDSnake
+	}
+	if !validLarkOpenID(openID) {
+		return "", errors.New("invalid self open_id")
+	}
+	return openID, nil
+}
+
+func (v *cliLarkSelfDMVerifier) GetChat(ctx context.Context, chatID string) (larkSelfDMChat, error) {
+	out, err := v.runCLI(ctx, "im", "chats", "get", "--chat-id="+chatID, "--as", "user", "--format", "json")
+	if err != nil {
+		return larkSelfDMChat{}, err
+	}
+	var chat struct {
+		ChatType string `json:"chat_type"`
+	}
+	if err := decodeLarkCLIEnvelope(out, &chat); err != nil {
+		return larkSelfDMChat{}, err
+	}
+	return larkSelfDMChat{ChatType: chat.ChatType}, nil
+}
+
+func (v *cliLarkSelfDMVerifier) ListChatMembers(ctx context.Context, chatID string) (larkSelfDMChatMembers, error) {
+	out, err := v.runCLI(ctx, "im", "+chat-members-list", "--chat-id", chatID, "--member-id-type", "open_id", "--page-all", "--page-limit", "10", "--page-delay", "0", "--as", "user", "--format", "json")
+	if err != nil {
+		return larkSelfDMChatMembers{}, err
+	}
+	type rawMember struct {
+		MemberID string `json:"member_id"`
+		OpenID   string `json:"open_id"`
+	}
+	var raw struct {
+		ChatID      string       `json:"chat_id"`
+		Users       *[]rawMember `json:"users"`
+		Bots        *[]rawMember `json:"bots"`
+		UserTotal   int          `json:"user_total"`
+		BotTotal    int          `json:"bot_total"`
+		Truncations []any        `json:"truncations"`
+		HasMore     bool         `json:"has_more"`
+	}
+	if err := decodeLarkCLIEnvelope(out, &raw); err != nil {
+		return larkSelfDMChatMembers{}, err
+	}
+	if raw.Users == nil && raw.Bots == nil {
+		return larkSelfDMChatMembers{}, errors.New("missing users/bots in chat members")
+	}
+	if raw.ChatID != "" && raw.ChatID != chatID {
+		return larkSelfDMChatMembers{}, errors.New("chat_id mismatch")
+	}
+	var users []string
+	if raw.Users != nil {
+		for _, m := range *raw.Users {
+			oid := m.MemberID
+			if !validLarkOpenID(oid) {
+				oid = m.OpenID
+			}
+			if !validLarkOpenID(oid) {
+				return larkSelfDMChatMembers{}, errors.New("invalid member open_id")
+			}
+			users = append(users, oid)
+		}
+	}
+	bots := 0
+	if raw.Bots != nil {
+		bots = len(*raw.Bots)
+	}
+	return larkSelfDMChatMembers{
+		Users:     users,
+		Bots:      bots,
+		UserTotal: raw.UserTotal,
+		BotTotal:  raw.BotTotal,
+		HasMore:   raw.HasMore,
+		Truncated: len(raw.Truncations) > 0,
+	}, nil
+}
+
+func (v *cliLarkSelfDMVerifier) GetMessageChatID(ctx context.Context, messageID string) (string, error) {
+	out, err := v.runCLI(ctx, "api", "GET", "/open-apis/im/v1/messages/"+messageID)
+	if err != nil {
+		return "", err
+	}
+	var msg struct {
+		Message struct {
+			ChatID string `json:"chat_id"`
+		} `json:"message"`
+	}
+	if err := decodeLarkCLIEnvelope(out, &msg); err != nil {
+		return "", err
+	}
+	return msg.Message.ChatID, nil
+}
+
+func decodeLarkCLIEnvelope(out []byte, dst any) error {
+	trimmed := bytes.TrimSpace(out)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return errors.New("invalid lark-cli JSON")
+	}
+	var env struct {
+		OK    *bool           `json:"ok"`
+		Code  json.RawMessage `json:"code"`
+		Error json.RawMessage `json:"error"`
+		Data  json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal(trimmed, &env); err != nil {
+		return err
+	}
+	if env.OK != nil && !*env.OK {
+		return errors.New("lark-cli returned ok=false")
+	}
+	code := strings.Trim(strings.TrimSpace(string(env.Code)), `"`)
+	if code != "" && code != "null" && code != "0" {
+		return errors.New("lark-cli returned error code")
+	}
+	if len(bytes.TrimSpace(env.Error)) > 0 && string(bytes.TrimSpace(env.Error)) != "null" {
+		return errors.New("lark-cli returned error payload")
+	}
+	payload := trimmed
+	if len(bytes.TrimSpace(env.Data)) > 0 && string(bytes.TrimSpace(env.Data)) != "null" {
+		payload = env.Data
+	}
+	return json.Unmarshal(payload, dst)
+}

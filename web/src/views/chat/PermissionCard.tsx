@@ -355,9 +355,52 @@ export function PermissionBody({ ix, sourceLabel, sourceHref, onOpenSource, comp
         ) : (
           <p data-permission-from title={from} className="truncate text-[12px] leading-snug text-ink-3">{from}</p>
         ))}
+      <MessagePreviewBlock ix={ix} />
       {ix.gated_command || (ix.tool_name !== "persona_settings" && ix.tool_input && Object.keys(ix.tool_input).length > 0)
         ? <ApprovalDetails ix={ix} complex={complex} />
         : <ToolPermissionDetails ix={ix} />}
+    </div>
+  );
+}
+
+/** The outgoing message of a single send/reply, up front: who or which chat it goes to, who it @-mentions, and its
+ *  whole text with its line breaks (a long one scrolls inside this box, never cut here: the node flags a cut as
+ *  `truncated`). The raw command and technical parameters stay in Details. Display only; Allow and Deny are unchanged,
+ *  and a card without `message_preview` draws exactly as before. */
+function MessagePreviewBlock({ ix }: { ix: Interaction }) {
+  const preview = ix.message_preview;
+  if (!preview) return null;
+  const target = preview.target_name?.trim() || preview.target_id?.trim() || "";
+  const body = preview.body ?? "";
+  if (!target && !body.trim()) return null;
+  const mentions = (preview.mentions ?? []).filter((m) => m.trim());
+  return (
+    <div data-message-preview="" className="flex min-w-0 flex-col gap-1.5 rounded-control bg-inset px-2.5 py-2 shadow-hairline">
+      {target && (
+        <p data-message-preview-target={preview.target_kind || ""} className="flex min-w-0 items-baseline gap-1.5 text-label text-ink-2">
+          <span className="shrink-0 text-submeta font-medium text-ink-3">{t("approval-action.message_preview_to")}</span>
+          <span className="min-w-0 break-words font-medium text-ink">{target}</span>
+        </p>
+      )}
+      {mentions.length > 0 && (
+        <p data-message-preview-mentions="" className="flex min-w-0 flex-wrap items-center gap-1 text-label text-ink-2">
+          <span className="shrink-0 text-submeta font-medium text-ink-3">{t("approval-action.message_preview_mentions")}</span>
+          {mentions.map((m) => (
+            <span key={m} className="rounded-control bg-surface px-1.5 py-0.5 text-submeta text-ink shadow-hairline">@{m}</span>
+          ))}
+        </p>
+      )}
+      {body.trim() && (
+        <div
+          data-message-preview-body=""
+          role="group"
+          aria-label={t("approval-action.message_preview_body")}
+          className="max-h-56 overflow-y-auto whitespace-pre-wrap break-words text-meta leading-relaxed text-ink"
+        >
+          {body}
+        </div>
+      )}
+      {preview.truncated === true && <p data-message-preview-truncated="" className="text-submeta text-ink-3">{t("approval-action.message_preview_truncated")}</p>}
     </div>
   );
 }

@@ -122,9 +122,10 @@ func TestAssistantLarkInjectsPolicyAndForwardsToOtherMachine(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantOther := proto.AssistantLark{
-		Rules:  ext.lark.Rules,
-		CLI:    &proto.LarkCLI{Bin: "lark-cli"},
-		Policy: wantPolicy,
+		Rules:                         ext.lark.Rules,
+		CLI:                           &proto.LarkCLI{Bin: "lark-cli"},
+		Policy:                        wantPolicy,
+		ApprovalInlinePreviewMaxChars: 8000,
 	}
 	if !reflect.DeepEqual(other, wantOther) {
 		t.Fatalf("other machine:\n got: %+v\nwant: %+v", other, wantOther)

@@ -43,5 +43,9 @@
   "action_reminder": "Change a reminder",
   "action_move_mail": "Move email to another folder",
   "action_transfer": "Transfer files between computers",
-  "action_unknown": "Run an operation whose effects need review"
+  "action_unknown": "Run an operation whose effects need review",
+  "message_preview_to": "To",
+  "message_preview_mentions": "Mentions",
+  "message_preview_body": "Message",
+  "message_preview_truncated": "Showing the first part of a long message. The full text is in Details."
 }

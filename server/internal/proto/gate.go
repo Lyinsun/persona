@@ -74,6 +74,13 @@ type AssistantLark struct {
 	MCPServers []AssistantMCPServer `json:"mcp_servers,omitempty"`
 	// Policy holds opt-in, file-only operator overrides from manager.json. Omitted on the wire when all flags are false.
 	Policy CommandGatePolicy `json:"policy,omitzero"`
+	// ApprovalInlinePreview controls whether outward message approval cards render an inline target and body
+	// preview on the first screen. Nil defaults to true; false disables the preview.
+	ApprovalInlinePreview *bool `json:"approval_inline_preview,omitempty"`
+	// ApprovalInlinePreviewMaxChars caps the inline preview body length in runes. Zero uses the node default (8000).
+	ApprovalInlinePreviewMaxChars int `json:"approval_inline_preview_max_chars,omitempty"`
+	// LarkSelfDMAutoApprove enables opt-in auto-approval for strictly verified 1:1 Lark self-DM writes.
+	LarkSelfDMAutoApprove bool `json:"lark_self_dm_auto_approve,omitempty"`
 }
 
 // AssistantMCPServer is one extension's MCP server for the Claude assistant: a command line on its machine, its tools
@@ -149,4 +156,35 @@ type GateTool struct {
 type LarkCLI struct {
 	Bin     string `json:"bin,omitempty"`
 	Profile string `json:"profile,omitempty"`
+}
+
+// ApprovalInlinePreviewMaxChars returns the effective preview body cap; unset or invalid settings use 8000 runes.
+func ApprovalInlinePreviewMaxChars(value *int) int {
+	if value != nil && *value >= 200 && *value <= 16000 {
+		return *value
+	}
+	return 8000
+}
+
+// ValidApprovalInlinePreviewMaxChars accepts an omitted value, a default reset, or a supported body cap.
+func ValidApprovalInlinePreviewMaxChars(value *int) bool {
+	return value == nil || *value == 0 || (*value >= 200 && *value <= 16000)
+}
+
+// NormalizeApprovalInlinePreviewMaxChars copies a supplied cap, representing a default reset as nil.
+func NormalizeApprovalInlinePreviewMaxChars(value *int) *int {
+	if value == nil || *value == 0 {
+		return nil
+	}
+	n := *value
+	return &n
+}
+
+// WithApprovalSettings applies the manager's authoritative gate, preview, and self-DM settings to a node configuration.
+func (cfg AssistantLark) WithApprovalSettings(policy CommandGatePolicy, preview *bool, maxChars *int, selfDM bool) AssistantLark {
+	cfg.Policy = policy
+	cfg.ApprovalInlinePreview = preview
+	cfg.ApprovalInlinePreviewMaxChars = ApprovalInlinePreviewMaxChars(maxChars)
+	cfg.LarkSelfDMAutoApprove = selfDM
+	return cfg
 }
