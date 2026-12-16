@@ -79,8 +79,8 @@ func externalStartupOf(ctx context.Context) *externalStartup {
 	return s
 }
 
-func externalStartContext(execution modelExecution) context.Context {
-	return nodekit.StartContext(execution.StartupContext)
+func externalStartContext(e modelExecution) context.Context {
+	return nodekit.StartContext(e.StartupContext)
 }
 
 // startExternalHosted launches an external adapter's command for conversation id in the stdio session host: the
