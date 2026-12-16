@@ -11,22 +11,33 @@ import (
 
 func strPtr(s string) *string { return &s }
 
+func rawString(s string) json.RawMessage {
+	b, _ := json.Marshal(s)
+	return b
+}
+
 func TestResolveScheduleStateText(t *testing.T) {
 	for name, tc := range map[string]struct {
 		text  *string
-		state *string
+		state json.RawMessage
 		want  string
 		err   string
 	}{
 		"text only":          {text: strPtr("cursor"), want: "cursor"},
-		"state alias only":   {state: strPtr("cursor"), want: "cursor"},
-		"both equal":         {text: strPtr("cursor"), state: strPtr("cursor"), want: "cursor"},
-		"both differ":        {text: strPtr("first"), state: strPtr("second"), err: "different values"},
+		"state alias only":   {state: rawString("cursor"), want: "cursor"},
+		"both equal":         {text: strPtr("cursor"), state: rawString("cursor"), want: "cursor"},
+		"both differ":        {text: strPtr("first"), state: rawString("second"), err: "different values"},
 		"neither":            {},
+		"state null":         {state: json.RawMessage("null")},
 		"empty text clears":  {text: strPtr(""), want: ""},
-		"empty state clears": {state: strPtr(""), want: ""},
+		"empty state clears": {state: rawString(""), want: ""},
 		"empty text and state agree": {
-			text: strPtr(""), state: strPtr(""), want: "",
+			text: strPtr(""), state: rawString(""), want: "",
+		},
+		"state object only": {state: json.RawMessage(`{"cursor":1}`), err: "must be a string"},
+		"state number only": {state: json.RawMessage(`7`), err: "must be a string"},
+		"text ok ignores non-string state": {
+			text: strPtr("ok"), state: json.RawMessage(`{"cursor":1}`), want: "ok",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -40,7 +51,7 @@ func TestResolveScheduleStateText(t *testing.T) {
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
-			if tc.text == nil && tc.state == nil {
+			if tc.text == nil && (len(tc.state) == 0 || string(tc.state) == "null") {
 				if got != nil {
 					t.Fatalf("neither parameter supplied: expected nil, got %q", *got)
 				}
@@ -105,6 +116,69 @@ func TestScheduleStateSetStateAlias(t *testing.T) {
 		!strings.Contains(err.Error(), "requires the current run key and text") {
 		t.Fatalf("missing payload not rejected: %v", err)
 	}
+
+	// A non-string state is reported clearly when it is the only payload.
+	if _, err := call(`{"run_key":"` + key + `","state":{"cursor":1}}`); err == nil ||
+		!strings.Contains(err.Error(), "must be a string") {
+		t.Fatalf("object state not rejected with guidance: %v", err)
+	}
+}
+
+// TestScheduleStateSetStateAliasHonoursByteLimit locks that the state alias goes through the same 4096-byte
+// validation as text: a second input path must not bypass the limit (#33593 review M4).
+func TestScheduleStateSetStateAliasHonoursByteLimit(t *testing.T) {
+	ctx := context.Background()
+	node := newFakeHubL4().withMachine()
+	s := newStorelessL4(t, node)
+	key := s.OpenTaskStateDraft()
+	node.setItems(proto.Item{Role: "user", Kind: proto.KindText, Text: hubRunPrompt(key, "")})
+
+	exact := strings.Repeat("a", TaskStateMaxBytes)
+	if _, err := s.ToolScheduleStateSet(ctx, "server", "scheduled",
+		json.RawMessage(`{"run_key":"`+key+`","state":"`+exact+`"}`)); err != nil {
+		t.Fatalf("state alias at exactly %d bytes rejected: %v", TaskStateMaxBytes, err)
+	}
+
+	for name, value := range map[string]string{
+		"one byte over":  strings.Repeat("a", TaskStateMaxBytes+1),
+		"multibyte over": strings.Repeat("状", 1366), // 4098 UTF-8 bytes
+	} {
+		raw, _ := json.Marshal(map[string]string{"run_key": key, "state": value})
+		if _, err := s.ToolScheduleStateSet(ctx, "server", "scheduled", raw); err == nil ||
+			!strings.Contains(err.Error(), "at most 4096 bytes") {
+			t.Fatalf("%s: state alias bypassed the byte limit: %v", name, err)
+		}
+	}
+}
+
+// TestScheduleStateSetStateAliasKeepsRunOnlyGuards locks that the state alias does not bypass the
+// current-scheduled-turn key check or the open-draft window (#33593 review M7).
+func TestScheduleStateSetStateAliasKeepsRunOnlyGuards(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("key from no hub prompt refused", func(t *testing.T) {
+		node := newFakeHubL4().withMachine()
+		s := newStorelessL4(t, node)
+		foreign := s.OpenTaskStateDraft() // draft open, but no hub prompt hands out this key
+		if _, err := s.ToolScheduleStateSet(ctx, "server", "scheduled",
+			json.RawMessage(`{"run_key":"`+foreign+`","state":"x"}`)); err == nil ||
+			!strings.Contains(err.Error(), "current scheduled turn") {
+			t.Fatalf("foreign key accepted via state alias: %v", err)
+		}
+	})
+
+	t.Run("closed draft refused", func(t *testing.T) {
+		node := newFakeHubL4().withMachine()
+		s := newStorelessL4(t, node)
+		key := s.OpenTaskStateDraft()
+		node.setItems(proto.Item{Role: "user", Kind: proto.KindText, Text: hubRunPrompt(key, "")})
+		s.takeTaskStateDraft(key) // the run settled: draft consumed
+		if _, err := s.ToolScheduleStateSet(ctx, "server", "scheduled",
+			json.RawMessage(`{"run_key":"`+key+`","state":"late"}`)); err == nil ||
+			!strings.Contains(err.Error(), "no longer accepting state") {
+			t.Fatalf("closed draft accepted via state alias: %v", err)
+		}
+	})
 }
 
 func scheduledDraftText(t *testing.T, s *Component, key string) string {
@@ -114,21 +188,29 @@ func scheduledDraftText(t *testing.T, s *Component, key string) string {
 	return s.SchedState().StateDrafts[key].Text
 }
 
-// TestTaskStateRunTailNamesTextParameter locks the wording fix: the prompt must name text as the parameter and must
-// not carry the misleading "state text" phrase that made models send state.
+// TestTaskStateRunTailNamesTextParameter locks the exact run-prompt line: it must name text as the parameter and
+// must not carry the misleading "state text" phrase that made models send state. The whole line is compared so a
+// silently dropped clause or a padded tail fails the test (#33593 review suggestion 1).
 func TestTaskStateRunTailNamesTextParameter(t *testing.T) {
-	prompt := TaskStatePrompt(Task{Repeat: RepeatInterval, StateRunKey: "runkey123"})
-	for _, want := range []string{
-		"call schedule_state_set with run_key runkey123 and text set to the updated state",
+	const key = "runkey123"
+	got := TaskStatePrompt(Task{Repeat: RepeatInterval, StateRunKey: key})
+	want := "\n" + taskStateRunHead + key + taskStateRunTail
+	if got != want {
+		t.Fatalf("run prompt line drifted:\n got %q\nwant %q", got, want)
+	}
+	for _, wantSub := range []string{
 		"the parameter is named text, not state",
-		"no longer accepting state",
+		"Keep cursors and what was already reported.",
 	} {
-		if !strings.Contains(prompt, want) {
-			t.Errorf("prompt missing %q\n%s", want, prompt)
+		if !strings.Contains(taskStateRunTail, wantSub) {
+			t.Errorf("tail missing %q", wantSub)
 		}
 	}
-	if strings.Contains(prompt, "updated state text") {
-		t.Errorf("prompt still contains the misleading phrase %q:\n%s", "updated state text", prompt)
+	if !strings.Contains(got, "call schedule_state_set with run_key "+key+" and text set to the updated state") {
+		t.Errorf("full run line does not name run_key and text:\n%s", got)
+	}
+	if strings.Contains(taskStateRunTail, "updated state text") {
+		t.Errorf("tail still contains the misleading phrase %q", "updated state text")
 	}
 }
 

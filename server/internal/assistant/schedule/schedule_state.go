@@ -121,7 +121,7 @@ func TaskStatePrompt(task Task) string {
 // (latestRunPrompt).
 const taskStateRunHead = "（At the end of this run, if the task state changed, call schedule_state_set with run_key " // i18n-ignore: English prompt delimiters, not Chinese copy
 
-const taskStateRunTail = " and text set to the updated state (the parameter is named text, not state; up to 4096 bytes). Keep cursors and what was already reported. Write it before this run settles; a later round that only reports dispatched work finishing, or an expired run window, is rejected as \"no longer accepting state\".）" // i18n-ignore: English prompt delimiters, not Chinese copy
+const taskStateRunTail = " and text set to the updated state (the parameter is named text, not state; up to 4096 bytes). Keep cursors and what was already reported.）" // i18n-ignore: English prompt delimiters, not Chinese copy
 
 // taskStateRunTailLegacy is the previous wording ("the updated state text"), which models misread as a state
 // parameter. It stays parseable so a hub upgrade still reads the key from a prompt an older hub sent for a run in
@@ -177,8 +177,9 @@ func (c *Component) ToolScheduleStateSet(ctx context.Context, machine, session s
 		RunKey string  `json:"run_key"`
 		Text   *string `json:"text"`
 		// State is a tolerated alias for Text: the old prompt wording ("the updated state text") led models to send
-		// state instead of text (#33593). It is intentionally absent from the tool schema.
-		State *string `json:"state"`
+		// state instead of text (#33593). It is intentionally absent from the tool schema. RawMessage keeps a
+		// non-string state (a model may send an object) from failing the whole decode.
+		State json.RawMessage `json:"state"`
 	}
 	if err := json.Unmarshal(args, &input); err != nil {
 		return "", err
@@ -210,16 +211,36 @@ func (c *Component) ToolScheduleStateSet(ctx context.Context, machine, session s
 }
 
 // resolveScheduleStateText picks the state payload from the documented text parameter and the state alias. A nil
-// result with a nil error means neither was supplied; when both are supplied they must agree. An empty string is a
-// real value (it clears the note), so presence is tracked with pointers.
-func resolveScheduleStateText(text, state *string) (*string, error) {
-	if text != nil && state != nil && *text != *state {
-		return nil, fmt.Errorf("schedule_state_set received both text and state with different values; pass text only")
-	}
+// result with a nil error means neither was supplied; when both are supplied as strings they must agree. An empty
+// string is a real value (it clears the note), so presence is tracked with pointers. A non-string state is ignored
+// when text is valid, and reported clearly when state is the only payload.
+func resolveScheduleStateText(text *string, state json.RawMessage) (*string, error) {
+	stateValue, stateString, statePresent := scheduleStateAlias(state)
 	if text != nil {
+		if statePresent && stateString && *text != stateValue {
+			return nil, fmt.Errorf("schedule_state_set received both text and state with different values; pass text only")
+		}
 		return text, nil
 	}
-	return state, nil
+	if !statePresent {
+		return nil, nil
+	}
+	if !stateString {
+		return nil, fmt.Errorf("schedule_state_set state must be a string; pass the updated state as the text parameter")
+	}
+	return &stateValue, nil
+}
+
+// scheduleStateAlias decodes the state alias. An absent or JSON-null field reports present=false; a non-string JSON
+// value reports present=true with isString=false.
+func scheduleStateAlias(raw json.RawMessage) (value string, isString, present bool) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return "", false, false
+	}
+	if err := json.Unmarshal(raw, &value); err == nil {
+		return value, true, true
+	}
+	return "", false, true
 }
 
 // latestRunPrompt is where in items the conversation's latest scheduled run's prompt is, and the run key it hands out:
