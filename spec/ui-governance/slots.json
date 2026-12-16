@@ -208,7 +208,8 @@
       "surface": "row-actions",
       "adapter": "react",
       "binding": {
-        "web/src/views/SidebarRows.tsx": {"bindings": ["AgentRow", "PersonaRow", "NavRow"]},
+        "web/src/views/SidebarRows.tsx": {"bindings": ["AgentRow", "PersonaRow", "NavRow", "link"]},
+        "web/src/views/assistant/AllChatsPopover.tsx": {"bindings": ["AllChatsPopover"]},
         "web/src/views/SidebarTree.tsx": {"bindings": ["ConversationAgentRow", "RepoWorktreeRows", "TreeTodoRows"]},
         "web/src/views/SidebarSpaces.tsx": {"bindings": ["SidebarSpaceItem"]},
         "web/src/views/SidebarRowHoverCard.tsx": {"builders": ["items"]},
@@ -547,6 +548,10 @@
       "adapter": "compose",
       "binding": {
         "android/app/src/main/java/persona/android/ui/Root.kt": {"containers": ["ShellTopNavigationPages"], "builders": ["navigationItems"]},
+        "android/feature/assistant/src/main/kotlin/persona/feature/assistant/AssistantScreen.kt": {
+          "containers": ["AssistantDrawer"],
+          "bindings": ["ConversationRow"]
+        },
         "android/feature/assistant/src/main/kotlin/persona/feature/assistant/SidebarPageSections.kt": {"builders": ["buildSidebarPageEntries"], "bindings": ["sidebarPageSections"]},
         "android/feature/assistant/src/main/kotlin/persona/feature/assistant/SidebarDrawerHeader.kt": {
           "containers": ["SidebarDrawerTopBar"],
@@ -728,9 +733,13 @@
       "surface": "navigation",
       "adapter": "arkui",
       "binding": {
+        "harmony/entry/src/main/ets/components/AssistantChatMarks.ets": {"bindings": ["AssistantChatTitle"]},
+        "harmony/entry/src/main/ets/components/SidebarDirectionEntry.ets": {"bindings": ["SidebarConversationLabel"]},
+        "harmony/entry/src/main/ets/components/PhoneAllChats.ets": {"builders": ["chat"]},
+        "harmony/entry/src/main/ets/components/AutoConversationsSheet.ets": {"builders": ["chatCard"]},
         "harmony/entry/src/main/ets/pages/Index.ets": {
-          "containers": ["personaRail", "phoneHeader", "slimSessionHeader"],
-          "builders": ["collectChatActions", "destinationMenuItems", "menus", "pinnedChatActions", "placedChatMenuActions"],
+          "containers": ["allChatsSheet", "autoChatsSheetContent", "personaRail", "phoneHeader", "sidebarChatTile", "slimSessionHeader"],
+          "builders": ["collectChatActions", "destinationMenuItems", "drawerNarrowTile", "menus", "pinnedChatActions", "placedChatMenuActions", "showDirectionBadges"],
           "bindings": [
             "chatActionsMenu",
             "compactPlaces",

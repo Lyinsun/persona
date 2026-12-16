@@ -10,7 +10,9 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/clubagentread"
+	"github.com/nwverse/persona/server/internal/assistant/rolepipeline"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -18,10 +20,12 @@ import (
 // through, and club_agent_read answers what the test last set.
 type clubExtension struct {
 	ExtensionTools
-	mu    sync.Mutex
-	calls []clubCall
-	read  string
-	fail  bool
+	mu      sync.Mutex
+	calls   []clubCall
+	read    string
+	fail    bool
+	catalog string
+	device  string
 }
 
 type clubCall struct {
@@ -41,16 +45,22 @@ func (*clubExtension) AgentTools(context.Context, bool) ([]proto.Tool, []proto.T
 	}
 }
 
-func (e *clubExtension) CallTool(_ context.Context, _, _, name string, args json.RawMessage, _ bool) (proto.ToolResult, bool) {
+func (e *clubExtension) CallTool(ctx context.Context, _, _, name string, args json.RawMessage, _ bool) (proto.ToolResult, bool) {
 	if !strings.HasPrefix(name, "club_") {
 		return proto.ToolResult{}, false
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if isClubAgentWrite(name) {
+		cc, _ := connector.CallContextOf(ctx)
+		e.device = cc.OriginDeviceID
+	}
 	e.calls = append(e.calls, clubCall{name, append(json.RawMessage(nil), args...)})
 	switch {
 	case e.fail:
 		return proto.TextResult("not sent", true), true
+	case name == rolepipeline.ListTool && e.catalog != "":
+		return proto.TextResult(e.catalog, false), true
 	case name == clubAgentStartTool:
 		return proto.TextResult(`已新开会话：{"session_key":"`+clubTestKey+`","title":"Port the parser"}`, false), true // i18n-ignore
 	case name == clubAgentSendTool:

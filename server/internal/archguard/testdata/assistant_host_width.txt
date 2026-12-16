@@ -17,7 +17,7 @@ schedule              85   # embeds platform.Base, platform.Routes, platform.Ses
 models                59   # embeds platform.Base, platform.Routes, platform.SessionLookup, platform.Request
 views                 52   # embeds platform.Base, platform.Routes, platform.SessionLookup
 knowledge             30   # embeds platform.Base
-topics                28   # embeds platform.Base, platform.Routes
+topics                27   # embeds platform.Base, platform.Routes
 webpublishadapt       27   # embeds nothing
 memorydream           25   # embeds platform.Base, platform.Routes
 agentswitch           22   # embeds nothing

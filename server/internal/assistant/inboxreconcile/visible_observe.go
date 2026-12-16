@@ -37,7 +37,7 @@ func ObserveSuggestDraft(kind, text string, changesJSON []byte, opts ...visiblew
 }
 
 // observeSuggestDraftLive runs Layer 1 observation on a validated inbox_suggest reply draft and
-// emits strictly anonymous observation codes and counts when findings are present.
+// emits strictly anonymous observation codes, counts, and short draft hash when findings are present.
 func observeSuggestDraftLive(kind, text string) {
 	res := ObserveSuggestDraft(kind, text, nil)
 	if !res.HasFindings() {
@@ -53,6 +53,21 @@ func observeSuggestDraftLive(kind, text string) {
 	codes := make([]string, 0, len(obs))
 	for _, o := range obs {
 		codes = append(codes, fmt.Sprintf("%s:%d", o.Code, o.Count))
+	}
+	var extra []string
+	if policy, ok := visiblewrite.LookupBuiltin("inbox_suggest"); ok {
+		prep := visiblewrite.PrepareEnvelope(visiblewrite.NewEnvelope(policy, text))
+		summary := prep.TelemetrySummary("")
+		if h := summary.ShortDraftHash(); h != "" {
+			extra = append(extra, "draft_hash="+h)
+		}
+		if n := summary.UnresolvedEntities(); n > 0 {
+			extra = append(extra, fmt.Sprintf("unresolved_entities=%d", n))
+		}
+	}
+	if len(extra) > 0 {
+		logf("visiblewrite: surface=inbox_suggest tool=inbox_suggest observations=%s %s", strings.Join(codes, ","), strings.Join(extra, " "))
+		return
 	}
 	logf("visiblewrite: surface=inbox_suggest tool=inbox_suggest observations=%s", strings.Join(codes, ","))
 }

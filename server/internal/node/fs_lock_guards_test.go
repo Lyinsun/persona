@@ -135,7 +135,7 @@ func TestCodexUsageMeterSkipsBlockedHome(t *testing.T) {
 		n.configureCodex(proto.CodexConfig{Homes: []string{slowHome}})
 		blockCodexGlobsFor(t, n, slowHome, &codexAppDBGlob)
 
-		paths := (codexUsage{tokenuse.Codex, (*Node).meteredCodexHomes}).paths(n, now.Add(-time.Hour))
+		paths := testSource(n, tokenuse.Codex).Paths(now.Add(-time.Hour))
 		if !slices.Contains(paths, healthyRollout) {
 			t.Fatalf("codexUsage.paths missed healthy rollout %q: %v", healthyRollout, paths)
 		}

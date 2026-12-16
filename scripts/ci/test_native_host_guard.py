@@ -134,7 +134,16 @@ class NativeHosts(unittest.TestCase):
         self.assertEqual(set(sources) - covered, set())
 
     def test_production_bindings_without_page_discovery(self):
+        assistant = 'android/feature/assistant/src/main/kotlin/persona/feature/assistant/AssistantScreen.kt'
         cases = [
+            (assistant, 'if (showDirectionMark) {', 'JIcon(extra, null)\nif (showDirectionMark) {', 'ConversationRow'),
+            (assistant, 'isLeader && showDirectionBadges', 'isLeader', 'showDirectionBadges'),
+            (ETS + 'components/AssistantChatMarks.ets', 'this.showDirectionBadges && this.isDirection',
+             'this.isDirection', 'showDirectionBadges'),
+            (ETS + 'components/SidebarDirectionEntry.ets', 'SymbolGlyph(this.showsDirectionBadge',
+             'SymbolGlyph(extra)\nSymbolGlyph(this.showsDirectionBadge', 'SidebarConversationLabel'),
+            (ETS + 'components/SidebarDirectionEntry.ets', 'this.showsDirectionBadge ?', 'true ?', 'showsDirectionBadge'),
+            (INDEX, 'showDirectionBadges: this.showDirectionBadges', 'showDirectionBadges: true', 'showDirectionBadges'),
             (SCREEN, 'onFiles = chrome.onFiles', 'onFiles = null', 'ChatPageTopBar'),
             (TASKS + 'CoreTasksPanes.kt', 'onClick = onToggle', 'onClick = open', 'TasksSessionPaneToggle'),
             (ETS + 'components/ShellHoverDeck.ets', "'fold.hover.prev'", "'fold.hover.jump'", 'hoverDeckPill'),
@@ -158,6 +167,15 @@ class NativeHosts(unittest.TestCase):
                 self.assertIn(old, source)
                 failures = guard.compare({path: source}, {path: source.replace(old, new, 1)}, discover=set())
                 self.assertIn(expected, '\n'.join(failures))
+
+    def test_registered_row_icons_ignore_artwork_but_count_an_extra_mount(self):
+        path = ETS + 'components/AssistantChatMarks.ets'
+        before = read(path)
+        icon = "SymbolGlyph($r('sys.symbol.compass'))"
+        self.assertIn(icon, before)
+        after = before.replace(icon, 'SymbolGlyph(otherSymbol)')
+        self.assertEqual(guard.compare({path: before}, {path: after}, discover=set()), [])
+        self.mutate(path, icon, '\nSymbolGlyph(otherSymbol)', 'AssistantChatTitle')
 
     def test_outer_chat_and_assistant_top_bars_and_page_content(self):
         for path in (SCREEN, 'android/feature/assistant/src/main/kotlin/persona/feature/assistant/AssistantScreen.kt'):

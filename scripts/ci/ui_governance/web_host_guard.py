@@ -177,15 +177,13 @@ def header_ids(text):
 
 def relevant(before, changed, config):
     """Route existing roots and their local dependencies by path; discover new JSX callers in edited blobs."""
-    host, bindings = config["container"]["path"], config["bindings"]
-    paths = {host, bindings["placements"], *bindings["children"], *bindings["renderers"],
-             *config["container"]["shellHeaders"], *config["builders"]["arrays"], *config["builders"]["callers"]}
-    if paths.intersection(changed):
+    if slots.web_paths(config).intersection(changed):
         return True
     if parity.WEB in changed:
         original, merged = before.get(parity.WEB), changed[parity.WEB]
         if not original or not merged or header_ids(original.decode()) != header_ids(merged.decode()):
             return True
+    host = config["container"]["path"]
     for files in (before, changed):
         for path, data in files.items():
             if not data or not caller_path(path) or b"ChatView" not in data:

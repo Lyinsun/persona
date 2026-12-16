@@ -13,7 +13,8 @@ import (
 // memoryBudgetV2On resolves the saved owner control, or both legacy switches when no control document is saved.
 // Either legacy switch being unset or different from "1" keeps legacy behavior.
 func memoryBudgetV2On() bool {
-	return memorycontrols.BudgetFairnessEnabled(memoryLabOn() && os.Getenv("PERSONA_MEMORYLAB_BUDGET_V2") == "1")
+	legacy := memorycontrols.ParseLegacyEnv(os.Getenv).BudgetFairness()
+	return memorycontrols.BudgetFairnessEnabled(legacy)
 }
 
 // budgetV2Format describes an additive rendered block. body returns exactly the

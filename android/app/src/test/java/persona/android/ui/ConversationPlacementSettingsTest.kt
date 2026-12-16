@@ -499,6 +499,22 @@ class ConversationPlacementSettingsTest {
             overrides = overrides), UIPlacementRecommendation("chat-catalog", catalog))
     }
 
+    @Test fun directionBadgeCanBeShownInlineButHasNoOverflowMenu() {
+        showSecondaryPages(secondarySnapshot("old", accepted = false))
+        open("Conversation list")
+        row("Direction icon", "Hide").assertIsEnabled()
+        open("Direction icon")
+        choice("Move to More").assertDoesNotExist()
+        choice("Show").performClick()
+        rule.runOnIdle {
+            val (_, change) = editor.visibilityEdits.single()
+            assertEquals(SecondaryAction.ConversationDirectionMark.id, change.target.id)
+            assertEquals(phone, change.target.scope)
+            assertEquals(UIPlacementVisibility.Pinned, change.visibility)
+            assertTrue(change.adoptBinding)
+        }
+    }
+
     @Test fun secondaryPagesEditAndRestoreTheCurrentWindow() {
         val preview = secondarySnapshot("old", accepted = false)
         showSecondaryPages(preview)

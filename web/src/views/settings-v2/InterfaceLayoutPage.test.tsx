@@ -468,6 +468,7 @@ describe("InterfaceLayout composition-root reconciliation & pure model", () => {
       "core/navigation.conversation-row-origin": "pinned",
       "core/navigation.conversation-row-timestamp": "pinned",
       "core/navigation.conversation-row-secondary-hints": "pinned",
+      "core/navigation.conversation-row-direction-badge": "hidden",
     });
     const hoverCardRegion = WORKBENCH_REGIONS.find((r) => r.id === "core/navigation.sidebar-hover-card")!;
     expect(hoverCardRegion.items.filter((i) => !i.hostProtected).map((i) => [i.id, i.defaultVisibility])).toEqual([
@@ -2327,9 +2328,11 @@ describe("InterfaceLayoutPage runtime behavior", () => {
     await flush();
 
     const hiddenToggle = host.querySelector<HTMLButtonElement>('[data-testid="uil-show-hidden-toggle"]')!;
-    expect(hiddenToggle.textContent).toContain("(10)");
-    // Auto Rename is opt-in (#32843)
+    expect(hiddenToggle.textContent).toContain("(12)");
+    // Auto Rename, the row direction badge and the direction view switcher are all opt-in.
     expect(host.querySelector('[data-vis-btn="core/conversation.auto-rename:hidden"]')?.getAttribute("aria-pressed")).toBe("true");
+    expect(host.querySelector('[data-vis-btn="core/navigation.conversation-row-direction-badge:hidden"]')?.getAttribute("aria-pressed")).toBe("true");
+    expect(host.querySelector('[data-vis-btn="core/conversation.leader-timeline:hidden"]')?.getAttribute("aria-pressed")).toBe("true");
     expect(host.querySelector('[data-vis-btn="core/composer.follow-up-mode:hidden"]')?.getAttribute("aria-pressed")).toBe("true");
     expect(host.querySelector('[data-vis-btn="core/conversation.direction-handoff:hidden"]')?.getAttribute("aria-pressed")).toBe("true");
     expect(host.querySelector(`[data-vis-btn="${CONVERSATION_CHAT_WIDTH}:hidden"]`)?.getAttribute("aria-pressed")).toBe("true");
@@ -3188,6 +3191,7 @@ describe("InterfaceLayoutPage runtime behavior", () => {
               webEntry("core/navigation.conversation-row-origin", "pinned"),
               webEntry("core/navigation.conversation-row-timestamp", "pinned"),
               webEntry("core/navigation.conversation-row-secondary-hints", "pinned"),
+              webEntry("core/navigation.conversation-row-direction-badge", "hidden"),
             ],
           },
           {
@@ -3253,6 +3257,20 @@ describe("InterfaceLayoutPage runtime behavior", () => {
     ]) {
       expect(host.querySelector(`[data-ui-placement="${id}"]`), `preview renders ${id}`).not.toBeNull();
     }
+    // Direction badge defaults hidden and stays absent from the 1:1 preview until Show hidden or explicit opt-in.
+    expect(host.querySelector('[data-ui-placement="core/navigation.conversation-row-direction-badge"]')).toBeNull();
+    const showHiddenBtn = host.querySelector<HTMLButtonElement>('[data-testid="uil-show-hidden-toggle"]')!;
+    expect(showHiddenBtn).not.toBeNull();
+    await act(async () => showHiddenBtn.click());
+    await flush();
+    const ghostDirBadge = host.querySelector<HTMLButtonElement>('[data-ui-placement="core/navigation.conversation-row-direction-badge"]')!;
+    expect(ghostDirBadge).not.toBeNull();
+    expect(ghostDirBadge.dataset.uiGhost).toBe("true");
+    await act(async () => ghostDirBadge.click());
+    await flush();
+    expect(host.querySelector<HTMLElement>('[data-ui-placement="core/navigation.conversation-row-direction-badge"]')?.dataset.uiFocused).toBe("true");
+    await act(async () => showHiddenBtn.click());
+    await flush();
 
     // 2. Clicking the Hover Card trigger reveals the 1:1 hover card preview and inline Quick-Edit popover,
     //    and hiding an unadopted entry emits atomic [adopt_recommendation, set_visibility].
@@ -3436,6 +3454,80 @@ describe("InterfaceLayoutPage runtime behavior", () => {
         { target: { id: "core/message.answer-body" }, leaf: "binding" },
       ] },
       { op: "move_before", target: { id: "core/message.answer-body" }, before_id: "core/message.work-steps" },
+    ]);
+    for (const op of patches[0].operations) assertValidWireOp(op);
+  });
+
+  it("keeps core/conversation.leader-timeline hidden by default in 1:1 preview and allows locate, ghost highlight, and opt-in toggle (#33369)", async () => {
+    const region_id = uIPlacementRegionID("core/conversation.chrome");
+    const leaderId = uIPlacementID("core/conversation.leader-timeline");
+    const navRailId = uIPlacementID("core/conversation.nav-rail");
+    const snap = makeSnapshot();
+    snap.layout.baseline.push({
+      region_id,
+      scope: uIPlacementScope("global"),
+      entries: [{ id: navRailId, visibility: "pinned", binding: { hosts: ["web"] } }],
+    });
+    snap.recommendation.baseline.push({
+      region_id,
+      scope: uIPlacementScope("global"),
+      entries: [
+        { id: navRailId, visibility: "pinned", binding: { hosts: ["web"] } },
+        { id: leaderId, visibility: "hidden", binding: { hosts: ["web"] } },
+      ],
+    });
+
+    const { patches } = await seedLivePlacements(snap);
+    await act(async () => root.render(<InterfaceLayoutPage />));
+    await flush(12);
+
+    // Hidden by default in the 1:1 ChatScene preview
+    expect(host.querySelector(`[data-ui-placement="${leaderId}"]`)).toBeNull();
+
+    // Locate via workbench search -> auto-enables X-Ray and highlights the ghost chip
+    const searchInput = host.querySelector<HTMLInputElement>('[data-testid="uil-search-input"]')!;
+    await act(async () => {
+      searchInput.focus();
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+      setter.call(searchInput, "Direction View Switcher");
+      searchInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await flush();
+
+    const searchItem = host.querySelector<HTMLButtonElement>(`[data-search-result="${leaderId}"]`)!;
+    expect(searchItem).not.toBeNull();
+    expect(searchItem.dataset.searchStatus).toBe("hidden");
+    await act(async () => searchItem.click());
+    await flush();
+
+    const ghostChip = host.querySelector<HTMLElement>(`[data-ui-placement="${leaderId}"]`)!;
+    expect(ghostChip).not.toBeNull();
+    expect(ghostChip.dataset.uiGhost).toBe("true");
+    expect(ghostChip.dataset.uiFocused).toBe("true");
+
+    // Click the chrome region zone to open quick-edit popover and pin it -> atomic [adopt_recommendation, set_visibility: pinned]
+    await act(async () => host.querySelector<HTMLElement>(`[data-uil-slot="${region_id}"]`)!.click());
+    await flush();
+    const pop = document.body.querySelector<HTMLElement>('[data-testid="uil-region-popover"]')!;
+    expect(pop).not.toBeNull();
+    const showBtn = pop.querySelector<HTMLButtonElement>(`[data-rpop-vis="${leaderId}:pinned"]`)!;
+    expect(showBtn).not.toBeNull();
+    await act(async () => showBtn.click());
+    await flush();
+
+    expect(patches).toHaveLength(1);
+    expect(patches[0].operations).toEqual([
+      {
+        op: "adopt_recommendation",
+        revision: snap.layout.revision,
+        recommendation_digest: snap.recommendation.digest,
+        confirmed: [{ target: { scope: uIPlacementScope("web:regular"), region_id, id: leaderId }, leaf: "binding" }],
+      },
+      {
+        op: "set_visibility",
+        target: { scope: uIPlacementScope("web:regular"), region_id, id: leaderId },
+        visibility: "pinned",
+      },
     ]);
     for (const op of patches[0].operations) assertValidWireOp(op);
   });

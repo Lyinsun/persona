@@ -17,7 +17,7 @@ import type { ModulePageProps } from "../../core/module-host";
 import { hubHas, onHubEvent, useStore } from "../../lib/store";
 import { chosenManager, noteConversation, onDefaultManager } from "../../lib/manager-choice";
 import { HEALTH_TRACK, loadTracks, useTrack } from "../../lib/tracks";
-import type { Session } from "../../lib/types";
+import type { AssistantInfo, Session } from "../../lib/types";
 import { Button, Dialog, EASE, IconButton, Loading, Menu, toast, useMenu } from "../../ui/atoms";
 import { Icon, type IconName } from "../../ui/icons";
 import { ChatHeaderContribution } from "../../views/chat/ChatHeaderActions";
@@ -55,17 +55,19 @@ const SOURCES: { icon: IconName; title: string; body: string }[] = [
  *  its machine is its own answer's, not the shown manager's. */
 function useHealthConversations() {
   const [list, setList] = useState<Session[] | null>(null);
+  const [mainSid, setMainSid] = useState<string>();
   const [mid, setMid] = useState<string | undefined>(undefined);
   const [error, setError] = useState("");
   const seq = useRef(0);
   const load = useCallback(async () => {
     const n = ++seq.current;
     try {
-      const a = await api<{ machine_id?: string; conversations?: Session[] }>(`/assistant?space=${HEALTH_SPACE}`);
+      const a = await api<Partial<Pick<AssistantInfo, "machine_id" | "conversations" | "main_session_id">>>(`/assistant?space=${HEALTH_SPACE}`);
       if (n !== seq.current) return;
       for (const c of a.conversations ?? []) noteConversation(c.session_id, undefined);
       setList(a.conversations ?? []);
       setMid(a.machine_id || undefined);
+      setMainSid(a.main_session_id);
       setError("");
     } catch (e) {
       if (n !== seq.current) return;
@@ -82,6 +84,7 @@ function useHealthConversations() {
         seq.current++;
         setList(null);
         setMid(undefined);
+        setMainSid(undefined);
         setError("");
         void load();
       }),
@@ -99,7 +102,7 @@ function useHealthConversations() {
     for (const s of live ?? []) if (s.space === HEALTH_SPACE) by.set(s.session_id, { ...by.get(s.session_id), ...s });
     return newestFirst([...by.values()].filter((s) => !s.archived));
   }, [list, live]);
-  return { list: merged, mid, error, reload: load };
+  return { list: merged, mainSid, mid, error, reload: load };
 }
 
 /** The module's page (module.ts): its address' segments after /health, as the router used to read them. A message
@@ -118,16 +121,16 @@ export function HealthPage({ path, onToggleSidebar }: ModulePageProps) {
       </Suspense>
     );
   }
-  return <Health key={sid ?? (fresh ? "new" : "")} sid={sid} at={at} onToggleSidebar={toggleSidebar} starterDraftKey={starterDraftKey} />;
+  return <Health key={sid ?? (fresh ? "new" : "")} sid={sid} fresh={fresh} at={at} onToggleSidebar={toggleSidebar} starterDraftKey={starterDraftKey} />;
 }
 
-function Health({ sid, at, onToggleSidebar, starterDraftKey }: { sid?: string; at?: string; onToggleSidebar: () => void; starterDraftKey: string }) {
+function Health({ sid, fresh, at, onToggleSidebar, starterDraftKey }: { sid?: string; fresh: boolean; at?: string; onToggleSidebar: () => void; starterDraftKey: string }) {
   if (sid) return <HealthConversation sid={sid} at={at} onToggleSidebar={onToggleSidebar} />;
-  return <HealthHome onToggleSidebar={onToggleSidebar} draftKey={starterDraftKey} />;
+  return <HealthHome fresh={fresh} onToggleSidebar={onToggleSidebar} draftKey={starterDraftKey} />;
 }
 
 /** A health conversation's header (#13273): New returns to the home, the clock lists the space's past conversations. */
-function HealthChatActions({ sid, list }: { sid: string; list: Session[] | null }) {
+function HealthChatActions({ sid, list, ongoing }: { sid: string; list: Session[] | null; ongoing: boolean }) {
   const menu = useMenu();
   const items = (list ?? []).map((s) => ({
     key: s.session_id,
@@ -139,7 +142,7 @@ function HealthChatActions({ sid, list }: { sid: string; list: Session[] | null 
   return (
     <>
       {items.length > 0 && <IconButton icon="clock" label={t("health.history")} onClick={menu.open} active={Boolean(menu.anchor)} />}
-      <IconButton icon="compose" label={t("health.new_chat")} onClick={() => navigate(healthRoute())} />
+      <IconButton icon="compose" label={t("health.new_chat")} onClick={() => navigate(healthRoute({ fresh: ongoing }))} />
       {menu.anchor && <Menu anchor={menu.anchor} onClose={menu.close} align="right" width={320} header={t("health.recent")} items={items} />}
     </>
   );
@@ -148,7 +151,8 @@ function HealthChatActions({ sid, list }: { sid: string; list: Session[] | null 
 /** One of the space's conversations, on the space's machine (its list says which); a list that could not be read
  *  says why, with Retry. */
 function HealthConversation({ sid, at, onToggleSidebar }: { sid: string; at?: string; onToggleSidebar: () => void }) {
-  const { list, mid, error, reload } = useHealthConversations();
+  const { list, mainSid, mid: spaceMid, error, reload } = useHealthConversations();
+  const mid = list?.find((row) => row.session_id === sid)?.machine_id || spaceMid;
   const [retrying, setRetrying] = useState(false);
   if (!mid && error) {
     const retry = () => {
@@ -168,12 +172,16 @@ function HealthConversation({ sid, at, onToggleSidebar }: { sid: string; at?: st
     );
   }
   if (!mid) return <div className="flex h-full items-center justify-center"><Loading /></div>;
-  return <ChatView key={sid} mid={mid} sid={sid} assistant placeholder={t("health.ask_placeholder")} onToggleSidebar={onToggleSidebar} headerActions={<ChatHeaderContribution source="module-actions"><HealthChatActions sid={sid} list={list} /></ChatHeaderContribution>} landAt={at} />;
+  return <ChatView key={sid} mid={mid} sid={sid} assistant placeholder={t("health.ask_placeholder")} onToggleSidebar={onToggleSidebar} headerActions={<ChatHeaderContribution source="module-actions"><HealthChatActions sid={sid} list={list} ongoing={Boolean(mainSid)} /></ChatHeaderContribution>} landAt={at} />;
 }
 
-function HealthHome({ onToggleSidebar, draftKey }: { onToggleSidebar: () => void; draftKey: string }) {
+function HealthHome({ fresh, onToggleSidebar, draftKey }: { fresh: boolean; onToggleSidebar: () => void; draftKey: string }) {
   // a report picked in the box goes to the space's machine, into its reports/
-  const { list, mid, error, reload } = useHealthConversations();
+  const { list, mainSid, mid, error, reload } = useHealthConversations();
+  const main = list?.find((row) => row.session_id === mainSid && !row.deleted);
+  useEffect(() => {
+    if (!fresh && main) navigate(healthRoute({ sid: main.session_id }), true);
+  }, [fresh, main]);
   const assistant = useStore((s) => s.assistant);
   const startServiceTier = useStore((s) => hubHas(s.features, ASSISTANT_START_SERVICE_TIER_FEATURE));
   const healthTrack = useTrack(HEALTH_TRACK);

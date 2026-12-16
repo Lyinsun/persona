@@ -784,10 +784,7 @@ func (s *Service) a2aLaunch(ctx context.Context, st a2aStore, t *a2aTask) error 
 			s.models().ApplyResolvedToParams(ctx, resolved, request)
 			request["prompt"] = a2aPrompt(&taskSnap, &first, from, lang, s.a2aLaunchExecutable(ctx, dev, request))
 			started, err = s.startResolved(context.WithValue(ctx, placementTaskKey{}, taskID), resolved, request, launchCustodyMeta{
-				ParentMachine: from.Machine,
-				ParentSession: from.Session,
-				Origin:        proto.SubagentOriginA2A,
-				A2ATaskID:     taskID,
+				ParentMachine: from.Machine, ParentSession: from.Session, Origin: proto.SubagentOriginA2A, A2ATaskID: taskID,
 			})
 			definite = err != nil && !startResultUnknown(err) && !sendUnknown(err)
 		}

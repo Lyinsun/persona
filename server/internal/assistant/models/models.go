@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/ai"
+	"github.com/nwverse/persona/server/internal/assistant/dispatchcap"
 	"github.com/nwverse/persona/server/internal/assistant/launcherlist"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -160,7 +161,7 @@ var ModelConfigIDs = append(slices.Clone(ModelCategoryIDs), PurposeAgent, Purpos
 // storage namespace but follows the conversation defaults, so it is not an Agents override.
 func AgentsOverride(id string) bool { return id == PurposeAgent }
 
-const PurposeMain = "assistant.main"
+const PurposeMain = dispatchcap.PurposeMain
 
 // LockModels takes the model configuration's lock (models.mu): the settings tool's model entries, the entity graph and
 // the schedule's model edits hold it while they read and write the configuration with the models' Locked methods.
@@ -204,7 +205,7 @@ func (view SettingsView) WithAutomaticLimitFallbacks(enabled bool) SettingsView 
 
 // The purposes the rest of the assistant runs its models under, declared with the list that names them.
 const (
-	PurposeAgent = "inbox.agent" // the inbox's model 3: the AI twin's own conversation (a launcher)
+	PurposeAgent = dispatchcap.PurposeAgent // the inbox's model 3: the AI twin's own conversation (a launcher)
 	// PurposeTranslate translates mail and short texts (translation, internal/assistant/inboxtranslate).
 	PurposeTranslate = "translate"
 	// PurposeCaptureSort is the model use that sorts and tags a capture: Sorting's model until it is given its own.
@@ -220,7 +221,7 @@ const (
 	// PurposeSuggestNext is the small model that proposes a next message for a watched chat (suggest_next.go).
 	PurposeSuggestNext = "suggest.next"
 	// PurposeSupervise is the model purpose the background supervisor runs under; it inherits the main chat's.
-	PurposeSupervise = "assistant.supervise"
+	PurposeSupervise = dispatchcap.PurposeSupervise
 	// PurposeTimelineImportance judges a chat timeline's highlights (assistant/views/timeline_importance.go).
 	PurposeTimelineImportance = "timeline.importance"
 	// PurposeReviewCode is the opt-in model purpose for independent code reviews.

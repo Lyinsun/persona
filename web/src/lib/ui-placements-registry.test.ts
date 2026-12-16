@@ -117,6 +117,8 @@ const boundHosts: Readonly<Record<string, { region: string; entries: Readonly<Re
   "core/navigation.sidebar-conversations:web/src/views/SidebarDerived.tsx": sidebarConversationsPlacementBinding,
   "core/navigation.sidebar-conversations:web/src/views/SidebarDisplayControls.tsx": sidebarConversationsPlacementBinding,
   "core/navigation.sidebar-conversations:web/src/views/SidebarRail.tsx": sidebarConversationsPlacementBinding,
+  "core/navigation.sidebar-conversations:web/src/views/SidebarRows.tsx": sidebarConversationsPlacementBinding,
+  "core/navigation.sidebar-conversations:web/src/views/assistant/AllChatsPopover.tsx": sidebarConversationsPlacementBinding,
   "core/navigation.sidebar-header:web/src/views/AssistantSwitcherMenu.tsx": sidebarHeaderPlacementBinding,
   "core/navigation.sidebar-header:web/src/views/Sidebar.tsx": sidebarHeaderPlacementBinding,
   "core/navigation.sidebar-header:web/src/views/SidebarDerived.tsx": sidebarHeaderPlacementBinding,
@@ -181,6 +183,7 @@ describe("Web placement composition root", () => {
       }
     }
     expect(hosts.sort()).toEqual(Object.keys(boundHosts).sort());
+    expect(sidebarConversationsPlacementBinding.entries["core/navigation.conversation-row-direction-badge"].defaultVisibility).toBe("hidden");
   });
 
   it("keeps existing navigation attributes under the navigation owner", () => {

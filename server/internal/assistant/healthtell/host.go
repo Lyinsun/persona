@@ -48,7 +48,7 @@ type Host interface {
 	// confirmed in Health.
 	TellUnconfirmed(ctx context.Context)
 	// TrainingChatOpen is whether machine's conversation session is still there and is the Health space's.
-	TrainingChatOpen(ctx context.Context, machine, session string) bool
+	TrainingChatOpen(ctx context.Context, machine, session string, ongoing bool) bool
 	// UserSpoke notes that the user talks in the conversation ref again.
 	UserSpoke(ctx context.Context, ref assistantwire.SessionRef)
 }
@@ -58,7 +58,8 @@ type Host interface {
 type Component struct {
 	host Host
 
-	healthTells    wake       // wakes the delivery loop when a sentence comes in
+	healthTells    wake // wakes the delivery loop when a sentence comes in
+	mainChatMu     sync.Mutex
 	trainingChatMu sync.Mutex // KeepTrainingChat's read and write of the training chat, one at a time
 }
 

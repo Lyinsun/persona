@@ -35,6 +35,15 @@ def native_source(path):
     return path.endswith((".swift", ".kt", ".ets")) or path.startswith("harmony/") and path.endswith(".ts")
 
 
+def web_paths(web):
+    """Source paths in the Web header graph, including its callers and children."""
+    if web is None:
+        return set()
+    container, builders, bindings = web["container"], web["builders"], web["bindings"]
+    return {container["path"], *container["shellHeaders"], *builders["arrays"], *builders["callers"],
+            bindings["placements"], *bindings["children"], *bindings["renderers"]}
+
+
 def rows(data):
     if (not isinstance(data, dict) or set(data) != {"slots"} or
             not isinstance(data["slots"], list) or not data["slots"]):
@@ -102,6 +111,10 @@ class Catalog:
     @property
     def native_paths(self):
         return self.builders.keys() | set(self.placements.values())
+
+    @property
+    def source_paths(self):
+        return set(self.roles) | set(self.placements.values()) | web_paths(self.web)
 
     def losses(self, candidate):
         return [f"{PATH}: removed managed slot {' / '.join(entry)}"

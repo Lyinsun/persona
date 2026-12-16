@@ -31,13 +31,17 @@ func (h bookHost) SessionIdle(ref maincompact.Ref, sess proto.Session, policy ma
 }
 
 func (h bookHost) ProbeItems(ctx context.Context, ref maincompact.Ref, limit int) ([]proto.Item, error) {
+	return probeItems(ctx, ref, limit, h.c.host.Call)
+}
+
+func probeItems(ctx context.Context, ref maincompact.Ref, limit int, call func(context.Context, string, string, any, any) error) ([]proto.Item, error) {
 	pctx, cancel := context.WithTimeout(ctx, maincompact.DefaultProbeTimeout)
 	defer cancel()
 	var res struct {
 		Items []proto.Item `json:"items"`
 	}
 	params := map[string]any{"session_id": ref.Session(), "limit": limit, "lazy_images": true}
-	if err := h.c.host.Call(pctx, ref.Machine(), assistantwire.DeviceSessionItems, params, &res); err != nil {
+	if err := call(pctx, ref.Machine(), assistantwire.DeviceSessionItems, params, &res); err != nil {
 		return nil, err
 	}
 	return res.Items, nil
@@ -80,6 +84,12 @@ func (c *Component) ObserveSessions(ctx context.Context, machine string, sids []
 		compactionFinished, scheduleDelayed := c.book.ObserveSessions(maincompact.NewRef(machine, sid), list)
 		if compactionFinished {
 			c.host.SchedulePendingSupervision()
+		}
+		if h, ok := c.host.(auditHost); ok {
+			ref := maincompact.NewRef(machine, sid)
+			if since, ready := c.book.TakeAudit(ref); ready {
+				go c.audit(context.WithoutCancel(ctx), ref, h, since)
+			}
 		}
 		if scheduleDelayed {
 			c.Schedule(context.WithoutCancel(ctx), c.mainAutoCompactDelayedSettled, machine, sid)

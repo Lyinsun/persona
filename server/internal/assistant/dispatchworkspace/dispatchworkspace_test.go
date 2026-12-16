@@ -80,15 +80,15 @@ func TestWorkspaceTruthTable(t *testing.T) {
 		{name: "none keeps external project in a space", caller: testSpace, root: testRoot, cwd: "/repo",
 			workspace: "none", wantMode: "project"},
 		{name: "none keeps external project outside a space", cwd: "/repo", workspace: "none", wantMode: "project"},
-		{name: "none protects space subdirectory", caller: testSpace, root: testRoot, cwd: testRoot + "/trips",
-			workspace: "none", foreign: testSpace, wantMode: "space", wantSpace: testSpace, wantTarget: "trips"},
+		{name: "none keeps work in place", caller: testSpace, root: testRoot, cwd: testRoot + "/work",
+			workspace: "none", foreign: testSpace, wantMode: "project"},
 		{name: "scratch in a space stays scratch", caller: testSpace, root: testRoot, workspace: "scratch", wantMode: "scratch"},
 		{name: "scratch refuses space root", caller: testSpace, root: testRoot, cwd: testRoot, workspace: "scratch",
 			failure: "invalid dispatchworkspace.scratch_with_cwd cwd"},
-		{name: "space root normalizes", caller: testSpace, root: testRoot, cwd: testRoot,
-			workspace: "none", wantMode: "space", wantSpace: testSpace, wantTarget: "outputs"},
-		{name: "space subdirectory becomes target", caller: testSpace, root: testRoot, cwd: testRoot + "/trips",
-			wantMode: "space", wantSpace: testSpace, wantTarget: "trips"},
+		{name: "space root rejected", caller: testSpace, root: testRoot, cwd: testRoot,
+			workspace: "none", failure: "invalid dispatchworkspace.subpath.control cwd"},
+		{name: "explicit work stays in place", caller: testSpace, root: testRoot, cwd: testRoot + "/work",
+			wantMode: "project"},
 		{name: "another space is refused", caller: testSpace, root: testRoot,
 			cwd: "/home/me/.persona/tracks/other-space", foreign: "other-space",
 			failure: "invalid dispatchworkspace.cwd.cross_space cwd"},
@@ -158,18 +158,16 @@ func TestSpaceSubpathSafety(t *testing.T) {
 
 func TestWindowsSpacePaths(t *testing.T) {
 	root := `C:\Users\me\.persona\tracks\example-space`
-	got, failure := resolve(t, testSpace, root, root+`\trips`, "", "", false)
-	want := domaintest.Ok(t, dispatchworkspace.ParseSubpath("trips"))
-	if failure != "" || got.target != want {
+	got, failure := resolve(t, testSpace, root, root+`\work`, "", "", false)
+	if failure != "" || got.mode != "project" {
 		t.Fatalf("got %+v failure %q", got, failure)
 	}
 }
 
 func TestUNCWindowsSpacePaths(t *testing.T) {
 	root := `\\Server\Share\.persona\tracks\example-space`
-	got, failure := resolve(t, testSpace, root, root+`\Trips`, "", "", false)
-	want := domaintest.Ok(t, dispatchworkspace.ParseSubpath("Trips"))
-	if failure != "" || got.target != want {
+	got, failure := resolve(t, testSpace, root, root+`\work`, "", "", false)
+	if failure != "" || got.mode != "project" {
 		t.Fatalf("UNC path: got %+v failure %q", got, failure)
 	}
 }

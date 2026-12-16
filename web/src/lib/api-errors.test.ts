@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   CONTEXT_TOO_LONG_CODE,
   MEDIA_BUDGET_CODE,
+  RUNTIME_STEP_DESYNC_CODE,
   compactResendKind,
   contextTooLongError,
   inlineMediaBudgetError,
@@ -15,6 +16,7 @@ import {
   parseAPIError,
   parseRetryAPIError,
   retryable,
+  runtimeStepDesyncError,
 } from "./api-errors";
 import { initI18n, t } from "../i18n";
 
@@ -388,5 +390,35 @@ describe("Antigravity quota refusals (#26984, the hub's AgyQuotaText)", () => {
     const info = parseAPIError(`API Error: ${individual}`)!;
     expect(info.reason).toBe(t("lib-usage-limit.short"));
     expect(info.transient).toBe(false);
+  });
+});
+
+describe("runtime_step_desync recognition", () => {
+  const cancelledWithTools =
+    "agent executor error: expected pending tool step at index 13714, got status CORTEX_STEP_STATUS_CANCELED (not run: run_command)";
+  const doneCollision =
+    "agent executor error: expected pending tool step at index 293, got status CORTEX_STEP_STATUS_DONE";
+  const plannerCollision =
+    "agent executor error: expected tool step at index 781, got CORTEX_STEP_TYPE_PLANNER_RESPONSE";
+
+  it("classifies desync errors with API Error prefix or retry form as retryable runtime_step_desync", () => {
+    for (const raw of [cancelledWithTools, doneCollision, plannerCollision]) {
+      expect(runtimeStepDesyncError(raw)).toBe(true);
+      for (const info of [parseAPIError(`API Error: ${raw}`), parseRetryAPIError(raw)]) {
+        expect(info).not.toBeNull();
+        expect(info!.code).toBe(RUNTIME_STEP_DESYNC_CODE);
+        expect(info!.transient).toBe(true);
+        expect(retryable(info!)).toBe(true);
+        expect(info!.reason).toBe(t("lib-api-errors.runtime_step_desync"));
+      }
+    }
+  });
+
+  it("leaves unrelated executor errors and trailing prose alone", () => {
+    expect(runtimeStepDesyncError("agent executor error: something else")).toBe(false);
+    expect(runtimeStepDesyncError(`${cancelledWithTools} extra`)).toBe(false);
+    const generic = parseAPIError("API Error: agent executor error: something else")!;
+    expect(generic.code).toBeUndefined();
+    expect(generic.reason).toBe(t("lib-api-errors.failed"));
   });
 });

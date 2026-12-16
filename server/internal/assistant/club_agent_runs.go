@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/clubagentread"
+	"github.com/nwverse/persona/server/internal/assistant/rolepipeline"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -24,9 +25,9 @@ import (
 // reading a finished one for a while in case the Agent answers again (an acknowledgement first, the result later).
 
 const (
-	clubAgentStartTool = "club_agent_start"
-	clubAgentSendTool  = "club_agent_send"
-	clubAgentReadTool  = "club_agent_read"
+	clubAgentStartTool = rolepipeline.StartTool
+	clubAgentSendTool  = rolepipeline.SendTool
+	clubAgentReadTool  = rolepipeline.ReadTool
 	clubAgentRunSource = "club_agent"
 	// clubAgentNoTodo as todo_id: do not follow this run on any to-do.
 	clubAgentNoTodo = "none"
@@ -241,6 +242,7 @@ func (s *Service) clubAgentRunLoop(ctx context.Context) {
 			return
 		case <-t.C:
 			s.pollClubAgentRuns(ctx, time.Now())
+			s.pollPersonalStages(ctx)
 		}
 	}
 }

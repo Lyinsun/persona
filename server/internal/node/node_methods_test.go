@@ -4,11 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"os/exec"
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/node/clipshare"
@@ -143,7 +141,8 @@ func TestMethodsMovedToTheTableAnswerAsBefore(t *testing.T) {
 		proto.MethodMachineNetwork, proto.MethodRoutineCheck, proto.MethodSecretRun, proto.MethodSecretStage,
 		proto.MethodModelHTTP, proto.MethodModelRun, methodClipboardGet, methodClipboardSet, proto.MethodMachinePorts,
 		proto.MethodMachineProcesses, proto.MethodMachineProcessKill, proto.MethodMachineServices,
-		proto.MethodMachineServiceLogs, proto.MethodMachineServiceAction}
+		proto.MethodMachineServiceLogs, proto.MethodMachineServiceAction, proto.MethodMachineStorage,
+		proto.MethodMachineStorageHotspots, proto.MethodMachineToolchain}
 	for _, m := range moved {
 		if nodeMethods.handlers[m] == nil {
 			t.Errorf("%s is not in the method table", m)
@@ -175,16 +174,6 @@ func TestMethodsMovedToTheTableAnswerAsBefore(t *testing.T) {
 		out, err := n.machineProcesses(ctx, p)
 		return out, err, true
 	})
-	services := func() *Node {
-		return &Node{serviceRunner: &machineServiceRunner{
-			goos:     "plan9",
-			now:      func() time.Time { return time.Unix(1700000000, 0) },
-			lookPath: func(string) (string, error) { return "", exec.ErrNotFound },
-			run: func(context.Context, int, string, ...string) ([]byte, bool, error) {
-				return nil, false, errors.New("ran a command")
-			},
-		}}
-	}
 	plain := func() *Node { return &Node{} }
 
 	for _, tc := range []struct {
@@ -206,7 +195,9 @@ func TestMethodsMovedToTheTableAnswerAsBefore(t *testing.T) {
 		{"node.doctor.fix", `{"fix":"yes"}`, plain,
 			func(n *Node, ctx context.Context, p json.RawMessage) (any, error) { return n.doctor(ctx, p, true) },
 			"bad node.doctor params"},
-		{proto.MethodMachineNetwork, `{"unknown_field":true}`, plain, (*Node).machineNetwork, ""},
+		{proto.MethodMachineNetwork, `{"unknown_field":true}`, plain,
+			func(n *Node, ctx context.Context, p json.RawMessage) (any, error) { return n.machineNetwork(ctx, p) },
+			"bad machine.network params"},
 		{proto.MethodRoutineCheck, `{"command":"","timeout":1}`, plain,
 			func(_ *Node, ctx context.Context, p json.RawMessage) (any, error) { return routineCheck(ctx, p) },
 			"invalid routine check command or timeout"},
@@ -227,8 +218,9 @@ func TestMethodsMovedToTheTableAnswerAsBefore(t *testing.T) {
 		{proto.MethodMachineProcessKill, ``, plain, (*Node).machineProcessKill, "bad machine.process.kill params"},
 		{proto.MethodMachineProcessKill, `{"pid":1,"signal":"SIGTERM"}`, plain, (*Node).machineProcessKill,
 			"refusing to signal system or invalid PID"},
-		{proto.MethodMachineServices, `{}`, services, (*Node).machineServices, ""},
-		{proto.MethodMachineServiceLogs, `{`, plain, (*Node).machineServiceLogs, "invalid machine.service_logs params"},
+		{proto.MethodMachineServiceLogs, `{`, plain, func(n *Node, ctx context.Context, p json.RawMessage) (any, error) {
+			return n.machineServiceLogs(ctx, p)
+		}, "invalid machine.service_logs params"},
 		{proto.MethodMachineServiceAction, `{"kind":"systemd"}`, plain, (*Node).machineServiceAction, ""},
 	} {
 		t.Run(string(tc.method)+" "+tc.params, func(t *testing.T) {

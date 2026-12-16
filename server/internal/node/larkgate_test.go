@@ -398,3 +398,28 @@ func TestLarkGateLocalQueries(t *testing.T) {
 		}
 	}
 }
+
+// Full access can approve classified calls. Mixed scripts still cannot obtain
+// proxy grants, and explicit denials and credential protection take precedence.
+func TestLarkGateFullAccessBoundaries(t *testing.T) {
+	n, fh, _, cwd := newBypassScriptPolicyTestNode(t, proto.CommandGatePolicy{}, proto.ModeBypass, true,
+		proto.LarkRule{Method: "GET", Path: "/denied", Action: "deny"},
+		proto.LarkRule{Method: "DELETE", Path: "/tasks/*", Action: "deny"})
+	for want, commands := range map[string][]string{
+		"allow": {`ol --help; ls`},
+		"deny": {
+			`ol DELETE /tasks/42`, `ol --help > /tmp/x; ol GET /denied`,
+			`ol --help > /tmp/x; cat /proc/1/environ`, `ol --help; cat ~/.lark-cli/config`,
+			`ls; ol POST /messages '{"text":"PRIVATE_BODY"}'`,
+			`ls; ol POST /messages/PRIVATE_BODY`,
+			`curl -H "Authorization: Bearer PRIVATE_BODY" http://127.0.0.1:18000/api/v1/me`,
+		},
+	} {
+		for _, cmd := range commands {
+			decision, reason, err := n.larkCheck(t.Context(), testThread, cwd, cmd, proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)})
+			if err != nil || decision != want || len(fh.interactions()) != 0 || strings.Contains(reason, "PRIVATE_BODY") {
+				t.Errorf("%q: decision %q, reason %q, err %v, cards %d; want %s without a card or payload", cmd, decision, reason, err, len(fh.interactions()), want)
+			}
+		}
+	}
+}

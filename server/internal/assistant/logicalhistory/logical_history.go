@@ -11,7 +11,6 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/durablehistory"
 	"github.com/nwverse/persona/server/internal/assistant/histguard"
 	"github.com/nwverse/persona/server/internal/assistant/ports"
-	"github.com/nwverse/persona/server/internal/assistant/views"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/conversationlog/logread"
 	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
@@ -560,6 +559,27 @@ func (s *Component) CheckRead(ctx context.Context, st ports.LogicalConversationS
 	return nil
 }
 
+// segmentStarredItemIDs projects public stars onto one physical history. The first
+// segment accepts both legacy bare IDs and stars explicitly scoped to that segment.
+func segmentStarredItemIDs(seg logwire.Segment, starred []string) []string {
+	var out []string
+	for _, id := range starred {
+		if seg.Ordinal > 1 {
+			if source, ok := seg.SourceItemID(id); ok {
+				out = append(out, source)
+			}
+			continue
+		}
+		segment, source, scoped := proto.ParseSegmentItemID(id)
+		if !scoped {
+			out = append(out, id)
+		} else if segment == seg.ID {
+			out = append(out, source)
+		}
+	}
+	return out
+}
+
 func (s *Component) logicalUserInputs(ctx context.Context, st ports.LogicalConversationStore, c *db.LogicalConversation, p durablehistory.Params) (json.RawMessage, error) {
 	out := proto.UserInputIndex{History: c.History, Inputs: []proto.UserInputPosition{}, ClearFloorSeq: c.ClearFloorSeq}
 	for _, seg := range HistorySegments(c, p.IncludeBeforeClear) {
@@ -575,7 +595,7 @@ func (s *Component) logicalUserInputs(ctx context.Context, st ports.LogicalConve
 			if len(p.PendingToolUseIDs) > 0 {
 				params["pending_tool_use_ids"] = p.PendingToolUseIDs
 			}
-			if segStars := views.SegmentStarredItemIDs(seg, p.StarredItemIDs); len(segStars) > 0 {
+			if segStars := segmentStarredItemIDs(seg, p.StarredItemIDs); len(segStars) > 0 {
 				params["starred_item_ids"] = segStars
 			}
 		}

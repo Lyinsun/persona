@@ -12,9 +12,21 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/behaviorevents"
 	"github.com/nwverse/persona/server/internal/assistant/entries"
+	"github.com/nwverse/persona/server/internal/assistant/memrecall"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
+
+type RecallQuery = memrecall.Query
+
+// ResolveRecallProject avoids reading ambient project bindings for explicit
+// personal and all-channel searches without a project.
+func ResolveRecallProject(ctx context.Context, machine, session, project string, q RecallQuery, resolve func(context.Context, string, string, string, string) (string, string)) (string, string) {
+	if !q.NeedsProject(project) {
+		return "", ""
+	}
+	return resolve(ctx, machine, session, project, q.Tag())
+}
 
 const (
 	// cardDecisionDefaultTTL bounds interactive question-card decisions unless superseded earlier.
@@ -178,13 +190,30 @@ func (c *Component) Tool(ctx context.Context, machine, session, name string, arg
 		return "", errors.New("entries are only available in the owner's assistant conversations")
 	}
 	if name == "decisions_query" {
-		var p proto.AssistantEntriesParams
+		var p struct {
+			proto.AssistantEntriesParams
+			Channel string `json:"channel"`
+		}
 		if err := strictParams(name, args, &p); err != nil {
 			return "", err
 		}
+		personalScope := p.Scope != nil && p.Scope.Personal != nil && *p.Scope.Personal
+		project := p.Project
+		if p.Scope != nil && memrecall.NormalizeProject(project) == "" {
+			for _, raw := range p.Scope.Project {
+				if slug := memrecall.NormalizeProject(raw); slug != "" {
+					project = slug
+					break
+				}
+			}
+		}
+		q, valid := memrecall.ParseQuery(p.Tag, p.Channel, personalScope, memrecall.NormalizeProject(project) != "")
+		if !valid {
+			return "", conversationsInvalid(name, "invalid channel or incompatible project")
+		}
 		p.Type = "decision"
 		personal := machine != "" && machine == c.host.OwnerMachine(ctx)
-		out, err := c.host.ListEntries(ctx, p, personal)
+		out, err := c.host.ListEntries(ctx, p.AssistantEntriesParams, personal)
 		if err != nil {
 			return "", err
 		}
@@ -205,7 +234,7 @@ func (c *Component) Tool(ctx context.Context, machine, session, name string, arg
 			if p.By != "" || p.Trust != "" || (p.Status != "" && p.Status != "active") {
 				memoryOmitted = "ledger_filters"
 			} else {
-				recalled = c.host.RecallExtensionMemory(ctx, machine, session, p.Project, p.Tag)
+				recalled = c.host.RecallExtensionMemory(ctx, machine, session, project, q)
 			}
 			if len(recalled) > 0 {
 				delivered := make([]proto.AssistantEntry, 0, len(recalled))

@@ -718,6 +718,7 @@ func (w *noticeKindWord) VisitNoticeDefaultSpeedDowngraded() { w.s = "default_sp
 func (w *noticeKindWord) VisitNoticeCapabilityClamped()      { w.s = "capability_clamped" }
 func (w *noticeKindWord) VisitNoticeBridgedExperimental()    { w.s = "bridged_experimental" }
 func (w *noticeKindWord) VisitNoticePairSwitchedReadonly()   { w.s = "pair_switched_readonly" }
+func (w *noticeKindWord) VisitNoticePairSwitchedSignedOut()  { w.s = "pair_switched_signed_out" }
 func (w *noticeKindWord) VisitNoticePairSwitchedUnhealthy()  { w.s = "pair_switched_unhealthy" }
 
 func readNoticeKind(k launch.NoticeKind) string {
@@ -777,6 +778,7 @@ func (w *channelBlockWord) VisitChannelUnknown()      { w.s = "unknown" }
 func (w *channelBlockWord) VisitChannelNotLoggedIn()  { w.s = "not_logged_in" }
 func (w *channelBlockWord) VisitChannelOutOfScope()   { w.s = "out_of_scope" }
 func (w *channelBlockWord) VisitChannelNotReady()     { w.s = "not_ready" }
+func (w *channelBlockWord) VisitChannelUnhealthy()    { w.s = "unhealthy" }
 func (w *channelBlockWord) VisitChannelIncompatible() { w.s = "incompatible" }
 
 func readChannelBlock(r launch.ChannelBlock) string {

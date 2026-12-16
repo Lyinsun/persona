@@ -1622,7 +1622,7 @@ func (s *Service) acceptMatterStep(ctx context.Context, cur Todo, disposition ac
 		carried = carried || slices.ContainsFunc(s.realPartOfChildren(Todo{ID: id}), active)
 	}
 	host, _ := s.store().(gate.Host)
-	return gate.Accept(ctx, host, root.ID, carried, leader)
+	return gate.Accept(ctx, host, root.ID, carried, leader, cur.ID)
 }
 
 // validateFollowUpDisposition checks follow-up linkage and explicit follow_up_mode readiness inside the write lock.

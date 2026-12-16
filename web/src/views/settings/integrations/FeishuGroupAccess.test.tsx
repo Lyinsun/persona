@@ -4,7 +4,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ApiError } from "../../../lib/api";
+import { ApiError, setToken } from "../../../lib/api";
 import type { FeishuBotStatus } from "../../../lib/feishu-bot";
 import type { GroupAccess, GroupAccessPolicy } from "../../../lib/feishu-group-access";
 import { bindScopedAssistant, ownedAssistant } from "../../../lib/scoped-assistant-api";
@@ -377,5 +377,168 @@ describe("FeishuGroupAccess", () => {
     expect(api.put).toHaveBeenCalledTimes(1);
     resolvePut(access({ revision: 4, policy: policy({ guest_tools: [] }) }));
     await flush();
+  });
+
+  it("reconciles an in-flight save when switching A -> B -> A without issuing a competing read", async () => {
+    let resolveA!: (value: GroupAccess) => void;
+    api.get
+      .mockResolvedValueOnce(access({ revision: 3, policy: policy({ per_chat_hourly: 20 }) }))
+      .mockResolvedValueOnce(access({ revision: 9, policy: policy({ per_chat_hourly: 60 }) }));
+    api.put.mockImplementationOnce(() => new Promise<GroupAccess>((resolve) => { resolveA = resolve; }));
+
+    const clientA = bindScopedAssistant(ownedAssistant("reconcile-a"), { kind: "service", id: "feishu-bot" });
+    const clientB = bindScopedAssistant(ownedAssistant("reconcile-b"), { kind: "service", id: "feishu-bot" });
+    act(() => root.render(<FeishuGroupAccess status={paired()} saving={false} client={clientA} />));
+    await flush();
+    expect(select(t("settings-feishubot.group_access_per_hour")).value).toBe("20");
+
+    choose(select(t("settings-feishubot.group_access_per_hour")), "5");
+    act(() => root.render(<FeishuGroupAccess status={paired()} saving={false} client={clientB} />));
+    await flush();
+    expect(select(t("settings-feishubot.group_access_per_hour")).value).toBe("60");
+    expect(api.get).toHaveBeenCalledTimes(2);
+
+    // Return to A with a newly bound client for the same scoped assistant while A's PUT is still pending.
+    const clientAReturn = bindScopedAssistant(ownedAssistant("reconcile-a"), { kind: "service", id: "feishu-bot" });
+    act(() => root.render(<FeishuGroupAccess status={paired()} saving={false} client={clientAReturn} />));
+    await flush();
+    expect(api.get).toHaveBeenCalledTimes(2);
+
+    resolveA(access({ revision: 4, policy: policy({ per_chat_hourly: 5 }) }));
+    await flush();
+    expect(select(t("settings-feishubot.group_access_per_hour")).value).toBe("5");
+    expect(api.get).toHaveBeenCalledTimes(2);
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it("reconciles an in-flight save failure across remount and refreshes authoritative policy", async () => {
+    let rejectSave!: (error: unknown) => void;
+    api.get
+      .mockResolvedValueOnce(access({ revision: 3, policy: policy({ per_chat_hourly: 20 }) }))
+      .mockResolvedValueOnce(access({ revision: 3, policy: policy({ per_chat_hourly: 20 }) }));
+    api.put.mockImplementationOnce(() => new Promise<GroupAccess>((_resolve, reject) => { rejectSave = reject; }));
+
+    const clientRemount = bindScopedAssistant(ownedAssistant("remount-fail"), { kind: "service", id: "feishu-bot" });
+    act(() => root.render(<FeishuGroupAccess status={paired()} saving={false} client={clientRemount} />));
+    await flush();
+    choose(select(t("settings-feishubot.group_access_per_hour")), "5");
+
+    // Simulate a split-pane remount while the PUT is still in flight.
+    act(() => root.render(<div />));
+    act(() => root.render(<FeishuGroupAccess status={paired()} saving={false} client={clientRemount} />));
+    await flush();
+    expect(api.get).toHaveBeenCalledTimes(1);
+
+    rejectSave(new ApiError(500, "save failed", { error: "save failed" }));
+    await flush();
+    await flush();
+    expect(api.toast).toHaveBeenCalledTimes(1);
+    expect(api.get).toHaveBeenCalledTimes(2);
+    expect(api.get).toHaveBeenLastCalledWith(true);
+    expect(select(t("settings-feishubot.group_access_per_hour")).value).toBe("20");
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("save failed");
+  });
+
+  it("discards an older pairing's pending save when paired_at changes and loads fresh state", async () => {
+    let resolveOld!: (value: GroupAccess) => void;
+    api.get
+      .mockResolvedValueOnce(access({ revision: 3, policy: policy({ per_chat_hourly: 20 }) }))
+      .mockResolvedValueOnce(access({ revision: 1, policy: policy({ per_chat_hourly: 40 }) }));
+    api.put.mockImplementationOnce(() => new Promise<GroupAccess>((resolve) => { resolveOld = resolve; }));
+
+    const clientRepair = bindScopedAssistant(ownedAssistant("repair-a"), { kind: "service", id: "feishu-bot" });
+    act(() => root.render(<FeishuGroupAccess status={paired({ owner: { name: "Owner", paired_at: 100 } })} saving={false} client={clientRepair} />));
+    await flush();
+    choose(select(t("settings-feishubot.group_access_per_hour")), "5");
+
+    // Re-paired with a new paired_at while the previous pairing's PUT is still in flight.
+    act(() => root.render(<FeishuGroupAccess status={paired({ owner: { name: "Owner", paired_at: 200 } })} saving={false} client={clientRepair} />));
+    await flush();
+    expect(api.get).toHaveBeenCalledTimes(1);
+
+    resolveOld(access({ revision: 4, policy: policy({ per_chat_hourly: 5 }) }));
+    await flush();
+    await flush();
+    expect(api.get).toHaveBeenCalledTimes(2);
+    expect(api.get).toHaveBeenLastCalledWith(true);
+    expect(select(t("settings-feishubot.group_access_per_hour")).value).toBe("40");
+  });
+
+  it("recovers cleanly when an in-flight read is aborted by a concurrent mutation detach", async () => {
+    api.get
+      .mockRejectedValueOnce(new DOMException("The operation was aborted.", "AbortError"))
+      .mockResolvedValueOnce(access({ revision: 5, policy: policy({ per_chat_hourly: 60 }) }));
+
+    const clientAbort = bindScopedAssistant(ownedAssistant("abort-recover"), { kind: "service", id: "feishu-bot" });
+    act(() => root.render(<FeishuGroupAccess status={paired()} saving={false} client={clientAbort} />));
+    await flush();
+    await flush();
+    expect(api.get).toHaveBeenCalledTimes(2);
+    expect(api.get).toHaveBeenLastCalledWith(true);
+    expect(select(t("settings-feishubot.group_access_per_hour")).value).toBe("60");
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it("retires pending save state on credential replacement", async () => {
+    let resolveOldCred!: (value: GroupAccess) => void;
+    api.get
+      .mockResolvedValueOnce(access({ revision: 3, policy: policy({ per_chat_hourly: 20 }) }))
+      .mockResolvedValueOnce(access({ revision: 7, policy: policy({ per_chat_hourly: 80 }) }));
+    api.put.mockImplementationOnce(() => new Promise<GroupAccess>((resolve) => { resolveOldCred = resolve; }));
+
+    try {
+      setToken("tok-cred-1");
+      const firstClient = bindScopedAssistant(ownedAssistant("cred-a"), { kind: "service", id: "feishu-bot" });
+      act(() => root.render(<FeishuGroupAccess status={paired()} saving={false} client={firstClient} />));
+      await flush();
+      choose(select(t("settings-feishubot.group_access_per_hour")), "5");
+
+      // Replace credentials; the new session must not wait on or apply the previous session's write.
+      setToken("tok-cred-2");
+      const nextClient = bindScopedAssistant(ownedAssistant("cred-a"), { kind: "service", id: "feishu-bot" });
+      act(() => root.render(<FeishuGroupAccess status={paired()} saving={false} client={nextClient} />));
+      await flush();
+      expect(select(t("settings-feishubot.group_access_per_hour")).value).toBe("80");
+
+      resolveOldCred(access({ revision: 4, policy: policy({ per_chat_hourly: 5 }) }));
+      await flush();
+      expect(select(t("settings-feishubot.group_access_per_hour")).value).toBe("80");
+    } finally {
+      setToken("");
+    }
+  });
+
+  it("keeps Retry disabled during post-failure refresh and clears busy after a synchronous save throw", async () => {
+    let rejectSave!: (error: unknown) => void;
+    let resolveReload!: (value: GroupAccess) => void;
+    api.get
+      .mockResolvedValueOnce(access({ revision: 3, policy: policy({ per_chat_hourly: 20 }) }))
+      .mockImplementationOnce(() => new Promise<GroupAccess>((resolve) => { resolveReload = resolve; }));
+    api.put
+      .mockImplementationOnce(() => new Promise<GroupAccess>((_resolve, reject) => { rejectSave = reject; }))
+      .mockImplementationOnce(() => { throw new Error("sync boom"); });
+
+    const clientSync = bindScopedAssistant(ownedAssistant("sync-busy"), { kind: "service", id: "feishu-bot" });
+    act(() => root.render(<FeishuGroupAccess status={paired()} saving={false} client={clientSync} />));
+    await flush();
+    choose(select(t("settings-feishubot.group_access_per_hour")), "5");
+
+    // Remount while PUT is pending, then reject it; while the recovery GET is pending, Retry must be disabled.
+    act(() => root.render(<div />));
+    act(() => root.render(<FeishuGroupAccess status={paired()} saving={false} client={clientSync} />));
+    await flush();
+    rejectSave(new ApiError(500, "save failed", { error: "save failed" }));
+    await flush();
+    expect(button(t("sidebar.retry")).disabled).toBe(true);
+
+    resolveReload(access({ revision: 3, policy: policy({ per_chat_hourly: 20 }) }));
+    await flush();
+    expect(select(t("settings-feishubot.group_access_per_hour")).disabled).toBe(false);
+
+    // Synchronous throw inside updateGroupAccess must still clear busy via finally.
+    choose(select(t("settings-feishubot.group_access_per_hour")), "10");
+    await flush();
+    expect(select(t("settings-feishubot.group_access_per_hour")).disabled).toBe(false);
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("sync boom");
   });
 });

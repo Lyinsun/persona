@@ -406,6 +406,10 @@ export function publicPlacementsReadOnly(): PublicPlacementReadOnlyReason | unde
   return publicStore.readOnly;
 }
 
+export function subscribePublicUIPlacements(listener: () => void): () => void {
+  return publicStore.subscribe(listener);
+}
+
 /** Submit the batch against the snapshot the editor used. A write acknowledgement identifies its commit. The
  * shared snapshot follows a canonical GET, independently of when that acknowledgement arrived. */
 export function patchPublicUIPlacements(options: {

@@ -39,27 +39,16 @@ func serveHTTP(handle func(string, http.HandlerFunc), store func() Store) {
 		w.Header().Set("Cache-Control", "no-store")
 		controls.Lock()
 		defer controls.Unlock()
-		var settings assistantwire.MemoryQualitySettings
-		st := store()
-		if st != nil {
-			found, err := st.Setting(r.Context(), SettingsKey, &settings)
-			if err != nil {
-				apierr.Write(w, http.StatusServiceUnavailable, err)
-				return
-			}
-			if found {
-				controls.current.Store(&settings)
-			} else {
-				// Without a saved document the strategies fall back to the legacy environment gates. Report what they
-				// resolve so a client echoing this snapshot into a full PUT cannot turn those switches off by accident.
-				controls.current.Store(nil)
-				settings = legacySettingsFromEnv(os.Getenv)
-			}
-		} else {
-			controls.current.Store(nil)
-			settings = legacySettingsFromEnv(os.Getenv)
+		if err := loadLocked(r.Context(), store()); err != nil {
+			apierr.Write(w, http.StatusServiceUnavailable, err)
+			return
 		}
-		apierr.WriteJSON(w, settings)
+		if settings := controls.current.Load(); settings != nil {
+			apierr.WriteJSON(w, *settings)
+			return
+		}
+		// Echo the effective switches so a later full PUT preserves legacy opt-ins.
+		apierr.WriteJSON(w, ParseLegacyEnv(os.Getenv).Settings())
 	})
 	handle(assistantwire.RoutePutMemoryQualitySettings, func(w http.ResponseWriter, r *http.Request) {
 		if !requestrole.Full(r) {

@@ -259,6 +259,9 @@ func (w *noticeKindWord) VisitNoticeBridgedExperimental() {
 func (w *noticeKindWord) VisitNoticePairSwitchedReadonly() {
 	w.s = assistantwire.LaunchNoticePairSwitchedReadonly
 }
+func (w *noticeKindWord) VisitNoticePairSwitchedSignedOut() {
+	w.s = assistantwire.LaunchNoticePairSwitchedSignedOut
+}
 func (w *noticeKindWord) VisitNoticePairSwitchedUnhealthy() {
 	w.s = assistantwire.LaunchNoticePairSwitchedUnhealthy
 }

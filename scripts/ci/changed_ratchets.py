@@ -440,11 +440,25 @@ def ui_governance_failures(change):
         if not catalogs:
             raise CheckError(f"{slots.PATH}: missing base catalog; restore it and retry")
 
+        # Only new registrations and edited hosts need a lookup in the merged tree.
+        touched = set(change.touched)
+        old_paths = catalogs[0].source_paths if original else set()
+        new_paths = catalogs[-1].source_paths
+        sources = (new_paths - old_paths) | (new_paths & touched)
+        invalid = {path for path in sources
+                   if not discovery.production(path) or re.search(r"[\s\x00\\]", path)
+                   or any(part in ("", ".", "..") for part in path.split("/"))}
+        missing = [path for path, data in ui_merged(change, sources - invalid).items() if not data or not data.strip()]
+        if invalid or missing:
+            failures.extend(f"{slots.PATH}: invalid slot source path {path!r}" for path in sorted(invalid))
+            failures.extend(f"{path}: missing or empty slot source in the merge" for path in missing)
+            return failures, notes
+
         # Check both graphs against the same pair of snapshots. A PR cannot
         # erase a boundary or defer enforcement of a new one to the next PR.
         core = {path for path in clients if not owners.internal(path)}
         for i, catalog in enumerate(catalogs):
-            covered = catalog.roles.keys() & set(change.touched)
+            covered = catalog.roles.keys() & touched
             targets = covered | (core if i == len(catalogs) - 1 else set())
             native = {p for p in targets if slots.native_source(p) or discovery.loom_screen(p)}
             if native or catalog.native_paths.intersection(change.touched):

@@ -78,3 +78,17 @@ func TestObserveJourneyRunsDoesNotReviveOldLinks(t *testing.T) {
 		}
 	}
 }
+
+func TestCarriesWork(t *testing.T) {
+	running := proto.Session{State: proto.StateWorking}
+	stopped := proto.Session{State: proto.StateIdle}
+	if !todoruntime.CarriesWork(running, true, false) || todoruntime.CarriesWork(stopped, true, false) || todoruntime.CarriesWork(running, false, false) || todoruntime.CarriesWork(running, true, true) {
+		t.Fatal("worker must be active and making progress")
+	}
+}
+
+func TestStartingWithoutProgressTimestamp(t *testing.T) {
+	if !todoruntime.CarriesWork(proto.Session{Starting: true}, false, false) {
+		t.Fatal("launch lost before first activity")
+	}
+}

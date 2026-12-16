@@ -11,9 +11,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/memrecall"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
 	"github.com/nwverse/persona/server/internal/bus"
+	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/wireids"
@@ -74,6 +76,8 @@ type todoRow struct{ project, supervisor, direction string }
 // RecallMemory and JournalMemory record each entry by its id (JournalMemory with its extension), marked "and more"
 // when the entry carries any other field.
 type fakeHost struct {
+	query     RecallQuery
+	project   string
 	store     platform.Store
 	owner     string
 	guest     bool
@@ -144,8 +148,9 @@ func (h *fakeHost) RecallMemory(_ context.Context, session string, entries []pro
 	}
 	return h.recall(entries)
 }
-func (h *fakeHost) RecallExtensionMemory(_ context.Context, machine, session, project, tag string) []proto.AssistantEntry {
-	h.call("RecallExtensionMemory %s %s %q %q", machine, session, project, tag)
+func (h *fakeHost) RecallExtensionMemory(_ context.Context, machine, session, project string, q RecallQuery) []proto.AssistantEntry {
+	h.query, h.project = q, project
+	h.call("RecallExtensionMemory %s %s %q %q", machine, session, project, q.Tag())
 	return h.extension
 }
 func (h *fakeHost) JournalMemory(_ context.Context, session, role, scene string, entries []proto.AssistantEntry) {
@@ -735,6 +740,85 @@ func TestDecisionRecordAnswersTheLedgersRefusal(t *testing.T) {
 		out, err := r.c.Tool(context.Background(), "box", "conv-main", "decision_record", json.RawMessage(args))
 		if out != "" || err == nil || err.Error() != "append failed" || len(r.store.appended) != at {
 			t.Fatalf("refusal at %d: %q, %v, appended %d", at, out, err, len(r.store.appended))
+		}
+	}
+}
+
+func TestDecisionsQueryWireAndToolSchema(t *testing.T) {
+	// Wire struct JSON round-trip and omitempty semantics.
+	emptyJSON, err := json.Marshal(proto.AssistantEntriesParams{Tag: "deploy"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(emptyJSON), `"project"`) {
+		t.Fatalf("empty Project was not omitted: %s", emptyJSON)
+	}
+	withProjectJSON, err := json.Marshal(proto.AssistantEntriesParams{Tag: "deploy", Project: "alpha"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded proto.AssistantEntriesParams
+	if err := json.Unmarshal(withProjectJSON, &decoded); err != nil || decoded.Project != "alpha" || decoded.Tag != "deploy" {
+		t.Fatalf("round-trip = %+v (%v) from %s", decoded, err, withProjectJSON)
+	}
+	// MCP tool definition exposes optional project: string and usage note.
+	tool := prompts.Tool("decisions_query")
+	if !strings.Contains(strings.ToLower(tool.Description), "project") {
+		t.Fatalf("decisions_query description does not explain project: %q", tool.Description)
+	}
+	var schema struct {
+		Properties map[string]struct {
+			Type string `json:"type"`
+		} `json:"properties"`
+		Required []string `json:"required"`
+	}
+	if err := json.Unmarshal(tool.InputSchema, &schema); err != nil {
+		t.Fatal(err)
+	}
+	if schema.Properties["project"].Type != "string" || slices.Contains(schema.Required, "project") {
+		t.Fatalf("decisions_query input_schema project = %+v, required = %v", schema.Properties["project"], schema.Required)
+	}
+	if schema.Properties["channel"].Type != "string" || slices.Contains(schema.Required, "channel") {
+		t.Fatal("channel must be optional")
+	}
+}
+
+func TestQueryChannels(t *testing.T) {
+	entries := []memrecall.RecallEntry{}
+	for _, id := range []string{"portrait:overview", "fact", "person:example", "work"} {
+		tags := map[string][]string{"fact": {"track:life"}, "person:example": {"track:life"}, "work": {"track:work"}}[id]
+		entries = append(entries, memrecall.NewRecallEntry(id, id, id, "world", tags, nil, "example", 800, len(entries)))
+	}
+	for _, tc := range []struct {
+		args, project, first string
+		resolve              bool
+	}{
+		{`{"scope":{"personal":true}}`, "", "portrait:overview", true},
+		{`{"channel":"auto","scope":{"personal":true,"project":["","global"]}}`, "", "portrait:overview", true},
+		{`{"channel":"work"}`, "", "work", true},
+		{`{"channel":"portrait"}`, "", "portrait:overview", false},
+		{`{"channel":"life"}`, "", "fact", false},
+		{`{"channel":"people"}`, "", "person:example", false},
+		{`{"channel":"all"}`, "", "portrait:overview", false},
+		{`{"channel":"all","project":"demo"}`, "demo", "portrait:overview", true},
+		{`{"scope":{"personal":true,"project":["","global"," Project:ALPHA ","beta"]}}`, "alpha", "work", true},
+	} {
+		r := newRig()
+		_, err := r.c.Tool(t.Context(), "box", "conv-main", "decisions_query", json.RawMessage(tc.args))
+		if err != nil || r.host.project != tc.project {
+			t.Fatalf("%s: %q %v", tc.args, r.host.project, err)
+		}
+		called := false
+		slug, name := ResolveRecallProject(t.Context(), "box", "conv-main", r.host.project, r.host.query, func(_ context.Context, _, _, project, _ string) (string, string) { called = true; return project, "" })
+		got := r.host.query.Select(false, entries, slug, name, nil, "", 3072, nil)
+		if called != tc.resolve || len(got) == 0 || got[0].ID() != tc.first {
+			t.Fatalf("%s resolved=%v got=%v", tc.args, called, got)
+		}
+	}
+	for _, args := range []string{`{"channel":"invalid"}`, `{"channel":"life","project":"alpha"}`, `{"channel":"people","scope":{"project":["alpha"]}}`, `{"channel":"portrait","project":"alpha"}`} {
+		r := newRig()
+		if _, err := r.c.Tool(t.Context(), "box", "conv-main", "decisions_query", json.RawMessage(args)); err == nil || strings.Contains(strings.Join(r.host.calls, " "), "ListEntries") {
+			t.Fatalf("did not reject before reading: %s", args)
 		}
 	}
 }

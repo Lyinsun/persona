@@ -361,7 +361,7 @@ func safeRelaxedLarkDownloadOutput(val string, opts larkDownloadOpts) bool {
 		candidates = append(candidates, real)
 	}
 	for _, cand := range candidates {
-		if larkMentionsConfigPath(cand) {
+		if larkgateport.MentionsConfigPath(cand) {
 			return false
 		}
 		if readGuarded(cand, "", opts.home, opts.stateDirs) {

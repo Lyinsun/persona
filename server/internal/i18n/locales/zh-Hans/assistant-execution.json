@@ -1,5 +1,6 @@
 {
   "reason_runtime_unknown": "不认识运行时「{runtime}」。",
+  "reason_channel_unhealthy": "{machine} 上的渠道「{channel}」当前不可用。",
   "reason_channel_unknown": "不认识渠道「{channel}」。",
   "reason_no_common_protocol": "「{runtime}」用 {needs} 通信，渠道「{channel}」只提供 {offers}，两者接不上。",
   "reason_model_not_offered": "渠道「{channel}」不提供模型 {model}。",
@@ -78,6 +79,7 @@
   "refusal_launcher_unknown": "这台电脑上没有启动器「{launcher}」。",
   "refusal_machine_no_candidate": "目前没有在线且可运行此次启动的电脑。",
   "notice_pair_switched_readonly": "已跳过无法强制只读的 {skipped}，改由 {runtime} / {channel} 运行。",
+  "notice_pair_switched_signed_out": "{skipped} 未登录，已切换到 {runtime} / {channel}。",
   "notice_pair_switched_unhealthy": "已跳过不健康的 {skipped}，改由 {runtime} / {channel} 运行。",
   "notice_default_model_replaced": "默认模型 {original} 在此不可用，已改用 {replacement}。",
   "notice_default_effort_dropped": "已省略「{runtime}」不支持的默认思考等级 {effort}。",

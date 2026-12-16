@@ -181,8 +181,8 @@ func (h *busyScheduleHost) LastTurnItems(context.Context, string, string) ([]pro
 // RunDue -> runTaskTracked -> source-send path reaches the scripted Call without a nil embedded Host dispatch.
 func (h *busyScheduleHost) GateRun(context.Context, Task) error                         { return nil }
 func (h *busyScheduleHost) RetargetFormerMainTask(context.Context, *Task, *ScheduleRun) {}
-func (h *busyScheduleHost) PrepareWorkoutRun(_ context.Context, t Task) (Task, string) {
-	return t, ""
+func (h *busyScheduleHost) PrepareWorkoutRun(_ context.Context, t Task) (Task, WorkoutRouting) {
+	return t, WorkoutRouting{}
 }
 func (h *busyScheduleHost) SettingsMachineID(context.Context) string { return "mac" }
 

@@ -9,6 +9,9 @@ data class SecondaryPlacementGroup(
 )
 
 val secondaryPlacementGroups = listOf(
+    SecondaryPlacementGroup(R.string.settings_layout_conversation_list, listOf(
+        SecondaryPlacementRegion.SidebarConversations to R.string.settings_layout_conversation_list,
+    )),
     SecondaryPlacementGroup(R.string.settings_layout_page_inbox, listOf(
         SecondaryPlacementRegion.InboxList to R.string.settings_layout_area_inbox_list,
         SecondaryPlacementRegion.InboxDetail to R.string.settings_layout_area_inbox_detail,
@@ -48,6 +51,7 @@ val secondaryPlacementGroups = listOf(
 )
 
 val SecondaryAction.layoutLabel: Int get() = when (this) {
+    SecondaryAction.ConversationDirectionMark -> R.string.settings_layout_direction_badge
     SecondaryAction.InboxFilters -> R.string.settings_layout_action_inbox_filters
     SecondaryAction.InboxSearch -> R.string.settings_layout_action_inbox_search
     SecondaryAction.InboxSources -> R.string.settings_layout_action_inbox_sources

@@ -2,6 +2,9 @@ package keptentry
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -64,5 +67,38 @@ func TestSameIsByValueNotByText(t *testing.T) {
 	}
 	if got := Canonical(json.RawMessage(`{"b":`)); got != "" {
 		t.Errorf("Canonical of what does not read = %q, want none", got)
+	}
+}
+
+func TestWriteMovedCopyKeepsTheEntriesBesideHubJSON(t *testing.T) {
+	dir := t.TempDir()
+	moved := []json.RawMessage{json.RawMessage(`{"id":"box","tailcat_addr":"tc-s3cret","future":1}`)}
+	if err := WriteMovedCopy(dir, moved); err != nil {
+		t.Fatal(err)
+	}
+	copies, _ := filepath.Glob(filepath.Join(dir, "hub.json.machines-kept-*"))
+	if len(copies) != 1 {
+		t.Fatalf("copies: %v", copies)
+	}
+	b, _ := os.ReadFile(copies[0])
+	var got struct{ Machines []json.RawMessage }
+	if err := json.Unmarshal(b, &got); err != nil || len(got.Machines) != 1 || !strings.Contains(string(got.Machines[0]), "tc-s3cret") {
+		t.Fatalf("the copy is not the entries as they were (secrets too): %s %v", b, err)
+	}
+	if st, err := os.Stat(copies[0]); err != nil || st.Mode().Perm() != 0o600 {
+		t.Fatalf("the copy's mode: %v %v", st, err)
+	}
+}
+
+func TestWithIsACopy(t *testing.T) {
+	m := map[string]string{"box": "a", "desk": "b"}
+	if got := With(m, "lap", "c"); len(got) != 3 || got["lap"] != "c" || len(m) != 2 {
+		t.Fatalf("set: %v, from %v", got, m)
+	}
+	if got := With(m, "box", ""); len(got) != 1 || got["desk"] != "b" || m["box"] != "a" {
+		t.Fatalf("taken out: %v, from %v", got, m)
+	}
+	if got := With(nil, "box", "a"); got["box"] != "a" {
+		t.Fatalf("from none: %v", got)
 	}
 }

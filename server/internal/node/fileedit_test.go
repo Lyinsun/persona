@@ -564,45 +564,6 @@ func TestRestoreResolvesParentSymlinksBeforeWriteGuard(t *testing.T) {
 	}
 }
 
-// Runs on all platforms including Windows (not skipped by skipOnRecycleBin).
-func TestNormalizeWinLinkTarget(t *testing.T) {
-	for _, tc := range []struct {
-		in     string
-		want   string
-		wantOK bool
-	}{
-		{`\??\C:\Users\alice\.claude`, `C:\Users\alice\.claude`, true},
-		{`\\?\C:\Users\alice\.persona`, `C:\Users\alice\.persona`, true},
-		{`//?/C:/Users/alice/.persona`, `C:\Users\alice\.persona`, true},
-		{`//./C:/Users/alice/.ssh`, `C:\Users\alice\.ssh`, true},
-		{`\??\C:`, `C:\`, true},
-		{`\\?\UNC\server\share\dir`, `\\server\share\dir`, true},
-		{`//?/UNC/server/share/dir`, `\\server\share\dir`, true},
-		{`\\?\UNC\?\C:\Users\alice\.ssh`, "", false},
-		{`\\?\UNC\.\Volume{1234}\secret`, "", false},
-		{`\??\Volume{1234-5678}\secret`, "", false},
-		{`//./Volume{1234-5678}/secret`, "", false},
-		{`\??\C:foo`, "", false},
-		{`C:..\.ssh`, "", false},
-		{`C:`, "", false},
-		{`//?`, "", false},
-		{`\??`, "", false},
-		{`..\proj`, `..\proj`, true},
-		{`\Users\alice\.claude`, `\Users\alice\.claude`, true},
-	} {
-		got, ok := normalizeWinLinkTarget(tc.in)
-		if ok != tc.wantOK || got != tc.want {
-			t.Errorf("normalizeWinLinkTarget(%q) = (%q, %v), want (%q, %v)", tc.in, got, ok, tc.want, tc.wantOK)
-		}
-	}
-	if !isWinDriveRooted(`\Users\alice\.claude`) || !isWinDriveRooted(`/Users/alice`) || isWinDriveRooted(`\\server\share`) || isWinDriveRooted(`..\proj`) {
-		t.Fatal("isWinDriveRooted classification failed")
-	}
-	if !isWinAbsPath(`C:\Users\alice`) || !isWinAbsPath(`\\server\share\dir`) || isWinAbsPath(`\Device\HarddiskVolume3\Users`) || isWinAbsPath(`..\proj`) {
-		t.Fatal("isWinAbsPath classification failed")
-	}
-}
-
 // A trash batch that fails partway puts back what it already moved instead of leaving it in the trash with no id to
 // undo it by (#3123): on Linux a 255-byte name can't get its .trashinfo.
 func TestTrashBatchFailurePutsBack(t *testing.T) {

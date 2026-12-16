@@ -37,9 +37,9 @@ class RegistryTests(unittest.TestCase):
         files = {registry.parity.CATALOG + "recommendation.go": source, registry.PROJECTIONS: row}
         policies = registry.placements(files)
         self.assertEqual(policies["core/composer.actions", "module/voice/dictation"], {"web:regular": "pinned"})
-        files[registry.PROJECTIONS] = row.replace("=hidden", "=more")
-        with self.assertRaisesRegex(ValueError, "scoped Core defaults"):
-            registry.placements(files)
+        for stale in (row.replace("=hidden", "=more"), row.replace("=pinned", "=more")):
+            with self.subTest(row=stale), self.assertRaisesRegex(ValueError, "scoped Core defaults"):
+                registry.placements({**files, registry.PROJECTIONS: stale})
 
     def test_web_guard_covers_lazy_imports_reexports_and_asset_loads(self):
         with tempfile.TemporaryDirectory() as folder:

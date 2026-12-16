@@ -4095,6 +4095,20 @@ report opens a separate chat. Only the latest day's pointer is retained; an olde
 first messages and reports can start separate chats. Tell Health and its capability stay available without the
 Health data module; strength report assembly and its training-chat selection require that module.
 
+## Ongoing Health conversation
+
+The assistant profile can include `health_main_chat`. New managers return `null` until
+the owner saves a boolean with `PUT /api/v1/assistant`. That request may include
+`expected_ui_labs: {"health_main_chat": <last value>}` to detect a concurrent change.
+Older managers omit the field. The default is off.
+
+For full-access reads of `GET /api/v1/assistant?space=health`, the optional
+`main_session_id` names the current ongoing Health conversation when the switch is on
+and the conversation is available. It matches a logical session ID. The session row's
+`machine_id` is the public routing machine even if a later segment runs elsewhere.
+Existing clients may ignore the field. The ordinary `main` value and the validation of
+`main: true` on conversation creation are independent of this setting.
+
 ## Health intake
 
 Built-in water and protein intake belongs to the assistant manager's Health space (#13175).

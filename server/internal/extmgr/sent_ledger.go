@@ -95,7 +95,8 @@ func (h *Manager) recordSent(ctx context.Context, s connector.Sent) {
 	trace, _ := ctx.Value(sentTraceKey{}).(*sentTrace)
 	row, obsRes := sentRowWithConnector(s, trace, c)
 	if obsRes.HasFindings() {
-		h.logf("visiblewrite: %s", formatVisibleWriteLog("connector", s.Connector, s.Action, obsRes))
+		draftHash := connector.PayloadHash(s.Connector, s.Action, s.Args)
+		h.logf("visiblewrite: %s", formatVisibleWriteTelemetryLog("connector", s.Connector, s.Action, obsRes, draftHash, 0))
 	}
 	st, _ := h.store.(sentStore)
 	if st == nil {

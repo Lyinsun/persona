@@ -46,7 +46,7 @@ type preferenceMessageBatch struct {
 }
 
 func preferenceEvidenceEnabled() bool {
-	legacy := os.Getenv("PERSONA_MEMORYLAB") == "1" && os.Getenv("PERSONA_MEMORYLAB_PREFERENCE_EVIDENCE") == "1"
+	legacy := memorycontrols.ParseLegacyEnv(os.Getenv).PreferenceSourceEvidence()
 	return memorycontrols.PreferenceSourceEvidenceEnabled(legacy)
 }
 

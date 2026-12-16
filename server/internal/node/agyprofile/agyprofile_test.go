@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"sync/atomic"
 	"testing"
@@ -34,6 +35,71 @@ func TestValidateChangeRejectsMissingID(t *testing.T) {
 	var rpcErr *rpc.Error
 	if !errors.As(err, &rpcErr) || rpcErr.Code != "confirmation_required" {
 		t.Fatalf("unconfirmed pooled patch = %v, want confirmation_required", err)
+	}
+}
+
+func TestMapError(t *testing.T) {
+	var rpcErr *rpc.Error
+	if err := agyprofile.MapError(agyprofile.ErrExists); !errors.As(err, &rpcErr) || rpcErr.Code != "already_exists" {
+		t.Fatalf("MapError(ErrExists) = %v, want already_exists", err)
+	}
+	if err := agyprofile.MapError(agyprofile.ErrNotFound); !errors.As(err, &rpcErr) || rpcErr.Code != "not_found" {
+		t.Fatalf("MapError(ErrNotFound) = %v, want not_found", err)
+	}
+	other := errors.New("other error")
+	if err := agyprofile.MapError(other); !errors.Is(err, other) {
+		t.Fatalf("MapError(other) = %v, want %v", err, other)
+	}
+	// Post-commit drain failures must keep ErrDrainAfterCommit even if wrapping a domain sentinel.
+	postCommit := agyprofile.WrapDrainAfterCommit(agyprofile.ErrNotFound)
+	if err := agyprofile.MapError(postCommit); !errors.Is(err, agyprofile.ErrDrainAfterCommit) {
+		t.Fatalf("MapError(WrapDrainAfterCommit(ErrNotFound)) = %v, want ErrDrainAfterCommit preserved", err)
+	}
+}
+
+func TestApplyRemoveExistenceAndLockOrder(t *testing.T) {
+	type entry struct {
+		id      string
+		enabled bool
+	}
+	var locked, drained, cleaned bool
+	lockFn := func() (io.Closer, error) { locked = true; return io.NopCloser(nil), nil }
+	drainFn := func(string) error { drained = true; return nil }
+	cleanFn := func() error { cleaned = true; return nil }
+	writeFn := func([]entry) error { return nil }
+
+	// Unregistered profile with allowUnregistered=false returns ErrNotFound without locking or draining.
+	err := agyprofile.ApplyRemove(
+		[]entry{{id: "other", enabled: true}}, "missing", false,
+		func() (bool, error) { return true, nil }, lockFn,
+		func(e entry) string { return e.id }, func(e entry) bool { return e.enabled }, func(e *entry) { e.enabled = false },
+		writeFn, drainFn, cleanFn,
+	)
+	if !errors.Is(err, agyprofile.ErrNotFound) || locked || drained || cleaned {
+		t.Fatalf("unregistered disallow = %v (locked=%v drained=%v cleaned=%v), want ErrNotFound with no side effects", err, locked, drained, cleaned)
+	}
+
+	// Non-ErrNotExist error from exists propagates instead of draining or returning ErrNotFound.
+	permErr := errors.New("permission denied")
+	err = agyprofile.ApplyRemove(
+		[]entry{{id: "other", enabled: true}}, "unreadable", true,
+		func() (bool, error) { return false, permErr }, lockFn,
+		func(e entry) string { return e.id }, func(e entry) bool { return e.enabled }, func(e *entry) { e.enabled = false },
+		writeFn, drainFn, cleanFn,
+	)
+	if !errors.Is(err, permErr) || locked || drained || cleaned {
+		t.Fatalf("exists error = %v (locked=%v drained=%v cleaned=%v), want %v with no side effects", err, locked, drained, cleaned, permErr)
+	}
+
+	// Unregistered profile with allowUnregistered=true and exists=true acquires lock and runs cleanup.
+	err = agyprofile.ApplyRemove(
+		[]entry{{id: "other", enabled: true}}, "leftover", true,
+		func() (bool, error) { return true, nil }, lockFn,
+		func(e entry) string { return e.id }, func(e entry) bool { return e.enabled }, func(e *entry) { e.enabled = false },
+		writeFn, drainFn, cleanFn,
+	)
+	if err != nil || !locked || !drained || !cleaned {
+		t.Fatalf("unregistered cleanup = %v (locked=%v drained=%v cleaned=%v), want nil with lock+drain+clean", err, locked, drained, cleaned)
 	}
 }
 
