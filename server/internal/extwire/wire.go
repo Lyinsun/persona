@@ -495,6 +495,9 @@ const (
 	// HubViewLinkMint: {ttl_seconds?} → {token, expires_at}: mints a short-lived read-only view link token
 	// (jv_...) for owner-only private channel links; cannot be exchanged for a permanent credential.
 	HubViewLinkMint = "auth.view_link"
+	// HubMachinesExec: {extension, request} → wire.MachinesExecResult: executes a confirmed command on an online,
+	// confirmed computer owned by the calling manager (#16741).
+	HubMachinesExec = "machines.exec"
 )
 
 // MethodAccept: {id} → {}: the hub holds a request for the manager (a relayed route): it dials the relay with the id.

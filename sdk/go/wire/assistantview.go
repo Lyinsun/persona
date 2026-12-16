@@ -274,6 +274,14 @@ func parseAssistantOpen(target string) (*url.URL, error) {
 		if len(parts) == 1 {
 			return u, nil
 		}
+	case "terminal":
+		if len(parts) == 1 && validTerminalSegment(decoded[0]) {
+			return u, nil
+		}
+	case "ext-terminal":
+		if len(parts) == 2 && validExtensionIDSegment(decoded[0]) && validTerminalSegment(decoded[1]) {
+			return u, nil
+		}
 	case "kb":
 		return u, nil
 	case "file":
@@ -284,18 +292,78 @@ func parseAssistantOpen(target string) (*url.URL, error) {
 	return nil, errors.New("open: the target has the wrong kind or number of path segments")
 }
 
+// validTerminalSegment bounds a machine id or an extension terminal target id in a terminal link (#16741).
+func validTerminalSegment(s string) bool {
+	if len(s) == 0 || len(s) > 128 || s == "." || s == ".." {
+		return false
+	}
+	for _, r := range s {
+		if unicode.IsControl(r) || unicode.IsSpace(r) || r == '/' || r == '\\' || r == '?' || r == '#' {
+			return false
+		}
+	}
+	return true
+}
+
+// validExtensionIDSegment accepts an extension id: lowercase alphanumerics, then also '_' and '-', at most 32 bytes.
+func validExtensionIDSegment(s string) bool {
+	if len(s) == 0 || len(s) > 32 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		alnum := (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+		if i == 0 {
+			if !alnum {
+				return false
+			}
+			continue
+		}
+		if !alnum && c != '_' && c != '-' {
+			return false
+		}
+	}
+	return true
+}
+
 func CheckAssistantOpen(target string) error {
 	_, err := parseAssistantOpen(target)
 	return err
 }
 
-// CheckExtensionOpen accepts the two internal destinations a full extension page may open: a Persona session
-// (persona://session/<machine>/<session>) and a to-do (persona://task/<id>). It applies the same structural checks as
-// CheckAssistantOpen; every other kind stays assistant-only.
+// CheckExtensionOpen accepts the internal destinations a full extension page may open: a Persona session
+// (persona://session/<machine>/<session>), a to-do (persona://task/<id>), a computer's native terminal
+// (persona://terminal/<machine_id>, which the app opens only after the owner confirms) and an extension's own
+// interactive terminal (persona://ext-terminal/<ext_id>/<target_id>, #16741). It applies the same structural checks
+// as CheckAssistantOpen; every other kind stays assistant-only.
 func CheckExtensionOpen(target string) error {
+	return CheckExtensionOpenFor(target, "")
+}
+
+// CheckExtensionOpenFor is CheckExtensionOpen bound to the owning extension: when extID is not empty, an
+// ext-terminal target must name extID, so one extension cannot open another extension's terminal.
+func CheckExtensionOpenFor(target, extID string) error {
 	u, err := parseAssistantOpen(target)
 	if err != nil {
 		return err
+	}
+	if assistantURLScheme(u.Scheme) {
+		switch u.Host {
+		case "terminal":
+			return nil
+		case "ext-terminal":
+			if extID == "" {
+				return nil
+			}
+			parts := strings.Split(strings.TrimPrefix(u.EscapedPath(), "/"), "/")
+			if len(parts) != 2 {
+				return errors.New("open: invalid ext-terminal target")
+			}
+			if got, err := url.PathUnescape(parts[0]); err != nil || got != extID {
+				return errors.New("open: ext-terminal target must name the current extension")
+			}
+			return nil
+		}
 	}
 	return checkEntityOpen(u)
 }
@@ -323,10 +391,10 @@ func checkEntityOpen(u *url.URL) error {
 }
 
 func AssistantOnlyAction(a *Action) bool {
-	return assistantOnlyAction(a, false)
+	return assistantOnlyAction(a, false, "")
 }
 
-func assistantOnlyAction(a *Action, keepPageNavigation bool) bool {
+func assistantOnlyAction(a *Action, keepPageNavigation bool, extID string) bool {
 	if a == nil {
 		return false
 	}
@@ -338,16 +406,22 @@ func assistantOnlyAction(a *Action, keepPageNavigation bool) bool {
 	}
 	// A full extension page may navigate to the two internal destinations below (review of #14617): its own
 	// rendering stays declarative, and a tap only routes. Every other assistant-only open target stays stripped.
-	return !(keepPageNavigation && CheckExtensionOpen(a.Open) == nil)
+	return !(keepPageNavigation && CheckExtensionOpenFor(a.Open, extID) == nil)
 }
 
-func StripAssistantFields(v *View) []string { return stripAssistantFields(v, false) }
+func StripAssistantFields(v *View) []string { return stripAssistantFields(v, false, "") }
 
 // StripAssistantFieldsForPage is StripAssistantFields for a full extension page (extension_page/plugin_page and
 // nav_page): it keeps an action whose only assistant-only field is an open of a persona session or to-do.
-func StripAssistantFieldsForPage(v *View) []string { return stripAssistantFields(v, true) }
+func StripAssistantFieldsForPage(v *View) []string { return stripAssistantFields(v, true, "") }
 
-func stripAssistantFields(v *View, keepPageNavigation bool) []string {
+// StripAssistantFieldsForExtensionPage is StripAssistantFieldsForPage bound to extID, so an ext-terminal open that
+// names another extension is stripped (#16741).
+func StripAssistantFieldsForExtensionPage(v *View, extID string) []string {
+	return stripAssistantFields(v, true, extID)
+}
+
+func stripAssistantFields(v *View, keepPageNavigation bool, extID string) []string {
 	var dropped []string
 	drop := func(name string) {
 		for _, old := range dropped {
@@ -377,7 +451,7 @@ func stripAssistantFields(v *View, keepPageNavigation bool) []string {
 		v.NeedsLook = false
 	}
 	filterViewActions(v, func(action *Action) bool {
-		if !assistantOnlyAction(action, keepPageNavigation) {
+		if !assistantOnlyAction(action, keepPageNavigation, extID) {
 			return false
 		}
 		drop("assistant_action")

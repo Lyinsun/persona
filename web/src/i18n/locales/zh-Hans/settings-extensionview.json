@@ -25,5 +25,15 @@
   "copied_label": "已复制{label}",
   "copied_clear": "已复制 · 若未更改将在 {seconds} 秒后清空",
   "copied_label_clear": "已复制{label} · 若未更改将在 {seconds} 秒后清空",
-  "sheet_default_title": "详情"
+  "sheet_default_title": "详情",
+  "confirm_open_terminal": "确认打开机器「{machine}」的原生终端？",
+  "confirm_open_ext_terminal": "确认打开扩展「{extension}」提供的交互式终端「{target}」？",
+  "terminal_connect": "连接",
+  "terminal_connecting": "正在连接…",
+  "terminal_close": "关闭会话",
+  "terminal_closed": "会话已关闭",
+  "terminal_reconnect": "重新连接",
+  "terminal_error": "连接出错",
+  "terminal_full_device_only": "交互式终端仅支持完整权限设备。",
+  "no_panes": "这台机器当前没有打开的终端窗口。"
 }

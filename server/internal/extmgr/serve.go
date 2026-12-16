@@ -97,6 +97,7 @@ func (h *Manager) Run(ctx context.Context) error {
 		go h.runLoop(ctx, h.scheduleLoop)
 	}
 	go h.runLoop(ctx, h.pageLoop)
+	go h.runLoop(ctx, h.extTerminalLoop)
 	go h.runLoop(ctx, h.sentLedgerLoop)
 	go h.runLoop(ctx, h.larkSyncLoop)     // the Lark user sync's daily runs (larksync_host.go)
 	_ = h.larkMeeting()                   // register the Lark meeting minutes handler synchronously before loops run
@@ -138,6 +139,7 @@ func (h *Manager) shutdown() {
 		h.extensions.agentSkillsState.stop() // no round tried again by a manager that is going (agent_skills.go)
 	}
 	h.pageDropExtension("")
+	h.extTerminalDropExtension("")
 	h.webBundleUses.cancel("")
 	h.stopExtensions()
 	h.stopCollab() // the group turns in flight (collab_host.go)
@@ -548,6 +550,13 @@ func (h *Manager) Request(ctx context.Context, method string, params json.RawMes
 		return handleExtensionRequest(extwire.UIStreamMethod, params, pageError("invalid"), func(call extwire.UIStreamCall) (buswire.None, error) {
 			return h.requestUIStream(ctx, call)
 		})
+	case extwire.MethodExtTerminal:
+		if len(params) > 128<<10 {
+			return nil, true, invalidExtensionParams("extension terminal frame too large")
+		}
+		return handleExtensionRequest(extwire.ExtTerminalMethod, params, invalidExtensionParams("invalid extension terminal call"), func(call extwire.ExtTerminalCall) (buswire.None, error) {
+			return h.requestExtTerminal(ctx, call)
+		})
 	case extwire.MethodAccept:
 		invalid := invalidExtensionParams(method + " needs an id")
 		return handleExtensionRequest(extwire.AcceptMethod, params, invalid, func(a extwire.Accept) (buswire.None, error) {
@@ -657,6 +666,13 @@ func (h *Manager) Event(name string, params json.RawMessage) bool {
 				defer h.containPanic()
 				h.pageDisconnect(who)
 			}()
+		}
+		return true
+	}
+	if name == extwire.EventExtTerminalConnectionGone {
+		var who extwire.UIPrincipal
+		if json.Unmarshal(params, &who) == nil {
+			go h.extTerminalDisconnect(who)
 		}
 		return true
 	}

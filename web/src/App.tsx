@@ -121,6 +121,7 @@ const ShellPage = lazyPage(() => import("./views/terminal/ShellPage").then((m) =
 // Lark opens this callback in a new navigation after authorization.
 const LarkOAuthReturn = lazyPage(() => import("./views/settings/LarkOAuthReturn").then((m) => m.LarkOAuthReturn));
 const AuthorizeBrowser = lazyPage(() => import("./views/AuthorizeBrowser").then((m) => m.AuthorizeBrowser), { routes: ["authorize-browser"] });
+const ExtensionTerminalView = lazyPage(() => import("./views/extensions/ExtensionTerminalView").then((m) => m.ExtensionTerminalView), { routes: ["ext-terminal"] });
 const SubscriptionsPage = lazyPage(() => import("./views/subscriptions/SubscriptionsPage").then((m) => m.SubscriptionsPage), { routes: ["subscriptions"] });
 const SpacePage = lazyPage(() => import("./views/SpacePage").then((m) => m.SpacePage), { routes: ["space"] });
 const Settings = lazyPage(() => import("./views/Settings").then((m) => m.Settings), { routes: ["settings"] });
@@ -761,7 +762,7 @@ function Shell({ onSignIn }: { onSignIn: () => void }) {
   const title =
     inWorkView(route) || route.name === "terminal" ? t("work-entry.title") : route.name === "shell" ? t("sidebar.nav_shell") : pane ? agentTitle || "Agent" : route.name === "persona" ? "Persona" : route.name === "persona-new" ? t("app.title_new_chat") : route.name === "history" ? t("app.title_history") : route.name === "module" ? moduleTitle(route) ?? t("app.title_home") : route.name === "track" ? trackTitle || t("app.title_space") : route.name === "track-new" ? t("app.title_new_space") : route.name === "profile" ? t("app.title_profile") : route.name === "inbox" ? t("app.title_inbox") : route.name === "messages" ? t("app.title_messages") : route.name === "starred" ? t("starred.title") : route.name === "published" ? t("sidebar.nav_published")
       : route.name === "request" ? t("app.title_request") : route.name === "routines" ? t("app.title_routines") : route.name === "kb" ? t("app.title_kb") : route.name === "workspace-board" ? t("app.title_workspace_board") : route.name === "todos" ? t("app.title_todos") : route.name === "tasks" ? t("sidebar.nav_tasks") : route.name === "machines" || route.name === "machine" ? t("app.title_machines") : route.name === "space" ? (homeSpace ? t("lib-terminals.my_terminals") : route.space) : route.name === "settings" || route.name === "lark-oauth" ? t("app.title_settings") : route.name === "authorize-browser" ? t("app.title_authorize_browser")
-      : route.name === "agents" ? t("app.title_agents") : route.name === "agent-list" ? "Agents" : route.name === "agent-archives" ? t("app.title_agent_archives") : route.name === "compare" ? t("app.title_compare_runs") : route.name === "split" ? t("app.title_split") : route.name === "extension" ? extensionTitle || t("app.title_extension") : route.name === "subscriptions" ? t("app.title_subscriptions") : route.name === "review-center" ? t("app.title_reviews") : route.name === "not-found" ? t("app.title_not_found") : t("app.title_home");
+      : route.name === "agents" ? t("app.title_agents") : route.name === "agent-list" ? "Agents" : route.name === "agent-archives" ? t("app.title_agent_archives") : route.name === "compare" ? t("app.title_compare_runs") : route.name === "split" ? t("app.title_split") : route.name === "extension" ? extensionTitle || t("app.title_extension") : route.name === "ext-terminal" ? route.target : route.name === "subscriptions" ? t("app.title_subscriptions") : route.name === "review-center" ? t("app.title_reviews") : route.name === "not-found" ? t("app.title_not_found") : t("app.title_home");
 
   // never reached the hub: say so with a way to try again, instead of pages loading forever (kept through a retry); the
   // Agents list reads the same flag, so the two always agree
@@ -898,6 +899,9 @@ function Shell({ onSignIn }: { onSignIn: () => void }) {
       main = moduleExtensionAt(route.extension)
         ? <ModuleExtensionPage key={`${route.extension}/${route.ui}${location.search}`} extension={route.extension} ui={route.ui} onToggleSidebar={toggle} />
         : <ExtensionNavPage key={`${extensionPicked ?? ""}/${route.extension}/${route.ui}`} extension={route.extension} ui={route.ui} state={switchedExtension ? "" : (route.state ?? "")} onToggleSidebar={toggle} />;
+      break;
+    case "ext-terminal":
+      main = <ExtensionTerminalView key={`${route.extension}/${route.target}`} extension={route.extension} target={route.target} />;
       break;
     case "not-found":
       main = (

@@ -25,5 +25,15 @@
   "copied_label": "{label}をコピーしました",
   "copied_clear": "コピーしました・変更がなければ {seconds} 秒後に消去",
   "copied_label_clear": "{label}をコピーしました・変更がなければ {seconds} 秒後に消去",
-  "sheet_default_title": "詳細"
+  "sheet_default_title": "詳細",
+  "confirm_open_terminal": "マシン「{machine}」のネイティブターミナルを開きますか？",
+  "confirm_open_ext_terminal": "拡張機能「{extension}」の対話型ターミナル「{target}」を開きますか？",
+  "terminal_connect": "接続",
+  "terminal_connecting": "接続中…",
+  "terminal_close": "セッションを閉じる",
+  "terminal_closed": "セッション終了",
+  "terminal_reconnect": "再接続",
+  "terminal_error": "エラー",
+  "terminal_full_device_only": "対話型ターミナルにはフルアクセスデバイスが必要です。",
+  "no_panes": "このマシンに開いているターミナルペインはありません。"
 }

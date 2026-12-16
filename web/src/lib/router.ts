@@ -91,6 +91,7 @@ export type Route =
   // Core Task Kernel flat list and independent (manager, id) cold-read detail (#19908).
   | ({ name: "tasks" } & TaskAddress)
   | { name: "extension"; extension: string; ui: string; state?: string }
+  | { name: "ext-terminal"; extension: string; target: string }
   // the source subscription pages (#2041), their first state in ?state=
   | { name: "subscriptions" }
   // where Feishu / Lark sends the owner back after allowing a bot's app to read as them (`?code=&state=`, the daily sync's
@@ -269,6 +270,9 @@ export function parse(path: string, search = "", hash = ""): Route {
   if (p[0] === "subscriptions") return { name: "subscriptions" };
   // /plugin/<id>/<ui>: the same page under its name before #1845 (bookmarks)
   if ((p[0] === "extension" || p[0] === "plugin") && p[1] && p[2]) {
+    if (p[2] === "terminal" && p[3] && !p[4]) {
+      return { name: "ext-terminal", extension: p[1], target: p[3] };
+    }
     // a reserved id a feature module draws is unknown while the module is off (core/module-host.ts)
     if (moduleExtensionAt(p[1]) === "absent") return notFound(path, search);
     const state = new URLSearchParams(search).get("state");
@@ -437,6 +441,8 @@ export function routePath(r: Route): string {
     }
     case "extension":
       return `/extension/${encodeURIComponent(r.extension)}/${encodeURIComponent(r.ui)}${r.state ? `?state=${encodeURIComponent(r.state)}` : ""}`;
+    case "ext-terminal":
+      return `/extension/${encodeURIComponent(r.extension)}/terminal/${encodeURIComponent(r.target)}`;
     case "subscriptions":
       return "/subscriptions";
     case "review-center":

@@ -371,6 +371,12 @@ private fun AssistantViewCardBody(
                 if (opener != null) opener(target.machine, target.path)
                 else feedback?.notice(unsupportedText)
             }
+            is AssistantOpenTarget.Terminal -> {
+                val _ = runCatching { uri.openUri("persona://open/machines/${segment(target.machine)}/terminal") }
+            }
+            is AssistantOpenTarget.ExtensionTerminal -> {
+                val _ = runCatching { uri.openUri("persona://open/extension/${segment(target.extension)}/terminal/${segment(target.target)}") }
+            }
             null -> feedback?.notice(badLinkText)
         }
     }
@@ -407,7 +413,7 @@ private fun AssistantViewCardBody(
             openUrl != null -> {
                 if (streamingReadOnly) {
                     feedback?.notice(cannotAnswerText)
-                } else if (action.confirm != null) {
+                } else if (action.confirm != null || AssistantOpen.requiresConfirmation(openUrl)) {
                     confirming = Confirming(item, action, emptyMap(), version)
                 } else {
                     open(openUrl)

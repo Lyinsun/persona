@@ -573,6 +573,7 @@ data class ExtensionContributes(
     @SerialName("web_surfaces") val webSurfaces: List<ExtensionWebSurfaceItem>? = null,
     @SerialName("cloud_hosts") val cloudHosts: List<ExtensionCloudHostItem>? = null,
     @SerialName("code_intelligence") val codeIntelligence: List<ExtensionCodeIntelligenceItem>? = null,
+    @SerialName("terminal_sessions") val terminalSessions: List<ExtensionTerminalSessionItem>? = null,
     val messaging: List<ExtensionMessagingItem>? = null,
     /** Extra keys stay at this object's level on the wire; declared fields always win. */
     val additionalProperties: Map<String, JsonElement> = emptyMap(),
@@ -626,12 +627,13 @@ private data class ExtensionContributesKnown(
     @SerialName("web_surfaces") val webSurfaces: List<ExtensionWebSurfaceItem>? = null,
     @SerialName("cloud_hosts") val cloudHosts: List<ExtensionCloudHostItem>? = null,
     @SerialName("code_intelligence") val codeIntelligence: List<ExtensionCodeIntelligenceItem>? = null,
+    @SerialName("terminal_sessions") val terminalSessions: List<ExtensionTerminalSessionItem>? = null,
     val messaging: List<ExtensionMessagingItem>? = null,
 )
 
 object ExtensionContributesSerializer : KSerializer<ExtensionContributes> {
     private val known = ExtensionContributesKnown.serializer()
-    private val keys = setOf<String>("connectors", "voice", "transcription", "meeting_audio", "speech", "computer", "browser", "iphone", "quota", "usage", "providers", "model_channels", "api", "assistant", "mcp_servers", "mcp_tools", "prompt_sections", "ui", "track_kinds", "agent_sources", "channel", "events", "shortcuts", "skills", "prompts", "themes", "looks", "triage_templates", "agent_filters", "tunnels", "routine_facts", "schedules", "notification_categories", "inbox_scopes", "error_reports", "auth_relay", "secret_providers", "lark_token_providers", "repository_providers", "text_lookup", "memory_sources", "disk_offload", "web_shells", "web_surfaces", "cloud_hosts", "code_intelligence", "messaging")
+    private val keys = setOf<String>("connectors", "voice", "transcription", "meeting_audio", "speech", "computer", "browser", "iphone", "quota", "usage", "providers", "model_channels", "api", "assistant", "mcp_servers", "mcp_tools", "prompt_sections", "ui", "track_kinds", "agent_sources", "channel", "events", "shortcuts", "skills", "prompts", "themes", "looks", "triage_templates", "agent_filters", "tunnels", "routine_facts", "schedules", "notification_categories", "inbox_scopes", "error_reports", "auth_relay", "secret_providers", "lark_token_providers", "repository_providers", "text_lookup", "memory_sources", "disk_offload", "web_shells", "web_surfaces", "cloud_hosts", "code_intelligence", "terminal_sessions", "messaging")
     override val descriptor: SerialDescriptor = known.descriptor
 
     override fun deserialize(decoder: Decoder): ExtensionContributes {
@@ -686,6 +688,7 @@ object ExtensionContributesSerializer : KSerializer<ExtensionContributes> {
             webSurfaces = fields.webSurfaces,
             cloudHosts = fields.cloudHosts,
             codeIntelligence = fields.codeIntelligence,
+            terminalSessions = fields.terminalSessions,
             messaging = fields.messaging,
             additionalProperties = obj.filterKeys { it !in keys },
         )
@@ -740,6 +743,7 @@ object ExtensionContributesSerializer : KSerializer<ExtensionContributes> {
             webSurfaces = value.webSurfaces,
             cloudHosts = value.cloudHosts,
             codeIntelligence = value.codeIntelligence,
+            terminalSessions = value.terminalSessions,
             messaging = value.messaging,
         )
         val obj = output.json.encodeToJsonElement(known, fields) as JsonObject
@@ -1543,6 +1547,34 @@ object ExtensionDiskOffloadKind {
     const val APP = "app"
     val ALL = listOf("file", "dir", "app")
 }
+
+/**
+ * Identifies one terminal_sessions provider within its extension. It encodes as the bare string.
+ */
+@Serializable
+@JvmInline
+value class ExtensionTerminalSessionContributionID(val raw: String) {
+    override fun toString(): String = raw
+}
+
+/**
+ * An interactive PTY terminal session provider (terminal.open, terminal.input, terminal.resize, terminal.close;
+ * terminal.frame and terminal.closed events; terminal.schema.json). Isolated from real computer machines/herdr panes;
+ * only full devices may open or type after explicit owner confirmation.
+ */
+@Serializable
+data class ExtensionTerminalSessionItem(
+    val id: ExtensionTerminalSessionContributionID = ExtensionTerminalSessionContributionID(""),
+    /**
+     * Display label for the terminal provider.
+     */
+    val title: String? = null,
+    val description: String? = null,
+    /**
+     * Optional concurrent session cap (default and hard limit 4 per extension).
+     */
+    @SerialName("max_sessions") val maxSessions: Int? = null,
+)
 
 /**
  * The extension's memory, read by the manager one entry at a time (memory.entries; memory.schema.json) so the hub
@@ -6266,9 +6298,9 @@ data class ExtensionAction(
      */
     val reply: String? = null,
     /**
-     * Assistant only, except that a full extension page may open persona://session/<machine>/<session> or
-     * persona://task/<id>: an https URL or a validated persona session, task, kb or file target, opened inside the
-     * app.
+     * Assistant only, except that a full extension page may open persona://session/<machine>/<session>,
+     * persona://task/<id>, persona://terminal/<machine_id>, or persona://ext-terminal/<ext_id>/<target_id>: an https
+     * URL or a validated persona session, task, terminal, ext-terminal, kb or file target, opened inside the app.
      */
     val open: String? = null,
     /**

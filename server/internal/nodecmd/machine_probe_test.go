@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/node"
+	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -146,5 +147,19 @@ func TestMachineStorageDispatch(t *testing.T) {
 		return c.ID == proto.StorageCategoryGoBuild && c.Bytes == 24
 	}) {
 		t.Fatalf("hotspot scan missed the node's cache: %#v", out)
+	}
+}
+
+func TestMachinesExecIsBound(t *testing.T) {
+	if !slices.Contains(nodeproto.Announced, nodeproto.MachinesExec) {
+		t.Fatal("the node answers machines.exec but does not announce it: the hub would refuse every call as node_outdated")
+	}
+	call := probeCall(t.TempDir())
+	if _, err := call(context.Background(), "machines.exec", json.RawMessage(`{"machine_id":"m","argv":["true"]}`)); err != nil {
+		t.Fatalf("machines.exec: %v", err)
+	}
+	var re *rpc.Error
+	if _, err := call(context.Background(), "machines.exec", json.RawMessage(`{"machine_id":"m"}`)); !errors.As(err, &re) || re.Code != "invalid_params" {
+		t.Fatalf("machines.exec without a command: %v, want invalid_params", err)
 	}
 }

@@ -311,6 +311,13 @@ func (m *Manifest) Channels() []channel.Item {
 	return out
 }
 
+// TerminalSessions are the plugin's contributions to terminal_sessions (#16741).
+func (m *Manifest) TerminalSessions() []wire.TerminalSessionItem {
+	var out []wire.TerminalSessionItem
+	_ = json.Unmarshal(m.Contributes["terminal_sessions"], &out)
+	return out
+}
+
 // Contributions are the ids by extension point, the points this hub has only.
 func (m *Manifest) Contributions() map[string][]string {
 	out := map[string][]string{}
@@ -359,7 +366,7 @@ var catalogCategoryRules = []struct {
 	{"models_engines", "model", []string{"providers", "model_channels", "agent_sources"}},
 	{"appearance", "lightMode", []string{"themes", "looks", "web_shells"}},
 	{"devices_infra", "machine", []string{
-		"iphone", "computer", "browser", "tunnels", "cloud_hosts", "secret_providers", "lark_token_providers", "repository_providers", "disk_offload",
+		"iphone", "computer", "browser", "terminal_sessions", "tunnels", "cloud_hosts", "secret_providers", "lark_token_providers", "repository_providers", "disk_offload",
 		"auth_relay",
 	}},
 	{"governance_ops", "diagnostics", []string{"error_reports", "quota", "usage"}},

@@ -4,7 +4,7 @@
 // the cold first screen reduces first-screen bytes. ViewBody and ExtensionChart still use their registered idle preload.
 import { lazy, Suspense, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { assistantView, cardText } from "../lib/assistant-view";
-import { assistantCardSummary, blockKey, blockOf, cardKnown, cardTooLarge, checkCard } from "../lib/assistant-blocks";
+import { assistantCardSummary, blockKey, blockOf, cardKnown, cardTooLarge, checkCard, openTarget, requiresOpenConfirmation } from "../lib/assistant-blocks";
 import { hasHtml, HTML_BRIDGE_FEATURE } from "../lib/assistant-html";
 import { conversationCards, draftKey, submitAction, updateDraft, useCards, type CardDraft } from "../lib/assistant-views";
 import type { AssistantView, ViewAction } from "../lib/extension-wire";
@@ -420,7 +420,11 @@ export function CardBody({
     }
     if (sem.pop) return patch((d) => ({ ...d, stack: stack.slice(0, -1) }));
     if (sem.page) return stack.length < STACK_MOST && patch((d) => ({ ...d, stack: [...stack, sem.page!] }));
-    if (sem.open) return canOpen ? openTargetOf(sem.open, manager) : undefined;
+    if (sem.open) {
+      if (!canOpen) return undefined;
+      if (sem.confirm || requiresOpenConfirmation(sem.open)) return setAsking({ action: a, sem, page, values: {}, version });
+      return openTargetOf(sem.open, manager);
+    }
     if (!sem.reply || !canReply) return;
     const sent = replyValues(view, values, a, sem, liveModel, chosen);
     const bad = Object.entries(sent).find(([name]) => view.sections.some((s) => s.items.some((it) => it.type === "field" && it.name === name && it.kind === "number")) && numberProblem(sent[name]));
@@ -613,28 +617,44 @@ export function CardBody({
                   onClick={() => {
                     const x = asking;
                     setAsking(null);
+                    if (x.sem.open) {
+                      openTargetOf(x.sem.open, manager);
+                      return;
+                    }
                     void send(x, true);
                   }}
                   className="p-v14-confirm-send"
                 >
-                  <span className="truncate">{t("ui-assistantcard.send")}</span>
+                  <span className="truncate">{asking.sem.open ? t("settings-extensionview.ok") : t("ui-assistantcard.send")}</span>
                 </button>
               </>
             }
           >
             <div className="flex flex-col gap-2.5 text-meta leading-relaxed break-words text-ink-2" data-v14-confirm="">
-              {draft.changed && <p className="text-orange">{t("ui-assistantcard.changed_confirm")}</p>}
-              {asking.sem.confirm && <p>{asking.sem.confirm}</p>}
-              <p className="text-label text-ink-3">{t("ui-assistantcard.will_send")}</p>
-              <p className="p-v14-confirm-quote whitespace-pre-wrap select-text">
-                {replyPreview(asking.sem.reply ?? "", view, asking.values)}
-              </p>
+              {!asking.sem.open && draft.changed && <p className="text-orange">{t("ui-assistantcard.changed_confirm")}</p>}
+              {asking.sem.confirm ? <p>{asking.sem.confirm}</p> : asking.sem.open ? <p>{confirmOpenText(asking.sem.open)}</p> : null}
+              {!asking.sem.open && (
+                <>
+                  <p className="text-label text-ink-3">{t("ui-assistantcard.will_send")}</p>
+                  <p className="p-v14-confirm-quote whitespace-pre-wrap select-text">
+                    {replyPreview(asking.sem.reply ?? "", view, asking.values)}
+                  </p>
+                </>
+              )}
             </div>
           </Dialog>
         )}
       </div>
     </ExtensionOwnerScope>
   );
+}
+
+/** What the owner confirms before a terminal link opens (#16741): the computer, or the extension and its target. */
+function confirmOpenText(target: string): string {
+  const to = openTarget(target);
+  if (to?.kind === "terminal") return t("settings-extensionview.confirm_open_terminal", { machine: to.mid });
+  if (to?.kind === "ext-terminal") return t("settings-extensionview.confirm_open_ext_terminal", { extension: to.extension, target: to.target });
+  return target;
 }
 
 /** The message as the hub will write it (viewReplyMessage): the reply, then a line per value, by name. */

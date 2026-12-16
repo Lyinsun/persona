@@ -43,6 +43,7 @@ const (
 	ScopeSpeechProvide           = "speech.provide"
 	ScopeMachinesPair            = extwire.ScopeMachinesPair
 	ScopeLaunchersRead           = extwire.ScopeLaunchersRead
+	ScopeMachinesExec            = extwire.ScopeMachinesExec
 	ScopeBrowserRun              = extwire.ScopeBrowserRun
 	ScopeNotify                  = extwire.ScopeNotify
 	ScopePushGrading             = extwire.ScopePushGrading
@@ -79,7 +80,7 @@ const (
 
 // HubScopes are the scopes, in the order the install screen lists them.
 var HubScopes = []string{ScopeKBRead, ScopeKBWrite, ScopeKBPutSpeakerTurns, ScopeKBReadRecordingAudio, ScopeKBAckRecordingAudio, ScopeKBRegenerateRecap, ScopeKBImportStatus, ScopeSentRead, ScopeInboxRead, ScopeInboxWrite, ScopeAgentsRead, ScopeAgentsAttention, ScopeAgentsControl,
-	ScopeAgentsArchiveIdle, ScopeAgentsPermissionMode, ScopeMachinesRead, ScopeMachinesPair, ScopeLaunchersRead, ScopeBrowserRun, ScopeNotify, ScopePushGrading, ScopeAssistantAsk, ScopeSpaces, ScopeAssistantRead, ScopeAssistantMemoryRead, ScopeAssistantEntriesRead, ScopeAssistantEntriesWrite,
+	ScopeAgentsArchiveIdle, ScopeAgentsPermissionMode, ScopeMachinesRead, ScopeMachinesPair, ScopeMachinesExec, ScopeLaunchersRead, ScopeBrowserRun, ScopeNotify, ScopePushGrading, ScopeAssistantAsk, ScopeSpaces, ScopeAssistantRead, ScopeAssistantMemoryRead, ScopeAssistantEntriesRead, ScopeAssistantEntriesWrite,
 	ScopeStyleRead, ScopeStyleWrite, ScopeAppointmentsRead, ScopeAppointmentsManage, ScopeAppointmentsCall, ScopeTodosRead, ScopeTodosWrite, ScopeTasksPlan, ScopeTasksSchedule, ScopeDecisionsRaise, ScopeBotsFeishuIdentity, ScopeBotsFeishuHandoff, ScopeLeadersRead, ScopeLeadersWrite, ScopeAssistantDispatchPolicy, ScopeAssistantStartDefaults, ScopeDispatchGuard, ScopeModels,
 	ScopeTranscription, ScopeMarketRefreshOwn, ScopeAssistantEvents, ScopeConversationsQuietWrite, ScopeLarkMessagesRead, ScopeHealthArchiveRead,
 	ScopeMachineUsageRead, ScopeReviewRun, ScopeSpeechProvide, ScopeActivityOwnerActivity, ScopeActivityOwnerWords, ScopeActivityAgentConclusions, ScopeActivityOwnerAgentWords, ScopeActivityChatDays, ScopeActivityProjectActivity, ScopeActivityMeetingMinutes}
@@ -92,6 +93,7 @@ var HubScopes = []string{ScopeKBRead, ScopeKBWrite, ScopeKBPutSpeakerTurns, Scop
 // interrupt the owner with a new decision), dispatch.guard (which changes which conversations may hand work out),
 // machines.pair (which can issue one-time pairing links for new pending computers),
 // launchers.read (which names the hub's model providers, even through a redacted view),
+// machines.exec (which can execute owner-confirmed commands on paired computers),
 // browser.run (which runs scripts in a paired computer's browser),
 // tasks.plan (which submits open supervised task-plan proposals on existing to-dos for owner approval),
 // tasks.schedule (which assigns target computers for pending tasks),
@@ -113,7 +115,7 @@ func InEveryScope(s string) bool {
 	if s == ScopeMachineUsageRead || s == ScopeReviewRun || s == ScopeSpeechProvide || s == ScopeAppointmentsRead || s == ScopeAppointmentsManage || s == ScopeAppointmentsCall || strings.HasPrefix(s, ScopeDeviceRelayPrefix) || strings.HasPrefix(s, ScopeActivityReadPrefix) {
 		return false
 	}
-	return s != ScopeKBImportStatus && s != ScopeKBPutSpeakerTurns && s != ScopeKBReadRecordingAudio && s != ScopeKBAckRecordingAudio && s != ScopeKBRegenerateRecap && s != ScopeAgentsArchiveIdle && s != ScopeAgentsPermissionMode && s != ScopePushGrading && s != ScopeAssistantStartDefaults && s != ScopeDecisionsRaise && s != ScopeDispatchGuard && s != ScopeMachinesPair && s != ScopeLaunchersRead && s != ScopeBrowserRun && s != ScopeMarketRefreshOwn && s != ScopeSpaces && s != ScopeTasksPlan && s != ScopeTasksSchedule && s != ScopeLarkMessagesRead && s != ScopeBotsFeishuHandoff && s != ScopeHealthArchiveRead && s != ScopeAssistantEntriesWrite && s != ScopeConversationsQuietWrite && s != ScopeStyleWrite
+	return s != ScopeKBImportStatus && s != ScopeKBPutSpeakerTurns && s != ScopeKBReadRecordingAudio && s != ScopeKBAckRecordingAudio && s != ScopeKBRegenerateRecap && s != ScopeAgentsArchiveIdle && s != ScopeAgentsPermissionMode && s != ScopePushGrading && s != ScopeAssistantStartDefaults && s != ScopeDecisionsRaise && s != ScopeDispatchGuard && s != ScopeMachinesPair && s != ScopeMachinesExec && s != ScopeLaunchersRead && s != ScopeBrowserRun && s != ScopeMarketRefreshOwn && s != ScopeSpaces && s != ScopeTasksPlan && s != ScopeTasksSchedule && s != ScopeLarkMessagesRead && s != ScopeBotsFeishuHandoff && s != ScopeHealthArchiveRead && s != ScopeAssistantEntriesWrite && s != ScopeConversationsQuietWrite && s != ScopeStyleWrite
 }
 
 // EveryScope is the scopes of a token of every scope (InEveryScope), in HubScopes' order.
@@ -151,6 +153,7 @@ var scopeTitles = map[string]string{
 	ScopeSpeechProvide:           "scope_speech_provide",
 	ScopeMachinesPair:            "scope_machines_pair",
 	ScopeLaunchersRead:           "scope_launchers_read",
+	ScopeMachinesExec:            "scope_machines_exec",
 	ScopeBrowserRun:              "scope_browser_run",
 	ScopeNotify:                  "scope_notify",
 	ScopePushGrading:             "scope_push_grading",

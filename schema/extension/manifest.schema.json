@@ -376,7 +376,7 @@
         "network": {"type": "array", "items": {"$ref": "#/$defs/NetworkEntry"}},
         "hub_api": {"type": "boolean", "description": "The old way: the hub's full token. With hub scopes, the scopes win."},
         "hub": {"type": "array", "description": "The scopes of the hub's API it calls: its token opens their routes only.",
-          "items": {"type": "string", "pattern": "^(kb\\.read|kb\\.write|kb\\.put_speaker_turns|kb\\.read_recording_audio|kb\\.ack_recording_audio|kb\\.regenerate_recap|kb\\.import_status|sent\\.read|inbox\\.read|inbox\\.write|agents\\.read|agents\\.attention|agents\\.control|agents\\.archive_idle|agents\\.permission_mode|machines\\.read|machines\\.pair|machines\\.usage\\.read|review\\.run|speech\\.provide|launchers\\.read|browser\\.run|activity\\.read:(owner_activity|owner_words|agent_conclusions|owner_agent_words|chat_days|project_activity|meeting_minutes)|notify|push\\.grading|assistant\\.ask|spaces|assistant\\.read|assistant\\.memory\\.read|assistant\\.entries\\.read|assistant\\.entries\\.write|style\\.read|style\\.write|appointments\\.read|appointments\\.manage|appointments\\.call|todos\\.read|todos\\.write|tasks\\.schedule|tasks\\.plan|decisions\\.raise|bots\\.feishu\\.identity|bots\\.feishu\\.handoff|leaders\\.read|leaders\\.write|assistant\\.dispatch_policy|assistant\\.start_defaults|dispatch.guard|models|transcription|market\\.refresh_own|assistant\\.events|conversations\\.quiet_write|lark\\.messages\\.read|health\\.archive\\.read|extensions\\.call:[a-z0-9][a-z0-9_-]{0,31}|device\\.relay:[a-z0-9][a-z0-9_-]{0,31})$"}},
+          "items": {"type": "string", "pattern": "^(kb\\.read|kb\\.write|kb\\.put_speaker_turns|kb\\.read_recording_audio|kb\\.ack_recording_audio|kb\\.regenerate_recap|kb\\.import_status|sent\\.read|inbox\\.read|inbox\\.write|agents\\.read|agents\\.attention|agents\\.control|agents\\.archive_idle|agents\\.permission_mode|machines\\.read|machines\\.pair|machines\\.exec|machines\\.usage\\.read|review\\.run|speech\\.provide|launchers\\.read|browser\\.run|activity\\.read:(owner_activity|owner_words|agent_conclusions|owner_agent_words|chat_days|project_activity|meeting_minutes)|notify|push\\.grading|assistant\\.ask|spaces|assistant\\.read|assistant\\.memory\\.read|assistant\\.entries\\.read|assistant\\.entries\\.write|style\\.read|style\\.write|appointments\\.read|appointments\\.manage|appointments\\.call|todos\\.read|todos\\.write|tasks\\.schedule|tasks\\.plan|decisions\\.raise|bots\\.feishu\\.identity|bots\\.feishu\\.handoff|leaders\\.read|leaders\\.write|assistant\\.dispatch_policy|assistant\\.start_defaults|dispatch.guard|models|transcription|market\\.refresh_own|assistant\\.events|conversations\\.quiet_write|lark\\.messages\\.read|health\\.archive\\.read|extensions\\.call:[a-z0-9][a-z0-9_-]{0,31}|device\\.relay:[a-z0-9][a-z0-9_-]{0,31})$"}},
         "launcher_keys": {"type": "boolean"},
         "gh_login": {"type": "boolean", "description": "It asks the hub for the GitHub token of a computer's gh login (the one the user picks for the GitHub connector), held in its memory only."},
         "usage_gateways": {"type": "boolean", "description": "It reads the account list of the account-pool gateways in the hub's usage sources (usage.gateway_accounts): accounts, status and quota windows, never a key."},
@@ -479,6 +479,7 @@
         "web_surfaces": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/WebSurfaceItem"}},
         "cloud_hosts": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/CloudHostItem"}},
         "code_intelligence": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/CodeIntelligenceItem"}},
+        "terminal_sessions": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/TerminalSessionItem"}},
         "messaging": {"type": "array", "minItems": 1, "items": {"$ref": "messaging.schema.json#/$defs/MessagingItem"}}
       }
     },
@@ -950,6 +951,24 @@
       "description": "What a disk_offload provider takes: file, dir (a folder) or app (a macOS app bundle).",
       "type": "string",
       "enum": ["file", "dir", "app"]
+    },
+    "TerminalSessionContributionID": {
+      "type": "string",
+      "x-id": "TerminalSessionContributionID",
+      "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+      "description": "Identifies one terminal_sessions provider within its extension."
+    },
+    "TerminalSessionItem": {
+      "description": "An interactive PTY terminal session provider (terminal.open, terminal.input, terminal.resize, terminal.close; terminal.frame and terminal.closed events; terminal.schema.json). Isolated from real computer machines/herdr panes; only full devices may open or type after explicit owner confirmation.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/TerminalSessionContributionID"},
+        "title": {"type": "string", "minLength": 1, "maxLength": 80, "description": "Display label for the terminal provider."},
+        "description": {"type": "string", "maxLength": 200},
+        "max_sessions": {"type": "integer", "minimum": 1, "maximum": 4, "description": "Optional concurrent session cap (default and hard limit 4 per extension)."}
+      },
+      "required": ["id"]
     },
     "MemorySourceItem": {
       "description": "The extension's memory, read by the manager one entry at a time (memory.entries; memory.schema.json) so the hub decides which entries reach which scene (a conversation's standing context, a recall, a dispatched task, the Inbox's helper). Needs the program to speak the protocol; one per extension. Once declared, the hub stops delivering the extension's own text outlets (its assistant instructions, project context, Inbox context and its connectors' read tools in the assistant's conversations) directly.",

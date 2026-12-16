@@ -47,6 +47,8 @@ export function sidebarActiveKey(route: Route, main?: string, from?: string): st
     // Personal To-dos' address while its module is not up (lib/todos-split.ts): its row, as its page lights it
     case "not-found":
       return isPersonalTodosAddress(r) ? PERSONAL_TODOS_PAGE : r.name;
+    case "ext-terminal":
+      return `ext-term:${r.extension}/${r.target}`;
     default:
       return r.name;
   }

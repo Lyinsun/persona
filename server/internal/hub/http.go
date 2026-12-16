@@ -29,6 +29,7 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/extwire"
+	"github.com/nwverse/persona/server/internal/hub/extterminal"
 	"github.com/nwverse/persona/server/internal/hub/httpauth"
 	"github.com/nwverse/persona/server/internal/hub/sessioncache"
 	"github.com/nwverse/persona/server/internal/hub/transcripttext"
@@ -1870,6 +1871,7 @@ type client struct {
 	uiRequests         chan struct{}
 	uiRoute            chan uiStreamRequest // one dispatcher per app reader
 	uiManagers         map[string]bool
+	extTerm            *extterminal.Conn // the extension terminals it opened (hub/extterminal)
 	// pushDevice links the app registration to its paired credential.
 	pushDevice string
 	// delta clients retain the per-machine rows they last saw.
@@ -2473,6 +2475,7 @@ func (h *Hub) serveWS(w http.ResponseWriter, r *http.Request) {
 	c.uiConnection = randomHex(24)
 	c.uiRequests = make(chan struct{}, 8)
 	c.uiManagers = map[string]bool{}
+	c.extTerm = extterminal.NewConn()
 	if c.listMode {
 		h.sessionListIndex() // before registration: never seed the index under h.mu
 	}
@@ -2514,6 +2517,9 @@ func (h *Hub) serveWS(w http.ResponseWriter, r *http.Request) {
 		h.terminalDrop(c)
 		h.fullDrop(c)
 		h.uiConnectionGone(c)
+		for _, manager := range c.extTerm.Managers() {
+			_ = h.notifyBus(manager, extwire.EventExtTerminalConnectionGone, h.uiPrincipal(c))
+		}
 	}()
 
 	// Track registration too: shutdown must not miss a newly hijacked connection.
@@ -2670,6 +2676,8 @@ func (h *Hub) onClientMessage(ctx context.Context, c *client, data []byte) {
 		c.receiveDevicePref(data)
 	case "extension_ui_stream":
 		h.forwardUIStream(ctx, c, data)
+	case string(extwire.ExtTerminalActionOpen), string(extwire.ExtTerminalActionSubscribe), string(extwire.ExtTerminalActionInput), string(extwire.ExtTerminalActionResize), string(extwire.ExtTerminalActionClose):
+		c.extTerm.Forward(ctx, c.role == roleFull && c.uiConnection != "", data, c.sendJSON, h.defaultOwner, h.extTerminalCall(c))
 	case "client_hello":
 		h.onClientHello(c, data)
 		c.rotateSocketTraffic(time.Now(), false)

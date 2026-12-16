@@ -52,6 +52,7 @@
   "view_toolchain": "Toolchain",
   "view_services": "Services",
   "view_files": "Files",
+  "view_terminal": "Terminal",
   "view_storage": "Storage",
   "battery": "Battery",
   "charging": "charging",

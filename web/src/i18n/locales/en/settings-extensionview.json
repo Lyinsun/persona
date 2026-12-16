@@ -25,5 +25,15 @@
   "copied_label": "Copied {label}",
   "copied_clear": "Copied · Clears in {seconds}s if unchanged",
   "copied_label_clear": "Copied {label} · Clears in {seconds}s if unchanged",
-  "sheet_default_title": "Details"
+  "sheet_default_title": "Details",
+  "confirm_open_terminal": "Open native terminal on machine “{machine}”?",
+  "confirm_open_ext_terminal": "Open interactive terminal “{target}” provided by extension “{extension}”?",
+  "terminal_connect": "Connect",
+  "terminal_connecting": "Connecting…",
+  "terminal_close": "Close session",
+  "terminal_closed": "Session closed",
+  "terminal_reconnect": "Reconnect",
+  "terminal_error": "Error",
+  "terminal_full_device_only": "Interactive terminal requires a full-access device.",
+  "no_panes": "No open terminal panes on this machine."
 }
