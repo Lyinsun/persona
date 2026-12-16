@@ -427,19 +427,53 @@ func TestLarkSelfDMCLIDecodeContractsAndExplicitConfirm(t *testing.T) {
 			t.Fatalf("expected prepared shim self-DM to defer, got out=%+v err=%v", out3, err)
 		}
 		callShim := func(args []string) nodeproto.CLIApproval {
+			t.Helper()
 			raw, _ := json.Marshal(nodeproto.CLIInvocation{Args: args, Cwd: t.TempDir()})
 			rec := httptest.NewRecorder()
 			n3.serveLarkCLIApproval(rec, httptest.NewRequest(http.MethodPost, "/self-shim", bytes.NewReader(raw)), key, "")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("shim HTTP status = %d, want 200", rec.Code)
+			}
 			var got nodeproto.CLIApproval
-			_ = json.Unmarshal(rec.Body.Bytes(), &got)
+			if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+				t.Fatalf("decode shim reply: %v (%s)", err, rec.Body.String())
+			}
 			return got
 		}
 		args := []string{"im", "+messages-send", "--as", "user", "--chat-id", "oc_self", "--text", "note to self"}
 		if got := callShim(args); !got.Allow || len(fh3.interactions()) != 0 {
 			t.Fatalf("expected verified self-DM shim call to be allowed once, got %+v cards=%d", got, len(fh3.interactions()))
 		}
-		if got := callShim(args); got.Allow {
-			t.Fatalf("self-DM one-use shim grant must not replay: %+v", got)
+		if got := callShim(args); got.Allow || len(fh3.interactions()) != 1 {
+			t.Fatalf("self-DM one-use shim grant must not replay and must raise card: %+v cards=%d", got, len(fh3.interactions()))
+		}
+
+		// Disabling LarkSelfDMAutoApprove after minting but before consumption must fail closed (P1-R4-02).
+		if _, err := n3.larkCheckOutcome(context.Background(), testThread, t.TempDir(), cmd,
+			proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)}); err != nil {
+			t.Fatal(err)
+		}
+		n3.mu.Lock()
+		n3.larkCfg.LarkSelfDMAutoApprove = false
+		n3.mu.Unlock()
+		if got := callShim(args); got.Allow || len(fh3.interactions()) != 2 {
+			t.Fatalf("grant must be rejected after disabling self-DM setting: %+v cards=%d", got, len(fh3.interactions()))
+		}
+
+		// Switching CLI profile after minting but before consumption must fail closed (P1-R4-02).
+		n3.mu.Lock()
+		n3.larkCfg.LarkSelfDMAutoApprove = true
+		n3.larkCfg.CLI.Profile = "profile-a"
+		n3.mu.Unlock()
+		if _, err := n3.larkCheckOutcome(context.Background(), testThread, t.TempDir(), cmd,
+			proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)}); err != nil {
+			t.Fatal(err)
+		}
+		n3.mu.Lock()
+		n3.larkCfg.CLI.Profile = "profile-b"
+		n3.mu.Unlock()
+		if got := callShim(args); got.Allow || len(fh3.interactions()) != 3 {
+			t.Fatalf("grant must be rejected after switching CLI profile: %+v cards=%d", got, len(fh3.interactions()))
 		}
 	})
 }

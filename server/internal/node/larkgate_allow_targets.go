@@ -159,17 +159,42 @@ func (n *Node) tryMintCLIRuntimeGrants(
 			}
 		}
 		if allAllowed {
+			gen := n.assistantLarkGen()
+			profile, digest := cliRuntimeGrantBinding(cfg, effectivePolicy)
 			for _, c := range ask {
-				n.gates().grantCLIRuntime(session, c.Method, c.Path, c.Args)
+				n.gates().grantCLIRuntime(session, c.Method, c.Path, gen, profile, digest, c.Args)
 			}
 			return
 		}
 	}
 	if cfg.LarkSelfDMAutoApprove && len(v.calls) == 1 && len(ask) == 1 {
 		if n.verifyStandaloneLarkSelfDM(ctx, cfg, mode, origin, command, confirmWrites, hasGatewayTier2, v, ask, nil, nil) {
-			n.gates().grantCLIRuntime(session, ask[0].Method, ask[0].Path, ask[0].Args)
+			gen := n.assistantLarkGen()
+			profile, digest := cliRuntimeGrantBinding(cfg, effectivePolicy)
+			n.gates().grantCLIRuntime(session, ask[0].Method, ask[0].Path, gen, profile, digest, ask[0].Args)
 		}
 	}
+}
+
+func cliRuntimeGrantBinding(cfg proto.AssistantLark, effectivePolicy proto.CommandGatePolicy) (profile, digest string) {
+	if cfg.CLI != nil {
+		profile = cfg.CLI.Profile
+	}
+	raw, err := json.Marshal(struct {
+		Profile string                        `json:"profile"`
+		SelfDM  bool                          `json:"self_dm"`
+		Targets *proto.FeishuAllowTargets     `json:"targets"`
+		Rules   []proto.FeishuScopedAllowRule `json:"rules"`
+	}{
+		Profile: profile,
+		SelfDM:  cfg.LarkSelfDMAutoApprove,
+		Targets: effectivePolicy.FeishuAllowTargets,
+		Rules:   cfg.ConnectorFeishuAllowRules,
+	})
+	if err != nil {
+		return profile, ""
+	}
+	return profile, string(raw)
 }
 
 func hasAnyFeishuAllowTargets(cfg proto.AssistantLark, effectivePolicy proto.CommandGatePolicy, invalid bool) bool {

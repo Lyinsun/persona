@@ -52,8 +52,18 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
+// isFeishuConnectorID reports whether id names a Feishu/Lark connector.
+func isFeishuConnectorID(id string) bool {
+	switch strings.ToLower(strings.TrimSpace(id)) {
+	case Lark, "larkcli", "openlark", "feishu":
+		return true
+	default:
+		return false
+	}
+}
+
 // LarkFeishuAllowRules exports all validated, active FeishuAllowTargets rules
-// targeting Lark connectors (lark, larkcli, openlark, *) while preserving each
+// targeting Lark connectors (lark, larkcli, openlark, feishu, *) while preserving each
 // rule's Connector, Action, Match, and declaration order.
 func LarkFeishuAllowRules(rules []Rule) []proto.FeishuScopedAllowRule {
 	var out []proto.FeishuScopedAllowRule
@@ -62,7 +72,7 @@ func LarkFeishuAllowRules(rules []Rule) []proto.FeishuScopedAllowRule {
 		if r.Decision != Allow || r.FeishuAllowTargets.IsZero() || r.FeishuAllowTargets.Validate() != nil {
 			continue
 		}
-		if r.Connector != Lark && r.Connector != "larkcli" && r.Connector != "openlark" && r.Connector != "*" {
+		if r.Connector != "*" && !isFeishuConnectorID(r.Connector) {
 			continue
 		}
 		if !r.use.available(now) {
@@ -136,10 +146,14 @@ var feishuAllowedNonDestructiveDocsActions = map[string]bool{
 	"base_record_update":      true,
 }
 
-// matchFeishuAllowTargetsRule evaluates whether an MCP/connector tool call (action name + top-level
-// arguments fields) is strictly permitted by targets. Always fails closed on unknown actions,
-// ambiguity, dynamic values, cross-bucket targets, multi-target payloads, deletions, or mutations.
-func matchFeishuAllowTargetsRule(targets *proto.FeishuAllowTargets, action string, fields map[string]any) bool {
+// matchFeishuAllowTargetsRule evaluates whether an MCP/connector tool call (connector ID + action
+// name + top-level arguments fields) is strictly permitted by targets. Always fails closed on
+// non-Feishu connectors, unknown actions, ambiguity, dynamic values, cross-bucket targets,
+// multi-target payloads, deletions, or mutations.
+func matchFeishuAllowTargetsRule(connectorID string, targets *proto.FeishuAllowTargets, action string, fields map[string]any) bool {
+	if !isFeishuConnectorID(connectorID) {
+		return false
+	}
 	if targets.IsZero() || targets.Validate() != nil {
 		return false
 	}

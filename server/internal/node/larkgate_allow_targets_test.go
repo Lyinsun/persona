@@ -339,4 +339,31 @@ func TestFeishuAllowTargetsCLIRuntimeShimParity(t *testing.T) {
 	if got := callShim(dynArgs); got.Allow {
 		t.Fatalf("dynamic $FID CLI command must not auto-approve on shim, got %+v", got)
 	}
+
+	// 4. Revoking feishu_allow_targets after minting but before consumption must fail closed (P1-R4-02).
+	if _, err := n.larkCheckOutcome(context.Background(), testThread, t.TempDir(), cmd,
+		proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+	n.mu.Lock()
+	n.larkCfg.Policy.FeishuAllowTargets = nil
+	n.mu.Unlock()
+	if got := callShim(args); got.Allow {
+		t.Fatalf("allowlist grant must be rejected after revoking feishu_allow_targets: %+v", got)
+	}
+
+	// 5. Config invalidation (larkCfgGen bump) revokes pending CLI runtime grants (P1-R4-02).
+	n.mu.Lock()
+	n.larkCfg.Policy.FeishuAllowTargets = targets
+	n.mu.Unlock()
+	if _, err := n.larkCheckOutcome(context.Background(), testThread, t.TempDir(), cmd,
+		proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+	n.mu.Lock()
+	n.invalidateAssistantLarkLocked()
+	n.mu.Unlock()
+	if got := callShim(args); got.Allow {
+		t.Fatalf("pending CLI grant must be invalidated after invalidateAssistantLarkLocked: %+v", got)
+	}
 }

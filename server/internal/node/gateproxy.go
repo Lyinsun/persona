@@ -949,25 +949,32 @@ func gateJSONDecimalOf(s string) (gateJSONDecimal, bool) {
 }
 
 type cliRuntimeGrant struct {
-	session string
-	method  string
-	path    string
-	args    []string
-	until   time.Time
+	session      string
+	method       string
+	path         string
+	args         []string
+	cfgGen       uint64
+	profile      string
+	policyDigest string
+	until        time.Time
 }
 
-// grantCLIRuntime records one single-use, exact-argv runtime approval grant minted after
+// grantCLIRuntime records one single-use, exact-argv runtime approval grant bound to the
+// node's config generation, CLI profile, and allowlist/self-DM policy digest after
 // larkCheckOutcome verified the full static shell AST and whole-command verdict.
-func (p *gateProxy) grantCLIRuntime(session, method, path string, args []string) {
-	if p == nil || session == "" || len(args) == 0 {
+func (p *gateProxy) grantCLIRuntime(session, method, path string, cfgGen uint64, profile, policyDigest string, args []string) {
+	if p == nil || session == "" || len(args) == 0 || policyDigest == "" {
 		return
 	}
 	g := cliRuntimeGrant{
-		session: session,
-		method:  strings.ToUpper(method),
-		path:    path,
-		args:    slices.Clone(args),
-		until:   time.Now().Add(gateGrantFor),
+		session:      session,
+		method:       strings.ToUpper(method),
+		path:         path,
+		args:         slices.Clone(args),
+		cfgGen:       cfgGen,
+		profile:      profile,
+		policyDigest: policyDigest,
+		until:        time.Now().Add(gateGrantFor),
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -978,17 +985,22 @@ func (p *gateProxy) grantCLIRuntime(session, method, path string, args []string)
 	}
 }
 
-// takeCLIRuntimeGrant consumes one matching unexpired exact-argv grant for session.
-func (p *gateProxy) takeCLIRuntimeGrant(session, method, path string, args []string) bool {
-	if p == nil || session == "" || len(args) == 0 {
+// takeCLIRuntimeGrant consumes one matching unexpired exact-argv grant for session,
+// requiring exact match on config generation, CLI profile, and policy digest.
+func (p *gateProxy) takeCLIRuntimeGrant(session, method, path string, cfgGen uint64, profile, policyDigest string, args []string) bool {
+	if p == nil || session == "" || len(args) == 0 || policyDigest == "" {
 		return false
 	}
 	method = strings.ToUpper(method)
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.pruneLocked()
+	// Drop any grants from superseded config generations immediately.
+	p.cliGrants = slices.DeleteFunc(p.cliGrants, func(g cliRuntimeGrant) bool { return g.cfgGen != cfgGen })
 	for i, g := range p.cliGrants {
-		if g.session == session && g.method == method && g.path == path && slices.Equal(g.args, args) {
+		if g.session == session && g.method == method && g.path == path &&
+			g.cfgGen == cfgGen && g.profile == profile && g.policyDigest == policyDigest &&
+			slices.Equal(g.args, args) {
 			p.cliGrants = slices.Delete(p.cliGrants, i, i+1)
 			return true
 		}

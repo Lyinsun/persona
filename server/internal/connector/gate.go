@@ -65,6 +65,9 @@ func ValidateRules(rules []Rule) error {
 			}
 		}
 		if r.FeishuAllowTargets != nil {
+			if r.Connector != "*" && !isFeishuConnectorID(r.Connector) {
+				return fmt.Errorf("connector_gate[%d]: feishu_allow_targets is only valid for Feishu connectors (lark, larkcli, openlark, feishu, or *), not %q", i, r.Connector)
+			}
 			if r.Decision != Allow {
 				return fmt.Errorf("connector_gate[%d]: feishu_allow_targets is only valid with decision \"allow\"", i)
 			}
@@ -213,7 +216,7 @@ func matchRule(r Rule, id, name string, fields map[string]any) bool {
 		return false
 	}
 	if r.FeishuAllowTargets != nil {
-		return matchFeishuAllowTargetsRule(r.FeishuAllowTargets, name, fields)
+		return matchFeishuAllowTargetsRule(id, r.FeishuAllowTargets, name, fields)
 	}
 	return true
 }

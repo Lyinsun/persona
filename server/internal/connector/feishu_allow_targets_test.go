@@ -39,6 +39,7 @@ func TestConnectorGateFeishuAllowTargetsValidationAndIsolation(t *testing.T) {
 
 	// Reject invalid configurations fail-closed.
 	badCases := [][]Rule{
+		{{Connector: "github", Action: "*", Decision: Allow, FeishuAllowTargets: &proto.FeishuAllowTargets{ConversationIDs: []proto.FeishuTargetID{"oc_1"}}}},
 		{{Connector: Lark, Action: "*", Decision: Deny, FeishuAllowTargets: &proto.FeishuAllowTargets{ConversationIDs: []proto.FeishuTargetID{"oc_1"}}}},
 		{{Connector: Lark, Action: "*", Decision: Allow, FeishuAllowTargets: &proto.FeishuAllowTargets{}}},
 		{{Connector: Lark, Action: "*", Decision: Allow, FeishuAllowTargets: &proto.FeishuAllowTargets{ConversationIDs: []proto.FeishuTargetID{"*"}}}},
@@ -116,6 +117,33 @@ func TestConnectorGateFeishuAllowTargetsDecide(t *testing.T) {
 		got := Decide(rules, m, "openlark", tc.action, json.RawMessage(tc.args))
 		if got != tc.want {
 			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
+	}
+
+	// Wildcard connector rule with feishu_allow_targets must NEVER match non-Feishu connectors (P1-R4-01).
+	wildcardRules := []Rule{{
+		Connector: "*",
+		Action:    "*",
+		Decision:  Allow,
+		FeishuAllowTargets: &proto.FeishuAllowTargets{
+			ConversationIDs: []proto.FeishuTargetID{"7704735334747082004"},
+			AllowDocsWrite:  true,
+		},
+	}}
+	if err := ValidateRules(wildcardRules); err != nil {
+		t.Fatalf("wildcard feishu_allow_targets rule rejected: %v", err)
+	}
+	for _, tc := range []struct {
+		connector string
+		action    string
+		args      string
+	}{
+		{"slack", "send_message", `{"conversation_id":"7704735334747082004","text":"hi"}`},
+		{"mail", "reply_message", `{"conversation_id":"7704735334747082004","text":"hi"}`},
+		{"notion", "docs_update", `{"doc_id":"doc_1","markdown":"# hi"}`},
+	} {
+		if got := Decide(wildcardRules, m, tc.connector, tc.action, json.RawMessage(tc.args)); got != Confirm {
+			t.Errorf("wildcard feishu_allow_targets matched non-Feishu connector %s/%s: got %q, want %q", tc.connector, tc.action, got, Confirm)
 		}
 	}
 }
