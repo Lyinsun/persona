@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/herdr"
 	"github.com/nwverse/persona/server/internal/node"
@@ -45,6 +46,10 @@ func TestMain(m *testing.M) {
 		// Managed launcher auth probes invoke `<self> launch <name> ... auth status --json`;
 		// answer immediately instead of recursively running the test binary.
 		os.Exit(0)
+	}
+	_, legacyHome := compat.EnvNames("PERSONA_HOME")
+	for _, k := range []string{"PERSONA_HOME", legacyHome, "HERDR_SOCKET_PATH", "HERDR_SESSION", "CLAUDE_CONFIG_DIR", "ANTHROPIC_BASE_URL", "PERSONA_MANAGED_LAUNCHER_SETTINGS", "PERSONA_MANAGED_LAUNCHER_CONFIG"} {
+		_ = os.Unsetenv(k)
 	}
 	os.Exit(m.Run())
 }

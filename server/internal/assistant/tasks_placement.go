@@ -404,9 +404,9 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 		if m, err = s.placePlanStart(ctx, t, own, params, retry); err != nil {
 			return "", "", err
 		}
-		resolved, tierPickRes, fit, _, err = s.resolvePlanTask(ctx, t, launchadapt.DraftFromTaskPlan, keep, &m)
+		resolved, tierPickRes, fit, _, err = s.resolvePlanTask(models.WithDeferUnhealthyWhen(ctx, retry || t.autoRetrying), t, launchadapt.DraftFromTaskPlan, keep, &m)
 	} else {
-		resolved, tierPickRes, fit, _, err = s.resolvePlanTask(ctx, t, launchadapt.DraftFromTaskPlan, keep)
+		resolved, tierPickRes, fit, _, err = s.resolvePlanTask(models.WithDeferUnhealthyWhen(ctx, retry || t.autoRetrying), t, launchadapt.DraftFromTaskPlan, keep)
 	}
 	if err != nil {
 		return "", "", s.models().FixedQuotaRefusal(ctx, t.Machine, t.MachinePolicy == machineFixed, err)

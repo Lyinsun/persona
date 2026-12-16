@@ -94,11 +94,8 @@ func (s *Service) prepareOwnerTodoHandoff(ctx context.Context, todo Todo, req to
 			Preset: req.Tier, Model: req.Model, Effort: req.Effort, Speed: req.Speed,
 			LegacyPermissionMode: effectivePerm, ReadonlyWork: effectivePerm == "plan", Todo: todo.ID,
 		},
-		DraftFn:       launchadapt.DraftFromHandoff,
-		SpaceDefaults: prevDefs,
-		TaskDispatch:  true,
-		Target:        &m,
-		Caller:        assistantwire.LaunchCallerInput{Ceiling: effectivePerm, Outbound: "allowed"},
+		DraftFn: launchadapt.DraftFromHandoff, SpaceDefaults: prevDefs, TaskDispatch: true, DeferUnhealthyCheck: true,
+		Target: &m, Caller: assistantwire.LaunchCallerInput{Ceiling: effectivePerm, Outbound: "allowed"},
 	})
 	if err != nil {
 		var re *rpc.Error

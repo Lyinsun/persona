@@ -1628,7 +1628,7 @@ func watchSignals(t Todo, agents []proto.Session, now time.Time, groups ...super
 		case c.Assistant && (c.State != proto.StateWorking || c.BackgroundWorking):
 			// An assistant conversation (a task leader) waits on its workers, each told of on its own; a message always reaches it.
 		default:
-			if cleanlyStoppedAgent(c) || taskprojection.AliveBackgroundWork(c, now) {
+			if todoruntime.CleanlyStopped(c) || taskprojection.AliveBackgroundWork(c, now) {
 				continue
 			}
 			moved := taskprojection.LastSessionProgress(c)
@@ -1652,16 +1652,6 @@ func watchSignals(t Todo, agents []proto.Session, now time.Time, groups ...super
 		}
 	}
 	return out
-}
-
-func cleanlyStoppedAgent(c proto.Session) bool {
-	w := c.Work
-	return (c.State == proto.StateIdle || c.State == proto.StateUnread) &&
-		(c.Status == proto.StatusIdle || c.Status == proto.StatusDone) &&
-		!c.Starting && c.PendingInteractions == 0 && !c.AwaitsReply &&
-		len(c.Queued) == 0 && c.Loop == nil && !c.TurnErrorResumes &&
-		!c.BackgroundWorking && !c.BackgroundWaiting && !backgroundRunning(c) &&
-		(w == nil || w.Phase != proto.WorkBlocked && w.InteractionID == "" && w.WakeAt.IsZero())
 }
 
 func stalledSignalKey(session string, moved time.Time) string {
@@ -1979,13 +1969,21 @@ func (s *Service) sweepMatters(ctx context.Context, now time.Time, lists machine
 			sweep.Follow(f.TodoID, f.At)
 		}
 	}
+	pendingWake := map[string]bool{}
+	s.supervise.mu.Lock()
+	for _, g := range s.supervise.pending {
+		if g.Todo != "" && !g.matterWake() {
+			pendingWake[g.Todo] = true
+		}
+	}
+	s.supervise.mu.Unlock()
 taskLoop:
 	for _, t := range tasks {
 		var until time.Time
 		if p := t.Supervision.parking(); p != nil && slices.Contains(parkWaitingOn, p.WaitingOn) && p.Reason != "" {
 			until = p.Until
 		}
-		working := s.matterReviewActive(t, now)
+		working := pendingWake[t.ID] || s.matterReviewActive(t, now)
 		if !waits.Complete() { // A timed-out scan must not start new unbounded node reads.
 			for _, a := range t.Agents {
 				if _, ok := lists[a.MachineID]; !ok && a.active() {
@@ -1996,17 +1994,19 @@ taskLoop:
 		}
 		for _, c := range s.taskAgentsIn(ctx, t, lists) {
 			c.State = c.FoldedState()
-			if silentRow(c) || upstreamRow(c) || unverifiedAgyTurn(c) || cleanlyStoppedAgent(c) {
+			if silentRow(c) || upstreamRow(c) || unverifiedAgyTurn(c) {
+				continue
+			}
+			if todoruntime.CleanlyStopped(c) {
+				if working = todoruntime.RecentlyActive(c, now, superviseAllStoppedAfter); working {
+					break
+				}
 				continue
 			}
 			_, spin := s.noProgressSignal(t, c, now)
 			moved := taskprojection.LastSessionProgress(c)
-			fresh := !moved.IsZero() && now.Sub(moved) < stallAfter(0)
-			if v := t.Supervision; v != nil {
-				fresh = !moved.IsZero() && v.activeTimeSince(moved, now) < stallAfter(v.ExpectMinutes)
-			}
-			if todoruntime.CarriesWork(c, fresh || taskprojection.AliveBackgroundWork(c, now), spin) {
-				working = true
+			fresh := !moved.IsZero() && (now.Sub(moved) < stallAfter(0) && t.Supervision == nil || t.Supervision != nil && t.Supervision.activeTimeSince(moved, now) < stallAfter(t.Supervision.ExpectMinutes))
+			if working = todoruntime.CarriesWork(c, fresh || taskprojection.AliveBackgroundWork(c, now), spin); working {
 				break
 			}
 		}
@@ -2024,10 +2024,7 @@ func (s *Service) matterReviewActive(t Todo, now time.Time) bool {
 	if v == nil {
 		return false
 	}
-	if v.AutoReviewRunning {
-		return true
-	}
-	if w := v.Waits; w != nil && w.CardlessToldAt == nil && (w.InteractionID != "" || now.Sub(w.At) < cardlessSettle) {
+	if v.AutoReviewRunning || (v.Waits != nil && v.Waits.CardlessToldAt == nil && (v.Waits.InteractionID != "" || now.Sub(v.Waits.At) < cardlessSettle)) || (v.decidedPark() != nil && v.decidedPark().DecidedTold.IsZero()) {
 		return true
 	}
 	switch v.state(t) {
@@ -2036,9 +2033,12 @@ func (s *Service) matterReviewActive(t Todo, now time.Time) bool {
 	case reviewRework:
 		return now.Sub(v.UpdatedAt) < superviseAllStoppedAfter
 	case reviewParked:
-		if p := v.parking(); p != nil && p.WaitingOn == parkCoveredBy {
-			_, err := s.validateCoveredByTarget(t.ID, t.CoveredBy)
-			return err == nil
+		if p := v.parking(); p != nil {
+			if p.WaitingOn == parkCoveredBy {
+				_, err := s.validateCoveredByTarget(t.ID, t.CoveredBy)
+				return err == nil
+			}
+			return !p.Until.IsZero() && p.DueDeliveredAt.IsZero()
 		}
 	}
 	return false

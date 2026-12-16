@@ -173,7 +173,7 @@ func TestSecurityLogsAreMaskedAndLimited(t *testing.T) {
 	h.logger = log.New(&logs, "", 0)
 	mux := h.routes()
 	for i := 0; i < 4; i++ {
-		requireCode(t, securityRequest(mux, "GET", "/api/v1/ws?token=secret", "jd_secret", "", "[2001:db8:3::abcd]:1", true), 401, "")
+		requireCode(t, securityRequest(mux, "GET", "/api/v1/ws?token=secret", "bad_secret", "", "[2001:db8:3::abcd]:1", true), 401, "")
 	}
 	if strings.Count(logs.String(), "auth source=") != 1 || !strings.Contains(logs.String(), "source=2001:db8:3::/64 path=/api/v1/ws") {
 		t.Fatal(logs.String())

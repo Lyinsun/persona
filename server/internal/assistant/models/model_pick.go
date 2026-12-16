@@ -1255,6 +1255,9 @@ func (c *Component) FinishAndCheckSendModel(ctx context.Context, machine, purpos
 // ResolveAgentLaunch resolves a direct-session start via ResolveLaunch, mapping fixed-channel model refusals and
 // missing explicit launchers to structured model_not_offered / launcher_missing rpc.Errors.
 func (c *Component) ResolveAgentLaunch(ctx context.Context, req LaunchResolveReq, own StartPick) (assistantwire.ResolvedLaunchWire, error) {
+	if own.Launcher != "" && req.Draft.Channel == "" && req.Draft.Runtime == "" {
+		req.DeferUnhealthyCheck = true
+	}
 	resolved, _, err := c.ResolveLaunch(WithPersonStart(ctx), req)
 	if err != nil {
 		var re *rpc.Error

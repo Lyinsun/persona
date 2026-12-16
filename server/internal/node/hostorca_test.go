@@ -219,7 +219,7 @@ func nodeTestMain(m *testing.M) int {
 	// state directory of a test's node is the one under its own home. A PERSONA_HOME, or its former name, left in the
 	// environment won over it, and the health uploads' tests wrote their fake reports into the user's real health
 	// space. A test that wants one sets its own.
-	for _, k := range []string{"PERSONA_HOME", legacyEnv("PERSONA_HOME")} {
+	for _, k := range []string{"PERSONA_HOME", legacyEnv("PERSONA_HOME"), "ANTHROPIC_BASE_URL", "PERSONA_MANAGED_LAUNCHER_SETTINGS", "PERSONA_MANAGED_LAUNCHER_CONFIG"} {
 		os.Unsetenv(k)
 	}
 	// Nor the user's herdr or herdr-core: their sockets point nowhere, and no session named in the environment picks

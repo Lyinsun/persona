@@ -4,13 +4,13 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/testkit/fakeexe"
 )
 
 // resetAgyGeminiDirAnswers forgets every folder-flag answer for the test: fixtures reuse launcher names.
@@ -94,15 +94,11 @@ func TestAgyTakesGeminiDirShellLauncherExpires(t *testing.T) {
 }
 
 func TestRunAgyGeminiDirProbeReadsAcpHelp(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("fixtures are POSIX scripts")
-	}
+	skipPOSIXOnWindows(t, "fixtures are POSIX scripts")
 	dir := t.TempDir()
 	write := func(name, body string) agyGeminiDirTarget {
 		p := filepath.Join(dir, name)
-		if err := os.WriteFile(p, []byte("#!/bin/sh\n"+body), 0o700); err != nil {
-			t.Fatal(err)
-		}
+		fakeexe.WriteMode(t, p, "#!/bin/sh\n"+body, 0o700)
 		return agyGeminiDirTarget{bin: p}
 	}
 	cases := []struct {

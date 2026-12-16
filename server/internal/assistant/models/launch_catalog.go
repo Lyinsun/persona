@@ -285,7 +285,7 @@ type LaunchResolveReq struct {
 	Target         *assistantwire.Device
 	OutAgent       *StartAgent
 
-	SkipModelDefaults, IgnorePresetPermission, AllowUnlistedMachine, AllowUnlistedExplicitLauncher, AllowManagedAgyReadonly, RequireLauncher, LauncherDefaultEffort, SkipPresenceCheck bool
+	SkipModelDefaults, IgnorePresetPermission, AllowUnlistedMachine, AllowUnlistedExplicitLauncher, AllowManagedAgyReadonly, RequireLauncher, LauncherDefaultEffort, SkipPresenceCheck, DeferUnhealthyCheck bool
 	// KeepLegacyDefaults preserves launch defaults for dedicated review, repair, and recovery starts.
 	KeepLegacyDefaults bool
 	// RequireCompatibleEffort applies task effort preflight to dispatch entries that don't use tier quota routing.
@@ -636,10 +636,26 @@ func (c *Component) resolvedStartAgent(ctx context.Context, machine string, list
 	return StartAgent{Agent: r.Runtime, Snapshot: snap}
 }
 
-// FixedQuotaRefusal keeps the fixed task diagnostic after a failed quota probe.
+type deferUnhealthyKey struct{}
+
+// WithDeferUnhealthyWhen defers launcher-health pair refusals in ResolveLaunch when deferCheck is true,
+// keeping native sign-in checks intact for callers with their own post-resolution retry or probe gates.
+func WithDeferUnhealthyWhen(ctx context.Context, deferCheck bool) context.Context {
+	if !deferCheck {
+		return ctx
+	}
+	return context.WithValue(ctx, deferUnhealthyKey{}, true)
+}
+
+func deferUnhealthy(ctx context.Context) bool {
+	v, _ := ctx.Value(deferUnhealthyKey{}).(bool)
+	return v
+}
+
+// FixedQuotaRefusal keeps the fixed task diagnostic after a failed health probe.
 func (c *Component) FixedQuotaRefusal(ctx context.Context, machine string, fixed bool, err error) error {
 	if name := HealthBlockedLauncher(err); fixed && name != "" {
-		if r, bad := c.LauncherUnusable(ctx, machine, name); bad && r.Kind == ErrKindUsageLimit {
+		if r, bad := c.LauncherUnusable(ctx, machine, name); bad {
 			return i18n.Err("assistant-tasks.fixed_launcher_unhealthy", i18n.Args{"machine": machine, "launcher": name, "reason": r.Error})
 		}
 	}
@@ -808,6 +824,9 @@ func (c *Component) resolveLaunch(ctx context.Context, req LaunchResolveReq, all
 		preloaded = []assistantwire.Device{targetDev}
 	}
 	d := c.ExecDeclOf(ctx, true, "", preloaded)
+	if req.DeferUnhealthyCheck || deferUnhealthy(ctx) {
+		d.unhealthyPairs = nil
+	}
 	wantModel := cmp.Or(selModel, spaceDefs.Model, modelDefs.Model)
 	wantRO := draftIn.ReadonlyWork || draftIn.Capability == "readonly" || draftIn.LegacyPermissionMode == "plan" ||
 		presetPerm == "plan" || presetPerm == "readonly" || spaceDefs.Capability == "plan" || spaceDefs.Capability == "readonly" ||

@@ -77,7 +77,7 @@ class HubUrlSigner internal constructor(
         val expiresAtMillis: Long,
     )
 
-    private enum class CapabilityState { Supported, Unsupported, Unknown }
+    private enum class UrlSignCapability { Supported, Unsupported, Unknown }
 
     private val lock = Any()
     private var cacheOwner: String = ""
@@ -120,7 +120,7 @@ class HubUrlSigner internal constructor(
         val owner = currentOwner(baseUrl)
         ensureOwner(owner)
 
-        if (capabilityState(owner) == CapabilityState.Unsupported) {
+        if (capabilityState(owner) == UrlSignCapability.Unsupported) {
             return SignedUrlResult.Unsupported
         }
         if (!fresh) {
@@ -167,7 +167,7 @@ class HubUrlSigner internal constructor(
             }
         }
         if (normalizedByTarget.isEmpty()) return results
-        if (capabilityState(owner) == CapabilityState.Unsupported) {
+        if (capabilityState(owner) == UrlSignCapability.Unsupported) {
             normalizedByTarget.keys.forEach { results[it] = SignedUrlResult.Unsupported }
             return results
         }
@@ -191,7 +191,7 @@ class HubUrlSigner internal constructor(
         val signedByPath = LinkedHashMap<String, SignedUrlResult>(missingPaths.size)
         val chunks = missingPaths.toList().chunked(MAX_BATCH)
         for (chunk in chunks) {
-            if (capabilityState(owner) == CapabilityState.Unsupported) {
+            if (capabilityState(owner) == UrlSignCapability.Unsupported) {
                 chunk.forEach { signedByPath[it] = SignedUrlResult.Unsupported }
                 continue
             }
@@ -201,7 +201,7 @@ class HubUrlSigner internal constructor(
             } else if (chunk.size > 1) {
                 // Retry each target alone when one bad/forbidden URL poisoned the batch.
                 for (single in chunk) {
-                    if (capabilityState(owner) == CapabilityState.Unsupported) {
+                    if (capabilityState(owner) == UrlSignCapability.Unsupported) {
                         signedByPath[single] = SignedUrlResult.Unsupported
                         continue
                     }
@@ -316,16 +316,16 @@ class HubUrlSigner internal constructor(
         }
     }
 
-    private fun capabilityState(owner: String): CapabilityState {
+    private fun capabilityState(owner: String): UrlSignCapability {
         if (synchronized(lock) { unsupportedOwner == owner }) {
-            return CapabilityState.Unsupported
+            return UrlSignCapability.Unsupported
         }
         val currentFeatures = features()
         if (URL_SIGN_FEATURE in currentFeatures) {
-            return CapabilityState.Supported
+            return UrlSignCapability.Supported
         }
-        if (currentFeatures.isNotEmpty()) return CapabilityState.Unsupported
-        return CapabilityState.Unknown
+        if (currentFeatures.isNotEmpty()) return UrlSignCapability.Unsupported
+        return UrlSignCapability.Unknown
     }
 
     private fun markUnsupported(owner: String) {

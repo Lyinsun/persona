@@ -661,6 +661,7 @@ go server/internal/hub/clientop core
 go server/internal/hub/clientop/clientoptest core
 go server/internal/hub/federation core
 go server/internal/hub/httpauth core
+go server/internal/hub/hubttft core
 go server/internal/hub/keptentry core
 go server/internal/hub/machinecards core
 go server/internal/hub/machineid core
@@ -671,6 +672,7 @@ go server/internal/hub/pushburst core
 go server/internal/hub/reviewshares core
 go server/internal/hub/reviewshares/reviewtest core
 go server/internal/hub/rewind core
+go server/internal/hub/sessioncache core
 go server/internal/hub/setuproutestest core
 go server/internal/hub/storeguard core
 go server/internal/hub/todocreate core

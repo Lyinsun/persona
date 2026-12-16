@@ -379,13 +379,13 @@ func (c *Component) finishTaskStateRun(baseCtx context.Context, window *schedule
 		d.exitReason = "needs_you"
 		return sess, d
 	}
-	ctx, cancelVerify := context.WithTimeout(baseCtx, runWatchVerifyTimeout)
-	defer func() { cancelVerify() }()
-	items, read := c.taskStateItems(ctx, machine, run.SessionID)
+	initCtx, cancelInit := context.WithTimeout(baseCtx, runWatchVerifyTimeout)
+	items, read := c.taskStateItems(initCtx, machine, run.SessionID)
 	if read {
 		d.observe(items, t.StateRunKey)
 		if runPromptEvidence(items, t.StateRunKey) == promptStatusSuperseded &&
-			c.newestItemInPage(ctx, machine, run.SessionID, items) {
+			c.newestItemInPage(initCtx, machine, run.SessionID, items) {
+			cancelInit()
 			d.exitReason = "prompt_superseded"
 			return sess, d
 		}
@@ -394,18 +394,18 @@ func (c *Component) finishTaskStateRun(baseCtx context.Context, window *schedule
 	}
 	needWait := true
 	if read && runPromptEvidence(items, t.StateRunKey) == promptStatusCurrent {
-		needWait = c.shouldWaitTaskStateRun(ctx, machine, run.SessionID, t.StateRunKey, items)
+		needWait = c.shouldWaitTaskStateRun(initCtx, machine, run.SessionID, t.StateRunKey, items)
 	}
+	cancelInit()
 	if sess.State == proto.StateNeedsYou {
 		// Without a concrete interaction, blocked/needs_you is not enough to settle and delete the draft. Let
 		// waitRunBackground apply the same active-work and stability confirmation as the turn watcher.
 		needWait = true
 	}
 	for {
-		if needWait || ctx.Err() != nil {
+		if needWait {
 			var why string
 			var ok bool
-			cancelVerify()
 			items, sess, ok, why = c.waitRunBackground(window, machine, run.SessionID, t.StateRunKey)
 			d.exitReason = why
 			if !ok {
@@ -414,29 +414,34 @@ func (c *Component) finishTaskStateRun(baseCtx context.Context, window *schedule
 				}
 				return sess, d
 			}
-			ctx, cancelVerify = context.WithTimeout(baseCtx, runWatchVerifyTimeout)
 			d.observe(items, t.StateRunKey)
 		}
-		status := runPromptEvidence(items, t.StateRunKey)
-		d.promptStatus, d.promptFound = status, status == promptStatusCurrent || status == promptStatusSuperseded
-		if status == promptStatusSuperseded {
-			if c.newestItemInPage(ctx, machine, run.SessionID, items) {
-				d.exitReason = "prompt_superseded"
-				return sess, d
+		done := func() bool {
+			ctx, cancel := context.WithTimeout(baseCtx, runWatchVerifyTimeout)
+			defer cancel()
+			status := runPromptEvidence(items, t.StateRunKey)
+			d.promptStatus, d.promptFound = status, status == promptStatusCurrent || status == promptStatusSuperseded
+			if status == promptStatusSuperseded {
+				if c.newestItemInPage(ctx, machine, run.SessionID, items) {
+					d.exitReason = "prompt_superseded"
+					return true
+				}
+				return false // a stale older prompt is not a replacement: reread with a bounded unknown budget
 			}
-			needWait = true // a stale older prompt is not a replacement: reread with a bounded unknown budget
-			continue
-		}
-		if status != promptStatusCurrent {
-			needWait = true
-			continue
-		}
-		if c.stillEnded(ctx, machine, run.SessionID, items) {
-			d.staged = c.taskStateStaged(t.StateRunKey)
-			if sess.TurnError == "" && c.LastTurnAPIError(ctx, machine, run.SessionID) == "" {
-				c.FinishTaskState(ctx, t, run)
+			if status != promptStatusCurrent {
+				return false
 			}
-			d.exitReason = "turn_ended"
+			if c.stillEnded(ctx, machine, run.SessionID, items) {
+				d.staged = c.taskStateStaged(t.StateRunKey)
+				if sess.TurnError == "" && c.LastTurnAPIError(ctx, machine, run.SessionID) == "" {
+					c.FinishTaskState(ctx, t, run)
+				}
+				d.exitReason = "turn_ended"
+				return true
+			}
+			return false
+		}()
+		if done {
 			return sess, d
 		}
 		needWait = true

@@ -72,7 +72,7 @@ type ProbeSpec struct {
 type Job struct {
 	ID                  JobID        `json:"id"`
 	SupervisorID        SupervisorID `json:"supervisor_id"`
-	TodoID              TodoID       `json:"todo_id"`
+	TodoID              JobTodoID    `json:"todo_id"`
 	Title               string       `json:"title"`
 	ProbeKind           string       `json:"probe_kind"`
 	ProbeTarget         string       `json:"probe_target"`
@@ -114,7 +114,7 @@ type Job struct {
 	UpdatedAt           time.Time    `json:"updated_at"`
 }
 
-type TodoID string
+type JobTodoID string
 
 // Caller carries the verified conversation and trust verdicts for one tool call.
 type Caller struct {

@@ -245,7 +245,7 @@ func (s *Service) retryOn(ctx context.Context, t *PlanTask, m Device, with retry
 	}
 	resolved, _, err := s.models().ResolveLaunch(ctx, models.LaunchResolveReq{
 		Draft:   assistantwire.LaunchDraftInput{Machine: m.ID, Host: t.Host, Launcher: name, Model: model, ReadonlyWork: t.Readonly, LegacyPermissionMode: t.Permission, Todo: t.TodoID},
-		DraftFn: launchadapt.DraftFromTaskPlan, SkipModelDefaults: model == "", FailClosedReadonly: true, Caller: assistantwire.LaunchCallerInput{Ceiling: "full", Outbound: "allowed"},
+		DraftFn: launchadapt.DraftFromTaskPlan, SkipModelDefaults: model == "", FailClosedReadonly: true, DeferUnhealthyCheck: true, Caller: assistantwire.LaunchCallerInput{Ceiling: "full", Outbound: "allowed"},
 	})
 	if err != nil {
 		var lr *assistantwire.LaunchRefusalError

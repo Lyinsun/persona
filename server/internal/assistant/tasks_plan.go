@@ -427,7 +427,7 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 		if fitOK {
 			targetPtr = &fitMachine
 		}
-		resolved, pick, fit, params, err := s.resolvePlanTask(ctx, &preview, launchadapt.DraftFromTaskPlan, nil, targetPtr)
+		resolved, pick, fit, params, err := s.resolvePlanTask(models.WithDeferUnhealthyWhen(ctx, t.MachinePolicy == machineFixed && t.Tier == "" && t.Channel == "" && t.Runtime == "" && t.Launcher != ""), &preview, launchadapt.DraftFromTaskPlan, nil, targetPtr)
 		if err != nil {
 			return "", fmt.Errorf("task %d: %w", i+1, err)
 		}

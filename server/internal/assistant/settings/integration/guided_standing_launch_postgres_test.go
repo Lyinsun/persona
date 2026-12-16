@@ -1067,6 +1067,7 @@ func TestGuidedOwnerResultExplicitHumanGatesHoldOnUnknownProvenancePostgres(t *t
 			checks := []map[string]any{{"criterion": "checks pass", "met": true, "evidence": "Both checksums match"}}
 			var reviewFields map[string]any
 			if verdict == "user_check" {
+				reportCleanFindingsGuided(t, s, "box", "agent_started_1")
 				reviewFields = map[string]any{
 					"todo_id": todoID, "verdict": "accepted", "user_check": true,
 					"checks": checks, "note": "Both samples have the same checksum.",
@@ -1097,6 +1098,26 @@ func TestGuidedOwnerResultExplicitHumanGatesHoldOnUnknownProvenancePostgres(t *t
 				t.Fatalf("explicit %s gate was closed: err=%v row=%+v", verdict, err, row)
 			}
 		})
+	}
+}
+
+func reportCleanFindingsGuided(t *testing.T, svc *assistant.Service, machine, session string) {
+	t.Helper()
+	raw, err := json.Marshal(map[string]any{
+		"session_id": session,
+		"name":       "report_to_supervisor",
+		"args":       json.RawMessage(`{"kind":"done","text":"Both checksums match","findings":[]}`),
+		"assistant":  false,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, handled, err := svc.NodeRequest(t.Context(), machine, "mcp.call", raw)
+	if err != nil || !handled {
+		t.Fatalf("clean findings report NodeRequest failed: handled=%t err=%v", handled, err)
+	}
+	if res, ok := out.(proto.ToolResult); !ok || res.IsError {
+		t.Fatalf("clean findings report failed: %#v", out)
 	}
 }
 
@@ -1303,6 +1324,7 @@ func TestGuidedOwnerResultExplicitHumanGatesHoldOnRelayAndFollowupPostgres(t *te
 				checks := []map[string]any{{"criterion": "checks pass", "met": true, "evidence": "Both checksums match"}}
 				var reviewFields map[string]any
 				if verdict == "user_check" {
+					reportCleanFindingsGuided(t, s, "box", "agent_started_1")
 					reviewFields = map[string]any{"todo_id": todoID, "verdict": "accepted", "user_check": true, "checks": checks, "note": "Both checksums match."}
 				} else {
 					reviewFields = map[string]any{
