@@ -13,6 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/codereview"
 	"github.com/nwverse/persona/server/internal/assistant/delivered"
 	"github.com/nwverse/persona/server/internal/assistant/deliveryverify"
+	"github.com/nwverse/persona/server/internal/assistant/leaderdown"
 	"github.com/nwverse/persona/server/internal/assistant/matter/truth"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistant/supervisequeue"
@@ -1226,9 +1227,11 @@ func (s *Service) digestEntryRecheck(ctx context.Context, g superviseSignal, web
 		if g.Todo == "" {
 			return prompts.SuperviseEntry{Kind: g.Kind, Title: s.originDisplayName(ctx, s.settings(ctx), g.To), Detail: g.Detail}, g.To != ""
 		}
-	case sigLeaderDown: // direction-level launcher failure (#33594): no to-do, rendered like a leader's own line
+	case sigLeaderDown: // direction-level launcher failure (#33594): no to-do
 		if g.Todo == "" {
-			return s.leaderDownDigestEntry(ctx, g), true
+			name := cmp.Or(s.leaderNames(ctx, []string{g.RaisedBy})[g.RaisedBy], g.RaisedBy)
+			ev := leaderdown.NewEvent(g.Report, g.To, g.RaisedBy, g.SpaceSlug, g.Machine, g.Session, g.Launcher, g.Key, g.Detail, g.At)
+			return leaderdown.Entry(ev, leaderdown.NewInfo(false, "", "", name, g.SpaceSlug, s.privateSupervisor(ctx, g.SpaceSlug)), s.privateSpaceName(ctx)), true
 		}
 	}
 	t, ok := s.todoNow(g.Todo)
@@ -1606,7 +1609,7 @@ func (s *Service) digestEntryRecheck(ctx context.Context, g superviseSignal, web
 	if driftCheck != "" && !triedQueued && !s.driftCheckStillValid(ctx, "", t, prompts.SuperviseEntry{}, g) {
 		driftCheck = ""
 	}
-	if g.Kind == sigEscalated || g.Kind == sigLeaderStuck || g.Kind == sigLeaderDown || g.Unreachable || g.Kind == sigStuckEscalated {
+	if g.Kind == sigEscalated || g.Kind == sigLeaderStuck || g.Unreachable || g.Kind == sigStuckEscalated {
 		seat, _ := s.activeSupervisor(ctx, v.Supervisor)
 		if s.privateSupervisor(ctx, cmp.Or(g.SpaceSlug, seat.Space)) {
 			return prompts.SuperviseEntry{ID: t.ID, Kind: g.Kind, Title: s.privateSpaceName(ctx), Detail: g.Kind, SupervisorGone: g.Unreachable}, true

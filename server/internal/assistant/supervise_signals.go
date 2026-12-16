@@ -13,6 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/bgjob"
 	"github.com/nwverse/persona/server/internal/assistant/codereview"
 	"github.com/nwverse/persona/server/internal/assistant/custody"
+	"github.com/nwverse/persona/server/internal/assistant/leaderdown"
 	"github.com/nwverse/persona/server/internal/assistant/matter/truth"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistant/supervisequeue"
@@ -61,10 +62,8 @@ const (
 	// sigLeaderStuck: a leader's task is stuck (leader_reports.go): the main conversation says so in one line, no push
 	// (the owner's ruling after H1, #3609). Detail is the direction's name and where it is stuck.
 	sigLeaderStuck = "leader_stuck"
-	// sigLeaderDown: a direction lead's launcher ended a turn with a usage limit / route / gateway failure and no backup
-	// launcher could take over (limit_fallback.go, #33594): the main conversation gets one line, no push. Report says
-	// "down" (the stretch that could not switch) or "switched" (a backup was started).
-	sigLeaderDown = "leader_down"
+	// sigLeaderDown: a direction lead's launcher cannot fall back (#33594); the kind and wording live in leaderdown.
+	sigLeaderDown = leaderdown.Kind
 	// sigCheck: a recurring schedule linked to the task (schedule_todo.go) has news of it, the hub's and never its
 	// Agent's (#11587). Report says which: its check saw no progress, could not save what it saw, or the owner
 	// answered the decision it raised (checkDecided), which did not go to the Agent.
@@ -338,8 +337,7 @@ func (g superviseSignal) id() string {
 		return g.Kind + "@" + g.Key
 	}
 	if g.Kind == sigLeaderDown {
-		// Direction-level signals have no to-do: one slot per leader conversation, so two directions never replace each other.
-		return g.Kind + "@" + g.Machine + "/" + g.Session
+		return leaderdown.ID(g.Machine, g.Session)
 	}
 	if g.Kind == sigForegroundStalled {
 		return g.Todo + "|" + g.Kind + "@" + g.Machine + "/" + g.Session

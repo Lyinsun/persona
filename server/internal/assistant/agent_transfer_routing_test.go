@@ -34,7 +34,7 @@ func TestAgentTransferPlanSignalsAndReload(t *testing.T) {
 	transferPlannedTask(t, s, f, task, "conv1")
 	transferPlannedTask(t, s, f, task, "lead1")
 	transferPlannedTask(t, s, f, task, "lead1") // same assignment also persists its provenance
-	kinds := append(slices.Clone(backgroundSignals), sigEstimateDue, sigStarted, sigFailed, sigTodoReady, sigParentCloseout, sigHandoffResult, sigLeaderStuck, sigLeaderDown)
+	kinds := append(slices.Clone(backgroundSignals), sigEstimateDue, sigStarted, sigFailed, sigTodoReady, sigParentCloseout, sigHandoffResult, sigLeaderStuck)
 	// Like escalated, stuck_escalated goes to the main conversation.
 	kinds = slices.DeleteFunc(kinds, func(kind string) bool {
 		return kind == sigAsk || kind == sigStuckEscalated
@@ -50,7 +50,7 @@ func TestAgentTransferPlanSignalsAndReload(t *testing.T) {
 					g := superviseSignal{Todo: task.ID, Kind: kind, To: pinned}
 					cfg := s.settings(t.Context())
 					want := "lead1"
-					if kind == sigLeaderStuck || kind == sigLeaderDown {
+					if kind == sigLeaderStuck {
 						want = cfg.Main
 					}
 					if got := s.digestTarget(t.Context(), cfg, g); got != want {

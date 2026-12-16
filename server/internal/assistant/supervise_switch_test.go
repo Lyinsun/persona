@@ -694,7 +694,7 @@ func TestSupervisionSignalAllowedByMode(t *testing.T) {
 		{Kind: sigReport, Report: upReportQuestion}, {Kind: sigCheck, Report: checkDecidedReport},
 	}
 	routine := []superviseSignal{
-		{Kind: sigStalled}, {Kind: sigNoProgress}, {Kind: sigLeaderStuck}, {Kind: sigLeaderDown}, {Kind: sigEstimateDue}, {Kind: sigOverdue},
+		{Kind: sigStalled}, {Kind: sigNoProgress}, {Kind: sigLeaderStuck}, {Kind: sigEstimateDue}, {Kind: sigOverdue},
 		{Kind: sigReviewNudge}, {Kind: sigStarted}, {Kind: sigParkedSummary}, {Kind: sigPRConflict}, {Kind: sigDraftPR},
 		{Kind: sigPREvent}, {Kind: sigInbox}, {Kind: sigReport, Report: upReportProgress}, {Kind: sigReport},
 		{Kind: sigCheck, Report: checkNoProgressReport}, {Kind: sigCheck, Report: checkErrorReport},
