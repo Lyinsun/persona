@@ -291,7 +291,11 @@ case "\$*" in
     if [ "\${MOCK_SYSTEMCTL_SHOW_FAIL:-0}" = "1" ] || { [ "\${MOCK_SYSTEMCTL_FAIL_AT_STOP:-0}" = "1" ] && [ -f "$envdir/stop.attempted" ]; }; then
       exit 1
     fi
-    st=\$(cat "$envdir/service.state")
+    if [[ "\$*" == *"personad.socket"* ]] && [ -f "$envdir/socket.state" ]; then
+      st=\$(cat "$envdir/socket.state")
+    else
+      st=\$(cat "$envdir/service.state")
+    fi
     if [ "\$st" = "active" ]; then echo "active"; else echo "inactive"; fi
     exit 0
     ;;
@@ -966,46 +970,57 @@ else
   fail "mock manual --rollback ok" "rc=$rc cur=$cur_v want=$old_v pre_rb_before=$pre_rb_before pre_rb_after=$pre_rb_after"
 fi
 
-# 5q. 未设置 --machines/PERSONA_MACHINES 时，--dry-run 与 --rollback 均在参数校验期即刻拒绝（rc=2，0 停服、0 数据库操作）
+# 5q. 未设置或多行 --machines/PERSONA_MACHINES 时，--dry-run 与 --rollback 均在参数校验期即刻拒绝（rc=2，0 停服、0 数据库操作）
 e_nom=$(setup_mock_env "no-machines")
 : > "$e_nom/logs/pg.log"
 : > "$e_nom/logs/systemctl.log"
 rc_d=0; MOCK_PERSONA_MACHINES="" run_mock_deploy "$e_nom" "$e_nom/dry-nom.out" --dry-run || rc_d=$?
 rc_r=0; MOCK_PERSONA_MACHINES="" run_mock_deploy "$e_nom" "$e_nom/rb-nom.out" --rollback "$bk_valid" --confirm-manual || rc_r=$?
-if [ "$rc_d" -eq 2 ] && [ "$rc_r" -eq 2 ] && [ ! -s "$e_nom/logs/pg.log" ] && [ ! -s "$e_nom/logs/systemctl.log" ]; then
-  pass "mock --dry-run and --rollback reject missing PERSONA_MACHINES/--machines immediately (rc=2, 0 DB, 0 stop)"
+rc_ml=0; MOCK_PERSONA_MACHINES=$'node-primary\ndevbox2' run_mock_deploy "$e_nom" "$e_nom/dry-ml.out" --dry-run || rc_ml=$?
+if [ "$rc_d" -eq 2 ] && [ "$rc_r" -eq 2 ] && [ "$rc_ml" -eq 2 ] && [ ! -s "$e_nom/logs/pg.log" ] && [ ! -s "$e_nom/logs/systemctl.log" ]; then
+  pass "mock --dry-run and --rollback reject missing/multiline PERSONA_MACHINES/--machines immediately (rc=2, 0 DB, 0 stop)"
 else
-  fail "mock missing machines guard" "rc_d=$rc_d rc_r=$rc_r pg=$(wc -l < "$e_nom/logs/pg.log") sc=$(wc -l < "$e_nom/logs/systemctl.log")"
+  fail "mock missing/multiline machines guard" "rc_d=$rc_d rc_r=$rc_r rc_ml=$rc_ml pg=$(wc -l < "$e_nom/logs/pg.log") sc=$(wc -l < "$e_nom/logs/systemctl.log")"
 fi
 
-# 5r. 服务运行中 --rollback 遇 /api/v1/machines 报错(500)或显式节点未注册，均停服前 Fail-Closed（0 停服、0 数据库操作）；服务已停服时应急回滚允许沿用显式节点名单
+# 5r. 运行态或 socket 仍在监听时 --rollback 遇 /api/v1/machines 500 或未注册节点，均停服前 Fail-Closed（0 stop、0 DB）；双单元均 STOPPED 时允许显式 --machines 应急回滚
 : > "$e/logs/systemctl.log"
 : > "$e/logs/pg.log"
 rc=0; MOCK_MACHINES_HTTP_500=1 \
   run_mock_deploy "$e" "$e/rb-500.out" --rollback "$bk_valid" --confirm-manual || rc=$?
-stops_500=$(grep -c '^stop ' "$e/logs/systemctl.log" || true)
+stops_500=$(grep -c 'stop' "$e/logs/systemctl.log" || true)
 pg_500=$(wc -l < "$e/logs/pg.log" | tr -d '[:space:]')
 : > "$e/logs/systemctl.log"
 : > "$e/logs/pg.log"
 rc2=0; MOCK_PERSONA_MACHINES="" \
   run_mock_deploy "$e" "$e/rb-badmachine.out" --rollback "$bk_valid" --machines "unknown-node-xyz" --confirm-manual || rc2=$?
-stops_bm=$(grep -c '^stop ' "$e/logs/systemctl.log" || true)
+stops_bm=$(grep -c 'stop' "$e/logs/systemctl.log" || true)
 pg_bm=$(wc -l < "$e/logs/pg.log" | tr -d '[:space:]')
-# 模拟服务已停服应急回滚：即使 /api/v1/machines 在停服前不可达，只要显式提供 --machines，仍可执行完整回滚并拉起验活
+# 模拟 service=inactive 但 socket=active 时不得走应急旁路
 e_emerg=$(setup_mock_env "rb-emergency")
 rc_dep_em=0; run_mock_deploy "$e_emerg" "$e_emerg/dep.out" --deploy --confirm-manual || rc_dep_em=$?
 bk_emerg=$(ls -1d "$e_emerg/ph/backup-fork/"[0-9]* | head -n 1)
 old_emerg=$(cat "$e_emerg/old.ver")
 echo "inactive" > "$e_emerg/service.state"
+echo "active" > "$e_emerg/socket.state"
+: > "$e_emerg/logs/systemctl.log"
+: > "$e_emerg/logs/pg.log"
+rc_sock=0; MOCK_MACHINES_HTTP_500=1 MOCK_PERSONA_MACHINES="" \
+  run_mock_deploy "$e_emerg" "$e_emerg/rb-sock.out" --rollback "$bk_emerg" --machines "node-primary devbox2" --confirm-manual || rc_sock=$?
+stops_sock=$(grep -c 'stop' "$e_emerg/logs/systemctl.log" || true)
+pg_sock=$(wc -l < "$e_emerg/logs/pg.log" | tr -d '[:space:]')
+# 模拟双单元均已停服应急回滚：即使 /api/v1/machines 停服前不可达，只要显式提供 --machines，仍可执行完整回滚并拉起验活
+echo "inactive" > "$e_emerg/socket.state"
 rc3=0; MOCK_PERSONA_MACHINES="" \
   run_mock_deploy "$e_emerg" "$e_emerg/rb-emerg.out" --rollback "$bk_emerg" --machines "node-primary devbox2" --confirm-manual || rc3=$?
 cur_emerg=$("$e_emerg/ph/bin/personad" --version)
 if [ "$rc" -eq 1 ] && [ "$stops_500" -eq 0 ] && [ "$pg_500" -eq 0 ] && \
    [ "$rc2" -eq 1 ] && [ "$stops_bm" -eq 0 ] && [ "$pg_bm" -eq 0 ] && [ "$(cat "$e/service.state")" = "active" ] && \
-   [ "$rc_dep_em" -eq 0 ] && [ "$rc3" -eq 0 ] && [ "$cur_emerg" = "$old_emerg" ] && [ "$(cat "$e_emerg/service.state")" = "active" ]; then
-  pass "mock manual --rollback blocks active HTTP-500/unregistered IDs pre-stop (0 stop, 0 DB) and allows STOPPED emergency rollback with explicit --machines"
+   [ "$rc_dep_em" -eq 0 ] && [ "$rc_sock" -eq 1 ] && [ "$stops_sock" -eq 0 ] && [ "$pg_sock" -eq 0 ] && \
+   [ "$rc3" -eq 0 ] && [ "$cur_emerg" = "$old_emerg" ] && [ "$(cat "$e_emerg/service.state")" = "active" ]; then
+  pass "mock manual --rollback blocks active/socket-listening HTTP-500 & unregistered IDs pre-stop (0 stop, 0 DB) and allows dual-STOPPED emergency rollback with explicit --machines"
 else
-  fail "mock rollback machines pre-stop guard" "rc=$rc stops=$stops_500 pg=$pg_500 rc2=$rc2 stops2=$stops_bm pg2=$pg_bm rc3=$rc3 cur=$cur_emerg want=$old_emerg"
+  fail "mock rollback machines pre-stop guard" "rc=$rc stops=$stops_500 pg=$pg_500 rc2=$rc2 stops2=$stops_bm pg2=$pg_bm rc_sock=$rc_sock stops_sock=$stops_sock pg_sock=$pg_sock rc3=$rc3 cur=$cur_emerg want=$old_emerg"
 fi
 
 echo "=== 6. E2E 脱敏、身份强校验、隔离 Go 环境、Docker 清理失败与多级进程清理测试 ==="

@@ -41,9 +41,17 @@ HUB_URL="${PERSONA_HUB_URL:-http://127.0.0.1:18660}"
 D2="${PERSONA_REMOTE_HOST:-devbox2}"
 MACHINES_RAW="${PERSONA_MACHINES:-}"
 MACHINES=()
-if [ -n "$MACHINES_RAW" ]; then
-  read -r -a MACHINES <<<"$MACHINES_RAW"
-fi
+parse_machines_raw() {
+  local raw=$1 src=$2
+  MACHINES=()
+  [ -z "$raw" ] && return 0
+  if [[ "$raw" == *$'\n'* ]] || [[ "$raw" == *$'\r'* ]]; then
+    echo "ERROR: $src 禁止包含换行符（请使用空格分隔单行节点 ID 列表）" >&2
+    exit 2
+  fi
+  read -r -a MACHINES <<<"$raw"
+}
+parse_machines_raw "$MACHINES_RAW" "PERSONA_MACHINES"
 STATE="${PERSONA_FORK_DEPLOY_STATE:-$HOME/.local/state/persona-fork-deploy}"
 WT=""
 OUTPUT_DIR=""
@@ -159,7 +167,7 @@ while [ "$#" -gt 0 ]; do
     --machines)
       require_arg "$1" "${2:-}"
       MACHINES_RAW="$2"
-      read -r -a MACHINES <<<"$MACHINES_RAW"
+      parse_machines_raw "$MACHINES_RAW" "--machines"
       shift 2
       ;;
     --no-fetch) NO_FETCH=1; shift ;;
@@ -1122,17 +1130,25 @@ install_default_signal_traps
 # ==============================================================================
 if [ "$MODE" = "rollback" ]; then
   log "=== start manual rollback from $ROLLBACK_DIR ==="
-  # 停服前区分现网运行态与已停服应急态：运行中必须通过 HTTP 200 校验全部显式节点 ID 已注册；仅服务确已停止时允许应急回滚直接沿用显式名单
+  # 停服前区分现网运行态与已停服应急态：仅当 personad.service 与 personad.socket 均确为 STOPPED 时允许应急回滚直接沿用显式名单；否则必须通过 HTTP 200 精确字符串校验全部显式节点 ID 已注册
   local_rb_svc=$(unit_state "personad.service")
-  if [ "$local_rb_svc" = "STOPPED" ]; then
-    log "rollback pre-check: personad.service is already STOPPED (emergency rollback); using explicit MACHINES=${MACHINES[*]}"
+  local_rb_sock=$(unit_state "personad.socket")
+  if [ "$local_rb_svc" = "STOPPED" ] && [ "$local_rb_sock" = "STOPPED" ]; then
+    log "rollback pre-check: personad.service and personad.socket are both STOPPED (emergency rollback); using explicit MACHINES=${MACHINES[*]}"
   else
     local_rb_m=""
     if ! local_rb_m=$(machines_status 5); then
-      fail_pre_cutover rollback "personad.service 当前状态为 $local_rb_svc，但无法通过 HTTP 200 读取 /api/v1/machines 校验显式节点列表（停服前已拒绝，线上未改动）"
+      fail_pre_cutover rollback "单元当前状态 service=$local_rb_svc socket=$local_rb_sock，无法通过 HTTP 200 读取 /api/v1/machines 校验显式节点列表（停服前已拒绝，线上未改动）"
     fi
     for _mid in "${MACHINES[@]}"; do
-      if ! awk -v id="$_mid" '$1==id{found=1} END{exit(found?0:1)}' <<<"$local_rb_m"; then
+      _found=0
+      while IFS=' ' read -r _rid _rest; do
+        if [ "$_rid" = "$_mid" ]; then
+          _found=1
+          break
+        fi
+      done <<<"$local_rb_m"
+      if [ "$_found" != 1 ]; then
         fail_pre_cutover rollback "指定的节点 ID $_mid 不在现网 /api/v1/machines 注册列表中（停服前已拒绝，线上未改动）"
       fi
     done

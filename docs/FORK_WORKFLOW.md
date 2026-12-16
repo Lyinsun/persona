@@ -185,9 +185,10 @@ git worktree remove /tmp/persona-e2e-wt
 # 查看可用快照
 ls -1 ~/.persona-hub/backup-fork/
 
-# 执行手工回滚
+# 执行手工回滚（必须显式指定 --machines 或设置 PERSONA_MACHINES）
 ./deploy/persona-fork-deploy.sh \
   --rollback ~/.persona-hub/backup-fork/<YYYYMMDD-HHMMSS> \
+  --machines "<local_node_id> <remote_node_id>" \
   --confirm-manual
 ```
 
