@@ -1304,7 +1304,7 @@ func CollectAllStoppedMembers(
 	members := map[[2]string]proto.Session{}
 	for i := range taskCount {
 		closed, supState, gone, agentCount, agentAt := taskAt(i)
-		if closed || supState == reviewParkedState || supState == reviewPendingState {
+		if closed || supState == parkedState || supState == reviewPendingState {
 			return nil, false
 		}
 		n := 0

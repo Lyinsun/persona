@@ -59,7 +59,7 @@ func allStoppedSignal(t Todo, tasks []Todo, sessions []proto.Session, now time.T
 		return superviseSignal{}, false
 	}
 	group := allStoppedTasks(t, tasks)
-	members, ok := taskapp.CollectAllStoppedMembers(sessions, len(group), func(i int) (bool, string, map[[2]string]bool, int, func(int) (string, string, string, bool)) {
+	members, ok := taskapp.CollectAllStoppedMembers(sessions, len(group), func(i int) (bool, string, map[[2]string]bool, int, func(int) (string, string, bool)) {
 		task := group[i]
 		return task.DoneAt != nil || task.Cancelled(), task.Supervision.state(task), supersededAgents(task, sessions), len(task.Agents), func(j int) (string, string, bool) {
 			a := task.Agents[j]
