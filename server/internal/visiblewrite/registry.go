@@ -179,7 +179,7 @@ func buildBuiltinPolicies() map[string]ToolPolicy {
 		"task_complete", "task_create", "task_decisions", "task_delete", "task_reopen", "task_update",
 		"concern_report", "todo_complete", "todo_create", "todo_decision_add",
 		"bgjob_register", "bgjob_update", "bgjob_ack", "todo_delete", "todo_merge", "todo_reopen", "todo_split", "todo_update", "todo_visual",
-		"avatar_expression", "change_look",
+		"avatar_expression", "avatar_motion", "change_look",
 	)
 
 	// --- Built-in phone tools (phoneConfirmedTools + phone_notify + foreground tools) ---
