@@ -148,11 +148,16 @@ type AssistantMCPServer struct {
 // script with Env; every Bash call of it is read, and its calls go by Rules (the first match; none matching is
 // confirmed on the phone). With Auth the credentials stay in the node: BaseEnv points at its proxy, which adds them
 // and holds every request to Rules (node/gateproxy.go, #1317).
+// GateConnectorUnverified marks a CommandGate whose declared connector failed manifest or registry ownership
+// verification, preventing nodes from falling back to Plugin or Command name heuristics.
+const GateConnectorUnverified = "_unverified"
+
 type CommandGate struct {
-	Plugin  string `json:"plugin,omitempty"`
-	Command string `json:"command"` // the name on the assistant's PATH
-	Script  string `json:"script"`  // the script it runs, relative to the skills directory ("<skill>/scripts/x.sh")
-	Title   string `json:"title"`   // what the phone card says it acts on ("on <Title>…", in Chinese)
+	Plugin    string `json:"plugin,omitempty"`
+	Connector string `json:"connector,omitempty"`
+	Command   string `json:"command"` // the name on the assistant's PATH
+	Script    string `json:"script"`  // the script it runs, relative to the skills directory ("<skill>/scripts/x.sh")
+	Title     string `json:"title"`   // what the phone card says it acts on ("on <Title>…", in Chinese)
 	// Env is put into the assistant's process; BaseEnv names the one holding the API's base URL (curl / wget at its
 	// host is refused); Secret are names the assistant may never mention (the token); AllowedEnv may be set before
 	// the command (VAR=x cmd …).

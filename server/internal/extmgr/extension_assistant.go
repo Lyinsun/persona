@@ -335,8 +335,17 @@ func (ps *extensions) assistantGates(ctx context.Context, userRules func(connect
 				ps.logf("plugin %s: gate %s: %v", p.Record.ID, a.Gate, err)
 				continue
 			}
+			verifiedConn := ps.gateVerifiedConnector(p.Record.ID, p.Manifest, gf.Connector)
+			wirePlugin := p.Record.ID
+			// Fail-closed for mixed-version rolling upgrades: older nodes ignore CommandGate.Connector
+			// during JSON unmarshal and fall back to reserved Feishu Plugin names. Rewrite ANY reserved
+			// Plugin ID whose verified connector is NOT a verified Feishu connector (including verified
+			// non-Feishu connectors like "github" as well as "_unverified").
+			if isReservedFeishuGateID(wirePlugin) && !isReservedFeishuGateID(verifiedConn) {
+				wirePlugin = proto.GateConnectorUnverified + ":" + wirePlugin
+			}
 			// Auth: the node keeps the credentials out of the assistant's process and adds them at its proxy (#1317).
-			g := proto.CommandGate{Plugin: p.Record.ID, Command: gf.Command, Script: gf.Script, Title: gf.Title, BaseEnv: gf.BaseEnv,
+			g := proto.CommandGate{Plugin: wirePlugin, Connector: verifiedConn, Command: gf.Command, Script: gf.Script, Title: gf.Title, BaseEnv: gf.BaseEnv,
 				Secret: gf.Secret, AllowedEnv: gf.AllowedEnv, Headers: gf.Headers, PathPrefix: gf.PathPrefix, Actions: gf.Actions, Tool: gf.Tool,
 				Auth: gf.ProxyAuth()}
 			if gf.SocketEnv != "" {
@@ -363,6 +372,73 @@ func (ps *extensions) assistantGates(ctx context.Context, userRules func(connect
 		}
 	}
 	return out
+}
+
+type connectorExtensionIdentityProvider interface {
+	ExtensionIdentity() (connector.ExtensionIdentity, bool)
+}
+
+var reservedFeishuGateIDs = []string{connector.Lark, "feishu", "larkcli"}
+
+func isReservedFeishuGateID(id string) bool {
+	return slices.Contains(reservedFeishuGateIDs, strings.ToLower(strings.TrimSpace(id)))
+}
+
+func (ps *extensions) ownsRegisteredConnector(pluginID, connID string) bool {
+	if pluginID == "" || connID == "" || ps == nil || ps.h == nil || ps.h.connectors == nil {
+		return false
+	}
+	regConn := ps.h.connectors.Get(connID)
+	if regConn == nil {
+		return false
+	}
+	idProv, ok := regConn.(connectorExtensionIdentityProvider)
+	if !ok {
+		return false
+	}
+	ident, ok := idProv.ExtensionIdentity()
+	return ok && ident.Extension == pluginID
+}
+
+// gateVerifiedConnector forwards gf.Connector ONLY when BOTH the extension manifest declares that connector ID
+// AND the hub's connector registry confirms pluginID actually owns that registered connector.
+// Any explicit claim that fails verification—as well as any reserved Feishu plugin name ("lark"/"feishu"/"larkcli")
+// omitting gf.Connector without proven registry ownership across Feishu aliases—returns proto.GateConnectorUnverified
+// so nodes never fall back to reserved Plugin or Command heuristics.
+func (ps *extensions) gateVerifiedConnector(pluginID string, manifest *extension.Manifest, raw string) string {
+	conn := strings.ToLower(strings.TrimSpace(raw))
+	if conn == "" {
+		if !isReservedFeishuGateID(pluginID) {
+			return ""
+		}
+		for _, alias := range reservedFeishuGateIDs {
+			if ps.ownsRegisteredConnector(pluginID, alias) {
+				if manifest == nil {
+					return proto.GateConnectorUnverified
+				}
+				for _, c := range manifest.Connectors() {
+					if strings.EqualFold(strings.TrimSpace(c.ID), alias) {
+						return alias
+					}
+				}
+			}
+		}
+		return proto.GateConnectorUnverified
+	}
+	if pluginID == "" || manifest == nil {
+		return proto.GateConnectorUnverified
+	}
+	declared := false
+	for _, c := range manifest.Connectors() {
+		if strings.EqualFold(strings.TrimSpace(c.ID), conn) {
+			declared = true
+			break
+		}
+	}
+	if !declared || !ps.ownsRegisteredConnector(pluginID, conn) {
+		return proto.GateConnectorUnverified
+	}
+	return conn
 }
 
 // gateCommands are the commands of the enabled extensions' command gates that are for connector id (their gate files'

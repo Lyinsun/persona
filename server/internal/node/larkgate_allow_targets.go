@@ -495,6 +495,7 @@ func (n *Node) tryMintCLIRuntimeGrants(
 func gateRoutingAuthDigest(g proto.CommandGate) string {
 	raw, err := json.Marshal(struct {
 		Plugin           string            `json:"plugin,omitempty"`
+		Connector        string            `json:"connector,omitempty"`
 		Command          string            `json:"command"`
 		BaseEnv          string            `json:"base_env,omitempty"`
 		Env              map[string]string `json:"env,omitempty"`
@@ -507,6 +508,7 @@ func gateRoutingAuthDigest(g proto.CommandGate) string {
 		Auth             *proto.GateAuth   `json:"auth,omitempty"`
 	}{
 		Plugin:           g.Plugin,
+		Connector:        g.Connector,
 		Command:          g.Command,
 		BaseEnv:          g.BaseEnv,
 		Env:              g.Env,
@@ -531,6 +533,7 @@ func gateRoutingAuthDigest(g proto.CommandGate) string {
 func assistantLarkBindingDigest(cfg proto.AssistantLark) string {
 	type gateBinding struct {
 		Plugin           string            `json:"plugin,omitempty"`
+		Connector        string            `json:"connector,omitempty"`
 		Command          string            `json:"command"`
 		BaseEnv          string            `json:"base_env,omitempty"`
 		Env              map[string]string `json:"env,omitempty"`
@@ -547,6 +550,7 @@ func assistantLarkBindingDigest(cfg proto.AssistantLark) string {
 	for i, g := range cfg.Gates {
 		gates[i] = gateBinding{
 			Plugin:           g.Plugin,
+			Connector:        g.Connector,
 			Command:          g.Command,
 			BaseEnv:          g.BaseEnv,
 			Env:              g.Env,
@@ -696,6 +700,9 @@ func larkVerdictHasProtectedConnectorConfirm(cfg proto.AssistantLark, v larkVerd
 
 // isFeishuCommandGate verifies that an HTTP CommandGate actually belongs to a Feishu/Lark connector.
 func isFeishuCommandGate(g proto.CommandGate) bool {
+	if conn := strings.ToLower(strings.TrimSpace(g.Connector)); conn != "" {
+		return conn == "lark" || conn == "feishu" || conn == "larkcli"
+	}
 	plugin := strings.ToLower(strings.TrimSpace(g.Plugin))
 	if plugin != "" {
 		switch plugin {
@@ -814,7 +821,13 @@ func scopedFeishuRuleMatchesCall(cfg proto.AssistantLark, r proto.FeishuScopedAl
 			return false
 		}
 		g := cfg.Gates[c.Gate]
-		plugin := strings.ToLower(strings.TrimSpace(g.Plugin))
+		if strings.EqualFold(strings.TrimSpace(g.Connector), proto.GateConnectorUnverified) {
+			return false
+		}
+		plugin := strings.ToLower(strings.TrimSpace(g.Connector))
+		if plugin == "" {
+			plugin = strings.ToLower(strings.TrimSpace(g.Plugin))
+		}
 		if plugin == "" {
 			plugin = strings.ToLower(strings.TrimSpace(g.Command))
 			if plugin == "ol" {

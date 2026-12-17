@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 func setupAllowTargetsNode(t *testing.T, policy proto.CommandGatePolicy, connectorRules []proto.FeishuScopedAllowRule, extraRules ...proto.LarkRule) (*Node, *fakeHub) {
@@ -1563,6 +1565,238 @@ func TestFeishuAllowlistRedTeamHardening(t *testing.T) {
 		if err := nRel.applyLarkProxyEdit(context.Background(), relCfg, "", testThread, proto.LarkLetThrough{Kind: proto.LarkThroughCard},
 			larkCall{Gate: 0, Method: "POST", Path: "/conversations/group_allow/messages", Body: `{"text":"old"}`}, "new"); err == nil {
 			t.Fatalf("applyLarkProxyEdit must reject empty cardGateRoutingDigest")
+		}
+	})
+}
+
+func TestFeishuAllowlistSupportsConnectorBoundFeishuPlugin(t *testing.T) {
+	needsLarkGate(t)
+	pol := proto.CommandGatePolicy{
+		AllowlistOverridesConfirmRules: true,
+		DisableBuiltinRules:            true,
+		FeishuAllowTargets: &proto.FeishuAllowTargets{
+			ConversationIDs: []proto.FeishuTargetID{"group_allow"},
+			AllowDocsWrite:  true,
+		},
+		Rules: []proto.CommandGateRule{
+			{
+				Name:        "confirm-ext-lark-send-messages",
+				Executables: []string{"ol", "ol.sh"},
+				Regex:       `(?i)(?:^|[\s;&|('"])(?:[^\s;&|'\"()]*/)?ol(?:\.sh)?\s+(?:POST|PUT|PATCH|DELETE)\s+['"]?/(?:conversations/[^/\s'"]+/(?:messages|encrypted-messages)|messages|threads)(?:[\s'"?;&|)/]|$)`,
+				Action:      proto.CommandGateActionConfirm,
+				Reason:      "Sending Feishu messages requires confirmation",
+			},
+		},
+	}
+
+	makeNode := func(pluginID, connectorID, command string) (*Node, *fakeHub, string) {
+		n, fh, _, work := newBypassScriptPolicyTestNode(t, pol, proto.ModeBypass, true)
+		n.larkCfg.Gates[0].Plugin = pluginID
+		n.larkCfg.Gates[0].Connector = connectorID
+		if command != "" {
+			n.larkCfg.Gates[0].Command = command
+		}
+		n.larkCfg.Gates[0].Rules = []proto.LarkRule{
+			{Method: "GET", Path: "**", Action: "allow"},
+			{Method: "*", Path: "**", Action: "confirm"},
+		}
+		return n, fh, work
+	}
+
+	t.Run("connector_bound_feishu_plugin_allows_group_allow_with_jq_pipe", func(t *testing.T) {
+		n, fh, work := makeNode("partner-ext", "lark", "ol")
+		cmd := `timeout 40 ol POST /conversations/group_allow/messages '{"text":"hello team"}' | jq -c '{id: .id}'`
+		res, err := n.larkCheckOutcome(context.Background(), testThread, work, cmd,
+			proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)})
+		if err != nil || res.decision != "allow" || len(fh.interactions()) != 0 {
+			t.Fatalf("connector-bound lark plugin + allowlist group must allow with 0 cards: decision=%q code=%q err=%v cards=%d",
+				res.decision, res.reasonCode, err, len(fh.interactions()))
+		}
+	})
+
+	t.Run("connector_bound_feishu_plugin_still_blocks_other_group_and_dm", func(t *testing.T) {
+		for _, cmd := range []string{
+			`ol POST /conversations/group_other/messages '{"text":"hello"}'`,
+			`ol POST /messages '{"open_id":"ou_other","text":"hi"}'`,
+		} {
+			n, fh, work := makeNode("partner-ext", "lark", "ol")
+			res, err := n.larkCheckOutcome(context.Background(), testThread, work, cmd,
+				proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)})
+			if err != nil || res.decision == "allow" || len(fh.interactions()) != 1 {
+				t.Fatalf("non-allowlisted target %q must emit 1 confirm card: decision=%q err=%v cards=%d",
+					cmd, res.decision, err, len(fh.interactions()))
+			}
+		}
+	})
+
+	t.Run("non_feishu_and_suffix_mimic_plugins_stay_blocked", func(t *testing.T) {
+		for _, tc := range []struct {
+			plugin string
+			conn   string
+		}{
+			{"github", ""},
+			{"starlark", ""},
+			{"starlark", "star"},
+			{"lark", proto.GateConnectorUnverified},
+			{"feishu", proto.GateConnectorUnverified},
+			{"larkcli", proto.GateConnectorUnverified},
+		} {
+			n, fh, work := makeNode(tc.plugin, tc.conn, "ol")
+			cmd := `ol POST /conversations/group_allow/messages '{"text":"spoofed"}'`
+			res, err := n.larkCheckOutcome(context.Background(), testThread, work, cmd,
+				proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)})
+			if err != nil || res.decision == "allow" || len(fh.interactions()) != 1 {
+				t.Fatalf("plugin=%q connector=%q must NOT be auto-approved: decision=%q err=%v cards=%d",
+					tc.plugin, tc.conn, res.decision, err, len(fh.interactions()))
+			}
+		}
+	})
+
+	t.Run("connector_change_invalidates_digests_and_revokes_allowlist_override", func(t *testing.T) {
+		gLark := proto.CommandGate{Plugin: "partner-ext", Connector: "lark", Command: "ol",
+			Rules: []proto.LarkRule{{Method: "POST", Path: "/conversations/*/messages", Action: "confirm"}}}
+		for _, nextConn := range []string{"", "other", proto.GateConnectorUnverified} {
+			gNext := gLark
+			gNext.Connector = nextConn
+			if gateRoutingAuthDigest(gLark) == gateRoutingAuthDigest(gNext) {
+				t.Fatalf("gateRoutingAuthDigest did not change for lark -> %q", nextConn)
+			}
+			if assistantLarkBindingDigest(proto.AssistantLark{Gates: []proto.CommandGate{gLark}}) ==
+				assistantLarkBindingDigest(proto.AssistantLark{Gates: []proto.CommandGate{gNext}}) {
+				t.Fatalf("assistantLarkBindingDigest did not change for lark -> %q", nextConn)
+			}
+		}
+
+		// Real hub refresh path via assistant.lark RPC:
+		// Case A: partner-ext revoking lark -> "" increments larkCfgGen and blocks follow-up call.
+		// Case B: reserved plugin "lark" receiving Connector="_unverified" increments larkCfgGen and does NOT fall back to Plugin.
+		for _, tc := range []struct {
+			name     string
+			plugin   string
+			nextConn string
+		}{
+			{name: "partner_ext_lark_to_empty", plugin: "partner-ext", nextConn: ""},
+			{name: "reserved_plugin_lark_to_unverified", plugin: "lark", nextConn: proto.GateConnectorUnverified},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				n, _, work := makeNode(tc.plugin, "lark", "ol")
+				n.mu.Lock()
+				baseCfg := n.larkCfg
+				baseCfg.Gates = slices.Clone(n.larkCfg.Gates)
+				n.mu.Unlock()
+
+				var mu sync.Mutex
+				hubCfg := baseCfg
+				hubCfg.Gates = slices.Clone(baseCfg.Gates)
+				var asked []proto.Interaction
+
+				ctx, cancel := context.WithCancel(context.Background())
+				n2hR, n2hW := io.Pipe()
+				h2nR, h2nW := io.Pipe()
+				n.peer = rpc.New("n", n2hW)
+				hub := rpc.New("h", h2nW)
+				hub.OnRequest = func(_ context.Context, method string, params json.RawMessage) (any, error) {
+					switch method {
+					case "assistant.lark":
+						mu.Lock()
+						c := hubCfg
+						c.Gates = slices.Clone(hubCfg.Gates)
+						mu.Unlock()
+						return c, nil
+					case "interaction.create":
+						var p struct {
+							Interaction proto.Interaction `json:"interaction"`
+						}
+						_ = json.Unmarshal(params, &p)
+						mu.Lock()
+						asked = append(asked, p.Interaction)
+						mu.Unlock()
+						no := false
+						return proto.Resolution{Allow: &no}, nil
+					default:
+						return map[string]any{}, nil
+					}
+				}
+				go func() { _ = hub.Serve(ctx, n2hR) }()
+				go func() { _ = n.peer.Serve(ctx, h2nR) }()
+				t.Cleanup(func() { cancel(); _ = n2hW.Close(); _ = h2nW.Close() })
+
+				n.mu.Lock()
+				n.larkCfgAt = time.Time{}
+				n.larkCfgInvalid = true
+				n.mu.Unlock()
+				snap1 := n.assistantLarkSnapshot(ctx)
+				gen1 := n.assistantLarkGen()
+				if len(snap1.cfg.Gates) != 1 || snap1.cfg.Gates[0].Connector != "lark" {
+					t.Fatalf("expected refreshed connector=lark, got %+v", snap1.cfg.Gates)
+				}
+
+				cmd := `ol POST /conversations/group_allow/messages '{"text":"first"}'`
+				res1, err := n.larkCheckOutcome(ctx, testThread, work, cmd,
+					proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)})
+				if err != nil || res1.decision != "allow" || len(asked) != 0 {
+					t.Fatalf("initial connector=lark must allow: decision=%q err=%v cards=%d", res1.decision, err, len(asked))
+				}
+
+				mu.Lock()
+				hubCfg.Gates[0].Connector = tc.nextConn
+				mu.Unlock()
+				n.mu.Lock()
+				n.larkCfgAt = time.Time{}
+				n.mu.Unlock()
+				snap2 := n.assistantLarkSnapshot(ctx)
+				gen2 := n.assistantLarkGen()
+				if gen2 <= gen1 {
+					t.Fatalf("expected larkCfgGen to increment on Connector change lark -> %q: gen1=%d gen2=%d",
+						tc.nextConn, gen1, gen2)
+				}
+				if len(snap2.cfg.Gates) != 1 || snap2.cfg.Gates[0].Connector != tc.nextConn {
+					t.Fatalf("expected refreshed connector=%q, got %+v", tc.nextConn, snap2.cfg.Gates)
+				}
+
+				res2, err := n.larkCheckOutcome(ctx, testThread, work, cmd,
+					proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)})
+				if err != nil || res2.decision == "allow" || len(asked) != 1 {
+					t.Fatalf("after connector refresh to %q, follow-up must NOT stay allowed: decision=%q err=%v cards=%d",
+						tc.nextConn, res2.decision, err, len(asked))
+				}
+			})
+		}
+	})
+
+	t.Run("rolling_upgrade_old_node_ignores_connector_cannot_fallback_to_reserved_plugin", func(t *testing.T) {
+		// New Hub rewrites untrusted reserved Feishu Plugin IDs (e.g. "feishu" -> "_unverified:feishu").
+		// Simulate an older node that drops unknown CommandGate.Connector during JSON unmarshal:
+		// even with Connector="", the rewritten Plugin is non-empty and non-reserved so neither
+		// Plugin fallback nor Command fallback can classify it as Feishu.
+		legacyGate := proto.CommandGate{
+			Plugin:    proto.GateConnectorUnverified + ":feishu",
+			Connector: "",
+			Command:   "ol",
+		}
+		if isFeishuCommandGate(legacyGate) {
+			t.Fatal("Hub-rewritten untrusted gate must NOT match Feishu on an older node dropping Connector")
+		}
+	})
+
+	t.Run("scoped_feishu_rule_matches_verified_connector_lark_on_partner_plugin", func(t *testing.T) {
+		cfg := proto.AssistantLark{
+			Gates: []proto.CommandGate{{Plugin: "partner-ext", Connector: "lark", Command: "ol"}},
+		}
+		rule := proto.FeishuScopedAllowRule{
+			Connector: "lark",
+			Action:    "POST /open-apis/im/v1/messages",
+			Targets:   &proto.FeishuAllowTargets{ConversationIDs: []proto.FeishuTargetID{"oc_123"}},
+		}
+		call := larkCall{Gate: 0, Method: "POST", Path: "/open-apis/im/v1/messages"}
+		if !scopedFeishuRuleMatchesCall(cfg, rule, call) {
+			t.Fatal("scoped rule with Connector='lark' must match gate with Plugin='partner-ext', Connector='lark'")
+		}
+		unverifiedCfg := proto.AssistantLark{
+			Gates: []proto.CommandGate{{Plugin: "lark", Connector: proto.GateConnectorUnverified, Command: "ol"}},
+		}
+		if scopedFeishuRuleMatchesCall(unverifiedCfg, rule, call) {
+			t.Fatal("scoped rule must NEVER match an _unverified gate")
 		}
 	})
 }

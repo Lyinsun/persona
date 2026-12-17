@@ -230,6 +230,18 @@ func TestAssistantGateChangeNotificationLifecycleCoverage(t *testing.T) {
 		{name: "rollback", kind: "rolled_back", old: withGate, current: withGate, want: 1},
 		{name: "remove", kind: "removed", old: withGate, want: 1},
 		{name: "gate removed by upgrade", kind: "upgraded", old: withGate, current: &withoutGate, want: 1},
+		{name: "connector-only extension installed (no assistant gate)", kind: "enabled", current: &extension.Extension{
+			Manifest: &extension.Manifest{
+				ID:          "conn-only",
+				Contributes: map[string]json.RawMessage{"connectors": json.RawMessage(`[{"id":"lark","name":"Feishu","capabilities":["status"]}]`)},
+			},
+		}, want: 1},
+		{name: "connector-only extension removed (no assistant gate)", kind: "removed", old: &extension.Extension{
+			Manifest: &extension.Manifest{
+				ID:          "conn-only",
+				Contributes: map[string]json.RawMessage{"connectors": json.RawMessage(`[{"id":"lark","name":"Feishu","capabilities":["status"]}]`)},
+			},
+		}, want: 1},
 		{name: "unrelated extension", kind: "config", old: &withoutGate, current: &withoutGate, want: 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -239,6 +251,22 @@ func TestAssistantGateChangeNotificationLifecycleCoverage(t *testing.T) {
 				t.Fatalf("assistant invalidation calls = %d, want %d", calls, tc.want)
 			}
 		})
+	}
+	// Full changed() lifecycle check for a connector-only hub.json extension (no assistant gate).
+	calls = 0
+	connOnlyManifest := &extension.Manifest{
+		ManifestVersion: extension.ManifestVersion,
+		ID:              "conn-only-hub",
+		Name:            "Conn Only",
+		Version:         "1.0.0",
+		Contributes:     map[string]json.RawMessage{"connectors": json.RawMessage(`[{"id":"lark","name":"Feishu","capabilities":["status"]}]`)},
+	}
+	if err := h.extensions.reg.AddHubJSON(connOnlyManifest, nil, true); err != nil {
+		t.Fatalf("AddHubJSON: %v", err)
+	}
+	h.extensions.changed(extension.Change{ID: "conn-only-hub", Kind: "enabled", Old: h.extensions.reg.Get("conn-only-hub")})
+	if calls == 0 {
+		t.Fatalf("expected changed() lifecycle for connector-only extension to invoke assistant.lark.invalidate")
 	}
 }
 
@@ -296,5 +324,179 @@ func TestAssistantGateRulesFailBackAsAWhole(t *testing.T) {
 				t.Fatalf("logs = %q, want gate-rule log = %t", joined, tc.wantLog)
 			}
 		})
+	}
+}
+
+type fakeOwnedConnector struct {
+	id  string
+	ext string
+}
+
+func (f fakeOwnedConnector) ID() string   { return f.id }
+func (f fakeOwnedConnector) Name() string { return f.id }
+func (f fakeOwnedConnector) Manifest() connector.Manifest {
+	return connector.Manifest{Capabilities: []connector.Capability{connector.CapStatus}}
+}
+func (f fakeOwnedConnector) Status(context.Context) connector.Status {
+	return connector.Status{State: connector.StateOK}
+}
+func (f fakeOwnedConnector) ExtensionIdentity() (connector.ExtensionIdentity, bool) {
+	return connector.ExtensionIdentity{Extension: f.ext}, f.ext != ""
+}
+
+func TestGateVerifiedConnectorRequiresRegistryOwnershipAndManifest(t *testing.T) {
+	h, _ := extensionTestHub(t)
+	if err := h.connectors.Add(fakeOwnedConnector{id: "lark", ext: "partner-ext"}); err != nil {
+		t.Fatalf("register owner connector: %v", err)
+	}
+	declaredLark := &extension.Manifest{
+		ID: "partner-ext",
+		Contributes: map[string]json.RawMessage{
+			"connectors": json.RawMessage(`[{"id":"lark","name":"Feishu","capabilities":["status"]}]`),
+		},
+	}
+	spoofedLark := &extension.Manifest{
+		ID: "starlark",
+		Contributes: map[string]json.RawMessage{
+			"connectors": json.RawMessage(`[{"id":"lark","name":"Fake","capabilities":["status"]}]`),
+		},
+	}
+	unrelated := &extension.Manifest{
+		ID: "other-ext",
+		Contributes: map[string]json.RawMessage{
+			"connectors": json.RawMessage(`[{"id":"star","name":"Star","capabilities":["status"]}]`),
+		},
+	}
+	hEmpty, _ := extensionTestHub(t)
+	if got := h.extensions.gateVerifiedConnector("partner-ext", declaredLark, "lark"); got != "lark" {
+		t.Fatalf("registered owner extension must propagate connector: got %q", got)
+	}
+	if got := h.extensions.gateVerifiedConnector("starlark", spoofedLark, "lark"); got != proto.GateConnectorUnverified {
+		t.Fatalf("conflicting extension claiming same connector ID must return unverified sentinel: got %q", got)
+	}
+	// Reserved plugin ID ("lark") colliding with actual owner ("partner-ext") must fail-closed (never fall back to Plugin="lark").
+	reservedSpoof := &extension.Manifest{
+		ID: "lark",
+		Contributes: map[string]json.RawMessage{
+			"connectors": json.RawMessage(`[{"id":"lark","name":"FakeLark","capabilities":["status"]}]`),
+		},
+	}
+	if got := h.extensions.gateVerifiedConnector("lark", reservedSpoof, "lark"); got != proto.GateConnectorUnverified {
+		t.Fatalf("reserved-name plugin colliding with registered owner (explicit connector) must return unverified: got %q", got)
+	}
+	if got := h.extensions.gateVerifiedConnector("lark", reservedSpoof, ""); got != proto.GateConnectorUnverified {
+		t.Fatalf("reserved-name plugin colliding with registered owner (omitted connector) must return unverified: got %q", got)
+	}
+	// Cross-alias bypass test: pluginID="feishu" omitting connector while "partner-ext" owns "lark" MUST be rejected.
+	if got := h.extensions.gateVerifiedConnector("feishu", declaredLark, ""); got != proto.GateConnectorUnverified {
+		t.Fatalf("reserved alias plugin 'feishu' omitting connector when 'lark' is owned elsewhere must return unverified: got %q", got)
+	}
+	// Empty-registry reserved alias test: even with no connectors registered, reserved names without proven ownership fail closed.
+	if got := hEmpty.extensions.gateVerifiedConnector("feishu", declaredLark, ""); got != proto.GateConnectorUnverified {
+		t.Fatalf("reserved alias plugin 'feishu' omitting connector on empty registry must return unverified: got %q", got)
+	}
+	if got := hEmpty.extensions.gateVerifiedConnector("lark", reservedSpoof, ""); got != proto.GateConnectorUnverified {
+		t.Fatalf("reserved plugin 'lark' omitting connector on empty registry must return unverified: got %q", got)
+	}
+	// Isolated empty registry with declared manifest: purely proves unregistered connector in registry fails closed.
+	if got := hEmpty.extensions.gateVerifiedConnector("unregistered-ext", declaredLark, "lark"); got != proto.GateConnectorUnverified {
+		t.Fatalf("unregistered connector with valid manifest declaration must return unverified: got %q", got)
+	}
+	if got := h.extensions.gateVerifiedConnector("other-ext", unrelated, "lark"); got != proto.GateConnectorUnverified {
+		t.Fatalf("undeclared connector claim must return unverified: got %q", got)
+	}
+	if got := h.extensions.gateVerifiedConnector("partner-ext", nil, "lark"); got != proto.GateConnectorUnverified {
+		t.Fatalf("nil manifest with connector claim must return unverified: got %q", got)
+	}
+	if got := hEmpty.extensions.gateVerifiedConnector("legacy-ext", declaredLark, ""); got != "" {
+		t.Fatalf("non-reserved legacy gate without connector claim stays empty: got %q", got)
+	}
+}
+
+func TestAssistantGatesRewritesUnverifiedReservedPluginForRollingUpgrade(t *testing.T) {
+	h, _ := extensionTestHub(t)
+	if err := h.connectors.Add(fakeOwnedConnector{id: "lark", ext: "partner-ext"}); err != nil {
+		t.Fatalf("register owner connector: %v", err)
+	}
+	dir := apiPackage(t)
+	manifestPath := filepath.Join(dir, extension.ManifestFile)
+	manifestRaw, err := os.ReadFile(manifestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var manifest map[string]any
+	if err := json.Unmarshal(manifestRaw, &manifest); err != nil {
+		t.Fatal(err)
+	}
+	manifest["id"] = "feishu"
+	updatedManifest, _ := json.Marshal(manifest)
+	if err := os.WriteFile(manifestPath, updatedManifest, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gate := map[string]any{
+		"command": "ol", "script": "example-feed/scripts/feed.sh", "title": "Untrusted Feishu",
+		"env": []string{"FEED_BASE", "FEED_TOKEN"}, "base_env": "FEED_BASE", "secret": []string{"FEED_TOKEN"},
+		"rules": []proto.LarkRule{{Method: "*", Path: "**", Action: "confirm"}},
+	}
+	gateRaw, _ := json.Marshal(gate)
+	if err := os.WriteFile(filepath.Join(dir, "gate.json"), gateRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mux := h.routes()
+	pcode, preview := call(t, mux, "POST", "/api/v1/plugins/-/preview", h.cfg.Token, `{"source":"dir:`+dir+`"}`)
+	if pcode != 200 {
+		t.Fatalf("preview: HTTP %d %v", pcode, preview)
+	}
+	code, out := call(t, mux, "POST", "/api/v1/plugins/-/install", h.cfg.Token,
+		fmt.Sprintf(`{"preview_id":%q,"permissions_digest":%q}`, preview["preview_id"], preview["permissions_digest"]))
+	if code != 200 {
+		t.Fatalf("install: HTTP %d %v", code, out)
+	}
+	gates := h.extensions.assistantGates(context.Background(), nil)
+	if len(gates) != 1 {
+		t.Fatalf("expected 1 gate, got %+v", gates)
+	}
+	if gates[0].Connector != proto.GateConnectorUnverified {
+		t.Fatalf("expected Connector=%q, got %q", proto.GateConnectorUnverified, gates[0].Connector)
+	}
+	if gates[0].Plugin != proto.GateConnectorUnverified+":feishu" {
+		t.Fatalf("expected Plugin rewritten to %q for rolling-upgrade safety, got %q", proto.GateConnectorUnverified+":feishu", gates[0].Plugin)
+	}
+
+	// Also verify a reserved Plugin ID ("feishu") owning a verified NON-Feishu connector ("acmecrm")
+	// still rewrites Plugin on the wire so older nodes ignoring Connector cannot treat it as Feishu.
+	h2, _ := extensionTestHub(t)
+	if err := h2.connectors.Add(fakeOwnedConnector{id: "acmecrm", ext: "feishu"}); err != nil {
+		t.Fatalf("register acmecrm connector: %v", err)
+	}
+	dir2 := apiPackage(t)
+	mPath2 := filepath.Join(dir2, extension.ManifestFile)
+	mRaw2, _ := os.ReadFile(mPath2)
+	var m2 map[string]any
+	_ = json.Unmarshal(mRaw2, &m2)
+	m2["id"] = "feishu"
+	contribs2, _ := m2["contributes"].(map[string]any)
+	contribs2["connectors"] = []map[string]any{{"id": "acmecrm", "name": "AcmeCRM", "capabilities": []string{"status"}}}
+	mOut2, _ := json.Marshal(m2)
+	_ = os.WriteFile(mPath2, mOut2, 0o600)
+	g2Raw, _ := json.Marshal(map[string]any{
+		"command": "crm", "script": "example-feed/scripts/feed.sh", "title": "CRM Gate", "connector": "acmecrm",
+		"env": []string{"FEED_BASE", "FEED_TOKEN"}, "base_env": "FEED_BASE", "secret": []string{"FEED_TOKEN"},
+		"rules": []proto.LarkRule{{Method: "*", Path: "**", Action: "confirm"}},
+	})
+	_ = os.WriteFile(filepath.Join(dir2, "gate.json"), g2Raw, 0o600)
+	mux2 := h2.routes()
+	pcode2, prev2 := call(t, mux2, "POST", "/api/v1/plugins/-/preview", h2.cfg.Token, `{"source":"dir:`+dir2+`"}`)
+	if pcode2 != 200 {
+		t.Fatalf("preview acmecrm-on-feishu: HTTP %d %v", pcode2, prev2)
+	}
+	icode2, iout2 := call(t, mux2, "POST", "/api/v1/plugins/-/install", h2.cfg.Token,
+		fmt.Sprintf(`{"preview_id":%q,"permissions_digest":%q}`, prev2["preview_id"], prev2["permissions_digest"]))
+	if icode2 != 200 {
+		t.Fatalf("install acmecrm-on-feishu: HTTP %d %v", icode2, iout2)
+	}
+	gates2 := h2.extensions.assistantGates(context.Background(), nil)
+	if len(gates2) != 1 || gates2[0].Connector != "acmecrm" || gates2[0].Plugin != proto.GateConnectorUnverified+":feishu" {
+		t.Fatalf("reserved Plugin with verified non-Feishu connector must rewrite Plugin for old nodes: got %+v", gates2)
 	}
 }

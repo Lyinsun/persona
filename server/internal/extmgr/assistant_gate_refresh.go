@@ -23,13 +23,21 @@ func extensionHasAssistantGate(p *extension.Extension) bool {
 	return false
 }
 
+func extensionHasConnectors(p *extension.Extension) bool {
+	return p != nil && p.Manifest != nil && len(p.Manifest.Connectors()) > 0
+}
+
 // notifyAssistantGateChange runs after the replacement has been published. Waiting briefly for readiness prevents the
 // next node pull from routinely racing the new process; failure still invalidates old rules and uses static fallbacks.
+// Extensions declaring connector contributions (even without their own assistant gate) also invalidate caches so
+// connector registry ownership changes take effect immediately across nodes.
 func (ps *extensions) notifyAssistantGateChange(ctx context.Context, change extension.Change, current *extension.Extension, hp *hubExtension) {
-	if ps.h == nil || !extensionHasAssistantGate(change.Old) && !extensionHasAssistantGate(current) {
+	hasGate := extensionHasAssistantGate(change.Old) || extensionHasAssistantGate(current)
+	hasConn := extensionHasConnectors(change.Old) || extensionHasConnectors(current)
+	if ps.h == nil || (!hasGate && !hasConn) {
 		return
 	}
-	if hp != nil && hp.proc != nil {
+	if hasGate && hp != nil && hp.proc != nil {
 		wctx, cancel := context.WithTimeout(ctx, assistantGateRulesTimeout)
 		if err := hp.proc.Wait(wctx); err != nil {
 			ps.logf("plugin %s: assistant gate replacement is not ready", change.ID)
