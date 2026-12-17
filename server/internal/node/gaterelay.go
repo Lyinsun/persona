@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -16,7 +17,7 @@ const gateRelayFor = 75 * time.Second
 // relay sends a call the proxy let through for a relayed gate (proto.CommandGate.Relay, #12904) to the manager, which
 // owns the extension's socket and puts the credentials on it (gate.relay), and answers what the extension said. path is
 // the call's path past the base, as the script sent it; allowed the request headers the gate lets through.
-func (p *gateProxy) relay(ctx context.Context, n *Node, w http.ResponseWriter, r *http.Request, command, path string, allowed []string) {
+func (p *gateProxy) relay(ctx context.Context, n *Node, w http.ResponseWriter, r *http.Request, command, path string, allowed []string, expectedRouteDigest string, snap assistantLarkSnapshot) {
 	peer := n.peer
 	if peer == nil {
 		gateRefuse(w, http.StatusServiceUnavailable, command+" 现在用不了：这台电脑没连上 hub。")
@@ -31,8 +32,12 @@ func (p *gateProxy) relay(ctx context.Context, n *Node, w http.ResponseWriter, r
 		gateRefuse(w, http.StatusRequestEntityTooLarge, "请求太大了（最多 "+strconv.Itoa(proto.GateRelayMaxBody>>20)+" MiB）。")
 		return
 	}
+	if curGen, curInv, curDigest := n.assistantLarkGrantState(); curInv || curGen != snap.gen || curDigest != snap.digest {
+		gateRefuse(w, http.StatusServiceUnavailable, i18n.T(i18n.From(ctx), "node-larkgate.refresh_unavailable"))
+		return
+	}
 	params := proto.GateRelayParams{Command: command, Method: r.Method, Path: path, Query: r.URL.RawQuery, Body: body,
-		Header: map[string][]string{}}
+		Header: map[string][]string{}, ExpectedRouteDigest: expectedRouteDigest}
 	for name, vs := range r.Header {
 		if gatePassHeader(name, allowed) {
 			params.Header[name] = vs

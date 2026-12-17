@@ -39,7 +39,8 @@ func TestCommandGatePolicyWireOmitZeroAndRoundTrip(t *testing.T) {
 	// Policy with custom rules round-trips cleanly.
 	withRules := AssistantLark{
 		Policy: CommandGatePolicy{
-			RelaxNonGatedBypassScripts: true,
+			RelaxNonGatedBypassScripts:     true,
+			AllowlistOverridesConfirmRules: true,
 			Rules: []CommandGateRule{
 				{
 					Name:       "deny-force-push",
@@ -103,6 +104,16 @@ func TestCommandGatePolicyCloneAndEqual(t *testing.T) {
 	}
 	if !(CommandGatePolicy{}).Equal(CommandGatePolicy{Rules: []CommandGateRule{}}) {
 		t.Fatalf("nil and empty Rules slice should compare equal")
+	}
+	overrideOnly := CommandGatePolicy{AllowlistOverridesConfirmRules: true}
+	if overrideOnly.IsZero() {
+		t.Fatalf("AllowlistOverridesConfirmRules=true must not be zero")
+	}
+	if overrideOnly.Equal(CommandGatePolicy{}) {
+		t.Fatalf("AllowlistOverridesConfirmRules mismatch must not compare equal")
+	}
+	if !overrideOnly.Equal(overrideOnly.Clone()) {
+		t.Fatalf("cloned AllowlistOverridesConfirmRules policy must compare equal")
 	}
 }
 

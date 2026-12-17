@@ -17,6 +17,41 @@ import (
 
 func larkGateRules() larkgateport.Gate { return larkgateport.Get(nodeModules()) }
 
+// larkGateCardFreeRead computes whether c is a non-side-effecting read on g and whether it is
+// eligible for card-free read handling (no matching body-scoped rule and not deletion-classified).
+func larkGateCardFreeRead(g proto.CommandGate, c larkCall) (read, cardFreeRead bool) {
+	read = larkGateRead(g, c)
+	bodyScoped := read && slices.ContainsFunc(g.Rules, func(candidate proto.LarkRule) bool {
+		return len(candidate.Body) > 0 &&
+			(candidate.Method == "*" || strings.EqualFold(candidate.Method, c.Method)) &&
+			pathMatches(candidate.Path, c.Path)
+	})
+	// Deletion-classified GET/HEAD calls were confirmed before the read default
+	// was introduced. Neither an unmatched read nor a generic confirm catch-all
+	// may silently downgrade that existing boundary.
+	cardFreeRead = read && !bodyScoped && !larkDeletionCall(c)
+	return read, cardFreeRead
+}
+
+// effectiveLarkRuleAction resolves a matched HTTP command-gate rule's effective action:
+// a blanket GET/HEAD "**" allow is downgraded to confirm for side-effecting GET/HEAD routes,
+// while a generic "* **" confirm catch-all allows card-free reads.
+func effectiveLarkRuleAction(rule proto.LarkRule, c larkCall, read, cardFreeRead bool) string {
+	action := rule.Action
+	// A blanket read allow is the common default, not an authorization for
+	// the Agent API's side-effecting GET/HEAD routes. An exact or narrower
+	// route rule still has its explicit, first-match meaning.
+	if !read && action == "allow" && strings.Trim(rule.Path, "/") == "**" && len(rule.Body) == 0 &&
+		(c.Method == http.MethodGet && strings.EqualFold(rule.Method, http.MethodGet) ||
+			c.Method == http.MethodHead && strings.EqualFold(rule.Method, http.MethodHead)) {
+		return "confirm"
+	}
+	if read && action == "confirm" && rule.Method == "*" && strings.Trim(rule.Path, "/") == "**" && len(rule.Body) == 0 && cardFreeRead {
+		return "allow"
+	}
+	return action
+}
+
 // larkDecision is the gate's call on one call: its command gate's rules (the user's first, the hub put them there),
 // or for a lark-cli command the configured rules and then the lark module's CLI risk/method rules (a rule for one:
 // `{"method":"CLI","path":"im/+messages-send","action":"allow"}`).
@@ -44,32 +79,10 @@ func larkDecision(cfg proto.AssistantLark, c larkCall) string {
 		return decideLarkOpaqueBody(g, c)
 	}
 	rules := g.Rules
-	read := larkGateRead(g, c)
-	bodyScoped := read && slices.ContainsFunc(rules, func(candidate proto.LarkRule) bool {
-		return len(candidate.Body) > 0 &&
-			(candidate.Method == "*" || strings.EqualFold(candidate.Method, c.Method)) &&
-			pathMatches(candidate.Path, c.Path)
-	})
-	// Deletion-classified GET/HEAD calls were confirmed before the read default
-	// was introduced. Neither an unmatched read nor a generic confirm catch-all
-	// may silently downgrade that existing boundary.
-	cardFreeRead := read && !bodyScoped && !larkDeletionCall(c)
-	if action, ok := matchLark(rules, c); ok {
+	read, cardFreeRead := larkGateCardFreeRead(g, c)
+	if _, ok := matchLark(rules, c); ok {
 		rule, _ := firstLark(rules, c)
-		// A blanket read allow is the common default, not an authorization for
-		// the Agent API's side-effecting GET/HEAD routes. An exact or narrower
-		// route rule still has its explicit, first-match meaning.
-		if !read && action == "allow" && strings.Trim(rule.Path, "/") == "**" && len(rule.Body) == 0 &&
-			(c.Method == http.MethodGet && strings.EqualFold(rule.Method, http.MethodGet) ||
-				c.Method == http.MethodHead && strings.EqualFold(rule.Method, http.MethodHead)) {
-			return "confirm"
-		}
-		if read && action == "confirm" {
-			if rule.Method == "*" && strings.Trim(rule.Path, "/") == "**" && len(rule.Body) == 0 && cardFreeRead {
-				return "allow"
-			}
-		}
-		return action
+		return effectiveLarkRuleAction(rule, c, read, cardFreeRead)
 	}
 	// A command gate's explicit exceptions come first. An ordinary GET/HEAD is
 	// a read even when the gate only declares its writes and a catch-all, but a
@@ -86,13 +99,7 @@ func larkDecision(cfg proto.AssistantLark, c larkCall) string {
 // rule and cannot silently skip an earlier matching body-scoped deny or confirm rule.
 func decideLarkOpaqueBody(g proto.CommandGate, c larkCall) string {
 	rules := g.Rules
-	read := larkGateRead(g, c)
-	bodyScoped := read && slices.ContainsFunc(rules, func(candidate proto.LarkRule) bool {
-		return len(candidate.Body) > 0 &&
-			(candidate.Method == "*" || strings.EqualFold(candidate.Method, c.Method)) &&
-			pathMatches(candidate.Path, c.Path)
-	})
-	cardFreeRead := read && !bodyScoped && !larkDeletionCall(c)
+	read, cardFreeRead := larkGateCardFreeRead(g, c)
 	sawBodyDeny := false
 	sawBodyConfirm := false
 	for _, r := range rules {
@@ -110,7 +117,7 @@ func decideLarkOpaqueBody(g proto.CommandGate, c larkCall) string {
 			}
 			continue
 		}
-		switch r.Action {
+		switch effectiveLarkRuleAction(r, c, read, cardFreeRead) {
 		case "deny":
 			return "deny"
 		case "allow":
@@ -120,20 +127,12 @@ func decideLarkOpaqueBody(g proto.CommandGate, c larkCall) string {
 			if sawBodyConfirm {
 				return "confirm"
 			}
-			if !read && strings.Trim(r.Path, "/") == "**" &&
-				(c.Method == http.MethodGet && strings.EqualFold(r.Method, http.MethodGet) ||
-					c.Method == http.MethodHead && strings.EqualFold(r.Method, http.MethodHead)) {
-				return "confirm"
-			}
 			return "allow"
 		default:
 			if sawBodyDeny {
 				return "deny"
 			}
-			if read && r.Action == "confirm" && r.Method == "*" && strings.Trim(r.Path, "/") == "**" && cardFreeRead {
-				return "allow"
-			}
-			return r.Action
+			return "confirm"
 		}
 	}
 	if sawBodyDeny {
@@ -209,7 +208,8 @@ func larkRead(c larkCall) bool {
 // through proto.AgentAPIWriteGET. Ordinary GET/HEAD routes remain card-free.
 func larkGateRead(g proto.CommandGate, c larkCall) bool {
 	if larkRead(c) && (c.Method == http.MethodGet || c.Method == http.MethodHead) {
-		if _, ok := gateAgentToken(g); ok && proto.AgentAPIWriteGET(c.Method, c.Path) {
+		_, hasAgentToken := gateAgentToken(g)
+		if (hasAgentToken || g.Relay) && proto.AgentAPIWriteGET(c.Method, c.Path) {
 			return false
 		}
 	}
@@ -251,6 +251,80 @@ func firstLark(rules []proto.LarkRule, c larkCall) (proto.LarkRule, bool) {
 		}
 	}
 	return proto.LarkRule{}, false
+}
+
+// larkHasAnyConnectorDeny reports whether, when AllowlistOverridesConfirmRules is enabled for a
+// Feishu/Lark call, a matching connector "confirm" rule shadows a later matching "deny" rule in
+// cfg.Rules (for CLI) or the call's gate Rules (for HTTP). Standard first-match-wins semantics
+// remain intact when AllowlistOverridesConfirmRules is off, for non-Feishu command gates (which
+// commonly end with a catch-all "* **" deny rule), and whenever an earlier unambiguous "allow"
+// rule wins before any "confirm" rule. Once a matching "confirm" rule is passed, any later
+// matching "deny" rule (failing closed for body-scoped deny rules when the body is opaque or
+// ambiguous) returns true so allowlist override, Full access, or a grant cannot bypass it.
+func larkHasAnyConnectorDeny(cfg proto.AssistantLark, c larkCall) bool {
+	if !cfg.Policy.AllowlistOverridesConfirmRules {
+		return false
+	}
+	var (
+		rules        []proto.LarkRule
+		g            proto.CommandGate
+		read         bool
+		cardFreeRead bool
+	)
+	if c.CLI {
+		rules = cfg.Rules
+	} else if c.Gate >= 0 && c.Gate < len(cfg.Gates) {
+		g = cfg.Gates[c.Gate]
+		if !isFeishuCommandGate(g) {
+			return false
+		}
+		rules = g.Rules
+		read, cardFreeRead = larkGateCardFreeRead(g, c)
+	} else {
+		return false
+	}
+	ambiguous := c.opaqueBody || c.fileBody || c.dataInQuery
+	if !c.CLI && !ambiguous {
+		ambiguous = hasAmbiguousOrOpaqueRuleBody(g, c)
+	}
+	seenConfirm := false
+	for _, r := range rules {
+		if (r.Method != "*" && !strings.EqualFold(r.Method, c.Method)) || !pathMatches(r.Path, c.Path) {
+			continue
+		}
+		if len(r.Body) > 0 {
+			if ambiguous {
+				if r.Action == "deny" && seenConfirm {
+					return true
+				}
+				if !seenConfirm && r.Action == "confirm" {
+					seenConfirm = true
+				}
+				continue
+			}
+			if !bodyMatches(r.Body, c.Body) {
+				continue
+			}
+		}
+		action := r.Action
+		if !c.CLI {
+			action = effectiveLarkRuleAction(r, c, read, cardFreeRead)
+		}
+		switch action {
+		case "allow":
+			if !seenConfirm {
+				return false
+			}
+		case "deny":
+			if seenConfirm {
+				return true
+			}
+			return false
+		case "confirm":
+			seenConfirm = true
+		}
+	}
+	return false
 }
 
 func pathMatches(pattern, path string) bool {

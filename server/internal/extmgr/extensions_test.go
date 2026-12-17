@@ -97,6 +97,10 @@ func TestMain(m *testing.M) {
 		serveAuthRelayExtensionForTest()
 		return
 	}
+	if os.Getenv("PERSONA_TEST_PLUGIN") == "gaterelay" {
+		serveGateRelayExtensionForTest()
+		return
+	}
 	if os.Getenv("PERSONA_TEST_PLUGIN") == "lookup" {
 		serveTextLookupExtensionForTest()
 		return

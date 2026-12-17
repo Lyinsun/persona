@@ -1013,6 +1013,7 @@ else
   run_go_contract "stream_a_which_ol_readonly" "which ol 只读探测零误杀" "./internal/node" "^Test.*(RelaxAmbiguous|AmbiguousScript|WhichOl|ReadonlyProbe)" 0 1
   run_go_contract "stream_a_approval_card_preview" "审批卡剥离协议标签与正文平铺" "./internal/node" "^Test.*(MessagePreview|StripPersona|ApprovalPreview)" 0 1
   run_go_contract "stream_a_lark_self_dm" "验证通过的飞书私发本人免确认" "./internal/node" "^Test.*(LarkSelfDM|SelfDM)" 0 1
+  run_go_contract "stream_a_todo_complete_optin" "todo_complete 免确认开关与删除红线" "./internal/assistant ./internal/assistant/autonomy" "^Test(OwnConfigAndSettingsBranchPermissionAndMirrorExcludeInternal|AutoApproveTodoComplete|EvaluateAutoApproveTodoComplete)" 0 1
 
   # Stream B 独立业务契约（跨 assistant + askround + selfcheck + node 完整覆盖）
   run_go_contract "stream_b_verbal_decided_30140" "口头拍板已拍板执行中(#30140)" "./internal/assistant ./internal/assistant/askround" "^Test.*(OralOutside|VerbalDecided|DecidedExecuting|OralDecision|OutsideDecision.*Decided)" 0 1

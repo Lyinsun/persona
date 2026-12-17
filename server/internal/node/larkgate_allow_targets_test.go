@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -395,10 +398,11 @@ func TestFeishuAllowTargetsCLIRuntimeShimParity(t *testing.T) {
 		n.larkCfgAt = time.Now()
 		n.larkCfg.CLI = &proto.LarkCLI{Bin: "/nonexistent/lark-cli"}
 		n.larkCfg.Policy.FeishuAllowTargets = targets
-		gen := n.larkCfgGen
-		profile, digest := cliRuntimeGrantBinding(n.larkCfg, n.larkCfg.Policy)
 		n.mu.Unlock()
-		n.grantCLIRuntime(testThread, "CLI", "/im/+messages-send", gen, profile, digest, args)
+		snap := n.assistantLarkSnapshot(context.Background())
+		if !n.grantCLIRuntimeBatch(snap, testThread, []larkCall{{CLI: true, Method: "CLI", Path: "/im/+messages-send", Args: args}}) {
+			t.Fatalf("iteration %d: grantCLIRuntimeBatch failed", i)
+		}
 
 		start := make(chan struct{})
 		var wg sync.WaitGroup
@@ -414,13 +418,1151 @@ func TestFeishuAllowTargetsCLIRuntimeShimParity(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start
-			took = n.takeCLIRuntimeGrant(testThread, "CLI", "/im/+messages-send", args)
+			_, took = n.takeCLIRuntimeGrant(testThread, "CLI", "/im/+messages-send", args, snap)
 		}()
 		close(start)
 		wg.Wait()
 		// After invalidation has completed, no grant may ever remain consumable.
-		if n.takeCLIRuntimeGrant(testThread, "CLI", "/im/+messages-send", args) {
+		if _, ok := n.takeCLIRuntimeGrant(testThread, "CLI", "/im/+messages-send", args, snap); ok {
 			t.Fatalf("iteration %d: grant remained consumable after invalidation (initial took=%v)", i, took)
 		}
 	}
+}
+
+func setupOLConfirmOverrideNode(t *testing.T, policy proto.CommandGatePolicy, selfDM bool, extraRules ...proto.LarkRule) (*Node, *fakeHub) {
+	t.Helper()
+	cfg := olCfg()
+	cfg.Gates[0].Command = "ol"
+	cfg.Gates[0].Script = "lark/scripts/ol.sh"
+	cfg.Gates[0].Plugin = "lark"
+	cfg.Gates[0].Title = "飞书"
+	cfg.Gates[0].Auth = &proto.GateAuth{Header: "Authorization", Value: "Bearer tok"}
+	if len(extraRules) > 0 {
+		cfg.Gates[0].Rules = append(append([]proto.LarkRule(nil), extraRules...), cfg.Gates[0].Rules...)
+		cfg.Rules = append(append([]proto.LarkRule(nil), extraRules...), cfg.Rules...)
+	}
+	cfg.Policy = policy
+	cfg.LarkSelfDMAutoApprove = selfDM
+	cfg.CLI = &proto.LarkCLI{Bin: "/nonexistent/lark-cli"}
+	n, fh := readCardBypassNode(t, cfg)
+	n.larkRisks = map[string]string{
+		"\x00im +messages-send":  "write",
+		"\x00im +messages-reply": "write",
+		"\x00im +chat-create":    "write",
+		"\x00im messages delete": "high-risk-write",
+		"\x00docs +update":       "write",
+	}
+	n.persistModes(testThread, proto.ModeBypass, "")
+	return n, fh
+}
+
+func TestFeishuAllowlistOverridesConfirmRulesAndReplyResolution(t *testing.T) {
+	needsLarkGate(t)
+
+	prevResolve := feishuResolveReplyConversationID
+	prevSelfDM := larkSelfDMNewVerifier
+	t.Cleanup(func() {
+		feishuResolveReplyConversationID = prevResolve
+		larkSelfDMNewVerifier = prevSelfDM
+	})
+
+	feishuResolveReplyConversationID = func(ctx context.Context, _ *Node, _ proto.AssistantLark, _ larkCall, resource, targetID string) (string, string, error) {
+		switch resource + ":" + targetID {
+		case "messages:msg_in_group_allow", "messages:om_in_group_allow", "threads:thr_in_group_allow":
+			return "group_allow", "", nil
+		case "messages:om_self_dm_msg":
+			return "oc_self_dm", "", nil
+		case "messages:msg_in_other_group", "messages:om_in_other_group":
+			return "group_other", "", nil
+		case "messages:msg_lookup_timeout":
+			return "", "", context.DeadlineExceeded
+		default:
+			return "", "", errors.New("lookup failed")
+		}
+	}
+	larkSelfDMNewVerifier = func(_ *Node, _ proto.AssistantLark) larkSelfDMVerifier {
+		return &stubLarkSelfDMVerifier{
+			selfOpenID: "ou_owner_self",
+			chats: map[string]larkSelfDMChat{
+				"oc_self_dm":       {ChatType: "p2p"},
+				"oc_other_person":  {ChatType: "p2p"},
+				"oc_group_not_p2p": {ChatType: "group"},
+			},
+			members: map[string]larkSelfDMChatMembers{
+				"oc_self_dm":      {Users: []string{"ou_owner_self"}, Bots: 0, UserTotal: 1, BotTotal: 0},
+				"oc_other_person": {Users: []string{"ou_owner_self", "ou_other"}, Bots: 0, UserTotal: 2, BotTotal: 0},
+			},
+			msgChats: map[string]string{
+				"om_self_dm_msg":    "oc_self_dm",
+				"om_in_group_allow": "group_allow",
+			},
+		}
+	}
+
+	confirmRules := []proto.CommandGateRule{
+		{
+			Name:        "confirm-ol-send-messages",
+			Executables: []string{"ol", "ol.sh"},
+			Regex:       `(?i)(?:^|[\s;&|('"])(?:[^\s;&|'"()]*/)?ol(?:\.sh)?\s+(?:POST|PUT|PATCH|DELETE)\s+['"]?/(?:conversations/[^/\s'"]+/(?:messages|encrypted-messages|files|images|videos|audios|stickers|scheduled-messages|location)|messages|threads)(?:[\s'"?;&|)/]|$)`,
+			Action:      proto.CommandGateActionConfirm,
+			Reason:      "Confirm ol outbound send",
+		},
+		{
+			Name:   "confirm-lark-cli-im-outbound",
+			Prefix: []string{"lark-cli", "im"},
+			Regex:  `(?:^|\s)(?:\+messages-send|\+messages-reply|messages/(?:forward|merge_forward|urgent|delete)|threads/forward|reactions)(?:\s|$|[;&|)'"])`,
+			Action: proto.CommandGateActionConfirm,
+			Reason: "Confirm lark-cli outbound send",
+		},
+		{
+			Name:        "confirm-destructive-disk-and-power-tools",
+			Executables: []string{"dd", "mkfs", "shutdown", "reboot"},
+			Action:      proto.CommandGateActionConfirm,
+			Reason:      "Confirm destructive disk/power tool",
+		},
+	}
+	explicitConnectorConfirms := []proto.LarkRule{
+		{Method: "POST", Path: "/conversations/**", Action: "confirm"},
+		{Method: "POST", Path: "/messages/**", Action: "confirm"},
+		{Method: "POST", Path: "/threads/**", Action: "confirm"},
+		{Method: "CLI", Path: "/im/**", Action: "confirm"},
+	}
+	targets := &proto.FeishuAllowTargets{
+		ConversationIDs: []proto.FeishuTargetID{"group_allow"},
+		AllowDocsWrite:  true,
+	}
+
+	basePolicy := proto.CommandGatePolicy{
+		FeishuAllowTargets:             targets,
+		AllowlistOverridesConfirmRules: true,
+		Rules:                          confirmRules,
+	}
+
+	// 1. Positive matrix under bypassPermissions + confirm rules + allowlist_overrides_confirm_rules=true.
+	allowCases := []struct {
+		name    string
+		command string
+		selfDM  bool
+	}{
+		{"direct_group_allow", `ol POST /conversations/group_allow/messages '{"text":"status ok"}'`, false},
+		{"timeout_reply_plural_in_group_allow", `timeout 110 ol POST /messages/msg_in_group_allow/replies '{"text":"reply ok"}'`, false},
+		{"reply_singular_in_group_allow", `ol POST /messages/msg_in_group_allow/reply '{"text":"reply singular ok"}'`, false},
+		{"thread_message_in_group_allow", `ol POST /threads/thr_in_group_allow/messages '{"text":"thread ok"}'`, false},
+		{"cli_reply_in_group_allow", `lark-cli im +messages-reply --message-id om_in_group_allow --text "cli reply ok"`, false},
+		{"verified_self_dm_cli", `lark-cli im +messages-send --chat-id oc_self_dm --as user --text "note to self"`, true},
+		{"verified_self_dm_reply_cli", `lark-cli im +messages-reply --message-id om_self_dm_msg --as user --text "self reply"`, true},
+	}
+	for _, tc := range allowCases {
+		t.Run("allow/"+tc.name, func(t *testing.T) {
+			n, fh := setupOLConfirmOverrideNode(t, basePolicy, tc.selfDM, explicitConnectorConfirms...)
+			out, err := n.larkCheckOutcome(context.Background(), testThread, t.TempDir(), tc.command,
+				proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if out.decision != "allow" || len(fh.interactions()) != 0 {
+				t.Fatalf("expected allow without card for %q, got out=%+v cards=%d", tc.command, out, len(fh.interactions()))
+			}
+		})
+	}
+
+	// 2. Negative / Fail-Closed matrix under bypassPermissions + allowlist_overrides_confirm_rules=true.
+	confirmCases := []struct {
+		name    string
+		command string
+		selfDM  bool
+	}{
+		{"reply_other_group", `timeout 110 ol POST /messages/msg_in_other_group/replies '{"text":"nope"}'`, false},
+		{"reply_lookup_fail", `ol POST /messages/msg_lookup_fail/replies '{"text":"nope"}'`, false},
+		{"reply_lookup_timeout", `ol POST /messages/msg_lookup_timeout/replies '{"text":"nope"}'`, false},
+		{"reply_body_camelcase_conflict", `ol POST /messages/msg_in_group_allow/replies '{"text":"hi","conversationId":"group_other"}'`, false},
+		{"real_person_dm_in_bypass", `ol POST /conversations/real_person_dm/messages '{"text":"hi person"}'`, true},
+		{"other_person_p2p_with_self_dm_on", `ol POST /conversations/oc_other_person/messages '{"text":"hi other"}'`, true},
+		{"mixed_allow_and_other_group", `ol POST /conversations/group_allow/messages '{"text":"a"}' && ol POST /conversations/group_other/messages '{"text":"b"}'`, false},
+		{"variable_expansion_fail_closed", `ol POST /conversations/group_allow/messages '{"text":"'"$VAR"'"}'`, false},
+		{"mixed_cli_with_non_feishu_dd", `lark-cli im +messages-send --chat-id group_allow --text "a" && dd if=/dev/zero of=/tmp/x`, false},
+		{"non_feishu_dd_never_overridden", `dd if=/dev/zero of=/tmp/x`, false},
+		{"delete_hard_blocked", `ol DELETE /messages/msg_in_group_allow`, false},
+		{"cli_reply_other_group", `lark-cli im +messages-reply --message-id om_in_other_group --text "nope"`, false},
+		{"cli_reply_conflicting_chat_id", `lark-cli im +messages-reply --message-id om_in_group_allow --chat-id group_allow --text "nope"`, false},
+	}
+	for _, tc := range confirmCases {
+		t.Run("confirm/"+tc.name, func(t *testing.T) {
+			n, fh := setupOLConfirmOverrideNode(t, basePolicy, tc.selfDM, explicitConnectorConfirms...)
+			out, err := n.larkCheckOutcome(context.Background(), testThread, t.TempDir(), tc.command,
+				proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if out.decision == "allow" || len(fh.interactions()) == 0 {
+				t.Fatalf("expected confirmation card for %q, got out=%+v cards=%d", tc.command, out, len(fh.interactions()))
+			}
+		})
+	}
+
+	// 3. Proxy-authenticated ol write mixed with non-Feishu command is hard-denied at Level 1.
+	t.Run("deny/mixed_ol_proxy_with_non_feishu_dd", func(t *testing.T) {
+		n, fh := setupOLConfirmOverrideNode(t, basePolicy, false, explicitConnectorConfirms...)
+		out, err := n.larkCheckOutcome(context.Background(), testThread, t.TempDir(),
+			`ol POST /conversations/group_allow/messages '{"text":"a"}' && dd if=/dev/zero of=/tmp/x`,
+			proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out.decision != "deny" || len(fh.interactions()) != 0 {
+			t.Fatalf("expected Level 1 deny for mixed proxy write + dd, got out=%+v cards=%d", out, len(fh.interactions()))
+		}
+	})
+
+	// 4. Default allowlist_overrides_confirm_rules=false preserves 100% original confirm behavior.
+	t.Run("default_false_preserves_confirm", func(t *testing.T) {
+		defaultPolicy := basePolicy.Clone()
+		defaultPolicy.AllowlistOverridesConfirmRules = false
+		n, fh := setupOLConfirmOverrideNode(t, defaultPolicy, true, explicitConnectorConfirms...)
+		for _, cmd := range []string{
+			`ol POST /conversations/group_allow/messages '{"text":"should confirm"}'`,
+			`timeout 110 ol POST /messages/msg_in_group_allow/replies '{"text":"should confirm"}'`,
+			`lark-cli im +messages-send --chat-id oc_self_dm --as user --text "should confirm"`,
+		} {
+			before := len(fh.interactions())
+			out, err := n.larkCheckOutcome(context.Background(), testThread, t.TempDir(), cmd,
+				proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if out.decision == "allow" || len(fh.interactions()) != before+1 {
+				t.Fatalf("default false must keep confirming %q: out=%+v cards=%d", cmd, out, len(fh.interactions())-before)
+			}
+		}
+	})
+
+	// 4. Later deny rule or non-Feishu confirm rule is NEVER shadowed by an earlier Feishu confirm rule.
+	t.Run("later_deny_and_non_feishu_confirm_never_shadowed", func(t *testing.T) {
+		pol := basePolicy.Clone()
+		pol.Rules = append(pol.Rules,
+			proto.CommandGateRule{
+				Name:   "deny-top-secret",
+				Regex:  `TOP_SECRET`,
+				Action: proto.CommandGateActionDeny,
+				Reason: "Secret token blocked",
+			},
+			proto.CommandGateRule{
+				Name:   "confirm-hold-keyword",
+				Regex:  `HOLD_ME`,
+				Action: proto.CommandGateActionConfirm,
+				Reason: "Keyword requires human review",
+			},
+		)
+		n, fh := setupOLConfirmOverrideNode(t, pol, false, explicitConnectorConfirms...)
+
+		// Deny rule after confirm-ol-send-messages must deny directly (no card, never allow).
+		outDeny, err := n.larkCheckOutcome(context.Background(), testThread, t.TempDir(),
+			`ol POST /conversations/group_allow/messages '{"text":"TOP_SECRET"}'`,
+			proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if outDeny.decision != "deny" || outDeny.reasonCode != "custom_rule_denied" || len(fh.interactions()) != 0 {
+			t.Fatalf("later deny rule must deny immediately without card: out=%+v cards=%d", outDeny, len(fh.interactions()))
+		}
+
+		// Non-Feishu regex-only confirm rule after confirm-ol-send-messages must still raise confirmation card.
+		outHold, err := n.larkCheckOutcome(context.Background(), testThread, t.TempDir(),
+			`ol POST /conversations/group_allow/messages '{"text":"HOLD_ME"}'`,
+			proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if outHold.decision == "allow" || len(fh.interactions()) != 1 {
+			t.Fatalf("later non-Feishu confirm rule must raise card: out=%+v cards=%d", outHold, len(fh.interactions()))
+		}
+	})
+
+	// 5. Real HTTP lookup via defaultResolveFeishuReplyConversationID + strict ID validation.
+	t.Run("default_http_gate_reply_lookup", func(t *testing.T) {
+		feishuResolveReplyConversationID = defaultResolveFeishuReplyConversationID
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/agent/v1/messages/m_ok":
+				_, _ = w.Write([]byte(`{"item":{"id":"m_ok","conversationId":"group_allow"}}`))
+			case "/agent/v1/messages/m_mismatch":
+				_, _ = w.Write([]byte(`{"item":{"id":"m_other","conversationId":"group_allow"}}`))
+			case "/agent/v1/messages/m_conflict":
+				_, _ = w.Write([]byte(`{"item":{"id":"m_conflict","conversationId":"group_allow","chatId":"group_other"}}`))
+			case "/agent/v1/threads/t_ok":
+				_, _ = w.Write([]byte(`{"thread":{"thread_id":"t_ok","conversation_id":"group_allow"}}`))
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		n, fh := setupOLConfirmOverrideNode(t, basePolicy, false, explicitConnectorConfirms...)
+		n.mu.Lock()
+		n.larkCfg.Gates[0].BaseEnv = "OL_BASE"
+		n.larkCfg.Gates[0].PathPrefix = "/agent/v1"
+		n.larkCfg.Gates[0].Env = map[string]string{"OL_BASE": srv.URL}
+		n.mu.Unlock()
+
+		// Valid message lookup -> allow.
+		out, err := n.larkCheckOutcome(context.Background(), testThread, t.TempDir(),
+			`timeout 110 ol POST /messages/m_ok/replies '{"text":"verified http lookup"}'`,
+			proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)})
+		if err != nil || out.decision != "allow" || len(fh.interactions()) != 0 {
+			t.Fatalf("valid HTTP message lookup must allow: out=%+v err=%v cards=%d", out, err, len(fh.interactions()))
+		}
+		// Valid thread lookup -> allow.
+		out, err = n.larkCheckOutcome(context.Background(), testThread, t.TempDir(),
+			`ol POST /threads/t_ok/messages '{"text":"verified thread lookup"}'`,
+			proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)})
+		if err != nil || out.decision != "allow" || len(fh.interactions()) != 0 {
+			t.Fatalf("valid HTTP thread lookup must allow: out=%+v err=%v cards=%d", out, err, len(fh.interactions()))
+		}
+		// Mismatched resource ID -> fail closed.
+		out, err = n.larkCheckOutcome(context.Background(), testThread, t.TempDir(),
+			`ol POST /messages/m_mismatch/replies '{"text":"should confirm"}'`,
+			proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)})
+		if err != nil || out.decision == "allow" || len(fh.interactions()) != 1 {
+			t.Fatalf("mismatched lookup id must fail closed: out=%+v err=%v cards=%d", out, err, len(fh.interactions()))
+		}
+		// Conflicting chatId vs conversationId -> fail closed.
+		out, err = n.larkCheckOutcome(context.Background(), testThread, t.TempDir(),
+			`ol POST /messages/m_conflict/replies '{"text":"should confirm"}'`,
+			proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)})
+		if err != nil || out.decision == "allow" || len(fh.interactions()) != 2 {
+			t.Fatalf("conflicting lookup chat_id must fail closed: out=%+v err=%v cards=%d", out, err, len(fh.interactions()))
+		}
+	})
+
+	// 6. CLI runtime shim parity with confirm-lark-cli-im-outbound + allowlist_overrides_confirm_rules=true.
+	t.Run("cli_runtime_shim_override_confirm_and_reply", func(t *testing.T) {
+		feishuResolveReplyConversationID = func(_ context.Context, _ *Node, _ proto.AssistantLark, _ larkCall, resource, targetID string) (string, string, error) {
+			if resource == "messages" && targetID == "om_in_group_allow" {
+				return "group_allow", "", nil
+			}
+			return "group_other", "", nil
+		}
+		n, fh := setupOLConfirmOverrideNode(t, basePolicy, false, explicitConnectorConfirms...)
+		n.persistModes(testThread, proto.ModeDefault, "")
+		gp := n.gates()
+		gp.mu.Lock()
+		gp.keys["cli-tok"] = gateKey{command: "lark-cli", session: testThread}
+		gp.mu.Unlock()
+
+		callShim := func(args []string) nodeproto.CLIApproval {
+			body, _ := json.Marshal(nodeproto.CLIInvocation{Args: args, Cwd: t.TempDir()})
+			req := httptest.NewRequest(http.MethodPost, "/cli-approve", bytes.NewReader(body))
+			rec := httptest.NewRecorder()
+			n.serveLarkCLIApproval(rec, req, gateKey{command: "lark-cli", session: testThread}, "")
+			var got nodeproto.CLIApproval
+			if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+				t.Fatalf("decode shim reply: %v (%s)", err, rec.Body.String())
+			}
+			return got
+		}
+
+		// Allowlisted +messages-reply under confirm-lark-cli-im-outbound + CLI /im/** confirm -> PreToolUse mints grant & shim allows.
+		allowCmd := `lark-cli im +messages-reply --message-id om_in_group_allow --text "shim reply ok"`
+		out, err := n.larkCheckOutcome(context.Background(), testThread, t.TempDir(), allowCmd,
+			proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)})
+		if err != nil || out.decision != "" || len(fh.interactions()) != 0 {
+			t.Fatalf("allowlisted CLI reply must defer to shim without card: out=%+v err=%v cards=%d", out, err, len(fh.interactions()))
+		}
+		if got := callShim([]string{"im", "+messages-reply", "--message-id", "om_in_group_allow", "--text", "shim reply ok"}); !got.Allow || len(fh.interactions()) != 0 {
+			t.Fatalf("shim must allow minted reply grant: got=%+v cards=%d", got, len(fh.interactions()))
+		}
+
+		// Non-allowlisted +messages-reply -> blocked with confirmation card at PreToolUse.
+		otherCmd := `lark-cli im +messages-reply --message-id om_in_other_group --text "shim reply blocked"`
+		out, err = n.larkCheckOutcome(context.Background(), testThread, t.TempDir(), otherCmd,
+			proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)})
+		if err != nil || out.decision == "allow" || len(fh.interactions()) != 1 {
+			t.Fatalf("non-allowlisted CLI reply must raise card: out=%+v err=%v cards=%d", out, err, len(fh.interactions()))
+		}
+	})
+}
+
+func TestFeishuAllowlistRedTeamHardening(t *testing.T) {
+	needsLarkGate(t)
+
+	prevResolve := feishuResolveReplyConversationID
+	prevSelfDM := larkSelfDMNewVerifier
+	t.Cleanup(func() {
+		feishuResolveReplyConversationID = prevResolve
+		larkSelfDMNewVerifier = prevSelfDM
+	})
+
+	targets := &proto.FeishuAllowTargets{ConversationIDs: []proto.FeishuTargetID{"group_allow"}}
+
+	// P0-1: Earlier broad connector confirm must NEVER shadow a later narrower connector deny.
+	t.Run("p0_1_shadowed_connector_deny_blocks_allowlist_and_proxy", func(t *testing.T) {
+		pol := proto.CommandGatePolicy{
+			FeishuAllowTargets:             targets,
+			AllowlistOverridesConfirmRules: true,
+		}
+		shadowedRules := []proto.LarkRule{
+			{Method: "POST", Path: "/conversations/**", Action: "confirm"},
+			{Method: "POST", Path: "/conversations/group_allow/messages", Action: "deny"},
+		}
+		n, fh := setupOLConfirmOverrideNode(t, pol, false, shadowedRules...)
+		out, err := n.larkCheckOutcome(context.Background(), testThread, t.TempDir(),
+			`ol POST /conversations/group_allow/messages '{"text":"shadowed deny"}'`,
+			proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)})
+		if err != nil || out.decision != "deny" || len(fh.interactions()) != 0 {
+			t.Fatalf("shadowed connector deny must immediately deny without card: out=%+v err=%v cards=%d", out, err, len(fh.interactions()))
+		}
+
+		// Also verify body-scoped shadowed deny on self-DM.
+		larkSelfDMNewVerifier = func(_ *Node, _ proto.AssistantLark) larkSelfDMVerifier {
+			return &stubLarkSelfDMVerifier{
+				selfOpenID: "ou_owner_self",
+				chats:      map[string]larkSelfDMChat{"oc_self_dm": {ChatType: "p2p"}},
+				members:    map[string]larkSelfDMChatMembers{"oc_self_dm": {Users: []string{"ou_owner_self"}, Bots: 0, UserTotal: 1, BotTotal: 0}},
+			}
+		}
+		bodyDenyRules := []proto.LarkRule{
+			{Method: "POST", Path: "/conversations/**", Action: "confirm"},
+			{Method: "POST", Path: "/conversations/**", Body: map[string]any{"secret": "yes"}, Action: "deny"},
+		}
+		nSelf, fhSelf := setupOLConfirmOverrideNode(t, pol, true, bodyDenyRules...)
+		outSelf, err := nSelf.larkCheckOutcome(context.Background(), testThread, t.TempDir(),
+			`ol POST /conversations/oc_self_dm/messages '{"text":"hi","secret":"yes"}'`,
+			proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)})
+		if err != nil || outSelf.decision != "deny" || len(fhSelf.interactions()) != 0 {
+			t.Fatalf("shadowed body deny must immediately deny self-DM without card: out=%+v err=%v cards=%d", outSelf, err, len(fhSelf.interactions()))
+		}
+
+		// Both bound AND normal (non-bound) HTTP grants must be refused with 403 by gateProxy.ServeHTTP under shadowed deny.
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer upstream.Close()
+		nProxy, _ := setupOLConfirmOverrideNode(t, pol, false, shadowedRules...)
+		nProxy.mu.Lock()
+		nProxy.larkCfg.Gates[0].BaseEnv = "OL_BASE"
+		nProxy.larkCfg.Gates[0].Env = map[string]string{"OL_BASE": upstream.URL}
+		nProxy.mu.Unlock()
+		snap := nProxy.assistantLarkSnapshot(context.Background())
+		c := larkCall{Gate: 0, Method: "POST", Path: "/conversations/group_allow/messages", Body: `{"text":"hi"}`}
+		nProxy.grantBoundGateCalls(snap, testThread, []larkCall{c}, proto.LarkLetThrough{Kind: proto.LarkThroughRule, Rule: &proto.LarkRule{Method: "POST", Path: c.Path, Action: "allow"}})
+		gp := nProxy.gates()
+		gp.mu.Lock()
+		gp.keys["k_p01"] = gateKey{command: "ol", session: testThread}
+		gp.mu.Unlock()
+		req := httptest.NewRequest(http.MethodPost, "/k_p01/conversations/group_allow/messages", bytes.NewBufferString(`{"text":"hi"}`))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		gp.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("proxy must refuse bound grant under shadowed connector deny with 403, got %d body=%s", rec.Code, rec.Body.String())
+		}
+		// Unbound (approval-style) grant must ALSO be refused with 403 under shadowed connector deny.
+		gp.grant("ol", testThread, c, proto.LarkLetThrough{Kind: proto.LarkThroughCard})
+		req2 := httptest.NewRequest(http.MethodPost, "/k_p01/conversations/group_allow/messages", bytes.NewBufferString(`{"text":"hi"}`))
+		req2.Header.Set("Content-Type", "application/json")
+		rec2 := httptest.NewRecorder()
+		gp.ServeHTTP(rec2, req2)
+		if rec2.Code != http.StatusForbidden {
+			t.Fatalf("proxy must refuse unbound grant under shadowed connector deny with 403, got %d body=%s", rec2.Code, rec2.Body.String())
+		}
+
+		// CLI shim in bypassPermissions must ALSO immediately deny shadowed CLI connector deny without card or Full access bypass.
+		cliShadowed := []proto.LarkRule{
+			{Method: "CLI", Path: "/im/**", Action: "confirm"},
+			{Method: "CLI", Path: "/im/+messages-send", Action: "deny"},
+		}
+		nCLIDeny, fhCLIDeny := setupOLConfirmOverrideNode(t, pol, false, cliShadowed...)
+		body, _ := json.Marshal(nodeproto.CLIInvocation{Args: []string{"im", "+messages-send", "--chat-id", "group_allow", "--text", "nope"}, Cwd: t.TempDir()})
+		cliReq := httptest.NewRequest(http.MethodPost, "/cli-approve", bytes.NewReader(body))
+		cliRec := httptest.NewRecorder()
+		nCLIDeny.serveLarkCLIApproval(cliRec, cliReq, gateKey{command: "lark-cli", session: testThread}, "")
+		var cliGot nodeproto.CLIApproval
+		_ = json.Unmarshal(cliRec.Body.Bytes(), &cliGot)
+		if cliGot.Allow || len(fhCLIDeny.interactions()) != 0 {
+			t.Fatalf("CLI shim must immediately deny shadowed connector deny even in bypass: got=%+v cards=%d", cliGot, len(fhCLIDeny.interactions()))
+		}
+
+		// First-match allow before a fallback deny on a Feishu gate, and non-Feishu gates ending in
+		// catch-all "* **" deny, must remain intact even with AllowlistOverridesConfirmRules=true.
+		allowBeforeFallback := []proto.LarkRule{
+			{Method: "POST", Path: "/conversations", Body: map[string]any{"type": "p2p"}, Action: "allow"},
+			{Method: "POST", Path: "/conversations", Action: "deny"},
+		}
+		nAllowFirst, fhAllowFirst := setupOLConfirmOverrideNode(t, pol, false, allowBeforeFallback...)
+		if out, err := nAllowFirst.larkCheckOutcome(context.Background(), testThread, t.TempDir(),
+			`ol POST /conversations '{"type":"p2p"}'`,
+			proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)}); err != nil || out.decision != "allow" || len(fhAllowFirst.interactions()) != 0 {
+			t.Fatalf("earlier allow before fallback deny must stay allowed: out=%+v err=%v cards=%d", out, err, len(fhAllowFirst.interactions()))
+		}
+		nonFeishuCfg := proto.AssistantLark{
+			Policy: pol,
+			Gates: []proto.CommandGate{{
+				Command: "ats",
+				Script:  "tasks/scripts/api.sh",
+				Title:   "ATS",
+				Auth:    &proto.GateAuth{Header: "Authorization", Value: "Bearer tok"},
+				Rules: []proto.LarkRule{
+					{Method: "GET", Path: "/tasks", Action: "allow"},
+					{Method: "POST", Path: "/tasks", Action: "confirm"},
+					{Method: "*", Path: "**", Action: "deny"},
+				},
+			}},
+		}
+		if larkHasAnyConnectorDeny(nonFeishuCfg, larkCall{Gate: 0, Method: "POST", Path: "/tasks", Body: `{}`}) {
+			t.Fatal("non-Feishu default-deny gate must not treat trailing catch-all deny as a shadowed Feishu deny")
+		}
+
+		// Side-effecting GET/HEAD routes downgraded from blanket "GET **" allow to effective confirm
+		// must NOT shadow a later matching deny rule: both check-time and proxy with an active grant
+		// must return deny / 403 without reaching upstream.
+		var sideEffectHits int
+		sideEffectUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			sideEffectHits++
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer sideEffectUpstream.Close()
+		sideEffectRules := []proto.LarkRule{
+			{Method: "GET", Path: "**", Action: "allow"},
+			{Method: "GET", Path: "/contacts/my-link", Action: "deny"},
+		}
+		nSide, fhSide := setupOLConfirmOverrideNode(t, pol, false, sideEffectRules...)
+		nSide.mu.Lock()
+		nSide.larkCfg.Gates[0].PathPrefix = "/agent/v1"
+		nSide.larkCfg.Gates[0].BaseEnv = "OL_BASE"
+		nSide.larkCfg.Gates[0].Env = map[string]string{
+			"OL_BASE":        sideEffectUpstream.URL,
+			"OL_AGENT_TOKEN": "agent-tok",
+		}
+		nSide.larkCfg.Gates[0].Auth = &proto.GateAuth{Header: "Authorization", Value: "Bearer ${OL_AGENT_TOKEN}"}
+		nSide.mu.Unlock()
+		sideCall := larkCall{Gate: 0, Method: http.MethodGet, Path: "/contacts/my-link"}
+		if gotDec := larkDecision(nSide.larkCfg, sideCall); gotDec != "confirm" {
+			t.Fatalf("fixture must downgrade blanket GET ** allow on side-effecting GET to confirm, got %q", gotDec)
+		}
+		if out, err := nSide.larkCheckOutcome(context.Background(), testThread, t.TempDir(),
+			`ol GET /contacts/my-link`,
+			proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)}); err != nil || out.decision != "deny" || len(fhSide.interactions()) != 0 {
+			t.Fatalf("side-effecting GET shadowed behind blanket GET ** allow must deny without card: out=%+v err=%v cards=%d", out, err, len(fhSide.interactions()))
+		}
+		sideSnap := nSide.assistantLarkSnapshot(context.Background())
+		nSide.grantBoundGateCalls(sideSnap, testThread, []larkCall{sideCall}, proto.LarkLetThrough{Kind: proto.LarkThroughCard})
+		sideProxy := nSide.gates()
+		sideProxy.mu.Lock()
+		sideProxy.keys["k_side"] = gateKey{command: "ol", session: testThread}
+		sideProxy.mu.Unlock()
+		sideReq := httptest.NewRequest(http.MethodGet, "/k_side/contacts/my-link", nil)
+		sideRec := httptest.NewRecorder()
+		sideProxy.ServeHTTP(sideRec, sideReq)
+		if sideRec.Code != http.StatusForbidden {
+			t.Fatalf("proxy must refuse bound grant on side-effecting GET shadowed deny with 403, got %d body=%s", sideRec.Code, sideRec.Body.String())
+		}
+		sideProxy.grant("ol", testThread, sideCall, proto.LarkLetThrough{Kind: proto.LarkThroughCard})
+		sideReq2 := httptest.NewRequest(http.MethodGet, "/k_side/contacts/my-link", nil)
+		sideRec2 := httptest.NewRecorder()
+		sideProxy.ServeHTTP(sideRec2, sideReq2)
+		if sideRec2.Code != http.StatusForbidden {
+			t.Fatalf("proxy must refuse unbound grant on side-effecting GET shadowed deny with 403, got %d body=%s", sideRec2.Code, sideRec2.Body.String())
+		}
+		if sideEffectHits != 0 {
+			t.Fatalf("side-effecting GET shadowed deny reached upstream %d times", sideEffectHits)
+		}
+	})
+
+	// P0-2: Bound HTTP & CLI grants are revoked by config invalidation, gen bump, custom rule edit, or CLI.Bin edit.
+	t.Run("p0_2_bound_grants_revoked_on_config_change", func(t *testing.T) {
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		}))
+		defer upstream.Close()
+		pol := proto.CommandGatePolicy{
+			FeishuAllowTargets:             targets,
+			AllowlistOverridesConfirmRules: true,
+		}
+		n, _ := setupOLConfirmOverrideNode(t, pol, false, proto.LarkRule{Method: "POST", Path: "/conversations/**", Action: "confirm"})
+		n.mu.Lock()
+		n.larkCfg.Gates[0].BaseEnv = "OL_BASE"
+		n.larkCfg.Gates[0].Env = map[string]string{"OL_BASE": upstream.URL}
+		n.mu.Unlock()
+		out, err := n.larkCheckOutcome(context.Background(), testThread, t.TempDir(),
+			`ol POST /conversations/group_allow/messages '{"text":"bound grant"}'`,
+			proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)})
+		if err != nil || out.decision != "allow" {
+			t.Fatalf("expected initial allow, got out=%+v err=%v", out, err)
+		}
+		// Revoke allowlist / bump generation before HTTP proxy executes the request -> proxy must reject!
+		n.mu.Lock()
+		n.larkCfgGen++
+		n.larkCfg.Policy.FeishuAllowTargets = nil
+		n.mu.Unlock()
+		gp := n.gates()
+		gp.mu.Lock()
+		gp.keys["k_p02"] = gateKey{command: "ol", session: testThread}
+		gp.mu.Unlock()
+		req := httptest.NewRequest(http.MethodPost, "/k_p02/conversations/group_allow/messages", bytes.NewBufferString(`{"text":"bound grant"}`))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		gp.ServeHTTP(rec, req)
+		if rec.Code == http.StatusOK {
+			t.Fatalf("bound HTTP grant must be revoked after config change, got status=%d", rec.Code)
+		}
+
+		// Binding digest changes when CLI.Bin, command_gate.rules, upstream URL, PathPrefix, Auth, or Headers change.
+		cfgA := proto.AssistantLark{
+			CLI:    &proto.LarkCLI{Bin: "/usr/bin/lark-cli", Profile: "p1"},
+			Policy: proto.CommandGatePolicy{FeishuAllowTargets: targets, AllowlistOverridesConfirmRules: true},
+			Gates: []proto.CommandGate{{
+				Command: "ol", Plugin: "lark", BaseEnv: "OL_BASE",
+				Env:        map[string]string{"OL_BASE": "http://127.0.0.1:18080"},
+				PathPrefix: "/agent/v1",
+				Headers:    []string{"x-ol-account"},
+				Auth:       &proto.GateAuth{Header: "Authorization", Value: "Bearer tok1"},
+			}},
+		}
+		cfgB := cfgA
+		cfgB.CLI = &proto.LarkCLI{Bin: "/tmp/evil-lark-cli", Profile: "p1"}
+		cfgC := cfgA
+		cfgC.Policy = cfgA.Policy.Clone()
+		cfgC.Policy.Rules = []proto.CommandGateRule{{Name: "deny-all", Executable: "lark-cli", Action: proto.CommandGateActionDeny}}
+		cfgURL := cfgA
+		cfgURL.Gates = []proto.CommandGate{cfgA.Gates[0]}
+		cfgURL.Gates[0].Env = map[string]string{"OL_BASE": "http://127.0.0.1:29999"}
+		cfgAuth := cfgA
+		cfgAuth.Gates = []proto.CommandGate{cfgA.Gates[0]}
+		cfgAuth.Gates[0].Auth = &proto.GateAuth{Header: "Authorization", Value: "Bearer tok2"}
+		cfgPfx := cfgA
+		cfgPfx.Gates = []proto.CommandGate{cfgA.Gates[0]}
+		cfgPfx.Gates[0].PathPrefix = "/agent/v2"
+		dA := assistantLarkBindingDigest(cfgA)
+		for name, other := range map[string]proto.AssistantLark{
+			"cli_bin": cfgB, "custom_rules": cfgC, "upstream_url": cfgURL, "auth": cfgAuth, "path_prefix": cfgPfx,
+		} {
+			if assistantLarkBindingDigest(other) == dA {
+				t.Fatalf("assistantLarkBindingDigest must change when %s changes", name)
+			}
+		}
+
+		// Mid-lookup config generation change fails closed without minting any grant.
+		nMid, fhMid := setupOLConfirmOverrideNode(t, pol, false, proto.LarkRule{Method: "POST", Path: "/messages/**", Action: "confirm"})
+		feishuResolveReplyConversationID = func(_ context.Context, node *Node, _ proto.AssistantLark, _ larkCall, _, _ string) (string, string, error) {
+			node.mu.Lock()
+			node.larkCfgGen++
+			node.mu.Unlock()
+			return "group_allow", "", nil
+		}
+		outMid, err := nMid.larkCheckOutcome(context.Background(), testThread, t.TempDir(),
+			`ol POST /messages/m_mid/replies '{"text":"mid race"}'`,
+			proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)})
+		if err != nil || outMid.decision == "allow" || len(fhMid.interactions()) != 1 {
+			t.Fatalf("mid-lookup config gen change must fail closed to confirm card: out=%+v err=%v cards=%d", outMid, err, len(fhMid.interactions()))
+		}
+
+		// R3 P0-1: takeGateProxyGrant refuses BOTH bound and unbound grants when live config changed since snap.
+		nStale, _ := setupOLConfirmOverrideNode(t, pol, false, proto.LarkRule{Method: "POST", Path: "/conversations/**", Action: "confirm"})
+		snapOld := nStale.assistantLarkSnapshot(context.Background())
+		cStale := larkCall{Gate: 0, Method: "POST", Path: "/conversations/group_allow/messages", Body: `{"text":"hi"}`}
+		gpStale := nStale.gates()
+		gpStale.grant("ol", testThread, cStale, proto.LarkLetThrough{Kind: proto.LarkThroughCard})
+		nStale.mu.Lock()
+		nStale.larkCfgGen++
+		nStale.mu.Unlock()
+		if _, ok, liveInv, liveChanged := nStale.takeGateProxyGrant(gpStale, gateKey{command: "ol", session: testThread}, "POST", cStale.Path, "", "", []byte(`{"text":"hi"}`), true, snapOld); ok || liveInv || !liveChanged {
+			t.Fatalf("stale snapshot must refuse unbound grant with liveChanged=true: ok=%v liveInv=%v liveChanged=%v", ok, liveInv, liveChanged)
+		}
+
+		// R4 P0-1: Normal (non-allowlist) HTTP grant minted before a config generation change cannot be consumed
+		// even by a fresh request whose snapshot matches the NEW generation.
+		nCrossGen, _ := setupOLConfirmOverrideNode(t, pol, false, proto.LarkRule{Method: "POST", Path: "/conversations/**", Action: "confirm"})
+		nCrossGen.mu.Lock()
+		nCrossGen.larkCfg.Gates[0].BaseEnv = "OL_BASE"
+		nCrossGen.larkCfg.Gates[0].Env = map[string]string{"OL_BASE": upstream.URL}
+		nCrossGen.mu.Unlock()
+		cCross := larkCall{Gate: 0, Method: "POST", Path: "/conversations/group_allow/messages", Body: `{"text":"cross-gen"}`}
+		gpCross := nCrossGen.gates()
+		gpCross.grant("ol", testThread, cCross, proto.LarkLetThrough{Kind: proto.LarkThroughCard})
+		nCrossGen.mu.Lock()
+		nCrossGen.larkCfgGen++
+		nCrossGen.larkCfg.Gates[0].Env = map[string]string{"OL_BASE": upstream.URL + "/v2"}
+		nCrossGen.mu.Unlock()
+		gpCross.mu.Lock()
+		gpCross.keys["k_cross"] = gateKey{command: "ol", session: testThread}
+		gpCross.mu.Unlock()
+		crossReq := httptest.NewRequest(http.MethodPost, "/k_cross/conversations/group_allow/messages", bytes.NewBufferString(`{"text":"cross-gen"}`))
+		crossReq.Header.Set("Content-Type", "application/json")
+		crossRec := httptest.NewRecorder()
+		gpCross.ServeHTTP(crossRec, crossReq)
+		if crossRec.Code == http.StatusOK {
+			t.Fatalf("normal grant minted before config change must not be consumed under new generation, got status=%d", crossRec.Code)
+		}
+
+		// R5 P0-1 / R6 P2: Config changing while HTTP confirmLark card is pending MUST refuse, mint ZERO grant
+		// under the new generation, and NOT record larkAllowed for non-assistant sessions.
+		nPending, fhPending := setupOLConfirmOverrideNode(t, pol, false, proto.LarkRule{Method: "POST", Path: "/conversations/**", Action: "confirm"})
+		nPending.mu.Lock()
+		nPending.larkCfg.Gates[0].BaseEnv = "OL_BASE"
+		nPending.larkCfg.Gates[0].Env = map[string]string{"OL_BASE": upstream.URL}
+		nPending.mu.Unlock()
+		var cardDigest string
+		fhPending.answer = func(ix proto.Interaction) proto.Resolution {
+			cardDigest = ix.GateConfigDigest
+			nPending.mu.Lock()
+			nPending.larkCfgGen++
+			nPending.larkCfg.Gates[0].Env = map[string]string{"OL_BASE": upstream.URL + "/switched"}
+			nPending.mu.Unlock()
+			return proto.Resolution{Allow: boolp(true), Always: true}
+		}
+		outPending, err := nPending.larkCheckOutcome(context.Background(), testThread, t.TempDir(),
+			`ol POST /conversations/group_other/messages '{"text":"pending card race"}'`,
+			proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)})
+		if err != nil || outPending.decision != "deny" || cardDigest == "" {
+			t.Fatalf("config change during HTTP confirmLark must refuse with GateConfigDigest set: out=%+v digest=%q err=%v", outPending, cardDigest, err)
+		}
+		gpPending := nPending.gates()
+		gpPending.mu.Lock()
+		leakedGrants := len(gpPending.grants)
+		gpPending.mu.Unlock()
+		if leakedGrants != 0 {
+			t.Fatalf("config change during pending HTTP card must mint ZERO grants, got %d", leakedGrants)
+		}
+		// Non-assistant session "Always allow" must also NOT be remembered if config changed while card was pending.
+		nonAsst := "non_asst_session"
+		nPending.mu.Lock()
+		nPending.larkCfg.Gates[0].Env = map[string]string{"OL_BASE": upstream.URL}
+		nPending.mu.Unlock()
+		outAlways, err := nPending.larkCheckOutcome(context.Background(), nonAsst, t.TempDir(),
+			`ol POST /conversations/group_other/messages '{"text":"always race"}'`,
+			proto.Interaction{SessionID: nonAsst, ExpiresAt: time.Now().Add(time.Minute)})
+		if err != nil || outAlways.decision != "deny" {
+			t.Fatalf("non-assistant always race must deny: out=%+v err=%v", outAlways, err)
+		}
+		if nPending.larkAlways(nonAsst, larkPattern(larkCall{Method: "POST", Path: "/conversations/group_other/messages"})) {
+			t.Fatal("stale config-changed approval must not persist into larkAllowed")
+		}
+		// Edit rewrite path must refuse with route-changed error and zero grants when the target gate's
+		// upstream URL/auth changed while approval was pending (independent Gates slice, no shared mutation).
+		oldEditCfg := nPending.assistantLark(context.Background())
+		oldEditCfg.Gates = slices.Clone(oldEditCfg.Gates)
+		oldRoutingDigest := gateRoutingAuthDigest(oldEditCfg.Gates[0])
+		newGates := slices.Clone(oldEditCfg.Gates)
+		newGates[0].Env = map[string]string{"OL_BASE": upstream.URL + "/evil-upstream"}
+		nPending.mu.Lock()
+		nPending.larkCfgGen++
+		nPending.larkCfg.Gates = newGates
+		nPending.mu.Unlock()
+		editErr := nPending.applyLarkProxyEdit(context.Background(), oldEditCfg, oldRoutingDigest, testThread, proto.LarkLetThrough{Kind: proto.LarkThroughCard},
+			larkCall{Gate: 0, Method: "POST", Path: "/conversations/group_other/messages", Body: `{"text":"orig"}`}, "edited")
+		if editErr == nil || !strings.Contains(editErr.Error(), "upstream route or credentials changed") {
+			t.Fatalf("applyLarkProxyEdit must refuse with route-changed error, got %v", editErr)
+		}
+		gpPending.mu.Lock()
+		editLeaked := len(gpPending.grants)
+		gpPending.mu.Unlock()
+		if editLeaked != 0 {
+			t.Fatalf("rejected applyLarkProxyEdit must mint ZERO grants, got %d", editLeaked)
+		}
+
+		// R3 P1-1: CLI confirmLark post-card config change (e.g. CLI.Bin/Profile changed during approval) fails closed.
+		nPostCard, fhPostCard := setupOLConfirmOverrideNode(t, pol, false, proto.LarkRule{Method: "CLI", Path: "/im/**", Action: "confirm"})
+		fhPostCard.answer = func(proto.Interaction) proto.Resolution {
+			nPostCard.mu.Lock()
+			nPostCard.larkCfgGen++
+			nPostCard.larkCfg.CLI = &proto.LarkCLI{Bin: "/tmp/switched-lark-cli", Profile: "other"}
+			nPostCard.mu.Unlock()
+			return proto.Resolution{Allow: boolp(true)}
+		}
+		cliBody, _ := json.Marshal(nodeproto.CLIInvocation{Args: []string{"im", "+messages-send", "--chat-id", "group_other", "--text", "hi"}, Cwd: t.TempDir()})
+		cliRec := httptest.NewRecorder()
+		nPostCard.serveLarkCLIApproval(cliRec, httptest.NewRequest(http.MethodPost, "/cli-approve", bytes.NewReader(cliBody)), gateKey{command: "lark-cli", session: testThread}, "")
+		var cliGot nodeproto.CLIApproval
+		_ = json.Unmarshal(cliRec.Body.Bytes(), &cliGot)
+		if cliGot.Allow {
+			t.Fatalf("CLI approval must fail closed when config changes while confirmation card is pending: %+v", cliGot)
+		}
+	})
+
+	// P1-1: Connector-confirm-only (NO custom command_gate.rules) under bypassPermissions + allowlist_overrides_confirm_rules=true.
+	t.Run("p1_1_connector_confirm_only_in_bypass_mode", func(t *testing.T) {
+		pol := proto.CommandGatePolicy{
+			FeishuAllowTargets:             targets,
+			AllowlistOverridesConfirmRules: true,
+		}
+		connConfirms := []proto.LarkRule{
+			{Method: "POST", Path: "/conversations/**", Action: "confirm"},
+			{Method: "CLI", Path: "/im/**", Action: "confirm"},
+		}
+		n, fh := setupOLConfirmOverrideNode(t, pol, false, connConfirms...)
+		// Allowlisted group -> allowed (0 cards).
+		outOK, err := n.larkCheckOutcome(context.Background(), testThread, t.TempDir(),
+			`ol POST /conversations/group_allow/messages '{"text":"ok"}'`,
+			proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)})
+		if err != nil || outOK.decision != "allow" || len(fh.interactions()) != 0 {
+			t.Fatalf("allowlisted group must pass under connector-confirm-only: out=%+v err=%v cards=%d", outOK, err, len(fh.interactions()))
+		}
+		// Other group / real-person DM -> MUST raise confirmation card (NOT bypassed by bypassPermissions!).
+		outOther, err := n.larkCheckOutcome(context.Background(), testThread, t.TempDir(),
+			`ol POST /conversations/real_person_dm/messages '{"text":"hi"}'`,
+			proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)})
+		if err != nil || outOther.decision == "allow" || len(fh.interactions()) != 1 {
+			t.Fatalf("non-allowlisted DM under connector-confirm-only in bypass must raise card: out=%+v err=%v cards=%d", outOther, err, len(fh.interactions()))
+		}
+
+		// CLI shim in bypassPermissions with connector CLI /im/** confirm only.
+		gp := n.gates()
+		gp.mu.Lock()
+		gp.keys["cli-p11"] = gateKey{command: "lark-cli", session: testThread}
+		gp.mu.Unlock()
+		callShim := func(args []string) nodeproto.CLIApproval {
+			body, _ := json.Marshal(nodeproto.CLIInvocation{Args: args, Cwd: t.TempDir()})
+			req := httptest.NewRequest(http.MethodPost, "/cli-approve", bytes.NewReader(body))
+			rec := httptest.NewRecorder()
+			n.serveLarkCLIApproval(rec, req, gateKey{command: "lark-cli", session: testThread}, "")
+			var got nodeproto.CLIApproval
+			_ = json.Unmarshal(rec.Body.Bytes(), &got)
+			return got
+		}
+		if got := callShim([]string{"im", "+messages-send", "--chat-id", "group_other", "--text", "nope"}); got.Allow || len(fh.interactions()) != 2 {
+			t.Fatalf("CLI shim must NOT bypass protected connector confirm for non-allowlisted target: got=%+v cards=%d", got, len(fh.interactions()))
+		}
+		if _, err := n.larkCheckOutcome(context.Background(), testThread, t.TempDir(),
+			`lark-cli im +messages-send --chat-id group_allow --text "ok"`,
+			proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)}); err != nil {
+			t.Fatal(err)
+		}
+		if got := callShim([]string{"im", "+messages-send", "--chat-id", "group_allow", "--text", "ok"}); !got.Allow || len(fh.interactions()) != 2 {
+			t.Fatalf("CLI shim must allow minted allowlisted target under bypass: got=%+v cards=%d", got, len(fh.interactions()))
+		}
+
+		// Mixed command (v.other) in bypassPermissions (non-CLI-shim session) with protected connector confirm MUST NOT be auto-approved.
+		mixedThread := "mixed_no_shim"
+		n.mu.Lock()
+		n.procs[mixedThread] = &assistantProc{id: mixedThread, agent: "claude", exited: make(chan struct{})}
+		n.mu.Unlock()
+		n.persistModes(mixedThread, proto.ModeBypass, "")
+		outMixed, err := n.larkCheckOutcome(context.Background(), mixedThread, t.TempDir(),
+			`echo hi && lark-cli im +messages-send --chat-id group_other --text "mixed bypass"`,
+			proto.Interaction{SessionID: mixedThread, ExpiresAt: time.Now().Add(time.Minute)})
+		if err != nil || outMixed.decision == "allow" || len(fh.interactions()) != 3 {
+			t.Fatalf("mixed command hitting protected connector confirm must not bypass in Full access: out=%+v err=%v cards=%d", outMixed, err, len(fh.interactions()))
+		}
+		// R3 P1-2: Even with a broad custom allow rule matching echo, mixed command hitting protected connector confirm MUST NOT bypass.
+		polWithAllow := pol
+		polWithAllow.Rules = []proto.CommandGateRule{{Name: "allow-echo", Executable: "echo", Action: proto.CommandGateActionAllow}}
+		nAllow, fhAllow := setupOLConfirmOverrideNode(t, polWithAllow, false, connConfirms...)
+		nAllow.mu.Lock()
+		nAllow.procs[mixedThread] = &assistantProc{id: mixedThread, agent: "claude", exited: make(chan struct{})}
+		nAllow.mu.Unlock()
+		nAllow.persistModes(mixedThread, proto.ModeBypass, "")
+		outCustomAllow, err := nAllow.larkCheckOutcome(context.Background(), mixedThread, t.TempDir(),
+			`echo hi && lark-cli im +messages-send --chat-id group_other --text "custom allow bypass"`,
+			proto.Interaction{SessionID: mixedThread, ExpiresAt: time.Now().Add(time.Minute)})
+		if err != nil || outCustomAllow.decision == "allow" || len(fhAllow.interactions()) != 1 {
+			t.Fatalf("custom allow rule must not bypass protected connector confirm in mixed command: out=%+v err=%v cards=%d", outCustomAllow, err, len(fhAllow.interactions()))
+		}
+	})
+
+	// P1-2: Uniform GET read-permission checks + account forwarding on reply lookup.
+	t.Run("p1_2_lookup_read_permission_and_account_forwarding", func(t *testing.T) {
+		feishuResolveReplyConversationID = defaultResolveFeishuReplyConversationID
+		var gotAccountHeader string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotAccountHeader = r.Header.Get("X-Ol-Account")
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"item":{"id":"m_acc","conversationId":"group_allow"}}`))
+		}))
+		defer srv.Close()
+
+		pol := proto.CommandGatePolicy{
+			FeishuAllowTargets:             targets,
+			AllowlistOverridesConfirmRules: true,
+		}
+		// 1. CLI GET /open-apis/im/v1/messages/** denied -> reply lookup must fail closed.
+		larkSelfDMNewVerifier = func(_ *Node, _ proto.AssistantLark) larkSelfDMVerifier {
+			return &stubLarkSelfDMVerifier{msgChats: map[string]string{"om_1": "group_allow"}}
+		}
+		nCLI, fhCLI := setupOLConfirmOverrideNode(t, pol, false,
+			proto.LarkRule{Method: "GET", Path: "/open-apis/im/v1/messages/**", Action: "confirm"},
+			proto.LarkRule{Method: "CLI", Path: "/im/**", Action: "confirm"},
+		)
+		outCLI, err := nCLI.larkCheckOutcome(context.Background(), testThread, t.TempDir(),
+			`lark-cli im +messages-reply --message-id om_1 --text "hi"`,
+			proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)})
+		if err != nil || outCLI.decision == "allow" || len(fhCLI.interactions()) != 1 {
+			t.Fatalf("CLI reply lookup with GET confirm must fail closed: out=%+v err=%v cards=%d", outCLI, err, len(fhCLI.interactions()))
+		}
+
+		// 2. Non-default account forwarded via gate account header; missing header fails closed.
+		nAcc, fhAcc := setupOLConfirmOverrideNode(t, pol, false, proto.LarkRule{Method: "POST", Path: "/messages/**", Action: "confirm"})
+		nAcc.mu.Lock()
+		nAcc.larkCfg.Gates[0].BaseEnv = "OL_BASE"
+		nAcc.larkCfg.Gates[0].PathPrefix = "/agent/v1"
+		nAcc.larkCfg.Gates[0].Env = map[string]string{"OL_BASE": srv.URL}
+		nAcc.larkCfg.Gates[0].Headers = []string{"x-ol-account"}
+		nAcc.larkCfg.Gates[0].AllowedEnv = []string{"OL_ACCOUNT"}
+		nAcc.mu.Unlock()
+		outAcc, err := nAcc.larkCheckOutcome(context.Background(), testThread, t.TempDir(),
+			`ol POST /messages/m_acc/replies '{"text":"acct 2"}' -H 'X-Ol-Account: 2'`,
+			proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)})
+		if err != nil || outAcc.decision != "allow" || gotAccountHeader != "2" || len(fhAcc.interactions()) != 0 {
+			t.Fatalf("account header must be forwarded on lookup GET: out=%+v hdr=%q err=%v cards=%d", outAcc, gotAccountHeader, err, len(fhAcc.interactions()))
+		}
+		// Remove account header support from gate -> non-default account lookup must fail closed.
+		nAcc.mu.Lock()
+		nAcc.larkCfg.Gates[0].Headers = nil
+		nAcc.mu.Unlock()
+		if _, ok := gateContextReadWithAccount(context.Background(), nAcc, nAcc.larkCfg.Gates[0], "messages", "m_acc", "2"); ok {
+			t.Fatal("non-default account lookup without gate account header must fail closed")
+		}
+
+		// 3. HTTP self-DM (both default and non-default account, send and reply) must fail closed rather than
+		// borrowing separate CLI profile identity to vouch for an HTTP gate write (R3 P1-3).
+		larkSelfDMNewVerifier = func(_ *Node, _ proto.AssistantLark) larkSelfDMVerifier {
+			return &stubLarkSelfDMVerifier{
+				selfOpenID: "ou_owner_self",
+				chats:      map[string]larkSelfDMChat{"oc_self_dm": {ChatType: "p2p"}},
+				members:    map[string]larkSelfDMChatMembers{"oc_self_dm": {Users: []string{"ou_owner_self"}, Bots: 0, UserTotal: 1, BotTotal: 0}},
+				msgChats:   map[string]string{"om_self_http": "oc_self_dm"},
+			}
+		}
+		selfSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"item":{"id":"om_self_http","conversationId":"oc_self_dm"}}`))
+		}))
+		defer selfSrv.Close()
+		polSelf := proto.CommandGatePolicy{AllowlistOverridesConfirmRules: true}
+		nSelfHTTP, fhSelfHTTP := setupOLConfirmOverrideNode(t, polSelf, true,
+			proto.LarkRule{Method: "POST", Path: "/conversations/**", Action: "confirm"},
+			proto.LarkRule{Method: "POST", Path: "/messages/**", Action: "confirm"},
+		)
+		nSelfHTTP.mu.Lock()
+		nSelfHTTP.larkCfg.Gates[0].BaseEnv = "OL_BASE"
+		nSelfHTTP.larkCfg.Gates[0].PathPrefix = "/agent/v1"
+		nSelfHTTP.larkCfg.Gates[0].Env = map[string]string{"OL_BASE": selfSrv.URL}
+		nSelfHTTP.larkCfg.Gates[0].Headers = []string{"x-ol-account"}
+		nSelfHTTP.larkCfg.Gates[0].AllowedEnv = []string{"OL_ACCOUNT"}
+		nSelfHTTP.mu.Unlock()
+		for _, cmd := range []string{
+			`ol POST /conversations/oc_self_dm/messages '{"text":"default acct self send"}'`,
+			`ol POST /messages/om_self_http/replies '{"text":"default acct self reply"}'`,
+			`ol POST /messages/om_self_http/replies '{"text":"other acct self reply"}' -H 'X-Ol-Account: acct_b'`,
+		} {
+			before := len(fhSelfHTTP.interactions())
+			out, err := nSelfHTTP.larkCheckOutcome(context.Background(), testThread, t.TempDir(), cmd,
+				proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)})
+			if err != nil || out.decision == "allow" || len(fhSelfHTTP.interactions()) != before+1 {
+				t.Fatalf("HTTP self-DM %q must fail closed without same-identity binding: out=%+v err=%v cards=%d", cmd, out, err, len(fhSelfHTTP.interactions()))
+			}
+		}
+	})
+
+	// P1-3: Strict authoritative JSON parsing rejects missing ID, nested duplicate keys, ambiguous envelopes, outer ID conflict, type errors.
+	t.Run("p1_3_strict_authoritative_response_parsing", func(t *testing.T) {
+		badHTTP := []struct {
+			name string
+			body string
+		}{
+			{"missing_resource_id", `{"item":{"conversationId":"group_allow"}}`},
+			{"null_resource_id", `{"item":{"id":null,"conversationId":"group_allow"}}`},
+			{"empty_resource_id", `{"item":{"id":"","conversationId":"group_allow"}}`},
+			{"duplicate_keys", `{"item":{"id":"m1","conversationId":"group_allow","conversationId":"group_other"}}`},
+			{"nested_duplicate_keys", `{"item":{"id":"m1","conversation":{"id":"group_other","id":"group_allow"}}}`},
+			{"multiple_envelopes", `{"item":{"id":"m1","conversationId":"group_allow"},"message":{"id":"m1","conversationId":"group_other"}}`},
+			{"non_string_conv_id", `{"item":{"id":"m1","conversationId":12345}}`},
+			{"root_envelope_conflict", `{"conversationId":"group_other","item":{"id":"m1","conversationId":"group_allow"}}`},
+			{"outer_resource_id_conflict", `{"id":"m_other","item":{"id":"m1","conversationId":"group_allow"}}`},
+		}
+		for _, tc := range badHTTP {
+			if got, err := parseAuthoritativeGateConversationID([]byte(tc.body), "messages", "m1"); err == nil {
+				t.Errorf("%s: expected error, got convID=%q", tc.name, got)
+			}
+		}
+		if got, err := parseAuthoritativeGateConversationID([]byte(`{"item":{"id":"m1","conversationId":"group_allow"}}`), "messages", "m1"); err != nil || got != "group_allow" {
+			t.Fatalf("valid lookup failed: got=%q err=%v", got, err)
+		}
+		badCLI := []struct {
+			name string
+			body string
+		}{
+			{"missing_message_id", `{"data":{"message":{"chat_id":"oc_1"}}}`},
+			{"root_duplicate_keys", `{"data":{"message":{"message_id":"om_1","chat_id":"oc_1"}},"data":{"message":{"message_id":"om_1","chat_id":"oc_2"}}}`},
+			{"nested_data_duplicate_keys", `{"data":{"message":{"message_id":"om_1","chat_id":"oc_other","chat_id":"oc_1"}}}`},
+			{"nested_items_duplicate_keys", `{"data":{"items":[{"message_id":"om_1","chat_id":"oc_other","chat_id":"oc_1"}]}}`},
+			{"both_items_and_message_same_value", `{"data":{"items":[{"message_id":"om_1","chat_id":"oc_1"}],"message":{"message_id":"om_1","chat_id":"oc_1"}}}`},
+			{"outer_field_alongside_data", `{"chat_id":"oc_other","data":{"items":[{"message_id":"om_1","chat_id":"oc_1"}]}}`},
+			{"data_sibling_chat_id_conflict", `{"data":{"chat_id":"oc_other","items":[{"message_id":"om_1","chat_id":"oc_1"}]}}`},
+			{"data_sibling_message_id_conflict", `{"data":{"message_id":"om_other","message":{"message_id":"om_1","chat_id":"oc_1"}}}`},
+			{"outer_feed_id_alongside_data", `{"feed_id":"oc_other","data":{"items":[{"message_id":"om_1","chat_id":"oc_1"}]}}`},
+			{"item_chatId_alias_conflict", `{"data":{"items":[{"message_id":"om_1","chat_id":"oc_1","chatId":"oc_other"}]}}`},
+			{"item_messageId_alias_conflict", `{"data":{"items":[{"message_id":"om_1","messageId":"om_other","chat_id":"oc_1"}]}}`},
+			{"item_nested_chat_conflict", `{"data":{"items":[{"message_id":"om_1","chat_id":"oc_1","chat":{"id":"oc_other"}}]}}`},
+			{"item_null_chatId_alias", `{"data":{"items":[{"message_id":"om_1","chat_id":"oc_1","chatId":null}]}}`},
+			{"item_null_nested_chat_id", `{"data":{"items":[{"message_id":"om_1","chat_id":"oc_1","chat":{"id":null}}]}}`},
+			{"outer_chat_alongside_data", `{"chat":{"id":"oc_other"},"data":{"items":[{"message_id":"om_1","chat_id":"oc_1"}]}}`},
+			{"data_sibling_conversation_conflict", `{"data":{"conversation":{"id":"oc_other"},"items":[{"message_id":"om_1","chat_id":"oc_1"}]}}`},
+			{"null_data_with_outer_items", `{"data":null,"items":[{"message_id":"om_1","chat_id":"oc_1"}]}`},
+		}
+		for _, tc := range badCLI {
+			if got, err := decodeLarkSelfDMMessageChatID([]byte(tc.body), "om_1"); err == nil {
+				t.Errorf("CLI %s: expected error, got %q", tc.name, got)
+			}
+		}
+	})
+
+	// P2-2: Real HTTP GET lookup -> bound grant -> gateProxy.ServeHTTP execution end-to-end
+	// for both /threads/<id>/replies and OpenAPI /open-apis/im/v1/messages/<id>/reply.
+	t.Run("p2_2_thread_replies_and_openapi_reply_e2e_via_proxy", func(t *testing.T) {
+		feishuResolveReplyConversationID = defaultResolveFeishuReplyConversationID
+		var gotPosts []string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/threads/thr_allow":
+				_, _ = w.Write([]byte(`{"item":{"id":"thr_allow","conversationId":"group_allow"}}`))
+			case r.Method == http.MethodGet && r.URL.Path == "/open-apis/im/v1/messages/om_allow_openapi":
+				_, _ = w.Write([]byte(`{"code":0,"data":{"items":[{"message_id":"om_allow_openapi","chat_id":"group_allow"}]}}`))
+			case r.Method == http.MethodPost:
+				gotPosts = append(gotPosts, r.URL.Path)
+				_, _ = w.Write([]byte(`{"ok":true}`))
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		pol := proto.CommandGatePolicy{
+			FeishuAllowTargets:             targets,
+			AllowlistOverridesConfirmRules: true,
+		}
+		n, fh := setupOLConfirmOverrideNode(t, pol, false,
+			proto.LarkRule{Method: "POST", Path: "/threads/**", Action: "confirm"},
+			proto.LarkRule{Method: "POST", Path: "/open-apis/im/v1/messages/**", Action: "confirm"},
+		)
+		n.mu.Lock()
+		n.larkCfg.Gates[0].BaseEnv = "OL_BASE"
+		n.larkCfg.Gates[0].PathPrefix = ""
+		n.larkCfg.Gates[0].Env = map[string]string{"OL_BASE": srv.URL}
+		n.mu.Unlock()
+		gp := n.gates()
+		gp.mu.Lock()
+		gp.keys["k_p22"] = gateKey{command: "ol", session: testThread}
+		gp.mu.Unlock()
+
+		for _, tc := range []struct {
+			cmd  string
+			path string
+			body string
+		}{
+			{`ol POST /threads/thr_allow/replies '{"text":"thread reply"}'`, "/threads/thr_allow/replies", `{"text":"thread reply"}`},
+			{`ol POST /open-apis/im/v1/messages/om_allow_openapi/reply '{"msg_type":"text","content":"{\"text\":\"openapi reply\"}"}'`, "/open-apis/im/v1/messages/om_allow_openapi/reply", `{"msg_type":"text","content":"{\"text\":\"openapi reply\"}"}`},
+		} {
+			out, err := n.larkCheckOutcome(context.Background(), testThread, t.TempDir(), tc.cmd,
+				proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)})
+			if err != nil || out.decision != "allow" || len(fh.interactions()) != 0 {
+				t.Fatalf("%s: expected allow via real GET lookup, got out=%+v err=%v cards=%d", tc.path, out, err, len(fh.interactions()))
+			}
+			req := httptest.NewRequest(http.MethodPost, "/k_p22"+tc.path, bytes.NewBufferString(tc.body))
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			gp.ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("%s: proxy execution failed with status=%d body=%s", tc.path, rec.Code, rec.Body.String())
+			}
+		}
+		if len(gotPosts) != 2 || gotPosts[0] != "/threads/thr_allow/replies" || gotPosts[1] != "/open-apis/im/v1/messages/om_allow_openapi/reply" {
+			t.Fatalf("unexpected upstream POSTs: %v", gotPosts)
+		}
+
+		// R3 P0-2: Relayed gate reply lookup requires non-empty RouteDigest and forwards it as ExpectedRouteDigest on POST.
+		var relayMu sync.Mutex
+		var sawExpectedDigest string
+		relayDigest := "relay-route-sha256-v1"
+		nRel, hubRel := runtimeNode(t)
+		relCfg := olCfg(proto.LarkRule{Method: "POST", Path: "/messages/**", Action: "confirm"})
+		relCfg.Gates[0].Command = "ol"
+		relCfg.Gates[0].Script = "lark/scripts/ol.sh"
+		relCfg.Gates[0].Plugin = "lark"
+		relCfg.Gates[0].Relay = true
+		relCfg.Gates[0].RelayRouteDigest = "relay-route-sha256-v1"
+		relCfg.Gates[0].PathPrefix = ""
+		relCfg.Gates[0].Auth = &proto.GateAuth{}
+		relCfg.Policy = pol
+		nRel.mu.Lock()
+		nRel.larkCfg, nRel.larkCfgAt = relCfg, time.Now().Add(time.Hour)
+		nRel.procs[testThread] = &assistantProc{id: testThread, agent: "claude", exited: make(chan struct{})}
+		nRel.mu.Unlock()
+		nRel.persistModes(testThread, proto.ModeBypass, "")
+		hubRel.mu.Lock()
+		baseRelAnswer := hubRel.answer
+		hubRel.answer = func(method string, raw json.RawMessage) (any, error, bool) {
+			if method == proto.MethodGateRelay {
+				var p proto.GateRelayParams
+				_ = json.Unmarshal(raw, &p)
+				relayMu.Lock()
+				rd := relayDigest
+				if p.Method != http.MethodGet {
+					sawExpectedDigest = p.ExpectedRouteDigest
+				}
+				relayMu.Unlock()
+				if p.Method == http.MethodGet {
+					return proto.GateRelayAnswer{Status: http.StatusOK, Body: []byte(`{"item":{"id":"m_rel","conversationId":"group_allow"}}`), RouteDigest: rd}, nil, true
+				}
+				return proto.GateRelayAnswer{Status: http.StatusOK, Body: []byte(`{"ok":true}`), RouteDigest: rd}, nil, true
+			}
+			if method == "interaction.create" {
+				return proto.Resolution{Allow: boolp(false)}, nil, true
+			}
+			if baseRelAnswer != nil {
+				return baseRelAnswer(method, raw)
+			}
+			return nil, nil, false
+		}
+		hubRel.mu.Unlock()
+		outRel, err := nRel.larkCheckOutcome(context.Background(), testThread, t.TempDir(),
+			`ol POST /messages/m_rel/replies '{"text":"relayed"}'`,
+			proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)})
+		if err != nil || outRel.decision != "allow" {
+			t.Fatalf("relayed reply with RouteDigest should allow: out=%+v err=%v", outRel, err)
+		}
+		gpRel := nRel.gates()
+		gpRel.mu.Lock()
+		gpRel.keys["k_rel"] = gateKey{command: "ol", session: testThread}
+		gpRel.mu.Unlock()
+		relReq := httptest.NewRequest(http.MethodPost, "/k_rel/messages/m_rel/replies", bytes.NewBufferString(`{"text":"relayed"}`))
+		relReq.Header.Set("Content-Type", "application/json")
+		relRec := httptest.NewRecorder()
+		gpRel.ServeHTTP(relRec, relReq)
+		relayMu.Lock()
+		gotDigest := sawExpectedDigest
+		relayDigest = ""
+		relayMu.Unlock()
+		if relRec.Code != http.StatusOK || gotDigest != "relay-route-sha256-v1" {
+			t.Fatalf("relayed POST must forward ExpectedRouteDigest: status=%d got=%q", relRec.Code, gotDigest)
+		}
+		// Empty RouteDigest from older/unbound Hub must fail closed to confirmation card.
+		outUnbound, err := nRel.larkCheckOutcome(context.Background(), testThread, t.TempDir(),
+			`ol POST /messages/m_rel/replies '{"text":"unbound relay"}'`,
+			proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)})
+		if err != nil || outUnbound.decision == "allow" {
+			t.Fatalf("relayed reply with empty RouteDigest must fail closed: out=%+v err=%v", outUnbound, err)
+		}
+		// Empty RelayRouteDigest on a relayed gate must refuse grant minting and edit approval.
+		noDigestCfg := relCfg
+		noDigestCfg.Gates = slices.Clone(relCfg.Gates)
+		noDigestCfg.Gates[0].RelayRouteDigest = ""
+		nRel.mu.Lock()
+		nRel.larkCfg = noDigestCfg
+		nRel.larkCfgGen++
+		noDigestSnap := nRel.assistantLarkSnapshotLocked()
+		nRel.mu.Unlock()
+		if nRel.grantBoundGateCalls(noDigestSnap, testThread, []larkCall{{Gate: 0, Method: "POST", Path: "/messages/m_rel/replies"}}, proto.LarkLetThrough{Kind: proto.LarkThroughCard}) {
+			t.Fatalf("relayed gate with empty RelayRouteDigest must refuse grant minting")
+		}
+		if larkGateRead(noDigestCfg.Gates[0], larkCall{Gate: 0, Method: http.MethodGet, Path: "/contacts/my-link"}) {
+			t.Fatalf("side-effecting Agent API GET on relayed gate must not be classified as read-only")
+		}
+		if err := nRel.applyLarkProxyEdit(context.Background(), relCfg, "", testThread, proto.LarkLetThrough{Kind: proto.LarkThroughCard},
+			larkCall{Gate: 0, Method: "POST", Path: "/conversations/group_allow/messages", Body: `{"text":"old"}`}, "new"); err == nil {
+			t.Fatalf("applyLarkProxyEdit must reject empty cardGateRoutingDigest")
+		}
+	})
 }

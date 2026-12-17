@@ -131,6 +131,7 @@ type Settings struct {
 	ApprovalInlinePreviewMaxChars *int   `json:"approval_inline_preview_max_chars,omitempty"`
 	LarkSelfDMAutoApprove         *bool  `json:"lark_self_dm_auto_approve,omitempty"`
 	ApprovalMirrorExcludeInternal *bool  `json:"approval_mirror_exclude_internal,omitempty"`
+	AutoApproveTodoComplete       *bool  `json:"auto_approve_todo_complete,omitempty"`
 	BranchDefaultPermissionMode   string `json:"branch_default_permission_mode,omitempty"`
 	// ApprovalMirrorTools replaces the write-tool allowlist for new main-conversation and direct-bot
 	// copies. Nil uses the default; an empty list disables both routes. Existing copies still finish.
@@ -1251,6 +1252,7 @@ type assistantView struct {
 	ApprovalMirrorMain            bool     `json:"approval_mirror_main"`
 	LarkSelfDMAutoApprove         bool     `json:"lark_self_dm_auto_approve"`
 	ApprovalMirrorExcludeInternal bool     `json:"approval_mirror_exclude_internal"`
+	AutoApproveTodoComplete       bool     `json:"auto_approve_todo_complete"`
 	BranchDefaultPermissionMode   string   `json:"branch_default_permission_mode,omitempty"`
 	ApprovalMirrorTools           []string `json:"approval_mirror_tools"`
 	IdleAutoCompact               bool     `json:"idle_auto_compact"`
@@ -1456,6 +1458,7 @@ func (s *Service) viewWithSettingsAndTopics(ctx context.Context, v Settings, wit
 		ApprovalInlinePreviewMaxChars: proto.ApprovalInlinePreviewMaxChars(v.ApprovalInlinePreviewMaxChars),
 		LarkSelfDMAutoApprove:         v.LarkSelfDMAutoApprove != nil && *v.LarkSelfDMAutoApprove,
 		ApprovalMirrorExcludeInternal: s.approvalMirrorExcludeInternalOn(ctx, v),
+		AutoApproveTodoComplete:       settings.EffectiveBool(v.AutoApproveTodoComplete, s.hello(ctx).Assistant.AutoApproveTodoComplete),
 		BranchDefaultPermissionMode:   cmp.Or(strings.TrimSpace(v.BranchDefaultPermissionMode), s.hello(ctx).Assistant.BranchDefaultPermissionMode),
 		ApprovalMirrorTools:           s.approvalMirrorToolNamesEffective(ctx, v),
 		StartRequestedTasks:           quietOn(v.StartRequestedTasks), RecordingDays: recordingAudioDaysOf(v), RecordingAudioDays: recordingAudioDaysOf(v),

@@ -296,6 +296,7 @@ func (p CommandGatePolicy) IsZero() bool {
 		!p.AllowInboxLocalReadOnlyBash &&
 		!p.RelaxAmbiguousScriptGate &&
 		p.FeishuAllowTargets.IsZero() &&
+		!p.AllowlistOverridesConfirmRules &&
 		!p.DisableBuiltinRules &&
 		len(p.DisabledBuiltinRules) == 0 &&
 		len(p.Rules) == 0
@@ -309,6 +310,7 @@ func (p CommandGatePolicy) Equal(other CommandGatePolicy) bool {
 		p.AllowInboxLocalReadOnlyBash != other.AllowInboxLocalReadOnlyBash ||
 		p.RelaxAmbiguousScriptGate != other.RelaxAmbiguousScriptGate ||
 		!p.FeishuAllowTargets.Equal(other.FeishuAllowTargets) ||
+		p.AllowlistOverridesConfirmRules != other.AllowlistOverridesConfirmRules ||
 		p.DisableBuiltinRules != other.DisableBuiltinRules ||
 		!slices.Equal(p.DisabledBuiltinRules, other.DisabledBuiltinRules) ||
 		len(p.Rules) != len(other.Rules) {

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/autonomy"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	taskview "github.com/nwverse/persona/server/internal/assistant/task/projection"
 	"github.com/nwverse/persona/server/internal/assistant/todo/projection"
@@ -764,35 +765,35 @@ func (s *Service) todoRunCards(want map[string]map[string]bool) map[[2]string][]
 	return cards
 }
 
-// todoRunSessions are those of machine's sessions whose id is in want, each as the apps get it: the node's rows read
-// as listedSession reads one, and for one the node no longer lists, the archive's row (archivedRow), which reads as
-// offline as in the machine's whole list. Neither the computer's other sessions nor its archive's months of records
-// are copied: a list read is on every GET /api/v1/todos. Without the fleet in this process, from the node's whole list
-// (sessions). An error when the computer is not there or does not answer.
 func (s *Service) todoRunSessions(ctx context.Context, machine string, want map[string]bool) ([]proto.Session, error) {
+	return s.todoRunSessionsOpt(ctx, machine, want, false)
+}
+
+func (s *Service) todoRunSessionsOpt(ctx context.Context, machine string, want map[string]bool, strictArchive bool) ([]proto.Session, error) {
 	if !s.fleetOn() || machine == DeviceAll {
 		list, err := s.sessions(ctx, machine)
 		if err != nil {
 			return nil, err
 		}
-		kept := make([]proto.Session, 0, len(want))
-		for i := range list {
-			if want[list[i].SessionID] {
-				kept = append(kept, list[i])
-			}
-		}
-		return kept, nil
+		return autonomy.FilterWantedSessions(list, want), nil
 	}
 	m, ok := s.fleetMachine(machine)
 	if !ok {
-		return nil, ErrNoDevice // as sessions.list says
+		return nil, ErrNoDevice
 	}
-	mark := s.archiveMark()
-	rows, _ := s.nodeSessionsWhere(m.ID, func(c *proto.Session) bool { return want[c.SessionID] })
-	list, err := s.archivedListed(ctx, m.ID, s.decorateInventory(m.ID, rows, false), mark)
-	if err != nil {
+	rows, invOK := s.devs.SessionsWhere(m.ID, func(c *proto.Session) bool { return want[c.SessionID] })
+	if strictArchive && !invOK {
+		return nil, ErrNoDevice
+	}
+	var archErr error
+	noteErr := func(err error) {
 		rejectTodoListCache(ctx)
 		s.logf("load agent archives: %v", err)
+		archErr = err
+	}
+	list, err := s.archivedListed(ctx, m.ID, s.decorateInventory(m.ID, rows, false), s.archiveMark())
+	if err != nil {
+		noteErr(err)
 	}
 	if len(list) < len(want) {
 		listed := make(map[string]bool, len(list))
@@ -805,13 +806,15 @@ func (s *Service) todoRunSessions(ctx context.Context, machine string, want map[
 			}
 			row, found, err := s.archivedRow(ctx, m.ID, sid)
 			if err != nil {
-				rejectTodoListCache(ctx)
-				s.logf("load agent archives: %v", err)
+				noteErr(err)
 			}
 			if found {
 				list = append(list, row)
 			}
 		}
+	}
+	if strictArchive && archErr != nil {
+		return nil, archErr
 	}
 	return s.deletionRows(ctx, machine, list, false), nil
 }

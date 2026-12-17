@@ -929,6 +929,41 @@ func matchCommandGateRules(rules []proto.CommandGateRule, req commandGateRuleReq
 	return customRuleVerdict{}, false
 }
 
+// matchAllTighteningCommandGateRules returns every matching deny or confirm verdict across rules
+// (without stopping at the first confirm). Used when evaluating allowlist_overrides_confirm_rules
+// so an earlier Feishu confirm rule can never shadow a later deny or non-Feishu confirm rule.
+// Returns ok=false if rule compilation fails (fail-closed).
+func matchAllTighteningCommandGateRules(rules []proto.CommandGateRule, req commandGateRuleRequest) ([]customRuleVerdict, bool) {
+	if len(rules) == 0 {
+		return nil, true
+	}
+	compiled, err := sharedCommandGateRuleCache.getOrCompile(rules)
+	if err != nil || compiled == nil {
+		return nil, false
+	}
+	ambientPath := req.pathEnv
+	if ambientPath == "" {
+		ambientPath = os.Getenv("PATH")
+	}
+	inv := extractCustomRuleInvocations(req.rawCommand, ambientPath)
+	effectiveMode := req.permissionMode
+	if effectiveMode == "" {
+		effectiveMode = proto.ModeDefault
+	}
+	pathCache := make(map[bareExecLookupKey]string)
+	var out []customRuleVerdict
+	for i := range compiled.rules {
+		cr := &compiled.rules[i]
+		if cr.rule.Action == proto.CommandGateActionAllow {
+			continue
+		}
+		if verdict, matched := cr.matchVerdict(req, effectiveMode, inv, pathCache); matched {
+			out = append(out, verdict)
+		}
+	}
+	return out, true
+}
+
 type criterionOutcome struct {
 	matched      bool
 	conservative bool

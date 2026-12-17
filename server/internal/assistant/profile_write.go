@@ -120,7 +120,7 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		apierr.Write(w, http.StatusBadRequest, i18n.Err("assistant-schedule.bad_permission_mode", i18n.Args{"mode": strconv.Quote(in.DefaultPermissionMode)}))
 		return
 	}
-	if (in.AllowOralOutsideDecisionSettle != nil || in.AskTodoTTLHours != nil || in.AskTodoCloseOnProgress != nil || in.AskTodoSupersedeSameRoot != nil || in.PreserveQuestionReplies != nil || in.BranchAskUserMode != "" || in.BranchAskUserGuidance != nil || in.Permission != nil || in.WorkGuide != nil || in.PromptRuntimeSlim != nil || in.ConversationTopicsContext != nil || in.ConversationTopicsAuto != nil ||
+	if (in.AutoApproveTodoComplete != nil || jsonHasKey(raw, "auto_approve_todo_complete") || in.AllowOralOutsideDecisionSettle != nil || in.AskTodoTTLHours != nil || in.AskTodoCloseOnProgress != nil || in.AskTodoSupersedeSameRoot != nil || in.PreserveQuestionReplies != nil || in.BranchAskUserMode != "" || in.BranchAskUserGuidance != nil || in.Permission != nil || in.WorkGuide != nil || in.PromptRuntimeSlim != nil || in.ConversationTopicsContext != nil || in.ConversationTopicsAuto != nil ||
 		in.TodosV2 != nil || in.RestartAutoResume != nil || in.TasksKernel != nil || jsonHasKey(raw, "tasks_kernel") || in.SettingsV2.isSet() ||
 		in.TodosV2AutoSeen != "" || in.TodosV2PendingReviewSLAHours != nil ||
 		in.TodosV2CanWaitSLAHours != nil || in.TodosV2FoldChildren != nil ||
@@ -644,6 +644,9 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		if jsonHasKey(raw, "approval_mirror_exclude_internal") {
 			v.ApprovalMirrorExcludeInternal = in.ApprovalMirrorExcludeInternal
+		}
+		if jsonHasKey(raw, "auto_approve_todo_complete") {
+			v.AutoApproveTodoComplete = in.AutoApproveTodoComplete
 		}
 		if jsonHasKey(raw, "branch_default_permission_mode") {
 			v.BranchDefaultPermissionMode = strings.TrimSpace(in.BranchDefaultPermissionMode)

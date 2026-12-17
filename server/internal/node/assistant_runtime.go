@@ -1264,7 +1264,7 @@ func (n *Node) assistantGateTool(ctx context.Context, g *proto.CommandGate, sess
 		if card.InteractionID == "" {
 			card.InteractionID = ix.ID
 		}
-		if err := n.applyLarkProxyEdit(ctx, cfg, session, card, call, out.editedText); err != nil {
+		if err := n.applyLarkProxyEdit(ctx, cfg, out.cardGateRoutingDigest, session, card, call, out.editedText); err != nil {
 			return proto.TextResult("没有执行："+err.Error(), true)
 		}
 	}

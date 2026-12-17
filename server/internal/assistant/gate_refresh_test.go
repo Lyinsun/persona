@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/bus"
@@ -125,19 +126,15 @@ func TestAssistantLarkInjectsPolicyAndForwardsToOtherMachine(t *testing.T) {
 
 func TestOwnConfigAndSettingsBranchPermissionAndMirrorExcludeInternal(t *testing.T) {
 	dir := t.TempDir()
-	cfgFile := filepath.Join(dir, "manager.json")
-	if err := os.WriteFile(cfgFile, []byte(`{"assistant":{"branch_default_permission_mode":"bypassPermissions","approval_mirror_exclude_internal":true}}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	cfgFile, badFile := filepath.Join(dir, "manager.json"), filepath.Join(dir, "bad.json")
+	_ = os.WriteFile(cfgFile, []byte(`{"assistant":{"branch_default_permission_mode":"bypassPermissions","approval_mirror_exclude_internal":true,"auto_approve_todo_complete":true}}`), 0o600)
 	cfg, err := readOwnConfig(cfgFile)
 	if err != nil {
 		t.Fatalf("readOwnConfig: %v", err)
 	}
-	h := cfg.over(Hello{})
-	if h.Assistant.BranchDefaultPermissionMode != proto.ModeBypass || !h.Assistant.ApprovalMirrorExcludeInternal {
+	if h := cfg.over(Hello{}); h.Assistant.BranchDefaultPermissionMode != proto.ModeBypass || !h.Assistant.ApprovalMirrorExcludeInternal || !h.Assistant.AutoApproveTodoComplete {
 		t.Fatalf("unexpected own config: %+v", h.Assistant)
 	}
-	badFile := filepath.Join(dir, "bad.json")
 	_ = os.WriteFile(badFile, []byte(`{"assistant":{"branch_default_permission_mode":"yoloMode"}}`), 0o600)
 	if _, err := readOwnConfig(badFile); err == nil {
 		t.Fatal("expected error for invalid branch_default_permission_mode")
@@ -148,24 +145,36 @@ func TestOwnConfigAndSettingsBranchPermissionAndMirrorExcludeInternal(t *testing
 	if !s.approvalMirrorToolAllowed(ctx, proto.Interaction{ToolName: "schedule_routine", Kind: proto.IxPermission}) {
 		t.Fatal("default off must keep schedule_routine mirrored")
 	}
-	req := httptest.NewRequest(http.MethodPut, "/api/v1/assistant", bytes.NewBufferString(`{"approval_mirror_exclude_internal":true,"supervised_tasks_quiet_unread":true,"branch_default_permission_mode":"bypassPermissions"}`))
-	req.Header.Set("Content-Type", "application/json")
-	rec := httptest.NewRecorder()
-	s.putSettings(rec, req)
+	putMgr := func(path, hdr, body string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodPut, path, bytes.NewBufferString(body))
+		r.Header.Set("Content-Type", "application/json")
+		if hdr != "" {
+			r.Header.Set("X-Persona-Manager", hdr)
+		}
+		w := httptest.NewRecorder()
+		s.putSettings(w, r)
+		return w
+	}
+	for _, tc := range []struct {
+		path, hdr, body string
+		want            int
+	}{
+		{"/api/v1/assistant", "", `{"auto_approve_todo_complete":true}`, http.StatusBadRequest},
+		{"/api/v1/assistant", "wrong-mgr", `{"auto_approve_todo_complete":true}`, http.StatusForbidden},
+		{"/api/v1/assistant?manager=wrong-mgr", s.managerIdentity(), `{"auto_approve_todo_complete":true}`, http.StatusBadRequest},
+		{"/api/v1/assistant", "", `{"branch_default_permission_mode":"invalid"}`, http.StatusBadRequest},
+	} {
+		if w := putMgr(tc.path, tc.hdr, tc.body); w.Code != tc.want {
+			t.Fatalf("put %s hdr=%q status=%d, want %d", tc.path, tc.hdr, w.Code, tc.want)
+		}
+	}
+	rec := putMgr("/api/v1/assistant", s.managerIdentity(), `{"approval_mirror_exclude_internal":true,"auto_approve_todo_complete":true,"supervised_tasks_quiet_unread":true,"branch_default_permission_mode":"bypassPermissions"}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("PUT status=%d body=%s", rec.Code, rec.Body.String())
 	}
-	var view struct {
-		ApprovalMirrorExcludeInternal bool     `json:"approval_mirror_exclude_internal"`
-		SupervisedTasksQuietUnread    bool     `json:"supervised_tasks_quiet_unread"`
-		BranchDefaultPermissionMode   string   `json:"branch_default_permission_mode"`
-		ApprovalMirrorTools           []string `json:"approval_mirror_tools"`
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &view); err != nil {
-		t.Fatal(err)
-	}
-	if !view.ApprovalMirrorExcludeInternal || !view.SupervisedTasksQuietUnread || view.BranchDefaultPermissionMode != proto.ModeBypass {
-		t.Fatalf("unexpected persisted view: %+v", view)
+	var view assistantView
+	if err := json.Unmarshal(rec.Body.Bytes(), &view); err != nil || !view.ApprovalMirrorExcludeInternal || !view.AutoApproveTodoComplete || !view.SupervisedTasksQuietUnread || view.BranchDefaultPermissionMode != proto.ModeBypass {
+		t.Fatalf("unexpected persisted view: err=%v view=%+v", err, view)
 	}
 	for _, tool := range []string{"schedule_routine", "schedule_followup", "todo_complete", "todo_create", "todo_update", "watch_source", "kb_update", "agent_start"} {
 		if slices.Contains(view.ApprovalMirrorTools, tool) || s.approvalMirrorToolAllowed(ctx, proto.Interaction{ToolName: tool, Kind: proto.IxPermission, WriteOperation: true}) {
@@ -177,23 +186,95 @@ func TestOwnConfigAndSettingsBranchPermissionAndMirrorExcludeInternal(t *testing
 			t.Errorf("tool %q must remain mirrored", keep)
 		}
 	}
-	badRec := httptest.NewRecorder()
-	s.putSettings(badRec, httptest.NewRequest(http.MethodPut, "/api/v1/assistant", bytes.NewBufferString(`{"branch_default_permission_mode":"invalid"}`)))
-	if badRec.Code != http.StatusBadRequest {
-		t.Fatalf("invalid branch_default_permission_mode status=%d, want 400", badRec.Code)
-	}
 	// JSON null clears personal override so manager.json default inheritance resumes.
 	fh := &fakeHub{}
-	fh.hello.Assistant.ApprovalMirrorExcludeInternal = true
+	fh.hello.Assistant.ApprovalMirrorExcludeInternal, fh.hello.Assistant.AutoApproveTodoComplete = true, true
 	s.hub = fh
-	s.putSettings(httptest.NewRecorder(), httptest.NewRequest(http.MethodPut, "/api/v1/assistant", bytes.NewBufferString(`{"approval_mirror_exclude_internal":false}`)))
-	if s.approvalMirrorExcludeInternalOn(ctx, s.settings(ctx)) {
-		t.Fatal("explicit personal false must override manager default true")
+	for _, tc := range []struct {
+		body    string
+		wantPtr *bool
+		wantEff bool
+	}{
+		{`{"approval_mirror_exclude_internal":false,"auto_approve_todo_complete":false}`, new(false), false},
+		{`{"auto_approve_todo_complete":true}`, new(true), true},
+		{`{"approval_mirror_exclude_internal":null,"auto_approve_todo_complete":null}`, nil, true},
+	} {
+		if w := putMgr("/api/v1/assistant", s.managerIdentity(), tc.body); w.Code != http.StatusOK {
+			t.Fatalf("put %s status=%d", tc.body, w.Code)
+		}
+		s.prefs.mu.Lock()
+		s.prefs.cached = nil
+		s.prefs.mu.Unlock()
+		v := s.settings(ctx)
+		eff := s.viewWithSettings(ctx, v, false).AutoApproveTodoComplete
+		if (tc.wantPtr == nil) != (v.AutoApproveTodoComplete == nil) || (tc.wantPtr != nil && *v.AutoApproveTodoComplete != *tc.wantPtr) || eff != tc.wantEff {
+			t.Fatalf("reload %s: ptr=%v eff=%v", tc.body, v.AutoApproveTodoComplete, eff)
+		}
 	}
-	clearRec := httptest.NewRecorder()
-	s.putSettings(clearRec, httptest.NewRequest(http.MethodPut, "/api/v1/assistant", bytes.NewBufferString(`{"approval_mirror_exclude_internal":null}`)))
-	if clearRec.Code != http.StatusOK || s.settings(ctx).ApprovalMirrorExcludeInternal != nil || !s.approvalMirrorExcludeInternalOn(ctx, s.settings(ctx)) {
-		t.Fatalf("null should clear override and resume manager default true: status=%d val=%v", clearRec.Code, s.settings(ctx).ApprovalMirrorExcludeInternal)
+	if s.settings(ctx).ApprovalMirrorExcludeInternal != nil || !s.approvalMirrorExcludeInternalOn(ctx, s.settings(ctx)) {
+		t.Fatal("null should clear approval_mirror_exclude_internal and resume manager default")
+	}
+}
+
+func TestAutoApproveTodoCompleteSkipsCardAndKeepsDeleteRedline(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	e := newTodoEnv(t, nil)
+	setSettings(t, e.s, func(v *Settings) { v.MachineID, v.Main = "server", "main_conv" })
+	e.f.setSessions("server", proto.Session{SessionID: "main_conv", MachineID: "server", Assistant: true}, proto.Session{SessionID: "aside_main", MachineID: "server", Assistant: true}, proto.Session{SessionID: "agent_live", MachineID: "server", Status: proto.StatusWorking, State: proto.StateWorking}, proto.Session{SessionID: "agent_off", MachineID: "server", Status: proto.StatusOffline, State: proto.StateOffline})
+	e.s.originSet(ctx, "server", "aside_main", OriginAside, "main_conv", "")
+	for _, td := range []Todo{
+		{ID: "t_live", Title: "Live task", Origin: "other_conv", Agents: []TodoAgent{{MachineID: "server", SessionID: "agent_live"}}},
+		{ID: "t_del", Title: "Delete me", Origin: "main_conv"},
+		{ID: "t_concern", Title: "Concern", Kind: "concern", Origin: "main_conv"},
+		{ID: "t_aside", Title: "Aside live", Origin: "main_conv", Agents: []TodoAgent{{MachineID: "server", SessionID: "agent_live"}}},
+		{ID: "t_unowned", Title: "Unowned live", Agents: []TodoAgent{{MachineID: "server", SessionID: "agent_live"}}},
+		{ID: "t_race", Title: "Race live", Origin: "main_conv", Agents: []TodoAgent{{MachineID: "server", SessionID: "agent_live"}}},
+		{ID: "t_multi", Title: "Multi machine", Origin: "main_conv", Agents: []TodoAgent{{MachineID: "server", SessionID: "agent_live"}, {MachineID: "missing_node", SessionID: "agent_x"}}},
+		{ID: "t_plain_race", Title: "Plain race", Origin: "main_conv"},
+		{ID: "t_wake_race", Title: "Wake race", Origin: "main_conv", Agents: []TodoAgent{{MachineID: "server", SessionID: "agent_off"}}},
+	} {
+		putTodo(e.s, td)
+	}
+	shown := make(chan proto.Interaction, 2)
+	expectCard := func(self, tool, id string) {
+		t.Helper()
+		go answerArchiveCard(t, e.s, false, shown)
+		if res, err := runJSON(t, e.s, self, tool, map[string]any{"id": id}); err != nil || !strings.Contains(res, "nothing changed") || (<-shown).ToolName != tool {
+			t.Fatalf("%s/%s(%s) must confirm: res=%q err=%v", self, tool, id, res, err)
+		}
+	}
+	// 1. Default false: todo_complete on a live-agent task still asks on phone.
+	expectCard("main_conv", "todo_complete", "t_live")
+	// 2. Opt-in true: main completes live-agent task directly (0 cards); concern, todo_delete, aside MCP, unowned, multi-machine error, and commit races all stay protected.
+	setSettings(t, e.s, func(v *Settings) { v.AutoApproveTodoComplete = new(true) })
+	if res, err := e.s.toolTodoDone(ctx, "server", "main_conv", "todo_complete", json.RawMessage(`{"id":"t_live"}`)); err != nil || !strings.HasPrefix(res, "Completed: ") || todoNow(e.s, "t_live").DoneAt == nil {
+		t.Fatalf("auto_approve_todo_complete=true should complete directly: res=%q err=%v", res, err)
+	}
+	if _, err := e.s.toolTodoDone(ctx, "server", "main_conv", "todo_complete", json.RawMessage(`{"id":"t_concern"}`)); err == nil || !strings.Contains(err.Error(), "concern") {
+		t.Fatalf("concern must stay refused: err=%v", err)
+	}
+	expectCard("main_conv", "todo_delete", "t_del")
+	expectCard("other_conv", "todo_complete", "t_unowned")
+	expectCard("main_conv", "todo_complete", "t_multi")
+	go answerArchiveCard(t, e.s, false, shown)
+	if res := e.s.Tool(ctx, ToolCall{MachineID: "server", SessionID: "aside_main", Name: "todo_complete", Arguments: json.RawMessage(`{"id":"t_aside"}`)}); !strings.Contains(toolText(res), "nothing changed") || (<-shown).ToolName != "todo_complete" {
+		t.Fatalf("main's aside must still confirm via MCP: %+v", res)
+	}
+	e.s.editWriteHook = func(id string) {
+		if id == "t_race" || id == "t_plain_race" {
+			cur := todoNow(e.s, id)
+			cur.Agents = append(cur.Agents, TodoAgent{MachineID: "server", SessionID: "agent_new"})
+			putTodo(e.s, cur)
+		}
+		if id == "t_wake_race" {
+			e.f.setSessions("server", proto.Session{SessionID: "agent_off", MachineID: "server", Status: proto.StatusWorking, State: proto.StateWorking})
+		}
+	}
+	for _, id := range []string{"t_race", "t_plain_race", "t_wake_race"} {
+		if _, err := e.s.toolTodoDone(ctx, "server", "main_conv", "todo_complete", json.RawMessage(`{"id":"`+id+`"}`)); err == nil || todoNow(e.s, id).DoneAt != nil {
+			t.Fatalf("%s: commit-time mutation must abort close: err=%v", id, err)
+		}
 	}
 }
 

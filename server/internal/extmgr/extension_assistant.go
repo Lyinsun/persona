@@ -351,6 +351,14 @@ func (ps *extensions) assistantGates(ctx context.Context, userRules func(connect
 			if len(gf.Env) > 0 {
 				g.Env = ps.assistantCredentials(ctx, p.Record.ID, a.ID, gf.Env)
 			}
+			if g.Relay {
+				if digest, ok := gateRelayRouteDigest(p.Record.ID, a.ID, g.Env[gf.SocketEnv], gf.RelayAuth(), g.Env); ok {
+					g.RelayRouteDigest = digest
+				}
+				if g.RelayRouteDigest == "" {
+					continue
+				}
+			}
 			out = append(out, g)
 		}
 	}

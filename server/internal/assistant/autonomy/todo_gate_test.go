@@ -189,3 +189,46 @@ type failingStore struct{}
 
 func (failingStore) Setting(context.Context, string, any) (bool, error) { return false, nil }
 func (failingStore) PutSetting(context.Context, string, any) error      { return errors.New("disk full") }
+
+func TestEvaluateAutoApproveTodoCompleteMatrix(t *testing.T) {
+	if ExplicitTodoOwner("", "", "s1") || ExplicitTodoOwner("sup", "s1", "s1") || !ExplicitTodoOwner("sup", "o", "sup") || !ExplicitTodoOwner("", "s1", "s1") {
+		t.Fatal("ExplicitTodoOwner ownership rules violated")
+	}
+	if !SameTodoAgentSlots([][4]string{TodoAgentSlot("m", "s", false, false)}, [][4]string{TodoAgentSlot("m", "s", false, false)}) ||
+		SameTodoAgentSlots([][4]string{TodoAgentSlot("m", "s", false, false)}, [][4]string{TodoAgentSlot("m", "s", true, false)}) {
+		t.Fatal("SameTodoAgentSlots mismatch")
+	}
+	base := NewAutoApproveTodoCompleteInput(true, "todo_complete", true, false, false, true, false, false, false, false, false)
+	cases := []struct {
+		name  string
+		mut   func(*AutoApproveTodoCompleteInput)
+		cross bool
+		wantN bool
+		wantA bool
+	}{
+		{"disabled_main", func(i *AutoApproveTodoCompleteInput) { i.enabled = false }, true, true, false},
+		{"enabled_main_active_agent", func(*AutoApproveTodoCompleteInput) {}, true, false, true},
+		{"enabled_main_mcp_prefixed", func(i *AutoApproveTodoCompleteInput) { i.tool = "mcp__persona__todo_complete" }, true, false, true},
+		{"enabled_leader_active_agent", func(i *AutoApproveTodoCompleteInput) { i.isMain, i.isLeader = false, true }, true, false, true},
+		{"enabled_explicit_owner_active_agent", func(i *AutoApproveTodoCompleteInput) { i.isMain, i.ownsTodo = false, true }, false, false, true},
+		{"enabled_unowned_ordinary_session_blocked", func(i *AutoApproveTodoCompleteInput) { i.isMain, i.ownsTodo = false, false }, false, true, false},
+		{"enabled_cross_session_without_agent_blocked", func(i *AutoApproveTodoCompleteInput) { i.hasActiveAgent = false }, true, true, false},
+		{"enabled_external_run_blocked", func(i *AutoApproveTodoCompleteInput) { i.hasExternalRun = true }, false, true, false},
+		{"enabled_agent_lookup_err_blocked", func(i *AutoApproveTodoCompleteInput) { i.agentLookupErr = true }, false, true, false},
+		{"enabled_todo_delete_always_blocked", func(i *AutoApproveTodoCompleteInput) { i.tool = "todo_delete" }, false, true, false},
+		{"enabled_todo_reopen_always_blocked", func(i *AutoApproveTodoCompleteInput) { i.tool = "todo_reopen" }, false, true, false},
+		{"enabled_target_private_blocked", func(i *AutoApproveTodoCompleteInput) { i.targetPrivate = true }, false, true, false},
+		{"enabled_caller_private_blocked", func(i *AutoApproveTodoCompleteInput) { i.callerPrivate = true }, false, true, false},
+		{"enabled_untrusted_caller_blocked", func(i *AutoApproveTodoCompleteInput) { i.untrustedCaller = true }, false, true, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			in := base
+			tc.mut(&in)
+			gotN, gotA := ResolveTodoCompleteConfirm(in, tc.cross)
+			if gotN != tc.wantN || gotA != tc.wantA {
+				t.Fatalf("ResolveTodoCompleteConfirm() = (%v, %v), want (%v, %v)", gotN, gotA, tc.wantN, tc.wantA)
+			}
+		})
+	}
+}

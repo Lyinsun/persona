@@ -14,6 +14,8 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/codereview"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
+	"github.com/nwverse/persona/server/internal/assistant/sessionauth"
+	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistant/tododir"
 	"github.com/nwverse/persona/server/internal/db"
@@ -825,13 +827,13 @@ func (s *Service) toolTodoDone(ctx context.Context, machine, self, name string, 
 		return "", fmt.Errorf("%s is a concern: it closes only when you report its outcome to the user with concern_report", t.ID)
 	}
 	approvalTool := "todo_reopen"
-	needsConfirm := todoHasWork(t)
+	needsConfirm, autoApproved := todoHasWork(t), false
 	if complete {
 		approvalTool = "todo_complete"
 		if err := s.taskCloseActivityError(ctx, t, now); err != nil {
 			return "", s.taskCloseToolError(ctx, err, taskCloseGuideComplete)
 		}
-		needsConfirm = s.todoCompleteNeedsConfirm(ctx, t, self)
+		needsConfirm, autoApproved = s.todoCompleteConfirmState(ctx, machine, t, self, nil, false)
 	}
 	if needsConfirm {
 		key := "assistant-todos.reopen_card"
@@ -845,7 +847,18 @@ func (s *Service) toolTodoDone(ctx context.Context, machine, self, name string, 
 	} else if ok, outcome, err := s.confirmOutbound(ctx, machine, self, approvalTool, "", t.Title, args); err != nil || !ok {
 		return todoNotAllowed(outcome, err)
 	}
-	out, err := s.editTodoWithCloseActivity(ctx, t.ID, db.TodoEdit{Done: &complete}, complete)
+	var commitCheck func(Todo) error
+	if complete && !needsConfirm {
+		origPriv := s.todoPolicyBlocked(ctx, s.canonical(machine), t)
+		commitCheck = func(live Todo) error {
+			stillNeeds, _ := s.todoCompleteConfirmState(ctx, machine, live, self, &t, autoApproved)
+			if live.isConcern() || (!origPriv && s.todoPolicyBlocked(ctx, s.canonical(machine), live)) || stillNeeds {
+				return errors.New("task state changed and now requires owner confirmation")
+			}
+			return nil
+		}
+	}
+	out, err := s.editTodoChecked(ctx, t.ID, db.TodoEdit{Done: &complete}, complete, todoBlockerBindings{}, commitCheck)
 	if err != nil {
 		return "", fmt.Errorf("the change could not be saved, nothing changed: %w", s.taskCloseToolError(ctx, err, taskCloseGuideComplete))
 	}
@@ -984,11 +997,41 @@ func (s *Service) todoManageGuard(ctx context.Context, hintMachine string) auton
 	}
 }
 
-// todoCompleteNeedsConfirm reports whether completing t from session self has a real side effect
-// requiring owner confirmation: crossing conversation ownership or closing work with a live or hanging
-// Agent or an active external run. Health-space outbound confirmation still runs via confirmOutbound.
-func (s *Service) todoCompleteNeedsConfirm(ctx context.Context, t Todo, self string) bool {
-	return todoCompleteCrossSession(t, self) || externalRunActive(t.ExternalRun) || s.todoHasActiveAgents(ctx, t)
+func activeTodoAgentSlots(agents []TodoAgent) (out [][4]string) {
+	for _, a := range agents {
+		if a.ReleasedAt == nil && a.DismissedAt == nil {
+			out = append(out, autonomy.TodoAgentSlot(a.MachineID, a.SessionID, false, false))
+		}
+	}
+	return out
+}
+
+func (s *Service) todoCompleteConfirmState(ctx context.Context, machine string, t Todo, self string, prev *Todo, prevActive bool) (bool, bool) {
+	var prevSlots [][4]string
+	if prev != nil {
+		prevSlots = activeTodoAgentSlots(prev.Agents)
+	}
+	activeAgent, agentErr, abort := autonomy.CheckTodoCompleteAgents(prev != nil, prevActive, activeTodoAgentSlots(t.Agents), prevSlots, func() (bool, bool) {
+		return s.todoActiveAgentsState(ctx, t)
+	})
+	if abort {
+		return true, false
+	}
+	v, canon := s.settings(ctx), s.canonical(machine)
+	_, guest, guestErr := s.guestOf(ctx, canon, self)
+	_, fromAside := ctx.Value(asideCallerKey{}).(asideCallerRef)
+	untrusted := fromAside || guest || guestErr != nil || s.isRoom(self) || s.isInboxAgent(self) || s.isInboxOrigin(ctx, canon, self, true) || isOutwardReader(ctx) || s.outwardReader(ctx, canon, self) || s.isInboxModelCall(ctx, canon, self, "") || s.isAsideModelCall(ctx, canon, self, "") || s.isPageRoutineConversation(ctx, canon, self)
+	if sess, ok := s.nodeSession(canon, self); !untrusted && ok {
+		untrusted = sess.Origin == OriginMeeting || (sess.Cwd != "" && (sessionauth.IsMeetingRoomCwd(sess.Cwd) || sessionauth.IsGuestCwd(sess.Cwd, "", "")))
+	}
+	leadM := s.directionMachine(ctx, v, self)
+	return autonomy.ResolveTodoCompleteConfirm(autonomy.NewAutoApproveTodoCompleteInput(
+		self != "" && settings.EffectiveBool(v.AutoApproveTodoComplete, s.hello(ctx).Assistant.AutoApproveTodoComplete), "todo_complete",
+		v.Main != "" && v.Main == self && s.sameMachine(canon, v.mainRouteMachine()),
+		s.isLeader(ctx, self) && s.validateSupervisorLead(ctx, self) == nil && (leadM == "" || s.sameMachine(canon, leadM)),
+		autonomy.ExplicitTodoOwner(supervisorOf(t), t.Origin, self), activeAgent, externalRunActive(t.ExternalRun), agentErr,
+		s.todoPolicyBlocked(ctx, canon, t), s.selfPolicy(ctx, self).ConfirmOutbound || s.sessionSpacePolicyBlocked(ctx, canon, self), untrusted,
+	), todoCompleteCrossSession(t, self))
 }
 
 func sortTodosByDue(list []Todo, loc *time.Location, boost ...bool) {
@@ -1004,12 +1047,7 @@ func sortTodosByDue(list []Todo, loc *time.Location, boost ...bool) {
 const toolTimeLayout = "2006-01-02 Mon 15:04"
 
 func todoLine(t Todo, now time.Time, loc *time.Location) string {
-	active := 0
-	for _, a := range t.Agents {
-		if a.ReleasedAt == nil && a.DismissedAt == nil {
-			active++
-		}
-	}
+	active := len(activeTodoAgentSlots(t.Agents))
 	var respKind, respName, extSrc, extRun, extStatus, reviewSuffix string
 	if t.Responsible != nil {
 		respKind, respName = t.Responsible.Kind, t.Responsible.Name

@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 
+	"github.com/nwverse/persona/server/internal/assistant/autonomy"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -37,64 +38,37 @@ func effectiveTodoItemType(t Todo, hasRepoLinks bool) string {
 }
 
 func todoHasTaskWork(t Todo, hasRepoLinks bool) bool {
-	return len(t.Agents) > 0 ||
-		t.PlanID != "" ||
-		t.PartOf != "" || len(t.After) > 0 || t.WaitingKind != "" ||
-		t.Origin != "" ||
-		hasRepoLinks ||
-		t.Kind == db.ItemTypeTask ||
-		(t.Supervision != nil && (len(t.Supervision.DoneWhen) > 0 || strings.TrimSpace(t.Supervision.Supervisor) != "")) ||
-		(t.Brief != nil && len(t.Brief.DoneWhen) > 0)
+	return len(t.Agents) > 0 || t.PlanID != "" || t.PartOf != "" || len(t.After) > 0 || t.WaitingKind != "" || t.Origin != "" || hasRepoLinks || t.Kind == db.ItemTypeTask ||
+		(t.Supervision != nil && (len(t.Supervision.DoneWhen) > 0 || strings.TrimSpace(t.Supervision.Supervisor) != "")) || (t.Brief != nil && len(t.Brief.DoneWhen) > 0)
 }
 
-// workspaceHasTaskWork also recognizes execution on rows marked personal by an older client.
 func workspaceHasTaskWork(t Todo, hasRepoLinks bool) bool {
 	return t.ItemType == db.ItemTypeTask || t.ExternalRun != nil || todoHasTaskWork(t, hasRepoLinks)
 }
 
-// populateTodoItemTypes fills listedTodo.ItemType for every row in list using the preloaded repository map.
-// Callers must invoke this only when todos_v2 is enabled so todos_v2=false omits item_type on the wire.
 func populateTodoItemTypes(list []listedTodo, reposByTodo map[string][]repository.TaskRepository) {
 	for i := range list {
 		list[i].ItemType = effectiveTodoItemType(list[i].Todo, len(reposByTodo[list[i].ID]) > 0)
 	}
 }
 
-// todoSessionActive reports whether session c is currently running/live (not offline, interrupted, or stopped).
-func todoSessionActive(c proto.Session) bool {
-	if c.Status == proto.StatusOffline || c.Status == proto.StatusInterrupted || c.State == proto.StateOffline {
-		return false
-	}
-	return c.ReadOnlyReason != "stopped" && !stoppedAgent(c)
+func (s *Service) todoHasActiveAgents(ctx context.Context, t Todo) bool {
+	active, lookupErr := s.todoActiveAgentsState(ctx, t)
+	return active || lookupErr
 }
 
-// todoHasActiveAgents reports whether completing t would stop or close any still-running linked Agent (#15758).
-// Released and dismissed agents do not count. If a machine with an unreleased linked agent cannot be reached,
-// this conservatively returns true so the owner is still asked to confirm.
-func (s *Service) todoHasActiveAgents(ctx context.Context, t Todo) bool {
-	want := map[string]map[string]bool{}
-	for _, a := range t.Agents {
-		if a.ReleasedAt != nil || a.DismissedAt != nil {
+func (s *Service) todoActiveAgentsState(ctx context.Context, t Todo) (active, lookupErr bool) {
+	for machine, ids := range autonomy.GroupAgentSessionsByMachine(activeTodoAgentSlots(t.Agents)) {
+		sessions, err := s.todoRunSessionsOpt(ctx, machine, ids, true)
+		if err != nil {
+			lookupErr = true
 			continue
 		}
-		if want[a.MachineID] == nil {
-			want[a.MachineID] = map[string]bool{}
-		}
-		want[a.MachineID][a.SessionID] = true
-	}
-	if len(want) == 0 {
-		return false
-	}
-	for machine, ids := range want {
-		sessions, err := s.todoRunSessions(ctx, machine, ids)
-		if err != nil {
-			return true
-		}
 		for _, c := range sessions {
-			if todoSessionActive(c) {
-				return true
+			if c.Status != proto.StatusOffline && c.Status != proto.StatusInterrupted && c.State != proto.StateOffline && c.ReadOnlyReason != "stopped" && !stoppedAgent(c) {
+				active = true
 			}
 		}
 	}
-	return false
+	return active, lookupErr
 }

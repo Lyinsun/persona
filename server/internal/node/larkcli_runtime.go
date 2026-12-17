@@ -60,10 +60,11 @@ func (n *Node) serveLarkCLIApproval(w http.ResponseWriter, r *http.Request, key 
 		http.Error(w, "invalid CLI arguments", http.StatusBadRequest)
 		return
 	}
-	cfg := n.assistantLark(r.Context())
+	snap := n.assistantLarkSnapshot(r.Context())
+	cfg := snap.cfg
 	reply := nodeproto.CLIApproval{}
 	defer func() { w.Header().Set("Content-Type", "application/json"); _ = json.NewEncoder(w).Encode(reply) }()
-	if n.assistantLarkInvalid() || cfg.CLI == nil || len(in.Args) == 0 {
+	if snap.invalid || cfg.CLI == nil || len(in.Args) == 0 {
 		return
 	}
 	c, reason, known := parseLarkCLIArgs(in.Args, n.larkCLIRisk(cfg), key.remote || n.isRemoteRuntimeSession(key.session), true)
@@ -85,7 +86,7 @@ func (n *Node) serveLarkCLIApproval(w http.ResponseWriter, r *http.Request, key 
 	if known {
 		decision = larkDecision(cfg, c)
 	}
-	if decision == "deny" {
+	if decision == "deny" || (known && larkHasAnyConnectorDeny(cfg, c)) {
 		reply.Reason = i18n.T(i18n.From(r.Context()), "node-larkgate.runtime_denied")
 		return
 	}
@@ -96,11 +97,14 @@ func (n *Node) serveLarkCLIApproval(w http.ResponseWriter, r *http.Request, key 
 	if confirmWrites && (!known || !larkCallRead(cfg.Gates, c)) {
 		decision = "confirm"
 	}
-	if bypass && origin != originInbox && decision != "allow" {
-		decision = "allow" // Full access means no approval cards (#25228); deny rules and Inbox limits refused above
+	if bypass && origin != originInbox && decision != "allow" && (!cfg.Policy.AllowlistOverridesConfirmRules || !larkHasProtectedConnectorConfirm(cfg, c)) {
+		decision = "allow" // Full access means no approval cards (#25228); deny rules, Inbox limits, and opt-in protected connector confirms stay enforced
 	}
-	if decision != "allow" && known && !confirmWrites && !guest && origin != originInbox && mode != proto.ModePlan && !larkExplicitConfirm(cfg, c) {
-		if n.takeCLIRuntimeGrant(key.session, c.Method, c.Path, c.Args) {
+	if decision != "allow" && known && !confirmWrites && !guest && origin != originInbox && mode != proto.ModePlan &&
+		(!larkHasProtectedConnectorConfirm(cfg, c) || cfg.Policy.AllowlistOverridesConfirmRules) {
+		if takenSnap, ok := n.takeCLIRuntimeGrant(key.session, c.Method, c.Path, c.Args, snap); ok {
+			snap = takenSnap
+			cfg = takenSnap.cfg
 			decision = "allow"
 		}
 	}
@@ -121,11 +125,22 @@ func (n *Node) serveLarkCLIApproval(w http.ResponseWriter, r *http.Request, key 
 		if known && !confirmWrites && !bypass && !c.isCLIResourceDownload() {
 			ix.AlwaysKeys = []string{"lark:" + larkPattern(c)}
 		}
-		out, err := n.confirmLark(r.Context(), key.session, ix, nil, confirmWrites, ix.ToolName)
+		out, err := n.confirmLark(r.Context(), snap, key.session, ix, nil, confirmWrites, ix.ToolName)
 		if err != nil || out.decision != "allow" {
 			reply.Reason = out.reason
 			return
 		}
+		liveSnap := n.assistantLarkSnapshot(r.Context())
+		if liveSnap.invalid || liveSnap.cfg.CLI == nil || liveSnap.gen != snap.gen || liveSnap.digest != snap.digest ||
+			(known && (larkDecision(liveSnap.cfg, c) == "deny" || larkHasAnyConnectorDeny(liveSnap.cfg, c))) {
+			reply.Reason = i18n.T(i18n.From(r.Context()), "node-larkgate.runtime_denied")
+			return
+		}
+		snap = liveSnap
+		cfg = liveSnap.cfg
+	}
+	if cfg.CLI == nil {
+		return
 	}
 	reply.Bin = n.larkCLIBin(cfg.CLI)
 	reply.Prefix = larkCLIProfile(cfg.CLI)

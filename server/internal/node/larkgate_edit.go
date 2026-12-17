@@ -47,7 +47,7 @@ func (n *Node) larkGateWithEdit(ctx context.Context, in hookInput, ix proto.Inte
 	if card.InteractionID == "" {
 		card.InteractionID = ix.ID
 	}
-	updated, err := n.applyLarkEdit(ctx, cfg, in.SessionID, card, a.Command, in.Cwd, call, span, out.editedText)
+	updated, err := n.applyLarkEdit(ctx, cfg, out.cardGateRoutingDigest, in.SessionID, card, a.Command, in.Cwd, call, span, out.editedText)
 	if err != nil {
 		return preToolDecision("deny", err.Error()), nil
 	}
@@ -165,9 +165,12 @@ func editableTextFields(body string) (map[string]json.RawMessage, string, bool) 
 	return fields, text, true
 }
 
-func (n *Node) applyLarkEdit(ctx context.Context, oldCfg proto.AssistantLark, session string, card proto.LarkLetThrough, command, cwd string, old larkCall, span larkBodySpan, edited string) (string, error) {
+func (n *Node) applyLarkEdit(ctx context.Context, oldCfg proto.AssistantLark, expectedRoutingDigest, session string, card proto.LarkLetThrough, command, cwd string, old larkCall, span larkBodySpan, edited string) (string, error) {
 	if old.Gate < 0 || old.Gate >= len(oldCfg.Gates) || oldCfg.Gates[old.Gate].Auth == nil {
 		return "", fmt.Errorf("the original command has no authenticated gate")
+	}
+	if expectedRoutingDigest == "" {
+		return "", fmt.Errorf("the card approval is missing a verified gate routing digest")
 	}
 	oldFields, originalText, rewrittenBody, err := buildEditedLarkBody(old.Body, edited)
 	if err != nil {
@@ -181,10 +184,20 @@ func (n *Node) applyLarkEdit(ctx context.Context, oldCfg proto.AssistantLark, se
 	}
 	command = updated
 	gateCmd := oldCfg.Gates[old.Gate].Command
-	freshCfg := n.assistantLark(ctx)
+	freshSnap := n.assistantLarkSnapshot(ctx)
+	if freshSnap.invalid || freshSnap.digest == "" {
+		return "", fmt.Errorf("the gate configuration is unavailable")
+	}
+	freshCfg := freshSnap.cfg
 	freshGate := slices.IndexFunc(freshCfg.Gates, func(g proto.CommandGate) bool { return g.Command == gateCmd && g.Auth != nil })
 	if freshGate < 0 {
 		return "", fmt.Errorf("the edited command has no authenticated gate")
+	}
+	if freshCfg.Gates[freshGate].Relay && freshCfg.Gates[freshGate].RelayRouteDigest == "" {
+		return "", fmt.Errorf("the relayed gate has no verified route digest")
+	}
+	if expectedRoutingDigest != gateRoutingAuthDigest(freshCfg.Gates[freshGate]) {
+		return "", fmt.Errorf("the gate's upstream route or credentials changed while approval was pending")
 	}
 	v := classifyLarkWith(command, freshCfg.Gates, cwd, n.larkCLIRisk(freshCfg), n.larkTrustedPATH(freshCfg))
 	if v.deny != "" || v.other || v.unparsed || v.unknown || v.unsure || len(v.calls) != 1 {
@@ -194,7 +207,7 @@ func (n *Node) applyLarkEdit(ctx context.Context, oldCfg proto.AssistantLark, se
 	if c.Gate != freshGate || c.Method != old.Method || c.Path != old.Path || c.Query != old.Query || c.CLI || c.relFile {
 		return "", fmt.Errorf("the edited command changed its tool, method, path or query")
 	}
-	if kind, _, _ := larkMessageTarget(c); larkDecision(freshCfg, c) == "deny" || kind == "" {
+	if kind, _, _ := larkMessageTarget(c); larkDecision(freshCfg, c) == "deny" || larkHasAnyConnectorDeny(freshCfg, c) || kind == "" {
 		return "", fmt.Errorf("the edited text is denied by the same gate")
 	}
 	if err := verifyEditedLarkBody(oldFields, c.Body, edited); err != nil {
@@ -203,7 +216,7 @@ func (n *Node) applyLarkEdit(ctx context.Context, oldCfg proto.AssistantLark, se
 	through := card
 	through.Kind = proto.LarkThroughCard
 	through.EditedFrom = originalText
-	if err := n.grantEdited(freshCfg, session, c, through); err != nil {
+	if err := n.grantEditedSnapshot(freshSnap, session, c, through); err != nil {
 		return "", err
 	}
 	return command, nil
@@ -213,9 +226,12 @@ func (n *Node) applyLarkEdit(ctx context.Context, oldCfg proto.AssistantLark, se
 // runtime whose permission response cannot rewrite tool_input. larkCheckOutcome never minted an unedited grant when
 // edited_text differed; when the runtime executes its unmodified original command, gateProxy matches the original
 // method, path, query and exact JSON body once and forwards the rewritten JSON body.
-func (n *Node) applyLarkProxyEdit(ctx context.Context, oldCfg proto.AssistantLark, session string, card proto.LarkLetThrough, old larkCall, edited string) error {
+func (n *Node) applyLarkProxyEdit(ctx context.Context, oldCfg proto.AssistantLark, expectedRoutingDigest, session string, card proto.LarkLetThrough, old larkCall, edited string) error {
 	if old.Gate < 0 || old.Gate >= len(oldCfg.Gates) || oldCfg.Gates[old.Gate].Auth == nil {
 		return fmt.Errorf("the original command has no authenticated gate")
+	}
+	if expectedRoutingDigest == "" {
+		return fmt.Errorf("the card approval is missing a verified gate routing digest")
 	}
 	oldFields, originalText, rewrittenBody, err := buildEditedLarkBody(old.Body, edited)
 	if err != nil {
@@ -225,15 +241,25 @@ func (n *Node) applyLarkProxyEdit(ctx context.Context, oldCfg proto.AssistantLar
 		return err
 	}
 	gateCmd := oldCfg.Gates[old.Gate].Command
-	freshCfg := n.assistantLark(ctx)
+	freshSnap := n.assistantLarkSnapshot(ctx)
+	if freshSnap.invalid || freshSnap.digest == "" {
+		return fmt.Errorf("the gate configuration is unavailable")
+	}
+	freshCfg := freshSnap.cfg
 	freshGate := slices.IndexFunc(freshCfg.Gates, func(g proto.CommandGate) bool { return g.Command == gateCmd && g.Auth != nil })
 	if freshGate < 0 {
 		return fmt.Errorf("the edited command has no authenticated gate")
 	}
+	if freshCfg.Gates[freshGate].Relay && freshCfg.Gates[freshGate].RelayRouteDigest == "" {
+		return fmt.Errorf("the relayed gate has no verified route digest")
+	}
+	if expectedRoutingDigest != gateRoutingAuthDigest(freshCfg.Gates[freshGate]) {
+		return fmt.Errorf("the gate's upstream route or credentials changed while approval was pending")
+	}
 	editedCall := old
 	editedCall.Gate = freshGate
 	editedCall.Body = string(rewrittenBody)
-	if kind, _, _ := larkMessageTarget(editedCall); larkDecision(freshCfg, editedCall) == "deny" || kind == "" {
+	if kind, _, _ := larkMessageTarget(editedCall); larkDecision(freshCfg, editedCall) == "deny" || larkHasAnyConnectorDeny(freshCfg, editedCall) || kind == "" {
 		return fmt.Errorf("the edited text is denied by the same gate")
 	}
 	pinnedOriginal := old
@@ -241,7 +267,7 @@ func (n *Node) applyLarkProxyEdit(ctx context.Context, oldCfg proto.AssistantLar
 	through := card
 	through.Kind = proto.LarkThroughCard
 	through.EditedFrom = originalText
-	return n.grantEditedWithRewrite(freshCfg, session, pinnedOriginal, rewrittenBody, through)
+	return n.grantEditedWithRewriteSnapshot(freshSnap, session, pinnedOriginal, rewrittenBody, through)
 }
 
 func buildEditedLarkBody(oldBody, edited string) (map[string]json.RawMessage, string, []byte, error) {
@@ -320,12 +346,24 @@ func editableSplice(command string, old larkCall, span larkBodySpan, body string
 // grantEdited always pins the exact JSON body, including when the edited text contains '$'. The ordinary grant path's
 // dynamic-body wildcard is deliberately not used here.
 func (n *Node) grantEdited(cfg proto.AssistantLark, session string, c larkCall, through proto.LarkLetThrough) error {
-	return n.grantEditedWithRewrite(cfg, session, c, nil, through)
+	n.mu.Lock()
+	snap := n.assistantLarkSnapshotLocked()
+	n.mu.Unlock()
+	snap.cfg = cfg
+	return n.grantEditedWithRewriteSnapshot(snap, session, c, nil, through)
 }
 
-func (n *Node) grantEditedWithRewrite(cfg proto.AssistantLark, session string, c larkCall, rewriteBody []byte, through proto.LarkLetThrough) error {
+func (n *Node) grantEditedSnapshot(snap assistantLarkSnapshot, session string, c larkCall, through proto.LarkLetThrough) error {
+	return n.grantEditedWithRewriteSnapshot(snap, session, c, nil, through)
+}
+
+func (n *Node) grantEditedWithRewriteSnapshot(snap assistantLarkSnapshot, session string, c larkCall, rewriteBody []byte, through proto.LarkLetThrough) error {
+	cfg := snap.cfg
 	if c.Gate < 0 || c.Gate >= len(cfg.Gates) || cfg.Gates[c.Gate].Auth == nil {
 		return fmt.Errorf("the edited command has no authenticated gate")
+	}
+	if cfg.Gates[c.Gate].Relay && cfg.Gates[c.Gate].RelayRouteDigest == "" {
+		return fmt.Errorf("the relayed gate has no verified route digest")
 	}
 	body, ok := decodeGateJSON([]byte(c.Body))
 	if !ok {
@@ -334,12 +372,20 @@ func (n *Node) grantEditedWithRewrite(cfg proto.AssistantLark, session string, c
 	g := gateGrant{command: cfg.Gates[c.Gate].Command, method: strings.ToUpper(c.Method), path: c.Path, query: gateQueryKey(c.Query), account: c.Account,
 		body: body, bodyBound: true, rewriteBody: bytes.Clone(rewriteBody), until: time.Now().Add(gateGrantFor), session: session, through: through}
 	p := n.gates()
+	n.mu.Lock()
+	cur := n.assistantLarkSnapshotLocked()
+	if cur.invalid || cur.digest == "" || snap.invalid || snap.digest == "" || cur.gen != snap.gen || cur.digest != snap.digest {
+		n.mu.Unlock()
+		return fmt.Errorf("the gate configuration changed before authorization could be committed")
+	}
+	g.cfgBound, g.cfgGen, g.policyDigest, g.relayDigest = true, snap.gen, snap.digest, cfg.Gates[c.Gate].RelayRouteDigest
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	p.pruneLocked()
 	p.grants = append(p.grants, g)
 	if len(p.grants) > gateGrantsMax {
 		p.grants = p.grants[len(p.grants)-gateGrantsMax:]
 	}
+	p.mu.Unlock()
+	n.mu.Unlock()
 	return nil
 }

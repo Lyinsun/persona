@@ -59,16 +59,36 @@ package node
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"net/http"
 	"net/url"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/voicelint"
 	"mvdan.cc/sh/v3/syntax"
 )
+
+const feishuReplyResolveTimeout = 2 * time.Second
+
+type resolvedFeishuTarget struct {
+	kind        string
+	id          string
+	relayDigest string
+	ok          bool
+}
+
+// feishuResolveReplyConversationID resolves the owning conversation_id (and optional Hub relay
+// route/credential digest for relayed gates) for a Feishu reply or thread message call via a
+// bounded read-only lookup. Replaced in tests; always fail-closed.
+var feishuResolveReplyConversationID = defaultResolveFeishuReplyConversationID
 
 type cliRuntimeGrant struct {
 	session      string
@@ -81,69 +101,206 @@ type cliRuntimeGrant struct {
 	until        time.Time
 }
 
-// grantCLIRuntime atomically records one single-use, exact-argv runtime approval grant under n.mu,
-// verifying that the node's config is still valid and at the same generation as when verified.
-func (n *Node) grantCLIRuntime(session, method, path string, cfgGen uint64, profile, policyDigest string, args []string) {
-	if n == nil || session == "" || len(args) == 0 || policyDigest == "" {
-		return
+// assistantLarkSnapshot holds one immutable config + generation + validity + binding-digest view
+// captured under n.mu so classification, external lookup, grant minting, and execution share one
+// linearizable policy and routing identity.
+type assistantLarkSnapshot struct {
+	cfg     proto.AssistantLark
+	gen     uint64
+	invalid bool
+	digest  string
+}
+
+func (n *Node) assistantLarkSnapshotLocked() assistantLarkSnapshot {
+	if n == nil {
+		return assistantLarkSnapshot{invalid: true}
 	}
-	now := time.Now()
-	g := cliRuntimeGrant{
-		session:      session,
-		method:       strings.ToUpper(method),
-		path:         path,
-		args:         slices.Clone(args),
-		cfgGen:       cfgGen,
-		profile:      profile,
-		policyDigest: policyDigest,
-		until:        now.Add(gateGrantFor),
+	if n.larkCfgInvalid {
+		return assistantLarkSnapshot{cfg: n.larkCfg, gen: n.larkCfgGen, invalid: true}
 	}
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	if n.larkCfgInvalid || n.larkCfgGen != cfgGen {
-		return
-	}
-	n.cliGrants = slices.DeleteFunc(n.cliGrants, func(x cliRuntimeGrant) bool {
-		return now.After(x.until) || x.cfgGen != n.larkCfgGen
-	})
-	n.cliGrants = append(n.cliGrants, g)
-	if len(n.cliGrants) > gateGrantsMax {
-		n.cliGrants = n.cliGrants[len(n.cliGrants)-gateGrantsMax:]
+	return assistantLarkSnapshot{
+		cfg:    n.larkCfg,
+		gen:    n.larkCfgGen,
+		digest: assistantLarkBindingDigest(n.larkCfg),
 	}
 }
 
-// takeCLIRuntimeGrant atomically verifies config validity, generation, CLI profile, and policy
-// digest under n.mu and consumes one matching unexpired exact-argv grant. Because n.mu also
-// guards invalidateAssistantLarkLocked, concurrent invalidation and consumption are strictly linearizable.
-func (n *Node) takeCLIRuntimeGrant(session, method, path string, args []string) bool {
-	if n == nil || session == "" || len(args) == 0 {
+// assistantLarkGrantState atomically snapshots the node's live config generation, validity flag,
+// and authorization policy digest under n.mu.
+func (n *Node) assistantLarkGrantState() (gen uint64, invalid bool, digest string) {
+	if n == nil {
+		return 0, true, ""
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	snap := n.assistantLarkSnapshotLocked()
+	return snap.gen, snap.invalid, snap.digest
+}
+
+// grantBoundGateCalls atomically verifies live config state against snap under n.mu and mints
+// single-use HTTP proxy grants bound to (snap.gen, snap.digest) inside the same lock domain.
+// Lock hierarchy is strictly n.mu -> gateProxy.mu (never inverted).
+func (n *Node) grantBoundGateCalls(snap assistantLarkSnapshot, session string, calls []larkCall, through proto.LarkLetThrough) bool {
+	return n.grantBoundGateCallsWith(snap, session, calls, func(int, larkCall) (proto.LarkLetThrough, string) { return through, "" })
+}
+
+func (n *Node) grantBoundGateCallsWith(snap assistantLarkSnapshot, session string, calls []larkCall, metaFor func(int, larkCall) (proto.LarkLetThrough, string)) bool {
+	if n == nil || snap.invalid || snap.digest == "" {
 		return false
+	}
+	var gp *gateProxy
+	for _, c := range calls {
+		if !c.queryUnknown && !c.CLI && c.Gate >= 0 && c.Gate < len(snap.cfg.Gates) && snap.cfg.Gates[c.Gate].Auth != nil {
+			gp = n.gates()
+			break
+		}
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	cur := n.assistantLarkSnapshotLocked()
+	if cur.invalid || cur.gen != snap.gen || cur.digest != snap.digest {
+		return false
+	}
+	if gp != nil {
+		type pendingGrant struct {
+			command     string
+			call        larkCall
+			through     proto.LarkLetThrough
+			relayDigest string
+		}
+		var pending []pendingGrant
+		for i, c := range calls {
+			if c.queryUnknown {
+				continue
+			}
+			if !c.CLI && c.Gate >= 0 && c.Gate < len(snap.cfg.Gates) && snap.cfg.Gates[c.Gate].Auth != nil {
+				gate := snap.cfg.Gates[c.Gate]
+				through, relayDigest := metaFor(i, c)
+				if gate.Relay {
+					if gate.RelayRouteDigest == "" {
+						return false
+					}
+					if relayDigest != "" && relayDigest != gate.RelayRouteDigest {
+						return false
+					}
+					relayDigest = gate.RelayRouteDigest
+				}
+				pending = append(pending, pendingGrant{
+					command:     gate.Command,
+					call:        c,
+					through:     through,
+					relayDigest: relayDigest,
+				})
+			}
+		}
+		for _, pg := range pending {
+			gp.grantBound(pg.command, session, pg.call, pg.through, snap.gen, snap.digest, pg.relayDigest)
+		}
+	}
+	return true
+}
+
+// takeGateProxyGrant atomically checks live config state against the ServeHTTP snapshot under n.mu
+// and consumes a matching grant from gp under the same n.mu -> gp.mu lock hierarchy. If the node's
+// live config became invalid OR advanced to a new generation/digest since ServeHTTP captured snap,
+// no grant (bound or unbound) is consumed and liveChanged is returned true so ServeHTTP never
+// forwards or evaluates rules against a stale snapshot.
+func (n *Node) takeGateProxyGrant(gp *gateProxy, gk gateKey, method, path, query, account string, body []byte, isJSON bool, snap assistantLarkSnapshot) (gr gateGrant, ok, liveInvalid, liveChanged bool) {
+	if n == nil || gp == nil {
+		return gateGrant{}, false, true, false
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	cur := n.assistantLarkSnapshotLocked()
+	if cur.invalid {
+		return gateGrant{}, false, true, false
+	}
+	if snap.invalid || cur.gen != snap.gen || cur.digest != snap.digest {
+		gp.pruneBoundGrantsExcept(cur.gen, cur.digest)
+		return gateGrant{}, false, false, true
+	}
+	gr, ok = gp.takeWithState(gk, method, path, query, account, body, isJSON, false, snap.gen, snap.digest)
+	return gr, ok, false, false
+}
+
+// grantCLIRuntimeBatch atomically records all single-use, exact-argv runtime approval grants under
+// one n.mu acquisition, verifying that the node's live config still matches snap.
+func (n *Node) grantCLIRuntimeBatch(snap assistantLarkSnapshot, session string, calls []larkCall) bool {
+	if n == nil || session == "" || len(calls) == 0 || snap.invalid || snap.digest == "" {
+		return false
+	}
+	profile := ""
+	if snap.cfg.CLI != nil {
+		profile = snap.cfg.CLI.Profile
+	}
+	now := time.Now()
+	batch := make([]cliRuntimeGrant, 0, len(calls))
+	for _, c := range calls {
+		if len(c.Args) == 0 {
+			return false
+		}
+		batch = append(batch, cliRuntimeGrant{
+			session:      session,
+			method:       strings.ToUpper(c.Method),
+			path:         c.Path,
+			args:         slices.Clone(c.Args),
+			cfgGen:       snap.gen,
+			profile:      profile,
+			policyDigest: snap.digest,
+			until:        now.Add(gateGrantFor),
+		})
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	cur := n.assistantLarkSnapshotLocked()
+	if cur.invalid || cur.gen != snap.gen || cur.digest != snap.digest {
+		return false
+	}
+	n.cliGrants = slices.DeleteFunc(n.cliGrants, func(x cliRuntimeGrant) bool {
+		return now.After(x.until) || x.cfgGen != cur.gen || x.policyDigest != cur.digest
+	})
+	n.cliGrants = append(n.cliGrants, batch...)
+	if len(n.cliGrants) > gateGrantsMax {
+		n.cliGrants = n.cliGrants[len(n.cliGrants)-gateGrantsMax:]
+	}
+	return true
+}
+
+// takeCLIRuntimeGrant atomically verifies live config validity, generation, CLI profile, and full
+// binding digest against expected under n.mu and consumes one matching unexpired exact-argv grant,
+// returning the verified snapshot whose CLI binary/profile will be executed.
+func (n *Node) takeCLIRuntimeGrant(session, method, path string, args []string, expected assistantLarkSnapshot) (assistantLarkSnapshot, bool) {
+	if n == nil || session == "" || len(args) == 0 || expected.invalid || expected.digest == "" {
+		return assistantLarkSnapshot{}, false
 	}
 	method = strings.ToUpper(method)
 	now := time.Now()
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	if n.larkCfgInvalid {
+	cur := n.assistantLarkSnapshotLocked()
+	if cur.invalid {
 		n.cliGrants = nil
-		return false
+		return assistantLarkSnapshot{}, false
 	}
-	gen := n.larkCfgGen
-	profile, policyDigest := cliRuntimeGrantBinding(n.larkCfg, n.larkCfg.Policy)
-	if policyDigest == "" {
-		return false
+	if cur.gen != expected.gen || cur.digest != expected.digest {
+		return assistantLarkSnapshot{}, false
+	}
+	profile := ""
+	if cur.cfg.CLI != nil {
+		profile = cur.cfg.CLI.Profile
 	}
 	n.cliGrants = slices.DeleteFunc(n.cliGrants, func(g cliRuntimeGrant) bool {
-		return now.After(g.until) || g.cfgGen != gen
+		return now.After(g.until) || g.cfgGen != cur.gen || g.policyDigest != cur.digest
 	})
 	for i, g := range n.cliGrants {
 		if g.session == session && g.method == method && g.path == path &&
-			g.cfgGen == gen && g.profile == profile && g.policyDigest == policyDigest &&
+			g.cfgGen == cur.gen && g.profile == profile && g.policyDigest == cur.digest &&
 			slices.Equal(g.args, args) {
 			n.cliGrants = slices.Delete(n.cliGrants, i, i+1)
-			return true
+			return cur, true
 		}
 	}
-	return false
+	return assistantLarkSnapshot{}, false
 }
 
 // tryAllowFeishuTargets checks whether every confirmation-pending call in ask is strictly
@@ -151,14 +308,18 @@ func (n *Node) takeCLIRuntimeGrant(session, method, path string, args []string) 
 // rules. If so, it mints audit-valid proxy grants and returns an allow outcome; otherwise it
 // fails closed (ok=false) so the normal confirmation card runs.
 func (n *Node) tryAllowFeishuTargets(
-	cfg proto.AssistantLark,
+	ctx context.Context,
+	snap assistantLarkSnapshot,
 	effectivePolicy proto.CommandGatePolicy,
 	session, mode, origin, command string,
-	confirmWrites, hasGatewayTier2 bool,
+	confirmWrites, hasGatewayTier2, overridingCustomConfirm bool,
+	liveRuleCheck func(proto.AssistantLark) bool,
 	v larkVerdict,
 	ask, covered, bypassed []larkCall,
 ) (larkCheckOutcome, bool) {
-	if !hasAnyFeishuAllowTargets(cfg, effectivePolicy, n.assistantLarkInvalid()) ||
+	cfg := snap.cfg
+	if snap.invalid || snap.digest == "" ||
+		!hasAnyFeishuAllowTargets(cfg, effectivePolicy, snap.invalid) ||
 		confirmWrites || origin == originInbox || mode == proto.ModePlan || hasGatewayTier2 {
 		return larkCheckOutcome{}, false
 	}
@@ -168,23 +329,64 @@ func (n *Node) tryAllowFeishuTargets(
 	if len(ask) == 0 || !commandHasStaticShellAST(command) {
 		return larkCheckOutcome{}, false
 	}
-	for _, c := range ask {
-		if !feishuCallAllowedByPolicyOrRules(cfg, effectivePolicy, c) {
+	allowOverrideConfirm := effectivePolicy.AllowlistOverridesConfirmRules
+	resolved := make([]resolvedFeishuTarget, len(ask))
+	didAsyncLookup := false
+	for i, c := range ask {
+		if !feishuCallPrecheck(cfg, c, allowOverrideConfirm) {
+			return larkCheckOutcome{}, false
+		}
+		// Skip remote reply lookup if the call already qualifies as a static target or non-destructive docs write.
+		if t, ok := extractFeishuAllowTargetStruct(c); ok {
+			resolved[i] = t
+		} else if !feishuCallAllowedByDocsWrite(cfg, effectivePolicy, c) {
+			t, lookedUp := n.resolveFeishuReplyTarget(ctx, cfg, c)
+			if lookedUp {
+				didAsyncLookup = true
+			}
+			resolved[i] = t
+		}
+		if !feishuCallAllowedByPolicyOrRulesWithResolved(cfg, effectivePolicy, c, resolved[i], allowOverrideConfirm) {
 			return larkCheckOutcome{}, false
 		}
 	}
-	for _, c := range ask {
-		n.grantGateCalls(cfg, session, []larkCall{c}, proto.LarkLetThrough{
+	// Re-check live settings and config snapshot after any external read-only lookup to prevent
+	// TOCTOU if the operator concurrently tightened rules, changed routing/auth, or disabled switches.
+	if didAsyncLookup && n != nil {
+		liveSnap := n.assistantLarkSnapshot(ctx)
+		if liveSnap.invalid || liveSnap.gen != snap.gen || liveSnap.digest != snap.digest {
+			return larkCheckOutcome{}, false
+		}
+		liveCfg := liveSnap.cfg
+		livePolicy := liveCfg.Policy
+		if overridingCustomConfirm && !livePolicy.AllowlistOverridesConfirmRules {
+			return larkCheckOutcome{}, false
+		}
+		if liveRuleCheck != nil && !liveRuleCheck(liveCfg) {
+			return larkCheckOutcome{}, false
+		}
+		for i, c := range ask {
+			if !feishuCallAllowedByPolicyOrRulesWithResolved(liveCfg, livePolicy, c, resolved[i], livePolicy.AllowlistOverridesConfirmRules) {
+				return larkCheckOutcome{}, false
+			}
+		}
+	}
+	if !n.grantBoundGateCallsWith(snap, session, ask, func(i int, c larkCall) (proto.LarkLetThrough, string) {
+		return proto.LarkLetThrough{
 			Kind: proto.LarkThroughRule,
 			Rule: &proto.LarkRule{
 				Method: strings.ToUpper(c.Method),
 				Path:   c.Path,
 				Action: "allow",
 			},
-		})
+		}, resolved[i].relayDigest
+	}) {
+		return larkCheckOutcome{}, false
 	}
-	n.grantGateCalls(cfg, session, bypassed, proto.LarkLetThrough{Kind: proto.LarkThroughBypass})
-	n.grantGateCalls(cfg, session, covered, proto.LarkLetThrough{Kind: proto.LarkThroughAlways})
+	if (len(bypassed) > 0 && !n.grantBoundGateCalls(snap, session, bypassed, proto.LarkLetThrough{Kind: proto.LarkThroughBypass})) ||
+		(len(covered) > 0 && !n.grantBoundGateCalls(snap, session, covered, proto.LarkLetThrough{Kind: proto.LarkThroughAlways})) {
+		return larkCheckOutcome{}, false
+	}
 	return larkCheckOutcome{
 		decision:   "allow",
 		reason:     "Allowed by configured Feishu target allowlist.",
@@ -194,85 +396,192 @@ func (n *Node) tryAllowFeishuTargets(
 
 // tryMintCLIRuntimeGrants verifies a prepared CLI-only command against the full static shell AST
 // and whole-command verdict before larkCheckOutcome defers execution to the runtime argv shim.
-// When verified, it mints one-use exact-argv grants consumed by serveLarkCLIApproval.
+// When verified, it mints one-use exact-argv grants consumed by serveLarkCLIApproval and reports
+// whether all confirmation-pending calls were authorized and minted.
 func (n *Node) tryMintCLIRuntimeGrants(
 	ctx context.Context,
-	cfg proto.AssistantLark,
+	snap assistantLarkSnapshot,
 	effectivePolicy proto.CommandGatePolicy,
 	session, mode, origin, command string,
-	confirmWrites, guest, hasGatewayTier2 bool,
+	confirmWrites, guest, hasGatewayTier2, overridingCustomConfirm bool,
+	liveRuleCheck func(proto.AssistantLark) bool,
 	v larkVerdict,
-) {
-	if n.assistantLarkInvalid() || confirmWrites || guest || origin == originInbox || mode == proto.ModePlan || hasGatewayTier2 {
-		return
+) bool {
+	cfg := snap.cfg
+	if snap.invalid || snap.digest == "" || confirmWrites || guest || origin == originInbox || mode == proto.ModePlan || hasGatewayTier2 {
+		return false
 	}
 	if v.deny != "" || v.other || v.unparsed || v.unknown || v.unsure || v.dynamic || v.executableEnv || len(v.unread) > 0 || v.nonCallMentionsGateOrCLI {
-		return
+		return false
 	}
 	if len(v.calls) == 0 || !commandHasStaticShellAST(command) {
-		return
+		return false
 	}
 	var ask []larkCall
 	for _, c := range v.calls {
 		if !c.CLI {
-			return
+			return false
 		}
 		decision := larkDecision(cfg, c)
-		if decision == "deny" {
-			return
+		if decision == "deny" || larkHasAnyConnectorDeny(cfg, c) {
+			return false
 		}
-		if decision != "allow" {
+		if decision != "allow" || (overridingCustomConfirm && !larkCallRead(cfg.Gates, c)) {
 			ask = append(ask, c)
 		}
 	}
 	if len(ask) == 0 {
-		return
+		return false
 	}
+	allowOverrideConfirm := effectivePolicy.AllowlistOverridesConfirmRules
 	if hasAnyFeishuAllowTargets(cfg, effectivePolicy, false) {
+		resolved := make([]resolvedFeishuTarget, len(ask))
+		didAsyncLookup := false
 		allAllowed := true
-		for _, c := range ask {
-			if !feishuCallAllowedByPolicyOrRules(cfg, effectivePolicy, c) {
+		for i, c := range ask {
+			if !feishuCallPrecheck(cfg, c, allowOverrideConfirm) {
+				allAllowed = false
+				break
+			}
+			if t, ok := extractFeishuAllowTargetStruct(c); ok {
+				resolved[i] = t
+			} else if !feishuCallAllowedByDocsWrite(cfg, effectivePolicy, c) {
+				t, lookedUp := n.resolveFeishuReplyTarget(ctx, cfg, c)
+				if lookedUp {
+					didAsyncLookup = true
+				}
+				resolved[i] = t
+			}
+			if !feishuCallAllowedByPolicyOrRulesWithResolved(cfg, effectivePolicy, c, resolved[i], allowOverrideConfirm) {
 				allAllowed = false
 				break
 			}
 		}
-		if allAllowed {
-			gen := n.assistantLarkGen()
-			profile, digest := cliRuntimeGrantBinding(cfg, effectivePolicy)
-			for _, c := range ask {
-				n.grantCLIRuntime(session, c.Method, c.Path, gen, profile, digest, c.Args)
+		if allAllowed && didAsyncLookup && n != nil {
+			liveSnap := n.assistantLarkSnapshot(ctx)
+			if liveSnap.invalid || liveSnap.gen != snap.gen || liveSnap.digest != snap.digest {
+				allAllowed = false
+			} else {
+				liveCfg := liveSnap.cfg
+				livePolicy := liveCfg.Policy
+				if (overridingCustomConfirm && !livePolicy.AllowlistOverridesConfirmRules) || (liveRuleCheck != nil && !liveRuleCheck(liveCfg)) {
+					allAllowed = false
+				} else {
+					for i, c := range ask {
+						if !feishuCallAllowedByPolicyOrRulesWithResolved(liveCfg, livePolicy, c, resolved[i], livePolicy.AllowlistOverridesConfirmRules) {
+							allAllowed = false
+							break
+						}
+					}
+				}
 			}
-			return
+		}
+		if allAllowed {
+			return n.grantCLIRuntimeBatch(snap, session, ask)
 		}
 	}
 	if cfg.LarkSelfDMAutoApprove && len(v.calls) == 1 && len(ask) == 1 {
-		genBefore := n.assistantLarkGen()
-		if n.verifyStandaloneLarkSelfDM(ctx, cfg, mode, origin, command, confirmWrites, hasGatewayTier2, v, ask, nil, nil) {
-			profile, digest := cliRuntimeGrantBinding(cfg, effectivePolicy)
-			n.grantCLIRuntime(session, ask[0].Method, ask[0].Path, genBefore, profile, digest, ask[0].Args)
+		if n.verifyStandaloneLarkSelfDM(ctx, snap, allowOverrideConfirm, liveRuleCheck, mode, origin, command, confirmWrites, hasGatewayTier2, v, ask, nil, nil) {
+			return n.grantCLIRuntimeBatch(snap, session, ask)
 		}
 	}
+	return false
 }
 
-func cliRuntimeGrantBinding(cfg proto.AssistantLark, effectivePolicy proto.CommandGatePolicy) (profile, digest string) {
-	if cfg.CLI != nil {
-		profile = cfg.CLI.Profile
-	}
+// gateRoutingAuthDigest returns a SHA-256 hex digest of a single CommandGate's upstream routing,
+// path prefix, account headers, relay mode, and auth credentials (independent of slice position
+// or rule order) so hot-reloading rules/reordering gates stays safe while changing a gate's
+// upstream or credentials invalidates pending edit approvals.
+func gateRoutingAuthDigest(g proto.CommandGate) string {
 	raw, err := json.Marshal(struct {
-		Profile string                        `json:"profile"`
-		SelfDM  bool                          `json:"self_dm"`
-		Targets *proto.FeishuAllowTargets     `json:"targets"`
-		Rules   []proto.FeishuScopedAllowRule `json:"rules"`
+		Plugin           string            `json:"plugin,omitempty"`
+		Command          string            `json:"command"`
+		BaseEnv          string            `json:"base_env,omitempty"`
+		Env              map[string]string `json:"env,omitempty"`
+		AllowedEnv       []string          `json:"allowed_env,omitempty"`
+		Headers          []string          `json:"headers,omitempty"`
+		PathPrefix       string            `json:"path_prefix,omitempty"`
+		Relay            bool              `json:"relay,omitempty"`
+		SocketEnv        string            `json:"socket_env,omitempty"`
+		RelayRouteDigest string            `json:"relay_route_digest,omitempty"`
+		Auth             *proto.GateAuth   `json:"auth,omitempty"`
 	}{
-		Profile: profile,
-		SelfDM:  cfg.LarkSelfDMAutoApprove,
-		Targets: effectivePolicy.FeishuAllowTargets,
-		Rules:   cfg.ConnectorFeishuAllowRules,
+		Plugin:           g.Plugin,
+		Command:          g.Command,
+		BaseEnv:          g.BaseEnv,
+		Env:              g.Env,
+		AllowedEnv:       g.AllowedEnv,
+		Headers:          g.Headers,
+		PathPrefix:       g.PathPrefix,
+		Relay:            g.Relay,
+		SocketEnv:        g.SocketEnv,
+		RelayRouteDigest: g.RelayRouteDigest,
+		Auth:             g.Auth,
 	})
 	if err != nil {
-		return profile, ""
+		return ""
 	}
-	return profile, string(raw)
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+// assistantLarkBindingDigest returns a deterministic SHA-256 hex digest covering all policy,
+// rule, CLI identity, and HTTP gate routing/auth/account fields so any policy or routing/credential
+// change invalidates prior bound grants without storing raw credentials inside grant records.
+func assistantLarkBindingDigest(cfg proto.AssistantLark) string {
+	type gateBinding struct {
+		Plugin           string            `json:"plugin,omitempty"`
+		Command          string            `json:"command"`
+		BaseEnv          string            `json:"base_env,omitempty"`
+		Env              map[string]string `json:"env,omitempty"`
+		AllowedEnv       []string          `json:"allowed_env,omitempty"`
+		Headers          []string          `json:"headers,omitempty"`
+		PathPrefix       string            `json:"path_prefix,omitempty"`
+		Relay            bool              `json:"relay,omitempty"`
+		SocketEnv        string            `json:"socket_env,omitempty"`
+		RelayRouteDigest string            `json:"relay_route_digest,omitempty"`
+		Auth             *proto.GateAuth   `json:"auth,omitempty"`
+		Rules            []proto.LarkRule  `json:"rules,omitempty"`
+	}
+	gates := make([]gateBinding, len(cfg.Gates))
+	for i, g := range cfg.Gates {
+		gates[i] = gateBinding{
+			Plugin:           g.Plugin,
+			Command:          g.Command,
+			BaseEnv:          g.BaseEnv,
+			Env:              g.Env,
+			AllowedEnv:       g.AllowedEnv,
+			Headers:          g.Headers,
+			PathPrefix:       g.PathPrefix,
+			Relay:            g.Relay,
+			SocketEnv:        g.SocketEnv,
+			RelayRouteDigest: g.RelayRouteDigest,
+			Auth:             g.Auth,
+			Rules:            g.Rules,
+		}
+	}
+	raw, err := json.Marshal(struct {
+		CLI       *proto.LarkCLI                `json:"cli,omitempty"`
+		Prefer    string                        `json:"prefer,omitempty"`
+		SelfDM    bool                          `json:"self_dm"`
+		Policy    proto.CommandGatePolicy       `json:"policy"`
+		AllowList []proto.FeishuScopedAllowRule `json:"allow_list,omitempty"`
+		CLIRules  []proto.LarkRule              `json:"cli_rules,omitempty"`
+		Gates     []gateBinding                 `json:"gates,omitempty"`
+	}{
+		CLI:       cfg.CLI,
+		Prefer:    cfg.Prefer,
+		SelfDM:    cfg.LarkSelfDMAutoApprove,
+		Policy:    cfg.Policy,
+		AllowList: cfg.ConnectorFeishuAllowRules,
+		CLIRules:  cfg.Rules,
+		Gates:     gates,
+	})
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
 }
 
 func hasAnyFeishuAllowTargets(cfg proto.AssistantLark, effectivePolicy proto.CommandGatePolicy, invalid bool) bool {
@@ -291,8 +600,7 @@ func hasAnyFeishuAllowTargets(cfg proto.AssistantLark, effectivePolicy proto.Com
 }
 
 // larkExplicitConfirm reports whether c matches an explicit (non-catchall) confirm rule in
-// cfg.Rules (for CLI) or the gate's Rules (for HTTP). Explicit confirm rules must never be
-// overridden by feishu_allow_targets or lark_self_dm_auto_approve.
+// cfg.Rules (for CLI) or the gate's Rules (for HTTP).
 func larkExplicitConfirm(cfg proto.AssistantLark, c larkCall) bool {
 	var rules []proto.LarkRule
 	if c.CLI {
@@ -311,6 +619,79 @@ func larkExplicitConfirm(cfg proto.AssistantLark, c larkCall) bool {
 		return false
 	}
 	return true
+}
+
+// larkHasProtectedConnectorConfirm reports whether c is governed by any non-catchall connector
+// confirm rule (including body-scoped confirm rules that opaque, file, query-moved, or ambiguous
+// bodies cannot safely exclude) when not already allowed by an earlier rule.
+func larkHasProtectedConnectorConfirm(cfg proto.AssistantLark, c larkCall) bool {
+	if larkDecision(cfg, c) == "allow" {
+		return false
+	}
+	if larkExplicitConfirm(cfg, c) {
+		return true
+	}
+	var (
+		rules []proto.LarkRule
+		g     proto.CommandGate
+	)
+	if c.CLI {
+		rules = cfg.Rules
+	} else if c.Gate >= 0 && c.Gate < len(cfg.Gates) {
+		g = cfg.Gates[c.Gate]
+		rules = g.Rules
+	} else {
+		return false
+	}
+	ambiguous := c.opaqueBody || c.fileBody || c.dataInQuery
+	if !c.CLI && !ambiguous {
+		ambiguous = hasAmbiguousOrOpaqueRuleBody(g, c)
+	}
+	for _, r := range rules {
+		if r.Action != "confirm" {
+			continue
+		}
+		if r.Method == "*" && strings.Trim(r.Path, "/") == "**" && len(r.Body) == 0 {
+			continue
+		}
+		if (r.Method != "*" && !strings.EqualFold(r.Method, c.Method)) || !pathMatches(r.Path, c.Path) {
+			continue
+		}
+		if len(r.Body) == 0 || ambiguous || bodyMatches(r.Body, c.Body) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasAnyExplicitConfirmRule(rules []proto.LarkRule) bool {
+	for _, r := range rules {
+		if r.Action == "confirm" && !(r.Method == "*" && strings.Trim(r.Path, "/") == "**" && len(r.Body) == 0) {
+			return true
+		}
+	}
+	return false
+}
+
+func larkVerdictHasProtectedConnectorConfirm(cfg proto.AssistantLark, v larkVerdict, write bool) bool {
+	for _, c := range v.calls {
+		if larkHasProtectedConnectorConfirm(cfg, c) {
+			return true
+		}
+	}
+	if v.cliWrite || v.unknown {
+		if hasAnyExplicitConfirmRule(cfg.Rules) {
+			return true
+		}
+	}
+	if write || v.unknown {
+		for _, g := range cfg.Gates {
+			if hasAnyExplicitConfirmRule(g.Rules) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // isFeishuCommandGate verifies that an HTTP CommandGate actually belongs to a Feishu/Lark connector.
@@ -363,29 +744,56 @@ func commandHasStaticShellAST(command string) bool {
 	return ok
 }
 
-func feishuCallAllowedByPolicyOrRules(cfg proto.AssistantLark, effectivePolicy proto.CommandGatePolicy, c larkCall) bool {
+func feishuCallPrecheck(cfg proto.AssistantLark, c larkCall, allowOverrideConfirm bool) bool {
 	if !c.CLI {
 		if c.Gate < 0 || c.Gate >= len(cfg.Gates) || !isFeishuCommandGate(cfg.Gates[c.Gate]) {
 			return false
 		}
 	}
-	if larkDecision(cfg, c) == "deny" || larkExplicitConfirm(cfg, c) {
+	if larkDecision(cfg, c) == "deny" || larkHasAnyConnectorDeny(cfg, c) || (!allowOverrideConfirm && larkHasProtectedConnectorConfirm(cfg, c)) {
 		return false
 	}
 	if c.unverified || c.queryUnknown || c.dataInQuery || c.fileBody || c.opaqueBody || c.relFile {
 		return false
 	}
-	if isFeishuHardBlockedWrite(c) {
+	return !isFeishuHardBlockedWrite(c)
+}
+
+func feishuCallAllowedByDocsWrite(cfg proto.AssistantLark, effectivePolicy proto.CommandGatePolicy, c larkCall) bool {
+	if isFeishuHardBlockedWrite(c) || !isFeishuNonDestructiveDocsWrite(c) {
 		return false
 	}
-	if !effectivePolicy.FeishuAllowTargets.IsZero() && feishuCallAllowedByTargets(effectivePolicy.FeishuAllowTargets, c) {
+	if !effectivePolicy.FeishuAllowTargets.IsZero() && effectivePolicy.FeishuAllowTargets.Validate() == nil && effectivePolicy.FeishuAllowTargets.AllowDocsWrite {
 		return true
 	}
 	for _, r := range cfg.ConnectorFeishuAllowRules {
 		if !scopedFeishuRuleMatchesCall(cfg, r, c) {
 			continue
 		}
-		if feishuCallAllowedByTargets(r.Targets, c) {
+		if r.Targets.AllowDocsWrite {
+			return true
+		}
+	}
+	return false
+}
+
+func feishuCallAllowedByPolicyOrRules(cfg proto.AssistantLark, effectivePolicy proto.CommandGatePolicy, c larkCall) bool {
+	resolved, _ := extractFeishuAllowTargetStruct(c)
+	return feishuCallAllowedByPolicyOrRulesWithResolved(cfg, effectivePolicy, c, resolved, effectivePolicy.AllowlistOverridesConfirmRules)
+}
+
+func feishuCallAllowedByPolicyOrRulesWithResolved(cfg proto.AssistantLark, effectivePolicy proto.CommandGatePolicy, c larkCall, resolved resolvedFeishuTarget, allowOverrideConfirm bool) bool {
+	if !feishuCallPrecheck(cfg, c, allowOverrideConfirm) {
+		return false
+	}
+	if !effectivePolicy.FeishuAllowTargets.IsZero() && feishuCallAllowedByTargets(effectivePolicy.FeishuAllowTargets, c, resolved) {
+		return true
+	}
+	for _, r := range cfg.ConnectorFeishuAllowRules {
+		if !scopedFeishuRuleMatchesCall(cfg, r, c) {
+			continue
+		}
+		if feishuCallAllowedByTargets(r.Targets, c, resolved) {
 			return true
 		}
 	}
@@ -443,7 +851,7 @@ func scopedFeishuRuleMatchesCall(cfg proto.AssistantLark, r proto.FeishuScopedAl
 	return true
 }
 
-func feishuCallAllowedByTargets(targets *proto.FeishuAllowTargets, c larkCall) bool {
+func feishuCallAllowedByTargets(targets *proto.FeishuAllowTargets, c larkCall, resolved resolvedFeishuTarget) bool {
 	if targets.IsZero() || targets.Validate() != nil {
 		return false
 	}
@@ -453,16 +861,507 @@ func feishuCallAllowedByTargets(targets *proto.FeishuAllowTargets, c larkCall) b
 	if targets.AllowDocsWrite && isFeishuNonDestructiveDocsWrite(c) {
 		return true
 	}
-	kind, id, ok := extractFeishuAllowTarget(c)
-	if !ok || id == "" {
+	if !resolved.ok || resolved.id == "" {
 		return false
 	}
-	if !feishuTargetMatchesAllowlist(targets, kind, id) {
+	if !feishuTargetMatchesAllowlist(targets, resolved.kind, resolved.id) {
 		return false
 	}
 	// Closed-loop message body check: message sends/replies must have an unambiguously extractable,
 	// non-empty body that passes voicelint hard-block checks.
 	return feishuMessageBodyPassesVoiceHardBlocks(c)
+}
+
+func extractFeishuAllowTargetStruct(c larkCall) (resolvedFeishuTarget, bool) {
+	kind, id, ok := extractFeishuAllowTarget(c)
+	if !ok || id == "" {
+		return resolvedFeishuTarget{}, false
+	}
+	return resolvedFeishuTarget{kind: kind, id: id, ok: true}, true
+}
+
+func (n *Node) resolveFeishuReplyTarget(ctx context.Context, cfg proto.AssistantLark, c larkCall) (resolvedFeishuTarget, bool) {
+	resource, targetID, needsBodyCheck, ok := extractFeishuReplyLookup(c)
+	if !ok {
+		return resolvedFeishuTarget{}, false
+	}
+	if feishuResolveReplyConversationID == nil {
+		return resolvedFeishuTarget{}, true
+	}
+	convID, relayDigest, err := feishuResolveReplyConversationID(ctx, n, cfg, c, resource, targetID)
+	if err != nil || !safeGatePathID(convID) || strings.ContainsAny(convID, "$` \t\n\r,;/\\*?[]{}()\"'") {
+		return resolvedFeishuTarget{}, true
+	}
+	if needsBodyCheck && !httpMessageBodyConsistentWithTarget(c.Body, convID) {
+		return resolvedFeishuTarget{}, true
+	}
+	return resolvedFeishuTarget{kind: "conversation", id: convID, relayDigest: relayDigest, ok: true}, true
+}
+
+func extractFeishuReplyLookup(c larkCall) (resource, targetID string, needsBodyCheck, ok bool) {
+	if c.CLI {
+		switch c.Path {
+		case "/im/+messages-reply":
+			mid, valid := extractCLIReplyMessageID(c.Args)
+			if !valid {
+				return "", "", false, false
+			}
+			return "messages", mid, false, true
+		default:
+			if strings.EqualFold(c.Method, "POST") {
+				clean := "/" + strings.Trim(c.Path, "/")
+				if mid, okReply := extractOpenAPIReplyMessageID(clean); okReply {
+					return "messages", mid, true, true
+				}
+			}
+			return "", "", false, false
+		}
+	}
+	if !strings.EqualFold(c.Method, "POST") {
+		return "", "", false, false
+	}
+	clean := "/" + strings.Trim(c.Path, "/")
+	if mid, okReply := extractOpenAPIReplyMessageID(clean); okReply {
+		return "messages", mid, true, true
+	}
+	segs := strings.Split(strings.Trim(clean, "/"), "/")
+	if len(segs) == 3 && segs[0] == "messages" && (segs[2] == "replies" || segs[2] == "reply") {
+		mid := segs[1]
+		if !safeGatePathID(mid) || strings.ContainsAny(mid, "$`") {
+			return "", "", false, false
+		}
+		return "messages", mid, true, true
+	}
+	if len(segs) == 3 && segs[0] == "threads" && (segs[2] == "messages" || segs[2] == "replies") {
+		tid := segs[1]
+		if !safeGatePathID(tid) || strings.ContainsAny(tid, "$`") {
+			return "", "", false, false
+		}
+		return "threads", tid, true, true
+	}
+	return "", "", false, false
+}
+
+func extractOpenAPIReplyMessageID(cleanPath string) (string, bool) {
+	if !strings.HasPrefix(cleanPath, "/open-apis/im/v1/messages/") || !strings.HasSuffix(cleanPath, "/reply") {
+		return "", false
+	}
+	rest := strings.TrimPrefix(cleanPath, "/open-apis/im/v1/messages/")
+	mid := strings.TrimSuffix(rest, "/reply")
+	if strings.Contains(mid, "/") || !safeGatePathID(mid) || !strings.HasPrefix(mid, "om_") || strings.ContainsAny(mid, "$`") {
+		return "", false
+	}
+	return mid, true
+}
+
+func extractCLIReplyMessageID(args []string) (string, bool) {
+	msgCount := 0
+	var mid string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			break
+		}
+		if !strings.HasPrefix(a, "-") {
+			continue
+		}
+		key, val, hasEq := strings.Cut(a, "=")
+		switch key {
+		case "--chat-id", "--open-id", "--user-id", "--bot-id", "--email", "--union-id",
+			"--chat-ids", "--open-ids", "--user-ids", "--receive-ids", "--bot-ids",
+			"--message-ids", "--targets", "--recipients", "--file":
+			return "", false
+		case "--message-id":
+			if !hasEq {
+				if i+1 >= len(args) {
+					return "", false
+				}
+				i++
+				val = args[i]
+			}
+			val = strings.TrimSpace(val)
+			if val == "" || strings.HasPrefix(val, "@") || strings.ContainsAny(val, "$`, \t\n\r") || !safeGatePathID(val) || !strings.HasPrefix(val, "om_") {
+				return "", false
+			}
+			msgCount++
+			mid = val
+		}
+	}
+	if msgCount != 1 {
+		return "", false
+	}
+	return mid, true
+}
+
+func defaultResolveFeishuReplyConversationID(ctx context.Context, n *Node, cfg proto.AssistantLark, c larkCall, resource, targetID string) (string, string, error) {
+	if !safeGatePathID(targetID) || strings.ContainsAny(targetID, "$` \t\n\r,;/\\*?[]{}()\"'") {
+		return "", "", errors.New("invalid reply target id")
+	}
+	resolveCtx, cancel := context.WithTimeout(ctx, feishuReplyResolveTimeout)
+	defer cancel()
+
+	cleanPath := "/" + strings.Trim(c.Path, "/")
+	if c.CLI {
+		if resource != "messages" || !strings.HasPrefix(targetID, "om_") {
+			return "", "", errors.New("unsupported CLI reply target")
+		}
+		readCall := larkCall{CLI: true, Gate: -1, Method: http.MethodGet, Path: "/open-apis/im/v1/messages/" + targetID, Risk: "read"}
+		if larkDecision(cfg, readCall) != "allow" || larkHasAnyConnectorDeny(cfg, readCall) || larkDeletionCall(readCall) {
+			return "", "", errors.New("reply target read-only lookup not allowed by gate rules")
+		}
+		verifier := larkSelfDMNewVerifier(n, cfg)
+		if verifier == nil {
+			return "", "", errors.New("no lark verifier available")
+		}
+		chatID, err := verifier.GetMessageChatID(resolveCtx, targetID)
+		if err != nil {
+			return "", "", err
+		}
+		chatID = strings.TrimSpace(chatID)
+		if !safeGatePathID(chatID) || strings.ContainsAny(chatID, "$` \t\n\r,;/\\*?[]{}()\"'") {
+			return "", "", errors.New("invalid resolved chat_id")
+		}
+		return chatID, "", nil
+	}
+	if c.Gate < 0 || c.Gate >= len(cfg.Gates) || !isFeishuCommandGate(cfg.Gates[c.Gate]) {
+		return "", "", errors.New("call does not belong to a Feishu command gate")
+	}
+	g := cfg.Gates[c.Gate]
+	if !g.Relay && g.Auth == nil {
+		return "", "", errors.New("gate has neither relay nor authenticated proxy for read-only lookup")
+	}
+	if isOpenAPIMessagePath(cleanPath) {
+		if resource != "messages" || !strings.HasPrefix(targetID, "om_") {
+			return "", "", errors.New("unsupported OpenAPI reply target")
+		}
+		logicalPath := "/open-apis/im/v1/messages/" + targetID
+		escapedPath := "/open-apis/im/v1/messages/" + url.PathEscape(targetID)
+		readCall := larkCall{Gate: c.Gate, Method: http.MethodGet, Path: logicalPath, Account: c.Account}
+		if larkDecision(cfg, readCall) != "allow" || larkHasAnyConnectorDeny(cfg, readCall) || larkDeletionCall(readCall) {
+			return "", "", errors.New("reply target read-only lookup not allowed by gate rules")
+		}
+		data, routeDigest, ok := gateContextReadPathWithAccountDigest(resolveCtx, n, g, logicalPath, escapedPath, c.Account)
+		if !ok || (g.Relay && routeDigest == "") {
+			return "", "", errors.New("reply target read-only lookup failed or missing relay route binding")
+		}
+		chatID, err := decodeLarkSelfDMMessageChatID(data, targetID)
+		if err != nil {
+			return "", "", err
+		}
+		chatID = strings.TrimSpace(chatID)
+		if !safeGatePathID(chatID) || strings.ContainsAny(chatID, "$` \t\n\r,;/\\*?[]{}()\"'") {
+			return "", "", errors.New("invalid resolved chat_id")
+		}
+		return chatID, routeDigest, nil
+	}
+	if resource != "messages" && resource != "threads" {
+		return "", "", errors.New("unsupported gate reply resource")
+	}
+	readCall := larkCall{Gate: c.Gate, Method: http.MethodGet, Path: "/" + resource + "/" + targetID, Account: c.Account}
+	if larkDecision(cfg, readCall) != "allow" || larkHasAnyConnectorDeny(cfg, readCall) || larkDeletionCall(readCall) {
+		return "", "", errors.New("reply target read-only lookup not allowed by gate rules")
+	}
+	data, routeDigest, ok := gateContextReadWithAccountDigest(resolveCtx, n, g, resource, targetID, c.Account)
+	if !ok || (g.Relay && routeDigest == "") {
+		return "", "", errors.New("reply target read-only lookup failed or missing relay route binding")
+	}
+	convID, err := parseAuthoritativeGateConversationID(data, resource, targetID)
+	if err != nil {
+		return "", "", err
+	}
+	return convID, routeDigest, nil
+}
+
+func parseAuthoritativeGateConversationID(data []byte, resource, targetID string) (string, error) {
+	if !validateStrictJSONNoDuplicateKeys(data) {
+		return "", errors.New("invalid or duplicate-key lookup JSON")
+	}
+	root, ok := decodeStrictJSONObject(string(data))
+	if !ok || root == nil {
+		return "", errors.New("invalid or duplicate-key lookup JSON")
+	}
+	// Reject ambiguous multi-envelope payloads (e.g., both "item" and "message" present).
+	var (
+		obj          map[string]json.RawMessage
+		envelopeName string
+	)
+	for _, key := range []string{"item", "message", "thread", "data"} {
+		raw, exists := root[key]
+		if !exists {
+			continue
+		}
+		if strings.TrimSpace(string(raw)) == "null" {
+			return "", errors.New("null envelope object in lookup response")
+		}
+		sub, subOK := decodeStrictJSONObject(string(raw))
+		if !subOK || sub == nil {
+			return "", errors.New("invalid envelope object in lookup response")
+		}
+		if envelopeName != "" {
+			return "", errors.New("ambiguous multiple envelopes in lookup response")
+		}
+		envelopeName = key
+		obj = sub
+	}
+	if obj == nil {
+		obj = root
+	}
+	// Require at least one explicit non-empty resource ID matching targetID on the selected object,
+	// and reject any null, non-string, empty, or mismatched ID field on either inner or outer object.
+	idKeys := []string{"id", "messageId", "message_id"}
+	if resource == "threads" {
+		idKeys = []string{"id", "threadId", "thread_id"}
+	}
+	checkIDs := func(m map[string]json.RawMessage, requireOne bool) error {
+		matchedID := false
+		for _, k := range idKeys {
+			raw, exists := m[k]
+			if !exists {
+				continue
+			}
+			var s string
+			if err := json.Unmarshal(raw, &s); err != nil {
+				return errors.New("non-string resource id in lookup response")
+			}
+			s = strings.TrimSpace(s)
+			if s == "" || s != targetID {
+				return errors.New("lookup response resource id missing or mismatch")
+			}
+			matchedID = true
+		}
+		if requireOne && !matchedID {
+			return errors.New("lookup response missing required resource id")
+		}
+		return nil
+	}
+	if err := checkIDs(obj, true); err != nil {
+		return "", err
+	}
+	if envelopeName != "" {
+		if err := checkIDs(root, false); err != nil {
+			return "", err
+		}
+	}
+	var convID string
+	recordConvRaw := func(raw json.RawMessage) error {
+		if strings.TrimSpace(string(raw)) == "null" {
+			return nil
+		}
+		var candidate string
+		if err := json.Unmarshal(raw, &candidate); err != nil {
+			return errors.New("non-string conversation id in lookup response")
+		}
+		candidate = strings.TrimSpace(candidate)
+		if candidate == "" {
+			return nil
+		}
+		if convID != "" && convID != candidate {
+			return errors.New("conflicting conversation ids in lookup response")
+		}
+		convID = candidate
+		return nil
+	}
+	collectConvFields := func(m map[string]json.RawMessage) error {
+		for _, k := range []string{"conversationId", "conversation_id", "chatId", "chat_id", "feedId", "feed_id"} {
+			if raw, exists := m[k]; exists {
+				if err := recordConvRaw(raw); err != nil {
+					return err
+				}
+			}
+		}
+		for _, nested := range []string{"conversation", "chat"} {
+			raw, exists := m[nested]
+			if !exists || strings.TrimSpace(string(raw)) == "null" {
+				continue
+			}
+			sub, subOK := decodeStrictJSONObject(string(raw))
+			if !subOK || sub == nil {
+				return errors.New("invalid nested conversation object in lookup response")
+			}
+			if idRaw, hasID := sub["id"]; hasID {
+				if err := recordConvRaw(idRaw); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+	if err := collectConvFields(obj); err != nil {
+		return "", err
+	}
+	if envelopeName != "" {
+		if err := collectConvFields(root); err != nil {
+			return "", err
+		}
+	}
+	if !safeGatePathID(convID) || strings.ContainsAny(convID, "$` \t\n\r,;/\\*?[]{}()\"'") {
+		return "", errors.New("conversation id missing or invalid in lookup response")
+	}
+	return convID, nil
+}
+
+// isFeishuExecutableToken reports whether tok names lark-cli or a Feishu command-gate binary.
+func isFeishuExecutableToken(cfg proto.AssistantLark, tok string) bool {
+	base := strings.ToLower(filepath.Base(strings.ReplaceAll(strings.TrimSpace(tok), "\\", "/")))
+	if base == "" {
+		return false
+	}
+	switch base {
+	case "lark-cli", "ol", "ol.sh", "lark", "feishu":
+		return true
+	}
+	for _, g := range cfg.Gates {
+		if !isFeishuCommandGate(g) {
+			continue
+		}
+		if g.Command != "" && strings.EqualFold(strings.TrimSpace(g.Command), base) {
+			return true
+		}
+		if g.Script != "" && strings.EqualFold(filepath.Base(strings.TrimSpace(g.Script)), base) {
+			return true
+		}
+	}
+	return false
+}
+
+// isFeishuConfirmCommandGateRule reports whether rule is a confirm rule whose matcher scope is
+// explicitly restricted to Feishu/Lark executables (never a generic regex-only rule, path_glob
+// rule, or non-Feishu executable rule such as dd/mkfs).
+func isFeishuConfirmCommandGateRule(cfg proto.AssistantLark, rule proto.CommandGateRule) bool {
+	if rule.Action != proto.CommandGateActionConfirm || strings.TrimSpace(rule.PathGlob) != "" {
+		return false
+	}
+	hasScope := false
+	if rule.Executable != "" {
+		hasScope = true
+		if !isFeishuExecutableToken(cfg, rule.Executable) {
+			return false
+		}
+	}
+	if len(rule.Executables) > 0 {
+		hasScope = true
+		for _, ex := range rule.Executables {
+			if !isFeishuExecutableToken(cfg, ex) {
+				return false
+			}
+		}
+	}
+	if len(rule.Prefix) > 0 {
+		hasScope = true
+		if !isFeishuExecutableToken(cfg, rule.Prefix[0]) {
+			return false
+		}
+	}
+	return hasScope
+}
+
+// evaluateCustomConfirmOverrideRules inspects ALL tightening custom rules in policy.Rules for req.
+// It returns:
+//   - denyRule != nil when any matching custom rule has action "deny" (must deny immediately);
+//   - canOverride == true ONLY when at least one tightening rule matched, zero deny rules matched,
+//     and EVERY matching confirm rule is strictly Feishu-scoped.
+func evaluateCustomConfirmOverrideRules(cfg proto.AssistantLark, rules []proto.CommandGateRule, req commandGateRuleRequest) (denyRule *proto.CommandGateRule, canOverride bool) {
+	matched, ok := matchAllTighteningCommandGateRules(rules, req)
+	if !ok || len(matched) == 0 {
+		return nil, false
+	}
+	for i := range matched {
+		if matched[i].action == proto.CommandGateActionDeny {
+			r := matched[i].rule
+			return &r, false
+		}
+	}
+	for i := range matched {
+		if !isFeishuConfirmCommandGateRule(cfg, matched[i].rule) {
+			return nil, false
+		}
+	}
+	return nil, true
+}
+
+func makeLiveConfirmOverrideRuleCheck(ruleReq commandGateRuleRequest) func(proto.AssistantLark) bool {
+	return func(liveCfg proto.AssistantLark) bool {
+		if !liveCfg.Policy.AllowlistOverridesConfirmRules {
+			return false
+		}
+		liveReq := ruleReq
+		liveReq.disableDynamicPathGuard = liveCfg.Policy.BuiltinRuleDisabled(BuiltinRuleConservativeDynamicPath)
+		liveReq.disableUnparsedExecGuard = liveCfg.Policy.BuiltinRuleDisabled(BuiltinRuleConservativeUnparsedExec)
+		matched, ok := matchAllTighteningCommandGateRules(liveCfg.Policy.Rules, liveReq)
+		if !ok {
+			return false
+		}
+		for i := range matched {
+			if matched[i].action == proto.CommandGateActionDeny || !isFeishuConfirmCommandGateRule(liveCfg, matched[i].rule) {
+				return false
+			}
+		}
+		return true
+	}
+}
+
+// tryOverrideConfirmRuleWithFeishuAllowlist attempts to resolve a matched custom confirm rule
+// when assistant.command_gate.allowlist_overrides_confirm_rules is explicitly enabled.
+// It returns (outcome, true) when either:
+//   - a later custom deny rule matched (outcome.decision == "deny"), OR
+//   - EVERY confirmation-pending Feishu call in the command strictly passed lark_self_dm_auto_approve
+//     or feishu_allow_targets (outcome.decision == "allow").
+//
+// Otherwise it returns (zero, false) so the caller fails closed to confirmCustomRule.
+func (n *Node) tryOverrideConfirmRuleWithFeishuAllowlist(
+	ctx context.Context,
+	snap assistantLarkSnapshot,
+	effectivePolicy proto.CommandGatePolicy,
+	ruleReq commandGateRuleRequest,
+	session, mode, origin, command string,
+	confirmWrites, guest, hasGatewayTier2 bool,
+	v larkVerdict,
+) (larkCheckOutcome, bool) {
+	cfg := snap.cfg
+	if !effectivePolicy.AllowlistOverridesConfirmRules {
+		return larkCheckOutcome{}, false
+	}
+	denyRule, canOverride := evaluateCustomConfirmOverrideRules(cfg, effectivePolicy.Rules, ruleReq)
+	if denyRule != nil {
+		return larkCheckOutcome{
+			decision:   "deny",
+			reason:     formatCustomRuleDenyReason(i18n.From(ctx), *denyRule),
+			reasonCode: "custom_rule_denied",
+		}, true
+	}
+	if !canOverride || confirmWrites || guest || origin == originInbox || mode == proto.ModePlan || hasGatewayTier2 || snap.invalid || snap.digest == "" {
+		return larkCheckOutcome{}, false
+	}
+	if v.deny != "" || v.other || v.unparsed || v.unknown || v.unsure || v.dynamic || v.executableEnv || len(v.unread) > 0 || v.nonCallMentionsGateOrCLI || len(v.calls) == 0 {
+		return larkCheckOutcome{}, false
+	}
+	if !commandHasStaticShellAST(command) {
+		return larkCheckOutcome{}, false
+	}
+	var needVerify []larkCall
+	for _, c := range v.calls {
+		if !c.CLI && (c.Gate < 0 || c.Gate >= len(cfg.Gates) || !isFeishuCommandGate(cfg.Gates[c.Gate])) {
+			return larkCheckOutcome{}, false
+		}
+		decision := larkDecision(cfg, c)
+		if decision == "deny" || larkHasAnyConnectorDeny(cfg, c) {
+			return larkCheckOutcome{}, false
+		}
+		if decision != "allow" || !larkCallRead(cfg.Gates, c) {
+			needVerify = append(needVerify, c)
+		}
+	}
+	if len(needVerify) == 0 {
+		return larkCheckOutcome{}, false
+	}
+	liveRuleCheck := makeLiveConfirmOverrideRuleCheck(ruleReq)
+	if outcome, ok := n.tryAutoApproveLarkSelfDM(ctx, snap, effectivePolicy, liveRuleCheck, session, mode, origin, command, confirmWrites, hasGatewayTier2, v, needVerify, nil, nil); ok {
+		return outcome, true
+	}
+	if outcome, ok := n.tryAllowFeishuTargets(ctx, snap, effectivePolicy, session, mode, origin, command, confirmWrites, hasGatewayTier2, true, liveRuleCheck, v, needVerify, nil, nil); ok {
+		return outcome, true
+	}
+	return larkCheckOutcome{}, false
 }
 
 func feishuMessageBodyPassesVoiceHardBlocks(c larkCall) bool {
@@ -555,7 +1454,7 @@ func extractFeishuAllowTarget(c larkCall) (kind, id string, ok bool) {
 		}
 		return "conversation", cid, true
 	}
-	if len(segs) == 5 && segs[0] == "conversations" && segs[2] == "messages" && segs[4] == "replies" {
+	if len(segs) == 5 && segs[0] == "conversations" && segs[2] == "messages" && (segs[4] == "replies" || segs[4] == "reply") {
 		cid, mid := segs[1], segs[3]
 		if !safeGatePathID(cid) || !safeGatePathID(mid) || strings.ContainsAny(cid+mid, "$`") {
 			return "", "", false
@@ -569,7 +1468,8 @@ func extractFeishuAllowTarget(c larkCall) (kind, id string, ok bool) {
 }
 
 // httpMessageBodyConsistentWithTarget requires a valid JSON object body and rejects
-// multi-target/batch fields, cross-bucket target keys, or conflicting conversation_id/chat_id values.
+// multi-target/batch fields, cross-bucket target keys, or conflicting conversation_id/chat_id values
+// (covering both snake_case and camelCase field spellings).
 func httpMessageBodyConsistentWithTarget(body, pathChatID string) bool {
 	trimmed := strings.TrimSpace(body)
 	if trimmed == "" || !inspectableJSONObject([]byte(trimmed)) {
@@ -580,12 +1480,12 @@ func httpMessageBodyConsistentWithTarget(body, pathChatID string) bool {
 		return false
 	}
 	for k, v := range obj {
-		lk := strings.ToLower(strings.TrimSpace(k))
-		switch lk {
-		case "conversation_ids", "chat_ids", "open_ids", "user_ids", "bot_ids", "receive_ids", "targets", "recipients", "emails", "union_ids",
-			"open_id", "user_id", "bot_id", "receive_id", "email", "union_id":
+		nk := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(k)), "_", "")
+		switch nk {
+		case "conversationids", "chatids", "feedids", "openids", "userids", "botids", "receiveids", "targets", "recipients", "emails", "unionids",
+			"openid", "userid", "botid", "receiveid", "email", "unionid":
 			return false
-		case "conversation_id", "chat_id":
+		case "conversationid", "chatid", "feedid":
 			s, ok := v.(string)
 			if !ok || strings.TrimSpace(s) != pathChatID {
 				return false

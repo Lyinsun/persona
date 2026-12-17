@@ -852,7 +852,7 @@ func (n *Node) runtimeAssistantCommandGate(ctx context.Context, ix proto.Interac
 			if card.InteractionID == "" {
 				card.InteractionID = gateIx.ID
 			}
-			if err := n.applyLarkProxyEdit(ctx, cfg, session, card, call, out.editedText); err != nil {
+			if err := n.applyLarkProxyEdit(ctx, cfg, out.cardGateRoutingDigest, session, card, call, out.editedText); err != nil {
 				return proto.Resolution{Allow: proto.Bool(false), Message: err.Error(), Reason: "gate_rule"}, true, nil
 			}
 		}

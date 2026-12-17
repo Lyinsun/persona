@@ -13,17 +13,19 @@ const GateRelayMaxBody = 8 << 20
 // GateRelayParams is one call: the gated command, the method, the path past the base (with the gate's path_prefix, as
 // the script sent it), the raw query, the headers the gate lets through and the body.
 type GateRelayParams struct {
-	Command string              `json:"command"`
-	Method  string              `json:"method"`
-	Path    string              `json:"path"`
-	Query   string              `json:"query,omitempty"`
-	Header  map[string][]string `json:"header,omitempty"`
-	Body    []byte              `json:"body,omitempty"` // base64 in JSON
+	Command             string              `json:"command"`
+	Method              string              `json:"method"`
+	Path                string              `json:"path"`
+	Query               string              `json:"query,omitempty"`
+	Header              map[string][]string `json:"header,omitempty"`
+	Body                []byte              `json:"body,omitempty"` // base64 in JSON
+	ExpectedRouteDigest string              `json:"expected_route_digest,omitempty"`
 }
 
 // GateRelayAnswer is the extension's answer, its body read to the end (at most GateRelayMaxBody).
 type GateRelayAnswer struct {
-	Status int                 `json:"status"`
-	Header map[string][]string `json:"header,omitempty"`
-	Body   []byte              `json:"body,omitempty"`
+	Status      int                 `json:"status"`
+	Header      map[string][]string `json:"header,omitempty"`
+	Body        []byte              `json:"body,omitempty"`
+	RouteDigest string              `json:"route_digest,omitempty"`
 }

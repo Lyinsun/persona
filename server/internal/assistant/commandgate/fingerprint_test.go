@@ -74,3 +74,39 @@ func TestFingerprintCanonicalizesJSONBNumbers(t *testing.T) {
 		})
 	}
 }
+
+func TestFingerprintBindsGateConfigDigest(t *testing.T) {
+	first := fingerprintTestCard("ix_gate_cfg_1")
+	first.GateConfigDigest = "digest-v1"
+	second := first
+	second.GateConfigDigest = "digest-v2"
+	fp1, err := Fingerprint(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fp2, err := Fingerprint(second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if FingerprintMatches(fp1, fp2) {
+		t.Fatalf("detached approval fingerprint must not match across GateConfigDigest changes:\nfp1=%s\nfp2=%s", fp1, fp2)
+	}
+	// Exercise canonicalStoredDetachedFingerprint with differing stored JSON key order and whitespace, keeping the same GateConfigDigest.
+	storedAlt := "{\n  \"input\": { \"b\": 2, \"a\": 1 },\n  \"tool\": \"Bash\",\n  \"kind\": \"permission\",\n  \"cwd\": \"/workspace\",\n  \"session\": \"s1\",\n  \"machine\": \"node\",\n  \"gate_config_digest\": \"digest-v1\"\n}"
+	first.ToolInput = json.RawMessage(`{"a":1,"b":2}`)
+	fpCanon, err := Fingerprint(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !FingerprintMatches(storedAlt, fpCanon) {
+		t.Fatalf("canonicalStoredDetachedFingerprint must preserve and match GateConfigDigest:\nstored=%s\ncanon=%s", storedAlt, fpCanon)
+	}
+	second.ToolInput = first.ToolInput
+	fpCanonOther, err := Fingerprint(second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if FingerprintMatches(storedAlt, fpCanonOther) {
+		t.Fatalf("canonicalStoredDetachedFingerprint must reject mismatched GateConfigDigest:\nstored=%s\nother=%s", storedAlt, fpCanonOther)
+	}
+}

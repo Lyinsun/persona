@@ -2,6 +2,7 @@ package node
 
 import (
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"crypto/rand"
@@ -126,6 +127,12 @@ type gateGrant struct {
 	// of the write once it has gone out.
 	session string
 	through proto.LarkLetThrough
+	// cfgBound binds an auto-approved grant (feishu_allow_targets / lark_self_dm_auto_approve) to the exact node
+	// config generation and policy digest verified at authorization time so any reload or invalidation revokes it.
+	cfgBound     bool
+	cfgGen       uint64
+	policyDigest string
+	relayDigest  string
 }
 
 func newGateProxy() *gateProxy {
@@ -550,9 +557,29 @@ func gateAgentRequestAccount(g proto.CommandGate, r *http.Request) string {
 }
 
 // grant lets c, which larkCheck let through for session and the way through says, go once through command's gate.
+// When attached to a live Node, every grant is bound to the current config generation and binding digest so no
+// grant can survive an upstream, credential, or policy change across config generations.
 func (p *gateProxy) grant(command, session string, c larkCall, through proto.LarkLetThrough) {
+	if n := p.cur.Load(); n != nil {
+		gen, invalid, digest := n.assistantLarkGrantState()
+		if invalid || digest == "" {
+			return
+		}
+		p.grantWithBinding(command, session, c, through, true, gen, digest, "")
+		return
+	}
+	p.grantWithBinding(command, session, c, through, false, 0, "", "")
+}
+
+// grantBound lets c go once only while the node remains valid at cfgGen with matching policyDigest
+// (and, when relayDigest is set, only while Hub gate.relay still resolves to the same upstream socket/credentials).
+func (p *gateProxy) grantBound(command, session string, c larkCall, through proto.LarkLetThrough, cfgGen uint64, policyDigest, relayDigest string) {
+	p.grantWithBinding(command, session, c, through, true, cfgGen, policyDigest, relayDigest)
+}
+
+func (p *gateProxy) grantWithBinding(command, session string, c larkCall, through proto.LarkLetThrough, cfgBound bool, cfgGen uint64, policyDigest, relayDigest string) {
 	g := gateGrant{command: command, method: strings.ToUpper(c.Method), path: c.Path, query: gateQueryKey(c.Query), account: c.Account, until: time.Now().Add(gateGrantFor),
-		session: session, through: through}
+		session: session, through: through, cfgBound: cfgBound, cfgGen: cfgGen, policyDigest: policyDigest, relayDigest: relayDigest}
 	// A $ the shell expands is filled in when the command runs, so the body sent is not the one on the card: it goes
 	// with any body. A $ the parser proved literal (single quotes, \$, a file's content: bodyLiteral) is part of the
 	// confirmed body like any other character (#22201).
@@ -588,11 +615,43 @@ func gateQueryKey(raw string) string {
 	return "parsed\x00" + q.Encode()
 }
 
+func (p *gateProxy) pruneBoundGrantsForGen(cfgGen uint64) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.grants = slices.DeleteFunc(p.grants, func(g gateGrant) bool {
+		return g.cfgBound && g.cfgGen == cfgGen
+	})
+}
+
+func (p *gateProxy) pruneAllBoundGrants() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.grants = slices.DeleteFunc(p.grants, func(g gateGrant) bool {
+		return g.cfgBound
+	})
+}
+
+func (p *gateProxy) pruneBoundGrantsExcept(cfgGen uint64, policyDigest string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.grants = slices.DeleteFunc(p.grants, func(g gateGrant) bool {
+		return g.cfgBound && (policyDigest == "" || g.cfgGen != cfgGen || g.policyDigest != policyDigest)
+	})
+}
+
 // take uses up a grant for a request at the address k stands for: its command's gate, the method, path and query, and
 // the body confirmed if one was. A grant of one conversation is not for another's request: when both are known and
 // differ, it stays for its own. A space conversation's address takes only a grant of its own conversation: not one made
 // for no conversation, nor any when it has none. It returns the grant.
 func (p *gateProxy) take(k gateKey, method, path, query, account string, body []byte, isJSON bool) (gateGrant, bool) {
+	if n := p.cur.Load(); n != nil {
+		gen, invalid, digest := n.assistantLarkGrantState()
+		return p.takeWithState(k, method, path, query, account, body, isJSON, invalid, gen, digest)
+	}
+	return p.takeWithState(k, method, path, query, account, body, isJSON, false, 0, "")
+}
+
+func (p *gateProxy) takeWithState(k gateKey, method, path, query, account string, body []byte, isJSON, cfgInvalid bool, cfgGen uint64, policyDigest string) (gateGrant, bool) {
 	var sent any
 	parsed := false
 	if isJSON {
@@ -602,8 +661,17 @@ func (p *gateProxy) take(k gateKey, method, path, query, account string, body []
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.pruneLocked()
+	// Drop any stale bound grants whose config generation/digest no longer matches the live node state.
+	if cfgInvalid || policyDigest != "" {
+		p.grants = slices.DeleteFunc(p.grants, func(g gateGrant) bool {
+			return g.cfgBound && (cfgInvalid || g.cfgGen != cfgGen || g.policyDigest != policyDigest)
+		})
+	}
 	for i, g := range p.grants {
 		if g.command != k.command || g.method != method || g.path != path || g.query != query || g.account != account {
+			continue
+		}
+		if g.cfgBound && (cfgInvalid || policyDigest == "" || g.cfgGen != cfgGen || g.policyDigest != policyDigest) {
 			continue
 		}
 		if (k.space || k.remote) && (k.session == "" || g.session != k.session) {
@@ -968,11 +1036,12 @@ func (p *gateProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		n.serveLarkCLIApproval(w, r, gk, rest)
 		return
 	}
-	cfg := n.assistantLarkForGate(r.Context(), command)
-	if n.assistantLarkInvalid() {
+	snap := n.assistantLarkSnapshotForGate(r.Context(), command)
+	if snap.invalid {
 		gateRefuse(w, http.StatusServiceUnavailable, i18n.T(i18n.From(r.Context()), "node-larkgate.refresh_unavailable"))
 		return
 	}
+	cfg := snap.cfg
 	gi := slices.IndexFunc(cfg.Gates, func(g proto.CommandGate) bool { return g.Command == command && g.Auth != nil })
 	if gi < 0 {
 		gateRefuse(w, http.StatusServiceUnavailable, command+" 现在用不了：提供它的扩展停用了，或者 hub 没给它凭据。")
@@ -1072,13 +1141,25 @@ func (p *gateProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// How the call was let through, for the ledger once the API has taken it.
 	session, through := gk.session, proto.LarkLetThrough{}
 	var rewriteBody []byte
+	var relayDigest string
+	// Enforce any matching connector deny rule (including shadowed deny behind an earlier confirm)
+	// before any allow rule, Full access, approval, or grant consumption.
+	if larkHasAnyConnectorDeny(cfg, c) {
+		gateRefuse(w, http.StatusForbidden, "这个操作按配置不允许（"+c.Method+" "+c.Path+"）。")
+		return
+	}
 	switch larkDecision(cfg, c) {
 	case "allow":
 		// A call larkCheck confirmed and a rule allows too (a space or remote runtime conversation confirms what a rule allows)
 		// was let through by the card: it uses up its grant, as a confirmed call does. In a space or remote runtime conversation
 		// a write goes only so: a rule's allow is not the phone's yes.
-		if gr, ok := p.take(gk, c.Method, c.Path, c.Query, c.Account, body, isJSON); ok {
-			session, through, rewriteBody = firstNonEmpty(gr.session, session), gr.through, gr.rewriteBody
+		gr, ok, liveInvalid, liveChanged := n.takeGateProxyGrant(p, gk, c.Method, c.Path, c.Query, c.Account, body, isJSON, snap)
+		if liveInvalid || liveChanged {
+			gateRefuse(w, http.StatusServiceUnavailable, i18n.T(i18n.From(r.Context()), "node-larkgate.refresh_unavailable"))
+			return
+		}
+		if ok {
+			session, through, rewriteBody, relayDigest = firstNonEmpty(gr.session, session), gr.through, gr.rewriteBody, gr.relayDigest
 		} else if (gk.space || gk.remote || n.isRemoteRuntimeSession(session)) && !larkGateRead(g, c) {
 			gateNeedsPhone(w, command, c)
 			return
@@ -1089,12 +1170,16 @@ func (p *gateProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		gateRefuse(w, http.StatusForbidden, "这个操作按配置不允许（"+c.Method+" "+c.Path+"）。")
 		return
 	default:
-		gr, ok := p.take(gk, c.Method, c.Path, c.Query, c.Account, body, isJSON)
+		gr, ok, liveInvalid, liveChanged := n.takeGateProxyGrant(p, gk, c.Method, c.Path, c.Query, c.Account, body, isJSON, snap)
+		if liveInvalid || liveChanged {
+			gateRefuse(w, http.StatusServiceUnavailable, i18n.T(i18n.From(r.Context()), "node-larkgate.refresh_unavailable"))
+			return
+		}
 		if !ok {
 			gateNeedsPhone(w, command, c)
 			return
 		}
-		session, through, rewriteBody = firstNonEmpty(gr.session, session), gr.through, gr.rewriteBody
+		session, through, rewriteBody, relayDigest = firstNonEmpty(gr.session, session), gr.through, gr.rewriteBody, gr.relayDigest
 	}
 	if len(rewriteBody) > 0 {
 		body = rewriteBody
@@ -1108,7 +1193,7 @@ func (p *gateProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				c.opaqueBody = true
 			}
 		}
-		if larkDecision(cfg, c) == "deny" {
+		if larkDecision(cfg, c) == "deny" || larkHasAnyConnectorDeny(cfg, c) {
 			gateRefuse(w, http.StatusForbidden, "这个操作按配置不允许（"+c.Method+" "+c.Path+"）。")
 			return
 		}
@@ -1132,7 +1217,20 @@ func (p *gateProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 	if g.Relay {
-		p.relay(r.Context(), n, sw, r, command, restPath, g.Headers)
+		effectiveRelayDigest := cmp.Or(relayDigest, g.RelayRouteDigest)
+		if !larkGateRead(g, c) && effectiveRelayDigest == "" {
+			gateRefuse(w, http.StatusServiceUnavailable, i18n.T(i18n.From(r.Context()), "node-larkgate.refresh_unavailable"))
+			return
+		}
+		if relayDigest != "" && g.RelayRouteDigest != "" && relayDigest != g.RelayRouteDigest {
+			gateRefuse(w, http.StatusServiceUnavailable, i18n.T(i18n.From(r.Context()), "node-larkgate.refresh_unavailable"))
+			return
+		}
+		p.relay(r.Context(), n, sw, r, command, restPath, g.Headers, effectiveRelayDigest, snap)
+		return
+	}
+	if curGen, curInv, curDigest := n.assistantLarkGrantState(); curInv || curGen != snap.gen || curDigest != snap.digest {
+		gateRefuse(w, http.StatusServiceUnavailable, i18n.T(i18n.From(r.Context()), "node-larkgate.refresh_unavailable"))
 		return
 	}
 	rp := &httputil.ReverseProxy{

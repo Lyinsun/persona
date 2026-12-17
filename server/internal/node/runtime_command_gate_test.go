@@ -1267,6 +1267,7 @@ func TestRuntimeAssistantLarkEditRewritesViaGateProxy(t *testing.T) {
 		g.BaseEnv = "RELAY_BASE"
 		g.SocketEnv = "RELAY_SOCKET"
 		g.Relay = true
+		g.RelayRouteDigest = "relay-edit-test-digest"
 		g.Env = map[string]string{"RELAY_SOCKET": "/run/fake.sock"}
 		cfg := proto.AssistantLark{Gates: []proto.CommandGate{g}}
 		relayGates(&cfg)

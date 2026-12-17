@@ -1,6 +1,7 @@
 package node
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -105,34 +106,67 @@ func normalizeGatePathPrefix(raw string) string {
 }
 
 func gateContextRead(ctx context.Context, n *Node, g proto.CommandGate, resource, id string) ([]byte, bool) {
+	return gateContextReadWithAccount(ctx, n, g, resource, id, "")
+}
+
+func gateContextReadWithAccount(ctx context.Context, n *Node, g proto.CommandGate, resource, id, account string) ([]byte, bool) {
+	body, _, ok := gateContextReadWithAccountDigest(ctx, n, g, resource, id, account)
+	return body, ok
+}
+
+func gateContextReadWithAccountDigest(ctx context.Context, n *Node, g proto.CommandGate, resource, id, account string) ([]byte, string, bool) {
+	if !safeGatePathID(id) {
+		return nil, "", false
+	}
+	return gateContextReadPathWithAccountDigest(ctx, n, g, "/"+resource+"/"+id, "/"+resource+"/"+url.PathEscape(id), account)
+}
+
+func gateContextReadPathWithAccountDigest(ctx context.Context, n *Node, g proto.CommandGate, logicalPath, escapedPath, account string) ([]byte, string, bool) {
 	prefix := normalizeGatePathPrefix(g.PathPrefix)
-	escapedSeg := "/" + resource + "/" + url.PathEscape(id)
-	if g.Relay {
-		if n == nil || n.peer == nil {
-			return nil, false
+	account = normalizeAgentAccount(strings.TrimSpace(account))
+	accountHeader := ""
+	if account != "" {
+		accountHeader = gateAgentAccountHeader(g)
+		if accountHeader == "" {
+			// Non-default account requested but gate defines no account routing header: fail closed
+			// rather than querying the primary account to authorize another account's write.
+			return nil, "", false
 		}
-		relayPath := (&url.URL{Path: prefix}).EscapedPath() + escapedSeg
+	}
+	if g.Relay {
+		if n == nil || n.peer == nil || g.RelayRouteDigest == "" {
+			return nil, "", false
+		}
+		relayPath := (&url.URL{Path: prefix}).EscapedPath() + escapedPath
+		hdr := map[string][]string{"Accept": {"application/json"}}
+		if accountHeader != "" {
+			hdr[accountHeader] = []string{account}
+		}
 		params := proto.GateRelayParams{
-			Command: g.Command,
-			Method:  http.MethodGet,
-			Path:    relayPath,
-			Header:  map[string][]string{"Accept": {"application/json"}},
+			Command:             g.Command,
+			Method:              http.MethodGet,
+			Path:                relayPath,
+			Header:              hdr,
+			ExpectedRouteDigest: g.RelayRouteDigest,
 		}
 		var ans proto.GateRelayAnswer
 		if err := n.peer.Call(ctx, proto.MethodGateRelay, params, &ans); err != nil {
-			return nil, false
+			return nil, "", false
 		}
 		if ans.Status < 200 || ans.Status >= 300 || len(ans.Body) == 0 || len(ans.Body) > larkCardContextMaxBytes {
-			return nil, false
+			return nil, "", false
 		}
-		return ans.Body, true
+		if ans.RouteDigest == "" || ans.RouteDigest != g.RelayRouteDigest {
+			return nil, "", false
+		}
+		return ans.Body, ans.RouteDigest, true
 	}
 	if g.BaseEnv == "" || g.Auth == nil {
-		return nil, false
+		return nil, "", false
 	}
 	up, err := url.Parse(strings.TrimSpace(g.Env[g.BaseEnv]))
 	if err != nil || up.Host == "" || (up.Scheme != "http" && up.Scheme != "https") {
-		return nil, false
+		return nil, "", false
 	}
 	if strings.EqualFold(up.Hostname(), "host.persona.internal") {
 		if p := up.Port(); p != "" {
@@ -147,33 +181,36 @@ func gateContextRead(ctx context.Context, n *Node, g proto.CommandGate, resource
 		basePath += prefix
 		escapedBase += (&url.URL{Path: prefix}).EscapedPath()
 	}
-	up.Path = basePath + "/" + resource + "/" + id
-	up.RawPath = escapedBase + escapedSeg
+	up.Path = basePath + logicalPath
+	up.RawPath = escapedBase + escapedPath
 	up.RawQuery = ""
 	up.Fragment = ""
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, up.String(), nil)
 	if err != nil {
-		return nil, false
+		return nil, "", false
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", larkCardContextAgent)
+	if accountHeader != "" {
+		req.Header.Set(accountHeader, account)
+	}
 	if g.Auth.Header != "" {
 		req.Header.Set(g.Auth.Header, gateAuthValue(g.Auth.Value, g.Env))
 	}
 	res, err := larkContextHTTPClient.Do(req)
 	if err != nil {
-		return nil, false
+		return nil, "", false
 	}
 	defer res.Body.Close()
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
-		return nil, false
+		return nil, "", false
 	}
 	body, err := io.ReadAll(io.LimitReader(res.Body, larkCardContextMaxBytes+1))
 	if err != nil || len(body) == 0 || len(body) > larkCardContextMaxBytes {
-		return nil, false
+		return nil, "", false
 	}
-	return body, true
+	return body, "", true
 }
 
 func resolveGateCardContext(kind, chatID, messageID string, read func(resource, id string) ([]byte, bool)) larkCardContext {
@@ -518,7 +555,7 @@ func (n *Node) larkCardContexts(ctx context.Context, cfg proto.AssistantLark, ca
 		}
 		callCtx, cancel := context.WithTimeout(ctx, larkCardContextTimeout)
 		meta := larkContextFromGate(callCtx, n, cfg, c)
-		if !meta.OK {
+		if !meta.OK && (c.Gate < 0 || c.Gate >= len(cfg.Gates) || !cfg.Gates[c.Gate].Relay) {
 			meta = larkContextFromCLI(callCtx, n, cfg, c)
 		}
 		cancel()
@@ -537,18 +574,18 @@ func larkMessageTarget(c larkCall) (kind, chatID, messageID string) {
 		if len(parts) == 3 {
 			return "send", parts[1], ""
 		}
-		if len(parts) == 5 && parts[4] == "replies" {
+		if len(parts) == 5 && (parts[4] == "replies" || parts[4] == "reply") {
 			return "reply", parts[1], parts[3]
 		}
 	}
-	if len(parts) == 3 && parts[0] == "messages" && parts[2] == "replies" {
+	if len(parts) == 3 && parts[0] == "messages" && (parts[2] == "replies" || parts[2] == "reply") {
 		return "reply", "", parts[1]
 	}
 	for i, part := range parts {
 		if part == "chats" && i+2 < len(parts) && parts[i+2] == "messages" && i+2 == len(parts)-1 {
 			return "send", parts[i+1], ""
 		}
-		if part == "messages" && i+2 < len(parts) && parts[i+2] == "replies" && i+2 == len(parts)-1 {
+		if part == "messages" && i+2 < len(parts) && (parts[i+2] == "replies" || parts[i+2] == "reply") && i+2 == len(parts)-1 {
 			return "reply", "", parts[i+1]
 		}
 	}
@@ -814,7 +851,7 @@ func decodeStrictJSONObject(raw string) (map[string]json.RawMessage, bool) {
 		if !ok {
 			return nil, false
 		}
-		lower := strings.ToLower(name)
+		lower := canonicalFoldKey(name)
 		if seenLower[lower] {
 			return nil, false
 		}
@@ -834,6 +871,69 @@ func decodeStrictJSONObject(raw string) (map[string]json.RawMessage, bool) {
 		return nil, false
 	}
 	return fields, true
+}
+
+// validateStrictJSONNoDuplicateKeys recursively verifies that raw is one well-formed JSON value
+// with no duplicate keys (exact or case-folded) at any object nesting depth and no trailing tokens.
+func validateStrictJSONNoDuplicateKeys(raw []byte) bool {
+	if !utf8.Valid(raw) {
+		return false
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if !validateStrictJSONValue(dec, 0) {
+		return false
+	}
+	var extra any
+	return dec.Decode(&extra) == io.EOF
+}
+
+func validateStrictJSONValue(dec *json.Decoder, depth int) bool {
+	if depth > 64 {
+		return false
+	}
+	tok, err := dec.Token()
+	if err != nil {
+		return false
+	}
+	d, isDelim := tok.(json.Delim)
+	if !isDelim {
+		return true
+	}
+	switch d {
+	case '{':
+		seen := map[string]bool{}
+		for dec.More() {
+			kt, err := dec.Token()
+			if err != nil {
+				return false
+			}
+			name, ok := kt.(string)
+			if !ok {
+				return false
+			}
+			fold := canonicalFoldKey(name)
+			if seen[fold] {
+				return false
+			}
+			seen[fold] = true
+			if !validateStrictJSONValue(dec, depth+1) {
+				return false
+			}
+		}
+		end, err := dec.Token()
+		return err == nil && end == json.Delim('}')
+	case '[':
+		for dec.More() {
+			if !validateStrictJSONValue(dec, depth+1) {
+				return false
+			}
+		}
+		end, err := dec.Token()
+		return err == nil && end == json.Delim(']')
+	default:
+		return false
+	}
 }
 
 func decodeJSONNullOrString(raw json.RawMessage) (string, bool) {

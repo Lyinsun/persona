@@ -48,3 +48,13 @@ func TestApprovalMirrorExcludeInternalPreset(t *testing.T) {
 		}
 	}
 }
+
+func TestEffectiveBool(t *testing.T) {
+	tr, fl := true, false
+	if EffectiveBool(nil, false) != false || EffectiveBool(nil, true) != true {
+		t.Fatal("nil override must fall back")
+	}
+	if EffectiveBool(&tr, false) != true || EffectiveBool(&fl, true) != false {
+		t.Fatal("non-nil override must take precedence")
+	}
+}

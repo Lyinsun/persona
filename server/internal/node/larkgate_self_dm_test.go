@@ -142,7 +142,6 @@ func TestLarkSelfDMAutoApproveVerifiedSelfChat(t *testing.T) {
 		{"cli content json", `lark-cli im +messages-send --as user --chat-id oc_self --content '{"text":"hello"}'`},
 		{"cli reply", `lark-cli im +messages-reply --as user --message-id om_self --text hello`},
 		{"cli api chat_id", `lark-cli api POST '/open-apis/im/v1/messages?receive_id_type=chat_id' --as user --data '{"receive_id":"oc_self","msg_type":"text","content":"{\"text\":\"hi\"}"}'`},
-		{"gate http post", `ex POST /conversations/oc_self/messages '{"text":"hello"}'`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			n, fh := setupSelfDMNode(t, newSelfDMTestCfg(true))
@@ -183,6 +182,7 @@ func TestLarkSelfDMRejectsNonSelfTargets(t *testing.T) {
 		{"dynamic as actor", `lark-cli im +messages-send --as $ACTOR --chat-id oc_self --text hello`},
 		{"compound command", `lark-cli im +messages-send --as user --chat-id oc_self --text hello; echo done`},
 		{"pipeline command", `lark-cli im +messages-send --as user --chat-id oc_self --text hello | cat`},
+		{"gate http self chat lacks same-identity binding", `ex POST /conversations/oc_self/messages '{"text":"hello"}'`},
 		{"gate http other chat", `ex POST /conversations/oc_other/messages '{"text":"hello"}'`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

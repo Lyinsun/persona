@@ -324,6 +324,10 @@ type Interaction struct {
 	// ExecutionCwd is where this command actually runs, which can differ from the conversation's display directory
 	// (Cwd). The node sets it for a detachable command; the manager requires it and includes it in the exact-call grant.
 	ExecutionCwd string `json:"execution_cwd,omitempty"`
+	// GateConfigDigest is the node gate's SHA-256 config/routing/credential binding digest at card creation time,
+	// included in detached exact-call fingerprints so a stale detached approval cannot authorize a retry after
+	// gate policy, upstream routing, or credentials changed.
+	GateConfigDigest string `json:"gate_config_digest,omitempty"`
 	// Dialog is the screen's dialog read on the hub (screen interactions); answers name an option and are checked
 	// against Dialog.Rev before any key is pressed. Absent when the screen shows no dialog it could read.
 	Dialog *dialogwire.Dialog `json:"dialog,omitempty"`

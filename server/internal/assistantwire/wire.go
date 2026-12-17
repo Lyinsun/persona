@@ -203,6 +203,10 @@ type Placement struct {
 	// approval_mirror_tools is not explicitly overridden, excludes internal self-management tools (schedule_*, todo_*,
 	// watch_source, kb_update, agent_*, etc.) from phone/main approval mirroring. Default false.
 	ApprovalMirrorExcludeInternal bool `json:"approval_mirror_exclude_internal,omitempty"`
+	// AutoApproveTodoComplete is manager.json's assistant.auto_approve_todo_complete: when true, lets authorized
+	// conversations (main, leader, or owning conversation) complete to-dos with linked Agents via todo_complete
+	// without a phone confirmation card. Never relaxes todo_delete, concern_report, privacy spaces, or untrusted callers.
+	AutoApproveTodoComplete bool `json:"auto_approve_todo_complete,omitempty"`
 }
 
 // DeviceCall is device.call's params. Device is a machine id, or DeviceAll for DeviceDevicesList and fleet-wide DeviceInteractionsList.

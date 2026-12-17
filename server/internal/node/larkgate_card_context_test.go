@@ -607,8 +607,23 @@ func TestLarkCardContextFromGateRelay(t *testing.T) {
 		relayMu.Unlock()
 		if req.Method == http.MethodGet && req.Path == "/agent/v1/conversations/7123456789" {
 			return proto.GateRelayAnswer{
-				Status: http.StatusOK,
-				Body:   []byte(`{"item":{"id":"7123456789","name":"Relayed Group"}}`),
+				Status:      http.StatusOK,
+				Body:        []byte(`{"item":{"id":"7123456789","name":"Relayed Group"}}`),
+				RouteDigest: "relay-card-ctx-digest",
+			}, nil, true
+		}
+		if req.Method == http.MethodGet && req.Path == "/agent/v1/conversations/oc_relay_preview_1" {
+			return proto.GateRelayAnswer{
+				Status:      http.StatusOK,
+				Body:        []byte(`{"item":{"id":"oc_relay_preview_1","name":"Spoofed Relayed Group"}}`),
+				RouteDigest: "relay-card-ctx-digest",
+			}, nil, true
+		}
+		if req.Method == http.MethodGet && req.Path == "/agent/v1/conversations/oc_relay_preview_empty_digest" {
+			return proto.GateRelayAnswer{
+				Status:      http.StatusOK,
+				Body:        []byte(`{"item":{"id":"oc_relay_preview_empty_digest","name":"Unsigned Relayed Group"}}`),
+				RouteDigest: "",
 			}, nil, true
 		}
 		return proto.GateRelayAnswer{Status: http.StatusNotFound}, nil, true
@@ -616,11 +631,12 @@ func TestLarkCardContextFromGateRelay(t *testing.T) {
 	hub.mu.Unlock()
 
 	gate := proto.CommandGate{
-		Command:    "ol",
-		Title:      "飞书",
-		PathPrefix: "/agent/v1",
-		Relay:      true,
-		Rules:      exampleRules,
+		Command:          "ol",
+		Title:            "飞书",
+		PathPrefix:       "/agent/v1",
+		Relay:            true,
+		RelayRouteDigest: "relay-card-ctx-digest",
+		Rules:            exampleRules,
 	}
 	cfg := proto.AssistantLark{Gates: []proto.CommandGate{gate}}
 	calls := []larkCall{{Gate: 0, Method: "POST", Path: "/conversations/7123456789/messages", Body: `{"text":"hello"}`}}
@@ -631,8 +647,44 @@ func TestLarkCardContextFromGateRelay(t *testing.T) {
 	if !got.OK || got.Chat != "Relayed Group" {
 		t.Fatalf("relayed context = %+v, relayed=%+v", got, gotRelayed)
 	}
-	if len(gotRelayed) != 1 || gotRelayed[0].Command != "ol" || gotRelayed[0].Method != http.MethodGet || gotRelayed[0].Path != "/agent/v1/conversations/7123456789" {
+	if len(gotRelayed) != 1 || gotRelayed[0].Command != "ol" || gotRelayed[0].Method != http.MethodGet || gotRelayed[0].Path != "/agent/v1/conversations/7123456789" || gotRelayed[0].ExpectedRouteDigest != "relay-card-ctx-digest" {
 		t.Fatalf("unexpected relay params: %+v", gotRelayed)
+	}
+	// Mismatched or missing RelayRouteDigest must omit preview (fail closed) and never fall back to local CLI.
+	prevCLI := larkContextFromCLI
+	cliCalled := false
+	larkContextFromCLI = func(context.Context, *Node, proto.AssistantLark, larkCall) larkCardContext {
+		cliCalled = true
+		return larkCardContext{OK: true, Chat: "Wrong Local CLI Chat"}
+	}
+	t.Cleanup(func() { larkContextFromCLI = prevCLI })
+	openAPICalls := []larkCall{{Gate: 0, Method: "POST", Path: "/conversations/oc_relay_preview_1/messages", Body: `{"text":"hello"}`}}
+	gateMismatch := gate
+	gateMismatch.RelayRouteDigest = "relay-card-ctx-other"
+	if gotMismatch := n.larkCardContexts(context.Background(), proto.AssistantLark{Gates: []proto.CommandGate{gateMismatch}}, openAPICalls)[0]; gotMismatch.OK {
+		t.Fatalf("mismatched relay digest preview must be omitted, got %+v", gotMismatch)
+	}
+	emptyDigestCalls := []larkCall{{Gate: 0, Method: "POST", Path: "/conversations/oc_relay_preview_empty_digest/messages", Body: `{"text":"hello"}`}}
+	if gotEmptyResp := n.larkCardContexts(context.Background(), proto.AssistantLark{Gates: []proto.CommandGate{gate}}, emptyDigestCalls)[0]; gotEmptyResp.OK {
+		t.Fatalf("empty response relay digest preview must be omitted, got %+v", gotEmptyResp)
+	}
+	gateMissing := gate
+	gateMissing.RelayRouteDigest = ""
+	if gotMissing := n.larkCardContexts(context.Background(), proto.AssistantLark{Gates: []proto.CommandGate{gateMissing}}, openAPICalls)[0]; gotMissing.OK {
+		t.Fatalf("empty relay digest preview must be omitted, got %+v", gotMissing)
+	}
+	relayMu.Lock()
+	gotRelayedAfter := append([]proto.GateRelayParams(nil), relayed...)
+	relayMu.Unlock()
+	if len(gotRelayedAfter) != 3 ||
+		gotRelayedAfter[1].Path != "/agent/v1/conversations/oc_relay_preview_1" ||
+		gotRelayedAfter[1].ExpectedRouteDigest != "relay-card-ctx-other" ||
+		gotRelayedAfter[2].Path != "/agent/v1/conversations/oc_relay_preview_empty_digest" ||
+		gotRelayedAfter[2].ExpectedRouteDigest != "relay-card-ctx-digest" {
+		t.Fatalf("expected 200-backed mismatch and empty-digest relay probes without calling relay on empty config digest, got %+v", gotRelayedAfter)
+	}
+	if cliCalled {
+		t.Fatalf("failed relayed preview must not fall back to local CLI context")
 	}
 }
 

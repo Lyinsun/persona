@@ -62,6 +62,7 @@ type ownConfig struct {
 		AutoFreshSegment              *segmentrotate.Config    `json:"auto_fresh_segment,omitempty"`
 		BranchDefaultPermissionMode   *string                  `json:"branch_default_permission_mode,omitempty"`
 		ApprovalMirrorExcludeInternal bool                     `json:"approval_mirror_exclude_internal,omitempty"`
+		AutoApproveTodoComplete       bool                     `json:"auto_approve_todo_complete,omitempty"`
 	} `json:"assistant"`
 	Agents *assistantwire.AgentsConfig `json:"agents"`
 	KB     *struct {
@@ -110,7 +111,7 @@ func readOwnConfig(file string) (ownConfig, error) {
 	}
 	b, err := managerconf.Sections(file, "project_review", "assistant.assistant_rewind_enabled", "assistant.command_gate", "assistant.auto_fresh_segment",
 		"assistant.closed_worktree_ttl_hours", "assistant.internal_fleet_autonomy",
-		"assistant.branch_default_permission_mode", "assistant.approval_mirror_exclude_internal")
+		"assistant.branch_default_permission_mode", "assistant.approval_mirror_exclude_internal", "assistant.auto_approve_todo_complete")
 	if err != nil {
 		if os.IsNotExist(err) {
 			return c, nil
@@ -157,6 +158,7 @@ func (c ownConfig) over(h Hello) Hello {
 	h.Assistant.AutoApproveReversibleSettings = c.Assistant != nil && c.Assistant.AutoApproveReversibleSettings
 	h.Assistant.InternalFleetAutonomy = c.Assistant != nil && c.Assistant.InternalFleetAutonomy
 	h.Assistant.ApprovalMirrorExcludeInternal = c.Assistant != nil && c.Assistant.ApprovalMirrorExcludeInternal
+	h.Assistant.AutoApproveTodoComplete = c.Assistant != nil && c.Assistant.AutoApproveTodoComplete
 	if a := c.Assistant; a != nil {
 		if a.BranchDefaultPermissionMode != nil {
 			h.Assistant.BranchDefaultPermissionMode = strings.TrimSpace(*a.BranchDefaultPermissionMode)

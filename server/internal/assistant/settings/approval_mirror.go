@@ -113,3 +113,11 @@ func ValidBranchDefaultPermissionMode(mode string) bool {
 		return false
 	}
 }
+
+// EffectiveBool resolves an optional per-manager settings override over a manager.json boolean default.
+func EffectiveBool(override *bool, fallback bool) bool {
+	if override != nil {
+		return *override
+	}
+	return fallback
+}

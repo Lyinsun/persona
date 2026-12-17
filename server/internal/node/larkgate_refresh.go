@@ -16,8 +16,8 @@ func init() {
 
 func (n *Node) invalidateAssistantLark(context.Context, buswire.None) (buswire.None, error) {
 	n.mu.Lock()
-	defer n.mu.Unlock()
 	n.invalidateAssistantLarkLocked()
+	n.mu.Unlock()
 	return buswire.None{}, nil
 }
 
@@ -30,7 +30,13 @@ func (n *Node) invalidateAssistantLarkLocked() {
 	n.larkCfgTryAt = time.Time{}
 	n.larkCfgInvalid = true
 	n.cliGrants = nil
+	n.larkAllowed = nil
 	n.larkCfg = denyAssistantLark(n.larkCfg)
+	// Prune bound proxy grants while holding n.mu (strict n.mu -> gp.mu lock order) so a delayed
+	// unlock-then-prune can never delete grants minted under a newer generation.
+	if n.gp != nil {
+		n.gp.pruneAllBoundGrants()
+	}
 }
 
 func denyAssistantLark(cfg proto.AssistantLark) proto.AssistantLark {
@@ -71,11 +77,11 @@ func (n *Node) observeAssistantLarkTransport() {
 
 func (n *Node) observeAssistantLarkTransportState(epoch uint64, live bool) {
 	n.mu.Lock()
-	defer n.mu.Unlock()
 	if n.larkCfgTransportSeen && (n.larkCfgTransport != epoch || n.larkCfgTransportLive != live) {
 		n.invalidateAssistantLarkLocked()
 	}
 	n.larkCfgTransport = epoch
 	n.larkCfgTransportLive = live
 	n.larkCfgTransportSeen = true
+	n.mu.Unlock()
 }

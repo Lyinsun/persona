@@ -85,6 +85,12 @@ type CommandGatePolicy struct {
 	// FeishuAllowTargets configures explicit Feishu/Lark allowlisted targets (conversation_ids,
 	// open_ids, bot_ids) and optional non-destructive docs write allowlisting. Default nil (off).
 	FeishuAllowTargets *FeishuAllowTargets `json:"feishu_allow_targets,omitempty"`
+	// AllowlistOverridesConfirmRules allows strictly verified feishu_allow_targets and
+	// lark_self_dm_auto_approve matches to penetrate Feishu-scoped confirm rules (both custom
+	// command_gate confirm rules and connector-level confirm rules) without ever overriding
+	// deny rules, non-Feishu confirm rules, destructive/hard-blocked writes, or isolation
+	// boundaries. Default false (strictly preserves legacy confirm-first precedence).
+	AllowlistOverridesConfirmRules bool `json:"allowlist_overrides_confirm_rules,omitempty"`
 	// DisableBuiltinRules disables non-redline built-in command gate heuristic rules so command
 	// interception is controlled solely by manager.json's explicit rules. Hard security redlines
 	// remain enforced. Default false.
@@ -171,6 +177,10 @@ type CommandGate struct {
 	// the socket nor Secret, and sends each call to the manager (MethodGateRelay), which adds the credentials.
 	Relay     bool   `json:"relay,omitempty"`
 	SocketEnv string `json:"socket_env,omitempty"`
+	// RelayRouteDigest is a Hub-computed SHA-256 hex digest binding a relayed gate's resolved extension,
+	// contribution, unix socket path, and auth credentials (never carrying raw secrets) so Node-side config
+	// digests, edit approvals, detached fingerprints, and relayed writes bind to the exact Hub route/auth.
+	RelayRouteDigest string `json:"relay_route_digest,omitempty"`
 }
 
 // GateAuth is a command gate's credentials as its API takes them: the header Header set to Value, each ${NAME} in it

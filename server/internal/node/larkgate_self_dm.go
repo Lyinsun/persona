@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"net/url"
 	"os/exec"
 	"path/filepath"
@@ -44,17 +45,24 @@ var larkSelfDMNewVerifier = func(_ *Node, cfg proto.AssistantLark) larkSelfDMVer
 
 func (n *Node) tryAutoApproveLarkSelfDM(
 	ctx context.Context,
-	cfg proto.AssistantLark,
+	snap assistantLarkSnapshot,
+	effectivePolicy proto.CommandGatePolicy,
+	liveRuleCheck func(proto.AssistantLark) bool,
 	session, mode, origin, command string,
 	confirmWrites, hasGatewayTier2 bool,
 	v larkVerdict,
 	ask, covered, bypassed []larkCall,
 ) (larkCheckOutcome, bool) {
-	if !n.verifyStandaloneLarkSelfDM(ctx, cfg, mode, origin, command, confirmWrites, hasGatewayTier2, v, ask, covered, bypassed) {
+	if snap.invalid || snap.digest == "" {
+		return larkCheckOutcome{}, false
+	}
+	if !n.verifyStandaloneLarkSelfDM(ctx, snap, effectivePolicy.AllowlistOverridesConfirmRules, liveRuleCheck, mode, origin, command, confirmWrites, hasGatewayTier2, v, ask, covered, bypassed) {
 		return larkCheckOutcome{}, false
 	}
 	c := v.calls[0]
-	n.grantGateCalls(cfg, session, []larkCall{c}, proto.LarkLetThrough{Kind: proto.LarkThroughBypass})
+	if !n.grantBoundGateCalls(snap, session, []larkCall{c}, proto.LarkLetThrough{Kind: proto.LarkThroughBypass}) {
+		return larkCheckOutcome{}, false
+	}
 	return larkCheckOutcome{
 		decision:   "allow",
 		reason:     "Verified 1:1 Lark self-DM is auto-approved by settings.",
@@ -64,13 +72,19 @@ func (n *Node) tryAutoApproveLarkSelfDM(
 
 func (n *Node) verifyStandaloneLarkSelfDM(
 	ctx context.Context,
-	cfg proto.AssistantLark,
+	snap assistantLarkSnapshot,
+	allowOverrideConfirm bool,
+	liveRuleCheck func(proto.AssistantLark) bool,
 	mode, origin, command string,
 	confirmWrites, hasGatewayTier2 bool,
 	v larkVerdict,
 	ask, covered, bypassed []larkCall,
 ) bool {
-	if !cfg.LarkSelfDMAutoApprove || confirmWrites || origin == originInbox || mode == proto.ModePlan || hasGatewayTier2 {
+	cfg := snap.cfg
+	if snap.invalid || snap.digest == "" || !cfg.LarkSelfDMAutoApprove || confirmWrites || origin == originInbox || mode == proto.ModePlan || hasGatewayTier2 {
+		return false
+	}
+	if !commandHasStaticShellAST(command) {
 		return false
 	}
 	// Classification can omit harmless commands; self-DM approval requires one standalone call.
@@ -93,7 +107,7 @@ func (n *Node) verifyStandaloneLarkSelfDM(
 	if !c.CLI && (c.Gate < 0 || c.Gate >= len(cfg.Gates) || !isFeishuCommandGate(cfg.Gates[c.Gate])) {
 		return false
 	}
-	if larkDecision(cfg, c) == "deny" || larkExplicitConfirm(cfg, c) || larkCallHasVoiceHardBlocks(cfg, c) {
+	if larkDecision(cfg, c) == "deny" || larkHasAnyConnectorDeny(cfg, c) || (!allowOverrideConfirm && larkHasProtectedConnectorConfirm(cfg, c)) || larkCallHasVoiceHardBlocks(cfg, c) {
 		return false
 	}
 	if c.unverified || c.queryUnknown || c.dataInQuery || c.fileBody || c.opaqueBody || c.relFile {
@@ -109,12 +123,21 @@ func (n *Node) verifyStandaloneLarkSelfDM(
 	if !n.verifyLarkSelfDM(ctx, cfg, c) {
 		return false
 	}
-	// Re-check live setting after the up-to-2s external verification in case the operator turned it off concurrently.
+	// Re-check live setting and config snapshot after the up-to-2s external verification so
+	// any concurrent policy tightening, rule change, routing change, or invalidation fails closed.
 	if n != nil {
-		if n.assistantLarkInvalid() {
+		liveSnap := n.assistantLarkSnapshot(ctx)
+		if liveSnap.invalid || liveSnap.gen != snap.gen || liveSnap.digest == "" || liveSnap.digest != snap.digest {
 			return false
 		}
-		if cur := n.assistantLark(ctx); !cur.LarkSelfDMAutoApprove {
+		cur := liveSnap.cfg
+		if !cur.LarkSelfDMAutoApprove || larkHasAnyConnectorDeny(cur, c) {
+			return false
+		}
+		if allowOverrideConfirm && !cur.Policy.AllowlistOverridesConfirmRules {
+			return false
+		}
+		if liveRuleCheck != nil && !liveRuleCheck(cur) {
 			return false
 		}
 	}
@@ -122,16 +145,23 @@ func (n *Node) verifyStandaloneLarkSelfDM(
 }
 
 func (n *Node) verifyLarkSelfDM(ctx context.Context, cfg proto.AssistantLark, c larkCall) bool {
+	// Self-DM auto-approval verifies authenticated identity, chat type, and membership through
+	// cfg.CLI (lark-cli). HTTP gates carry independent upstream credentials and accounts that
+	// cannot be cryptographically bound to the CLI profile, so fail closed for non-CLI calls.
+	if !c.CLI {
+		return false
+	}
 	kind, targetChatID, targetMsgID, ok := extractLarkSelfDMTarget(c)
 	if !ok {
 		return false
 	}
+	verifyCtx, cancel := context.WithTimeout(ctx, larkSelfDMVerifyTimeout)
+	defer cancel()
+
 	verifier := larkSelfDMNewVerifier(n, cfg)
 	if verifier == nil {
 		return false
 	}
-	verifyCtx, cancel := context.WithTimeout(ctx, larkSelfDMVerifyTimeout)
-	defer cancel()
 
 	// Step 1: Resolve authoritative authenticated user open_id.
 	selfOpenID, err := verifier.SelfOpenID(verifyCtx)
@@ -140,6 +170,10 @@ func (n *Node) verifyLarkSelfDM(ctx context.Context, cfg proto.AssistantLark, c 
 	}
 	if kind == "reply" {
 		if targetMsgID == "" {
+			return false
+		}
+		readCall := larkCall{CLI: true, Gate: -1, Method: http.MethodGet, Path: "/open-apis/im/v1/messages/" + targetMsgID, Risk: "read"}
+		if larkDecision(cfg, readCall) != "allow" || larkHasAnyConnectorDeny(cfg, readCall) || larkDeletionCall(readCall) {
 			return false
 		}
 		msgChatID, err := verifier.GetMessageChatID(verifyCtx, targetMsgID)
@@ -152,6 +186,10 @@ func (n *Node) verifyLarkSelfDM(ctx context.Context, cfg proto.AssistantLark, c 
 		targetChatID = msgChatID
 	}
 	if !safeGatePathID(targetChatID) || !strings.HasPrefix(targetChatID, "oc_") {
+		return false
+	}
+	chatReadCall := larkCall{CLI: true, Gate: -1, Method: http.MethodGet, Path: "/open-apis/im/v1/chats/" + targetChatID, Risk: "read"}
+	if larkDecision(cfg, chatReadCall) != "allow" || larkHasAnyConnectorDeny(cfg, chatReadCall) || larkDeletionCall(chatReadCall) {
 		return false
 	}
 
@@ -270,7 +308,7 @@ func extractLarkMessageText(c larkCall) (string, bool) {
 }
 
 func extractLarkHTTPMessageText(c larkCall) (string, bool) {
-	if kind, _, _ := larkMessageTarget(c); kind != "" {
+	if kind, _, _ := larkMessageTarget(c); kind != "" || isLarkThreadMessagePath(c) {
 		if _, text, ok := editableTextFields(c.Body); ok && strings.TrimSpace(text) != "" {
 			return text, true
 		}
@@ -283,6 +321,14 @@ func extractLarkHTTPMessageText(c larkCall) (string, bool) {
 		return extractOpenAPITextContent(c.Body)
 	}
 	return "", false
+}
+
+func isLarkThreadMessagePath(c larkCall) bool {
+	if !strings.EqualFold(c.Method, "POST") {
+		return false
+	}
+	parts := strings.Split(strings.Trim(c.Path, "/"), "/")
+	return len(parts) == 3 && parts[0] == "threads" && safeGatePathID(parts[1]) && (parts[2] == "messages" || parts[2] == "replies")
 }
 
 // extractWrappedContentText extracts message text from HTTP bodies carrying a "content" field
@@ -624,39 +670,169 @@ func (v *cliLarkSelfDMVerifier) GetMessageChatID(ctx context.Context, messageID 
 }
 
 func decodeLarkSelfDMMessageChatID(out []byte, messageID string) (string, error) {
-	var resp struct {
-		Items []struct {
-			MessageID string `json:"message_id"`
-			ChatID    string `json:"chat_id"`
-		} `json:"items"`
-		Message struct {
-			MessageID string `json:"message_id"`
-			ChatID    string `json:"chat_id"`
-		} `json:"message"`
+	if !validateStrictJSONNoDuplicateKeys(out) {
+		return "", errors.New("invalid or duplicate-key lark-cli JSON")
 	}
-	if err := decodeLarkCLIEnvelope(out, &resp); err != nil {
-		return "", err
+	root, ok := decodeStrictJSONObject(string(out))
+	if !ok || root == nil {
+		return "", errors.New("invalid lark-cli JSON object")
 	}
-	if len(resp.Items) > 0 {
-		matched := ""
-		for _, item := range resp.Items {
-			if item.MessageID != messageID || strings.TrimSpace(item.ChatID) == "" {
+	if okRaw, exists := root["ok"]; exists && strings.TrimSpace(string(okRaw)) != "null" {
+		var okVal bool
+		if err := json.Unmarshal(okRaw, &okVal); err != nil || !okVal {
+			return "", errors.New("lark-cli returned ok=false")
+		}
+	}
+	if codeRaw, exists := root["code"]; exists {
+		code := strings.Trim(strings.TrimSpace(string(codeRaw)), `"`)
+		if code != "" && code != "null" && code != "0" {
+			return "", errors.New("lark-cli returned error code")
+		}
+	}
+	if errRaw, exists := root["error"]; exists && strings.TrimSpace(string(errRaw)) != "null" {
+		return "", errors.New("lark-cli returned error payload")
+	}
+	payload := root
+	if dataRaw, exists := root["data"]; exists {
+		if strings.TrimSpace(string(dataRaw)) == "null" {
+			return "", errors.New("null data envelope in lark-cli JSON")
+		}
+		// Reject ambiguous envelopes that carry any resource or chat ownership field outside data.
+		for _, k := range []string{"items", "message", "message_id", "messageId", "id", "chat_id", "chatId", "conversation_id", "conversationId", "feed_id", "feedId", "chat", "conversation"} {
+			if _, has := root[k]; has {
+				return "", errors.New("ambiguous outer fields alongside data envelope")
+			}
+		}
+		sub, subOK := decodeStrictJSONObject(string(dataRaw))
+		if !subOK || sub == nil {
+			return "", errors.New("invalid data object in lark-cli JSON")
+		}
+		payload = sub
+	}
+	itemsRaw, hasItems := payload["items"]
+	if hasItems && strings.TrimSpace(string(itemsRaw)) == "null" {
+		hasItems = false
+	}
+	msgRaw, hasMessage := payload["message"]
+	if hasMessage && strings.TrimSpace(string(msgRaw)) == "null" {
+		hasMessage = false
+	}
+	if hasItems && hasMessage {
+		return "", errors.New("ambiguous response containing both items and message")
+	}
+	// Reject ambiguous sibling resource/chat ownership fields directly on payload/data alongside items or message.
+	if hasItems || hasMessage {
+		for _, k := range []string{"chat_id", "chatId", "conversation_id", "conversationId", "feed_id", "feedId", "message_id", "messageId", "id", "chat", "conversation"} {
+			if _, has := payload[k]; has {
+				return "", errors.New("ambiguous sibling ownership field alongside items/message")
+			}
+		}
+	}
+	decodeStrictNonNullString := func(raw json.RawMessage) (string, bool) {
+		if strings.TrimSpace(string(raw)) == "null" {
+			return "", false
+		}
+		var s string
+		if err := json.Unmarshal(raw, &s); err != nil {
+			return "", false
+		}
+		return strings.TrimSpace(s), true
+	}
+	decodeStrictMsgObj := func(raw json.RawMessage) (mid, cid string, err error) {
+		obj, objOK := decodeStrictJSONObject(string(raw))
+		if !objOK || obj == nil {
+			return "", "", errors.New("invalid message object")
+		}
+		midRaw, hasMID := obj["message_id"]
+		if !hasMID {
+			return "", "", errors.New("message_id missing")
+		}
+		var okStr bool
+		if mid, okStr = decodeStrictNonNullString(midRaw); !okStr {
+			return "", "", errors.New("non-string or null message_id")
+		}
+		// Reject any present null, non-string, or conflicting message ID alias on the message object.
+		for _, k := range []string{"messageId", "id"} {
+			if aliasRaw, exists := obj[k]; exists {
+				alias, okAlias := decodeStrictNonNullString(aliasRaw)
+				if !okAlias || alias != mid {
+					return "", "", errors.New("conflicting, null, or non-string message id alias")
+				}
+			}
+		}
+		cidRaw, hasCID := obj["chat_id"]
+		if !hasCID {
+			return "", "", errors.New("chat_id missing")
+		}
+		if cid, okStr = decodeStrictNonNullString(cidRaw); !okStr {
+			return "", "", errors.New("non-string or null chat_id")
+		}
+		// Reject any present null, non-string, or conflicting chat/conversation/feed ID alias on the message object.
+		for _, k := range []string{"chatId", "conversation_id", "conversationId", "feed_id", "feedId"} {
+			if aliasRaw, exists := obj[k]; exists {
+				alias, okAlias := decodeStrictNonNullString(aliasRaw)
+				if !okAlias || alias != cid {
+					return "", "", errors.New("conflicting, null, or non-string chat id alias")
+				}
+			}
+		}
+		for _, nested := range []string{"chat", "conversation"} {
+			if nRaw, exists := obj[nested]; exists {
+				if strings.TrimSpace(string(nRaw)) == "null" {
+					return "", "", errors.New("null nested chat object")
+				}
+				sub, subOK := decodeStrictJSONObject(string(nRaw))
+				if !subOK || sub == nil {
+					return "", "", errors.New("invalid nested chat object")
+				}
+				if idRaw, hasID := sub["id"]; hasID {
+					alias, okAlias := decodeStrictNonNullString(idRaw)
+					if !okAlias || alias != cid {
+						return "", "", errors.New("conflicting, null, or non-string nested chat id")
+					}
+				}
+			}
+		}
+		return mid, cid, nil
+	}
+	if hasItems {
+		var rawItems []json.RawMessage
+		if err := json.Unmarshal(itemsRaw, &rawItems); err != nil || len(rawItems) == 0 {
+			return "", errors.New("invalid or empty items array")
+		}
+		var matched string
+		for _, rawItem := range rawItems {
+			mid, cid, err := decodeStrictMsgObj(rawItem)
+			if err != nil {
+				return "", err
+			}
+			if mid != messageID {
 				continue
 			}
-			if matched != "" && matched != item.ChatID {
+			if cid == "" {
+				return "", errors.New("empty chat_id for message")
+			}
+			if matched != "" && matched != cid {
 				return "", errors.New("conflicting chat_ids for message")
 			}
-			matched = item.ChatID
+			matched = cid
 		}
 		if matched == "" {
 			return "", errors.New("message_id not found in items")
 		}
 		return matched, nil
 	}
-	if resp.Message.MessageID != "" && resp.Message.MessageID != messageID {
-		return "", errors.New("message_id mismatch")
+	if hasMessage {
+		mid, cid, err := decodeStrictMsgObj(msgRaw)
+		if err != nil {
+			return "", err
+		}
+		if mid != messageID || cid == "" {
+			return "", errors.New("message_id mismatch or chat_id missing")
+		}
+		return cid, nil
 	}
-	return resp.Message.ChatID, nil
+	return "", errors.New("message chat_id missing")
 }
 
 func decodeLarkCLIEnvelope(out []byte, dst any) error {

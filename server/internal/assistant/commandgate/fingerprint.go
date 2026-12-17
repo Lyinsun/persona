@@ -35,13 +35,14 @@ func LegacyFingerprint(ix proto.Interaction) (string, error) {
 // FingerprintWithInput builds a call fingerprint with the provided input bytes.
 func FingerprintWithInput(ix proto.Interaction, input json.RawMessage) (string, error) {
 	b, err := json.Marshal(struct {
-		Machine string          `json:"machine"`
-		Session string          `json:"session"`
-		Cwd     string          `json:"cwd"`
-		Kind    string          `json:"kind"`
-		Tool    string          `json:"tool"`
-		Input   json.RawMessage `json:"input"`
-	}{ix.MachineID, ix.SessionID, ix.ExecutionCwd, ix.Kind, ix.ToolName, input})
+		Machine          string          `json:"machine"`
+		Session          string          `json:"session"`
+		Cwd              string          `json:"cwd"`
+		Kind             string          `json:"kind"`
+		Tool             string          `json:"tool"`
+		GateConfigDigest string          `json:"gate_config_digest,omitempty"`
+		Input            json.RawMessage `json:"input"`
+	}{ix.MachineID, ix.SessionID, ix.ExecutionCwd, ix.Kind, ix.ToolName, ix.GateConfigDigest, input})
 	return string(b), err
 }
 
@@ -50,12 +51,13 @@ func FingerprintWithInput(ix proto.Interaction, input json.RawMessage) (string, 
 // kind remain exact; only the input value is canonicalized.
 func canonicalStoredDetachedFingerprint(raw string) (string, error) {
 	var envelope struct {
-		Machine string          `json:"machine"`
-		Session string          `json:"session"`
-		Cwd     string          `json:"cwd"`
-		Kind    string          `json:"kind"`
-		Tool    string          `json:"tool"`
-		Input   json.RawMessage `json:"input"`
+		Machine          string          `json:"machine"`
+		Session          string          `json:"session"`
+		Cwd              string          `json:"cwd"`
+		Kind             string          `json:"kind"`
+		Tool             string          `json:"tool"`
+		GateConfigDigest string          `json:"gate_config_digest,omitempty"`
+		Input            json.RawMessage `json:"input"`
 	}
 	dec := json.NewDecoder(strings.NewReader(raw))
 	dec.DisallowUnknownFields()
@@ -75,7 +77,7 @@ func canonicalStoredDetachedFingerprint(raw string) (string, error) {
 		return "", err
 	}
 	return FingerprintWithInput(proto.Interaction{MachineID: envelope.Machine, SessionID: envelope.Session,
-		ExecutionCwd: envelope.Cwd, Kind: envelope.Kind, ToolName: envelope.Tool}, input)
+		ExecutionCwd: envelope.Cwd, Kind: envelope.Kind, ToolName: envelope.Tool, GateConfigDigest: envelope.GateConfigDigest}, input)
 }
 
 // FingerprintMatches compares a stored grant with a canonical call fingerprint.
