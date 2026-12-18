@@ -26,6 +26,13 @@ struct PersonaApp: App {
                 .overlay { HomeGalleryOverlay() } // `-showHomeWidgets YES`: every widget, every size (docs/apple/home-widgets.md)
                 .overlay { ButtonContrastOverlay() } // `-showButtonContrast YES`: secondary buttons on every surface (#6157)
                 #endif
+                .rootHubLinkSheet($model.linkSheet)
+                .sheet(isPresented: Binding(get: { model.templateLink != nil }, set: { if !$0 { model.templateLink = nil } })) {
+                    NavigationStack { NativeTemplatesView() }
+                        .environment(model) // the sheet has its own environment; NativeTemplatesView reads AppModel
+                }
+                // A pairing link from outside the app asks before it pairs (#9929).
+                .pairConfirmation($model.pairToConfirm) { model.pairFromLink($0.link) }
                 .environment(model)
                 // A link to one of Persona's pages opens in the app on every screen that has no link handling of its own
                 // (#9926, docs/protocol/deep-links.md); any other link opens as it did.
@@ -34,13 +41,6 @@ struct PersonaApp: App {
                     if case .sheet(let page) = opened { model.linkSheet = page }
                     return .handled
                 })
-                .rootHubLinkSheet($model.linkSheet)
-                .sheet(isPresented: Binding(get: { model.templateLink != nil }, set: { if !$0 { model.templateLink = nil } })) {
-                    NavigationStack { NativeTemplatesView() }
-                        .environment(model) // the sheet has its own environment; NativeTemplatesView reads AppModel
-                }
-                // A pairing link from outside the app asks before it pairs (#9929).
-                .pairConfirmation($model.pairToConfirm) { model.pairFromLink($0.link) }
                 #if os(iOS)
                 // A redial from the Phone app's Recents (#9290), where SwiftUI hands it over rather than the scene's delegate;
                 // the two are one tap (`PersonaCalls.continueActivity` takes it once).

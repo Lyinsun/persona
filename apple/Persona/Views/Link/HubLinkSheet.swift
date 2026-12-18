@@ -1,3 +1,5 @@
+import BeautifulUI
+import MarkdownUI
 import SwiftUI
 
 /// A page a link to one of Persona's pages opens over the screen it was tapped on (`HubLinkSheet`, #9926): a to-do, a
@@ -12,10 +14,29 @@ extension View {
     }
 
     /// At the app's root (a link from outside the app, a screen with no handler of its own): a sheet, there is no
-    /// stack to push into.
+    /// stack to push into. Explicitly forwards `AppModel`, `openURL` and the root look because a root-level sheet is
+    /// presented outside `RootView`'s subtree and has its own environment.
     func rootHubLinkSheet(_ sheet: Binding<HubLinkSheet?>) -> some View {
-        self.sheet(item: sheet) { page in
-            NavigationStack { HubLinkSheetPage(page: page) { sheet.wrappedValue = nil } }
+        modifier(RootHubLinkSheet(sheet: sheet))
+    }
+}
+
+private struct RootHubLinkSheet: ViewModifier {
+    @Binding var sheet: HubLinkSheet?
+    @Environment(AppModel.self) private var model
+    @Environment(\.openURL) private var openURL
+
+    func body(content: Content) -> some View {
+        content.sheet(item: $sheet) { page in
+            NavigationStack { HubLinkSheetPage(page: page) { sheet = nil } }
+                .environment(model)
+                .environment(\.openURL, openURL)
+                .tint(Theme.accent)
+                .fontDesign(model.style.fontDesign)
+                .buiTheme(.persona())
+                .scrollIndicators(.hidden)
+                .markdownInlineImageProvider(MathInlineImages())
+                .markdownImageProvider(WebMarkdownImages())
         }
     }
 }
