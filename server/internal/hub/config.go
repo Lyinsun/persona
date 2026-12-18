@@ -79,6 +79,11 @@ type MachineConfig struct {
 	// settings.json, so the sessions Persona did not start report their turns and cards too (docs/integrations/claude-integration.md
 	// "Global report-only hooks"). Off unless set; false (or removing the key) takes them out again.
 	ClaudeGlobalHooks bool `json:"claude_global_hooks,omitempty"`
+	// AutoConfirmModelSwitch true: opt-in for unattended /modes model switches on Claude Code TUI sessions. When on,
+	// only inside an active session.modes /model <target> switch, the node automatically sends Enter to confirm a
+	// "Switch model?" dialog whose option 1 exactly matches <target>. Off by default; non-matching or unrelated dialogs
+	// are always rejected fail-closed.
+	AutoConfirmModelSwitch bool `json:"auto_confirm_model_switch,omitempty"`
 	// UsageWindows false: the machine's node does not read the agents' subscription rate-limit windows (Codex's
 	// rollouts, a Claude Code status line drop) and the manager does not ask it (docs/server/usage-windows.md, #2432); unset
 	// reads them. hub.json's usage section (the account-pool gateways) is the manager's: it reads and writes it itself.

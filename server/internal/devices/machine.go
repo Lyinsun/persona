@@ -66,6 +66,8 @@ type MachineConfig struct {
 	InboxDir string `json:"inbox_dir,omitempty"`
 	// ClaudeGlobalHooks: the node puts report-only hooks into its default claude config directory (hub/config.go).
 	ClaudeGlobalHooks bool `json:"claude_global_hooks,omitempty"`
+	// AutoConfirmModelSwitch: opt-in auto-confirm for Claude Code "Switch model?" prompts during session.modes (hub/config.go).
+	AutoConfirmModelSwitch bool `json:"auto_confirm_model_switch,omitempty"`
 	// UsageWindows false: the node does not read the agents' subscription rate-limit windows (hub/config.go, #2432).
 	UsageWindows *bool `json:"usage_windows,omitempty"`
 	// ExtraPath are directories in front of the node's PATH (hub/config.go, #10127).

@@ -342,6 +342,7 @@ func (f queuedTermFrame) output() host.Frame {
 type termStream struct {
 	cancel context.CancelFunc
 	output *localTermWatch // set at watch start, absent for peers without local output
+	paneID string          // normalized pane ref (host.PaneRef.String()) when known
 
 	// The phone driving the terminal at its own size (nil: observing). Anything the hub sends about it renews the
 	// lease; one that runs out lets the terminal go, in case the hub lost track of it.
@@ -555,6 +556,149 @@ func (n *Node) termStreamOf(id string) *termStream {
 	return n.terms[id]
 }
 
+func normalizePaneInputKey(key string) string {
+	if key == "" {
+		return ""
+	}
+	if norm := host.ParsePane(key).String(); norm != "" {
+		return norm
+	}
+	return key
+}
+
+// lockPaneInput acquires the per-pane input mutex for key so slow host calls on one pane never
+// block remote terminal input on other panes. Lock order: typing.lock -> per-pane lock -> n.mu -> s.mu.
+func (n *Node) lockPaneInput(key string) func() {
+	k := normalizePaneInputKey(key)
+	n.mu.Lock()
+	if n.paneInputLocks == nil {
+		n.paneInputLocks = map[string]*sync.Mutex{}
+	}
+	mu := n.paneInputLocks[k]
+	if mu == nil {
+		mu = &sync.Mutex{}
+		n.paneInputLocks[k] = mu
+	}
+	n.mu.Unlock()
+	mu.Lock()
+	return mu.Unlock
+}
+
+// noteRemoteTerminalInputLocked records a remote terminal input/click/mouse event for key and
+// its stream's pane. Caller must hold n.mu.
+func (n *Node) noteRemoteTerminalInputLocked(key string, s *termStream) {
+	if n.paneInputSeq == nil {
+		n.paneInputSeq = map[string]uint64{}
+	}
+	if key != "" {
+		n.paneInputSeq[key]++
+		if norm := host.ParsePane(key).String(); norm != "" && norm != key {
+			n.paneInputSeq[norm]++
+		}
+	}
+	if s != nil {
+		if s.paneID != "" {
+			n.paneInputSeq[host.ParsePane(s.paneID).String()]++
+		}
+		if s.fit != nil {
+			n.paneInputSeq[s.fit.pane.String()]++
+		}
+	}
+}
+
+// acquireRemoteControlForInput atomically looks up a live (non-leaving) remote controller,
+// increments paneInputSeq under n.mu in a single linearization step, and returns the controller
+// together with the normalized pane key for per-pane serialization.
+func (n *Node) acquireRemoteControlForInput(key string) (host.Control, string) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	s := n.terms[key]
+	if s == nil || s.isLeaving() {
+		return nil, ""
+	}
+	c := s.control()
+	if c == nil {
+		return nil, ""
+	}
+	n.noteRemoteTerminalInputLocked(key, s)
+	paneKey := key
+	if s.paneID != "" {
+		paneKey = s.paneID
+	} else if s.fit != nil {
+		paneKey = s.fit.pane.String()
+	}
+	return c, normalizePaneInputKey(paneKey)
+}
+
+// remoteTerminalInputEpochLocked returns the combined remote-input counter for session id and pane.
+// Caller must hold n.mu.
+func (n *Node) remoteTerminalInputEpochLocked(id, pane string) uint64 {
+	if n.paneInputSeq == nil {
+		return 0
+	}
+	var sum uint64
+	if id != "" {
+		sum += n.paneInputSeq[id]
+	}
+	if pane != "" {
+		norm := host.ParsePane(pane).String()
+		if norm != id {
+			sum += n.paneInputSeq[norm]
+		}
+	}
+	return sum
+}
+
+// remoteTerminalInputEpoch returns the combined remote-input counter for session id and pane.
+func (n *Node) remoteTerminalInputEpoch(id, pane string) uint64 {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.remoteTerminalInputEpochLocked(id, pane)
+}
+
+// hasActiveTerminalControlLocked reports whether session id or pane currently has an active
+// remote terminal control session (streaming control or fitted drive, excluding read-only observe).
+// Caller must hold n.mu.
+func (n *Node) hasActiveTerminalControlLocked(id, pane string) bool {
+	wantPane := ""
+	if pane != "" {
+		wantPane = host.ParsePane(pane).String()
+	}
+	for key, s := range n.terms {
+		if s == nil || s.isLeaving() {
+			continue
+		}
+		if s.driver() == nil && s.fit == nil {
+			continue
+		}
+		if key == id || (pane != "" && key == pane) {
+			return true
+		}
+		if wantPane != "" {
+			if host.ParsePane(key).String() == wantPane {
+				return true
+			}
+			if s.paneID != "" && host.ParsePane(s.paneID).String() == wantPane {
+				return true
+			}
+			if s.fit != nil && s.fit.pane.String() == wantPane {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// hasRemoteControlOrInput atomically checks under n.mu whether session id or pane either has an
+// active remote terminal control session now or received any remote terminal input since startSeq.
+// Together with acquireRemoteControlForInput (also under n.mu) and paneInputMu around key writes,
+// this forms the single linearization point deciding whether an unattended auto-key may commit.
+func (n *Node) hasRemoteControlOrInput(id, pane string, startSeq uint64) bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.hasActiveTerminalControlLocked(id, pane) || n.remoteTerminalInputEpochLocked(id, pane) != startSeq
+}
+
 // terminalControl takes the session's terminal at the phone's size. The stream before it (an observe) stops first,
 // so its frames are not mixed into the new epoch; when the slot is busy the hub starts an observe again.
 func (n *Node) terminalControl(ctx context.Context, id string, ctlr host.Controller, pane host.PaneRef, p termControl, gap time.Duration, local ...*localTermWatch) (map[string]any, error) {
@@ -583,7 +727,7 @@ func (n *Node) terminalControl(ctx context.Context, id string, ctlr host.Control
 		home = paneHome(ctx, ctlr, pane)
 	}
 	sctx, cancel := context.WithCancel(rpc.ConnContext(ctx)) // ends with the connection, as terminalWatch's (#5331)
-	s := &termStream{cancel: cancel, lease: time.Now(), leaseFor: termLease, home: home, gap: gap, output: output}
+	s := &termStream{cancel: cancel, paneID: pane.String(), lease: time.Now(), leaseFor: termLease, home: home, gap: gap, output: output}
 	emitter := newTerminalEmitter(n, id, s)
 	gate := &frameGate{stop: sctx.Done()}
 	gate.send = func(f host.Frame) {
@@ -627,7 +771,9 @@ func (n *Node) terminalControl(ctx context.Context, id string, ctlr host.Control
 		gate.refreshPendingLocked()
 		gate.mu.Unlock()
 	}
+	unlock := n.lockPaneInput(pane.String())
 	n.setTermStream(id, s)
+	unlock()
 	go n.controlLoop(sctx, id, s, gate)
 	return termStreamingReply(p.Cols, p.Rows, true, output), nil
 }
@@ -774,9 +920,11 @@ func (n *Node) onTerminalEvent(event string, params json.RawMessage) {
 	}
 	switch event {
 	case "terminal.input":
-		if s := n.termStreamOf(p.SessionID); s != nil {
-			if c := s.control(); c != nil && p.Text != "" {
+		if p.Text != "" {
+			if c, paneKey := n.acquireRemoteControlForInput(p.SessionID); c != nil {
+				unlock := n.lockPaneInput(paneKey)
 				_ = c.Input(p.Text)
+				unlock()
 			}
 		}
 	case "terminal.resize":
@@ -796,15 +944,21 @@ func (n *Node) onTerminalEvent(event string, params json.RawMessage) {
 			}
 		}
 	case "terminal.click":
-		if s := n.termStreamOf(p.SessionID); s != nil {
-			if c := s.control(); c != nil && p.Column != nil && p.Row != nil && *p.Column >= 0 && *p.Row >= 0 {
+		if p.Column != nil && p.Row != nil && *p.Column >= 0 && *p.Row >= 0 {
+			if c, paneKey := n.acquireRemoteControlForInput(p.SessionID); c != nil {
+				unlock := n.lockPaneInput(paneKey)
 				_ = c.Click(*p.Column, *p.Row)
+				unlock()
 			}
 		}
 	case "terminal.mouse":
-		if s := n.termStreamOf(p.SessionID); s != nil && p.Column != nil && p.Row != nil {
-			if m, ok := s.control().(host.Mouser); ok { // control() is nil with no terminal driven: the assertion fails
-				_ = m.Mouse(host.MouseEvent{Action: p.Action, Button: p.Button, Column: *p.Column, Row: *p.Row, Modifiers: p.Modifiers})
+		if p.Column != nil && p.Row != nil {
+			if c, paneKey := n.acquireRemoteControlForInput(p.SessionID); c != nil {
+				if m, ok := c.(host.Mouser); ok {
+					unlock := n.lockPaneInput(paneKey)
+					_ = m.Mouse(host.MouseEvent{Action: p.Action, Button: p.Button, Column: *p.Column, Row: *p.Row, Modifiers: p.Modifiers})
+					unlock()
+				}
 			}
 		}
 	case "terminal.keepalive":

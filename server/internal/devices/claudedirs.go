@@ -152,6 +152,7 @@ func (m *Machine) configureNode(ctx context.Context, peer *rpc.Peer, hub *device
 		"herdr_sessions_blocked": m.blockedHerdrSessionsParam(ctx), "codex_dirs_blocked": m.blockedCodexDirsParam(ctx),
 		"botmux": m.botmux(ctx), "claude_start_dir": m.cfg.ClaudeStartDir,
 		"herdr_autostart": m.herdrAutostart(ctx), "herdr_autoinstall": m.cfg.HerdrAutoinstall, "claude_global_hooks": m.cfg.ClaudeGlobalHooks,
+		"auto_confirm_model_switch": m.cfg.AutoConfirmModelSwitch,
 		"usage_windows": m.usageWindows(), "claude_live_replies": m.liveReplies(ctx),
 		"live_replies": m.liveRepliesByEngine(ctx), "extra_path": m.extraPath()}
 	if own {

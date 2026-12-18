@@ -290,9 +290,11 @@ func (n *Node) terminalFit(ctx context.Context, id string, f host.Fitter, pane h
 	}
 	unlock()
 	sctx, cancel := context.WithCancel(rpc.ConnContext(ctx)) // ends with the connection, as terminalWatch's (#5331)
-	s := &termStream{cancel: cancel, lease: time.Now(), leaseFor: termLease,
+	s := &termStream{cancel: cancel, paneID: pane.String(), lease: time.Now(), leaseFor: termLease,
 		fit: &termFit{f: f, pane: pane, hold: hold, id: rec.ID, cols: cols, rows: rows}}
+	unlockPane := n.lockPaneInput(pane.String())
 	n.setTermStream(id, s)
+	unlockPane()
 	go n.fitLoop(sctx, id, s)
 	n.logf("terminal %s: fitted %s to %d×%d for the app driving it", id, pane.String(), cols, rows)
 	return map[string]any{"cols": cols, "rows": rows, "control": true, "fitted": true}, nil

@@ -298,6 +298,7 @@ func TestConfigureNodeSaysMachineSwitches(t *testing.T) {
 	}{
 		{"herdr_autostart", func(c *MachineConfig) { c.HerdrAutostart = &off }, "herdr_autostart", "true", "false"},
 		{"claude_global_hooks", func(c *MachineConfig) { c.ClaudeGlobalHooks = true }, "claude_global_hooks", "false", "true"},
+		{"auto_confirm_model_switch", func(c *MachineConfig) { c.AutoConfirmModelSwitch = true }, "auto_confirm_model_switch", "false", "true"},
 		{"usage_windows", func(c *MachineConfig) { c.UsageWindows = &off }, "usage_windows", "true", "false"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -159,6 +159,13 @@ type Node struct {
 	personaStartedSessionsOnly atomic.Bool
 	sessionListingPending      atomic.Bool
 	worktreeBuildCache         atomic.Bool
+	autoConfirmModelSwitch     atomic.Bool
+	// paneInputLocks serializes local pane key/mouse writes per normalized pane ref between
+	// remote terminal control events and unattended model-switch auto-confirm (lock order:
+	// typing.lock -> per-pane input lock -> n.mu -> s.mu; never call n.peer.Call while holding
+	// a per-pane input lock). Map lookup/creation is guarded by n.mu.
+	paneInputLocks map[string]*sync.Mutex
+	paneInputSeq   map[string]uint64
 	sessionConfigReady         chan struct{} // closed once this connection receives its initial session policy
 	assistantConfigReady       chan struct{} // closed by the first full node.configure
 	// Program is what bin is (nodeproto.ProgramPersonad / ProgramPersonaNode), for node.info; "" says nothing.
@@ -1939,6 +1946,10 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 			// ClaudeGlobalHooks: report-only hooks in the default claude config directory's settings.json
 			// (hub.json machines[].claude_global_hooks, globalhooks.go); nil (an older hub) leaves them as they are.
 			ClaudeGlobalHooks *bool `json:"claude_global_hooks"`
+			// AutoConfirmModelSwitch: opt-in auto-confirm for Claude Code "Switch model?" dialogs inside
+			// session.modes (hub.json machines[].auto_confirm_model_switch, model_switch.go). Optional in a
+			// partial update; a full handoff (machine_id != "") without it resets to false (fail-closed).
+			AutoConfirmModelSwitch *bool `json:"auto_confirm_model_switch"`
 			// UsageWindows: read the agents' subscription rate-limit windows (hub.json machines[].usage_windows,
 			// usagewindows.go, #2432); nil (an older hub) leaves it as it is.
 			UsageWindows *bool `json:"usage_windows"`
@@ -2020,7 +2031,7 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 		if c.ManagerFeatures != nil || c.MachineID != "" {
 			n.managerOwnerLines.Store(c.ManagerFeatures != nil && slices.Contains(*c.ManagerFeatures, assistantwire.ManagerFeatureOwnerLines))
 		}
-		if c.ClaudeDirs != nil || (c.Keep == nil && c.AgyIdleCompaction == nil && c.PendingInteractionSessions == nil && c.BotmuxOwnerUnionID == nil && c.ManagerFeatures == nil && c.CodexDirsBlocked == nil) { // partial updates leave the directories
+		if c.ClaudeDirs != nil || (c.Keep == nil && c.AgyIdleCompaction == nil && c.PendingInteractionSessions == nil && c.BotmuxOwnerUnionID == nil && c.ManagerFeatures == nil && c.CodexDirsBlocked == nil && c.AutoConfirmModelSwitch == nil) { // partial updates leave the directories
 			n.setKnownClaudeDirsWithExplicit(c.ClaudeDirs, c.ClaudeConfigDirs)
 		}
 		if c.ClaudeDirsBlocked != nil {
@@ -2115,6 +2126,9 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 			if before := n.personaStartedSessionsOnly.Swap(on); c.MachineID == "" && before != on {
 				n.notifySessionsSoon()
 			}
+		}
+		if c.AutoConfirmModelSwitch != nil || c.MachineID != "" {
+			n.autoConfirmModelSwitch.Store(c.AutoConfirmModelSwitch != nil && *c.AutoConfirmModelSwitch)
 		}
 		if c.MachineID != "" {
 			n.sessionConfigReceived()
@@ -3087,6 +3101,7 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 		if dl.Multi {
 			return ok(n.dialogMulti(ctx, p.SessionID, dl.Rev, dl.Options, dl.FreeText))
 		}
+		defer n.typing.lock(p.SessionID)()
 		if dl.Rev != "" { // an answer to a dialog card: only into that same dialog (sendsafe.go)
 			keys, pre, err := n.dialogKeys(ctx, p.SessionID, dl.Rev, dl.Option)
 			if err != nil {
