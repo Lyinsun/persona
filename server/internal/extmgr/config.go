@@ -62,6 +62,11 @@ type Config struct {
 	RemoteImages RemoteImagesConfig `json:"remote_images,omitempty"`
 	// MapTiles is the base map's tile source under extensions' maps (map_tiles.go): AMap's when absent.
 	MapTiles mapTilesConfig `json:"map_tiles,omitzero"`
+	// AllowLocalExtensionOpenURL opts into letting an extension's UI action open a signed
+	// HTTP URL (matching this Hub's own HTTP origin or loopback listen port) or same-origin
+	// relative /api/v1/... path strictly under that calling extension's own routes with ?sig=v1.
+	// Default false keeps upstream's strict HTTPS-only policy.
+	AllowLocalExtensionOpenURL bool `json:"allow_local_extension_open_url,omitempty"`
 
 	dir      string
 	warnings []string // said once when the manager starts (loadConfig)
@@ -119,7 +124,7 @@ func loadConfig(dir, file string) (*Config, error) {
 	}
 	if file != "" {
 		// A manager.json that does not read leaves its sections out, and says so: hub.json's part still holds.
-		if mine, err := managerconf.Sections(file); err != nil {
+		if mine, err := managerconf.Sections(file, "allow_local_extension_open_url"); err != nil {
 			cfg.fileErr = err
 			cfg.warnings = append(cfg.warnings, fmt.Sprintf("%v: its sections are not read until it is fixed", err))
 		} else if err := json.Unmarshal(mine, cfg); err != nil {

@@ -12,13 +12,18 @@ type SecurityConfig struct {
 	// PrivateNetworkOnly is office network mode (private_network.go): nothing of the hub reaches or answers the internet.
 	PrivateNetworkOnly bool `json:"private_network_only,omitempty"`
 	// AllowReadOnlySessions enables issuing and authenticating temporary read-only verification credentials (readonly_sessions.go).
-	AllowReadOnlySessions  bool `json:"allow_readonly_sessions,omitempty"`
-	AuthFailures           int  `json:"auth_failures,omitempty"`
-	AuthWindowSeconds      int  `json:"auth_window_seconds,omitempty"`
-	AuthBlockSeconds       int  `json:"auth_block_seconds,omitempty"`
-	AuthMaxSources         int  `json:"auth_max_sources,omitempty"`
-	AuthCacheEntries       int  `json:"auth_cache_entries,omitempty"`
-	AuthLogIntervalSeconds int  `json:"auth_log_interval_seconds,omitempty"`
+	AllowReadOnlySessions bool `json:"allow_readonly_sessions,omitempty"`
+	// ExtensionSelfURLSign is an opt-in allowlist of canonical extension IDs permitted to mint and serve
+	// short-lived (?sig=v1.) GET/HEAD signed URLs strictly for their own declared routes via POST /api/v1/auth/url-sign.
+	// Empty (default) disables extension self-signing completely; wildcards ("*") are never accepted.
+	// Every response served via an extension-signed URL is forced into an opaque-origin sandbox CSP (no allow-same-origin).
+	ExtensionSelfURLSign   []string `json:"extension_self_url_sign,omitempty"`
+	AuthFailures           int      `json:"auth_failures,omitempty"`
+	AuthWindowSeconds      int      `json:"auth_window_seconds,omitempty"`
+	AuthBlockSeconds       int      `json:"auth_block_seconds,omitempty"`
+	AuthMaxSources         int      `json:"auth_max_sources,omitempty"`
+	AuthCacheEntries       int      `json:"auth_cache_entries,omitempty"`
+	AuthLogIntervalSeconds int      `json:"auth_log_interval_seconds,omitempty"`
 	// ProxyProtocol: the client addresses a proxy in front passes on (proxy_protocol.go); nil reads no header.
 	ProxyProtocol *ProxyProtocolConfig `json:"proxy_protocol,omitempty"`
 }

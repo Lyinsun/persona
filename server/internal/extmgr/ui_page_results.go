@@ -12,6 +12,10 @@ import (
 // pageResult checks the presentation-only schema and the existing native gates.
 // Keep original bytes: optional false/empty properties are not DTO serialization.
 func pageResult(s *pageSession, raw json.RawMessage) (json.RawMessage, error) {
+	return pageResultWithPolicy(s, raw, openURLPolicy{})
+}
+
+func pageResultWithPolicy(s *pageSession, raw json.RawMessage, policy openURLPolicy) (json.RawMessage, error) {
 	if len(raw) == 0 {
 		return nil, nil
 	} // older process bridges had no presentation result
@@ -30,7 +34,7 @@ func pageResult(s *pageSession, raw json.RawMessage) (json.RawMessage, error) {
 		if err != nil || target.User != nil {
 			return nil, pageError("invalid")
 		}
-		if err := checkOpenURL(s.extension, s.manifest, s.item, "", result.OpenURL); err != nil {
+		if err := checkOpenURLWithPolicy(s.extension, s.manifest, s.item, "", result.OpenURL, policy); err != nil {
 			return nil, err
 		}
 	}

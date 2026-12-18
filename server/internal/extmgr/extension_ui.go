@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"net"
 	"net/http"
 	"net/url"
 	"slices"
@@ -538,7 +539,7 @@ func (h *Manager) uiCall(ctx context.Context, id, uiID string, in uiRequest) (ex
 		if params.UIVersion < 3 {
 			res.Push, res.Pop = nil, false // an older app knows neither: it draws the view it got, or draws again
 		}
-		if err := checkOpenURL(id, p.Manifest, item, in.Context.Item, res.OpenURL); err != nil {
+		if err := checkOpenURLWithPolicy(id, p.Manifest, item, in.Context.Item, res.OpenURL, h.openURLPolicy()); err != nil {
 			return extension.ActionResult{}, err
 		}
 		return res, nil
@@ -576,12 +577,270 @@ func checkPushes(m *extension.Manifest, from extension.UIItem, v *extension.View
 	return nil
 }
 
+type localOpenOrigin struct {
+	hostPort     string // normalized lower-case host:port (with explicit port)
+	loopbackPort string // non-empty when any loopback host (127.0.0.1/localhost/::1) on this port is allowed
+	pathPrefix   string // optional escaped reverse-proxy prefix without trailing slash (e.g. "/persona")
+}
+
+type openURLPolicy struct {
+	allowLocal     bool
+	allowedOrigins []localOpenOrigin
+	hubOwns        func(prefix, apiPath string) bool
+}
+
+func (h *Manager) openURLPolicy() openURLPolicy {
+	if h == nil || h.cfg == nil || !h.cfg.AllowLocalExtensionOpenURL {
+		return openURLPolicy{}
+	}
+	var origins []localOpenOrigin
+	addURL := func(raw string, allowLoopbackAliases bool) {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			return
+		}
+		u, err := url.Parse(raw)
+		if err != nil || !strings.EqualFold(u.Scheme, "http") || u.Host == "" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+			return
+		}
+		host, port := normalizeHTTPHostPort(u)
+		if host == "" || port == "" {
+			return
+		}
+		prefix := strings.TrimRight(u.EscapedPath(), "/")
+		if prefix == "/api/v1" {
+			prefix = ""
+		} else {
+			prefix = strings.TrimSuffix(prefix, "/api/v1")
+		}
+		orig := localOpenOrigin{
+			hostPort:   net.JoinHostPort(host, port),
+			pathPrefix: prefix,
+		}
+		if allowLoopbackAliases && isLoopbackHost(host) {
+			orig.loopbackPort = port
+		}
+		origins = append(origins, orig)
+	}
+	addURL(h.opts.HubURL, true)
+	if h.cfg.Listen != "" {
+		addURL(hubDirectURL(h.cfg.Listen), true)
+	}
+	addURL(h.cfg.PublicURL, false)
+	var owns func(prefix, apiPath string) bool
+	if h.apiMux != nil {
+		mux := h.apiMux
+		owns = func(prefix, apiPath string) bool {
+			if slices.Contains(migratablePrefixes, prefix) || hubOwns(mux, prefix) {
+				return true
+			}
+			if req, err := http.NewRequest(http.MethodGet, apiPath, nil); err == nil && ownsRoute(mux, req) {
+				return true
+			}
+			return false
+		}
+	}
+	return openURLPolicy{
+		allowLocal:     true,
+		allowedOrigins: origins,
+		hubOwns:        owns,
+	}
+}
+
+func normalizeHTTPHostPort(u *url.URL) (host, port string) {
+	host = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(u.Hostname())), ".")
+	if host == "" {
+		return "", ""
+	}
+	port = u.Port()
+	if port == "" {
+		port = "80"
+	}
+	return host, port
+}
+
+func isLoopbackHost(host string) bool {
+	host = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+func hasOpenURLControlOrSpace(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] <= 0x20 || s[i] == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+func validURLSignV1(sig string) bool {
+	parts := strings.Split(sig, ".")
+	if len(parts) != 3 || parts[0] != "v1" || parts[1] == "" || parts[2] == "" {
+		return false
+	}
+	for _, part := range parts[1:] {
+		for i := 0; i < len(part); i++ {
+			c := part[i]
+			if !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_') {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func allowedLocalExtensionOpenURL(id string, m *extension.Manifest, raw string, policy openURLPolicy) bool {
+	if !policy.allowLocal || id == "" || raw == "" || len(raw) > 4096 {
+		return false
+	}
+	if hasOpenURLControlOrSpace(raw) || strings.ContainsRune(raw, '\\') || strings.ContainsRune(raw, '#') {
+		return false
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.User != nil || u.Opaque != "" || u.Fragment != "" {
+		return false
+	}
+	var apiPath, rawAPIPath string
+	if u.Scheme == "" && u.Host == "" {
+		if !strings.HasPrefix(raw, "/api/v1/") || strings.HasPrefix(raw, "//") {
+			return false
+		}
+		apiPath = u.Path
+		rawAPIPath = u.EscapedPath()
+	} else if strings.EqualFold(u.Scheme, "http") && u.Host != "" && u.Hostname() != "" {
+		if !strings.HasPrefix(strings.ToLower(raw), "http://") {
+			return false
+		}
+		auth := raw[len("http://"):]
+		if idx := strings.IndexAny(auth, "/?#"); idx >= 0 {
+			auth = auth[:idx]
+		}
+		if auth == "" || strings.ContainsAny(auth, "@\\") {
+			return false
+		}
+		host, port := normalizeHTTPHostPort(u)
+		if host == "" || port == "" {
+			return false
+		}
+		hp := net.JoinHostPort(host, port)
+		matched := false
+		for _, orig := range policy.allowedOrigins {
+			if hp != orig.hostPort && !(orig.loopbackPort != "" && isLoopbackHost(host) && port == orig.loopbackPort) {
+				continue
+			}
+			escPath := u.EscapedPath()
+			if orig.pathPrefix != "" {
+				if !strings.HasPrefix(escPath, orig.pathPrefix+"/api/v1/") {
+					continue
+				}
+				rawAPIPath = strings.TrimPrefix(escPath, orig.pathPrefix)
+				unescPrefix, err := url.PathUnescape(orig.pathPrefix)
+				if err != nil || !strings.HasPrefix(u.Path, unescPrefix+"/api/v1/") {
+					continue
+				}
+				apiPath = strings.TrimPrefix(u.Path, unescPrefix)
+			} else {
+				if !strings.HasPrefix(escPath, "/api/v1/") || !strings.HasPrefix(u.Path, "/api/v1/") {
+					continue
+				}
+				rawAPIPath = escPath
+				apiPath = u.Path
+			}
+			matched = true
+			break
+		}
+		if !matched {
+			return false
+		}
+	} else {
+		return false
+	}
+
+	// Path hygiene: disallow control chars, double slashes, auth/admin, dot segments, and escaped slashes/backslashes.
+	if !strings.HasPrefix(apiPath, "/api/v1/") || hasOpenURLControlOrSpace(apiPath) || strings.Contains(apiPath, "//") || strings.ContainsRune(apiPath, '\\') {
+		return false
+	}
+	if apiPath == "/api/v1/auth" || strings.HasPrefix(apiPath, "/api/v1/auth/") ||
+		apiPath == "/api/v1/admin" || strings.HasPrefix(apiPath, "/api/v1/admin/") {
+		return false
+	}
+	lowerRaw := strings.ToLower(rawAPIPath)
+	if strings.Contains(lowerRaw, "%2f") || strings.Contains(lowerRaw, "%5c") || dotSegment(rawAPIPath) {
+		return false
+	}
+	for _, seg := range strings.Split(apiPath, "/") {
+		if seg == "." || seg == ".." {
+			return false
+		}
+	}
+
+	// Query hygiene: must carry exactly one v1 signed URL token and never a long-lived ?token=.
+	vals, err := url.ParseQuery(u.RawQuery)
+	if err != nil || vals.Has("token") {
+		return false
+	}
+	sigs := vals["sig"]
+	if len(sigs) != 1 || !validURLSignV1(sigs[0]) {
+		return false
+	}
+
+	// Route ownership: strictly this calling extension's own routes.
+	if strings.HasPrefix(apiPath, "/api/v1/extensions/") {
+		if extwire.ExtensionCallScope(rawAPIPath) != extwire.ScopeCallPrefix+id {
+			return false
+		}
+		rest, ok := strings.CutPrefix(apiPath, "/api/v1/extensions/"+id)
+		if !ok || !strings.HasPrefix(rest, "/") {
+			return false
+		}
+		firstSeg, _, _ := strings.Cut(strings.TrimPrefix(rest, "/"), "/")
+		switch firstSeg {
+		case "-", "web-bundles", "transcription", "meeting-audio":
+			return false
+		}
+		return true
+	}
+	if m == nil {
+		return false
+	}
+	seg, _, _ := strings.Cut(strings.TrimPrefix(apiPath, "/api/v1/"), "/")
+	if seg == "" || isReservedHubAPIPrefix(seg) {
+		return false
+	}
+	if slices.Contains(migratablePrefixes, seg) || (policy.hubOwns != nil && policy.hubOwns(seg, apiPath)) {
+		return false
+	}
+	return slices.ContainsFunc(m.APIs(), func(a extension.APIItem) bool { return a.Prefix == seg })
+}
+
+// isReservedHubAPIPrefix blocks well-known Hub core prefixes on the manager side as defense-in-depth
+// (Hub's extOwnsSignedTarget remains the authoritative ownership gate against Hub's live apiMux).
+func isReservedHubAPIPrefix(seg string) bool {
+	switch seg {
+	case "auth", "admin", "extensions", "plugins", "sessions", "machines", "todos", "decisions",
+		"inbox", "kb", "kb-search", "assistant", "ws", "devices", "managers", "notify", "push",
+		"ops", "files", "health", "endpoints", "events", "models", "launchers", "workspaces",
+		"workspace-board", "agents", "interactions", "connectors", "bots", "mail", "messaging",
+		"subscriptions", "settings", "remote-image", "avatars", "map-tiles", "shares":
+		return true
+	}
+	return false
+}
+
 // checkOpenURL holds what extension id's action opens to https; an inbox_item may also open its item's own source page
 // (extension.InboxSourceURL), that item's only, any of its pages its own settings (extension.SettingsURL), its own
 // only, the phone's own settings (extension.PhoneSettingsURL, exactly), and any page one of its own declared quick
 // prompts in the assistant's composer (persona://compose?prompt=<id>&text=<text>).
 // space-conversations may also open one assistant conversation (spaceConversationLink).
 func checkOpenURL(id string, m *extension.Manifest, ui extension.UIItem, itemID, raw string) error {
+	return checkOpenURLWithPolicy(id, m, ui, itemID, raw, openURLPolicy{})
+}
+
+func checkOpenURLWithPolicy(id string, m *extension.Manifest, ui extension.UIItem, itemID, raw string, policy openURLPolicy) error {
 	if raw == "" || raw == extension.SettingsURL(id) || raw == extension.PhoneSettingsURL {
 		return nil
 	}
@@ -607,7 +866,10 @@ func checkOpenURL(id string, m *extension.Manifest, ui extension.UIItem, itemID,
 		}
 		return i18n.Err("hub-extension_ui.open_not_prompt")
 	}
-	if u, err := url.Parse(raw); err != nil || u.Scheme != "https" || u.Host == "" {
+	if allowedLocalExtensionOpenURL(id, m, raw, policy) {
+		return nil
+	}
+	if !validHTTPSOpenURL(raw) {
 		if u, err := url.Parse(raw); err == nil && u != nil && compat.IsAppScheme(strings.ToLower(u.Scheme)) && strings.EqualFold(u.Host, "compose") {
 			return i18n.Err("hub-extension_ui.open_not_prompt")
 		}
@@ -617,6 +879,24 @@ func checkOpenURL(id string, m *extension.Manifest, ui extension.UIItem, itemID,
 		return i18n.Err("hub-extension_ui.open_not_https")
 	}
 	return nil
+}
+
+func validHTTPSOpenURL(raw string) bool {
+	if raw == "" || hasOpenURLControlOrSpace(raw) || strings.ContainsRune(raw, '\\') {
+		return false
+	}
+	if !strings.HasPrefix(strings.ToLower(raw), "https://") {
+		return false
+	}
+	auth := raw[len("https://"):]
+	if idx := strings.IndexAny(auth, "/?#"); idx >= 0 {
+		auth = auth[:idx]
+	}
+	if auth == "" || strings.ContainsAny(auth, "@\\") {
+		return false
+	}
+	u, err := url.Parse(raw)
+	return err == nil && strings.EqualFold(u.Scheme, "https") && u.Host != "" && u.Hostname() != "" && u.User == nil
 }
 
 // ownSettingsPrefill accepts exactly persona://settings/extensions/<id>?set=<url-encoded JSON object>: proposed values

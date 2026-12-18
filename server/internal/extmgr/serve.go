@@ -777,7 +777,7 @@ func (h *Manager) report() extwire.Report {
 				continue
 			}
 			for _, a := range p.Manifest.APIs() {
-				r.APIs = append(r.APIs, extwire.APIPrefix{Prefix: a.Prefix, Receipts: a.Receipts, Events: a.Events})
+				r.APIs = append(r.APIs, extwire.APIPrefix{Prefix: a.Prefix, Extension: p.Record.ID, Receipts: a.Receipts, Events: a.Events})
 			}
 		}
 		slices.Sort(r.PushGradingExtensions)

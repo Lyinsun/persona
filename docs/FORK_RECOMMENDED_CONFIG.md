@@ -91,6 +91,25 @@
 | `assistant.branch_default_permission_mode` | `""` \| `"default"` \| `"plan"` \| `"bypassPermissions"` | `""` | 非主会话（分支会话）新建时的默认权限模式，不影响主会话或显式指定的模式；当 `PUT /api/v1/assistant` 传入空串 `""` 时会回退继承此处配置，若两处均为空则继续回退到通用 `default_permission_mode`（未配置时默认为 `"bypassPermissions"`） |
 | `assistant.approval_mirror_exclude_internal` | `bool` | `false` | 审批镜像到主会话时自动过滤内部自管理类工具（如 `schedule_*`、`todo_*`、`agent_*`、`task_*`、`kb_update`、`watch_source`、`persona_settings`），仅保留文件编辑与对外写入审批 |
 | `assistant.auto_approve_todo_complete` | `bool` | `false` | Opt-in 开关：允许主对话、受权主管或任务所属对话调用 `todo_complete` 关闭带 Agent 的任务时跳过手机确认卡；仍严格保留 `todo_delete` 永久删除确认红线、`concern` 专属汇报规则以及隐私/健康空间与不可信会话边界 |
+| `allow_local_extension_open_url` | `bool`（顶层 `manager.json` 字段） | `false` | Opt-in 开关（T98，配合 `hub.json` 的 `security.extension_self_url_sign` 使用）：允许扩展 UI 动作返回的 `open_url` 在非 HTTPS 本地/内网 Hub 场景下打开**同源相对路径 `/api/v1/...`** 或 **本 Hub 受控 `http://` 源站（匹配管理器 `HubURL`、`hub.json` 的 `listen` 端口及其回环别名 `localhost` / `127.0.0.0/8` / `::1`，或显式 `http://` `public_url` 及其反代路径前缀）** 且路径属于该扩展自身路由、并携带短效 `?sig=v1.<claims>.<mac>` 的页面（用于 `lead-workbench 0.4.0` 等内置只读网页看板在纯本地/内网 HTTP Hub 上一键打开）。默认 `false` 保持 HTTPS-only（并同步收紧 HTTPS 校验以拒绝 userinfo `@`、反斜杠 `\`、空白与控制字符，与 Web 端 `isHttps` 对齐）；生产环境推荐给工作台配置 HTTPS `kanban_base_url` 而无需开启此项。即使开启，也绝不放行任意外站 `http://`、本机其他端口、其他扩展路由、Hub 核心/管理端/鉴权路由、带 `?token=` 的链接，以及 `javascript:`/`data:`/`file:` 等非 http(s) 协议（最终路由归属以 Hub 侧 `extOwnsSignedTarget` 为准，Web 端亦要求与当前页面严格同源） |
+
+### `hub.json` 扩展自签安全开关（T98）
+
+位置：`<PERSONA_HOME>/hub.json` 的 `security` 段（与现有 `hub.json` 增量合并，权限保持 `0600`）：
+
+```json
+{
+  "security": {
+    "extension_self_url_sign": [
+      "lead-workbench"
+    ]
+  }
+}
+```
+
+| 字段路径 | 类型 / 取值 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `security.extension_self_url_sign` | `string[]`（精确规范扩展 ID 白名单，拒绝通配符 `"*"`） | `[]`（全部禁用） | Opt-in 开关（T98）：仅允许名单中的扩展使用自身 `pext_` 凭据调用 `POST /api/v1/auth/url-sign`，为**本扩展自身**已声明的只读 `GET`/`HEAD` 路由铸造 5 分钟短效 `?sig=v1.` 链接（`claims` 不携带任何 Hub API scope，且 `pext_` 哈希经 Hub 密钥盲化，Hub 重启或扩展停用/撤销即立刻失效）。Hub 对所有经扩展自签链接返回的响应**强制覆盖**隔离安全头：`Content-Security-Policy: sandbox allow-scripts; default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; connect-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`（**绝不含 `allow-same-origin`**，防止同源脚本读取 `localStorage["persona.token"]` 或 Cookie）、`X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer`、`Cross-Origin-Opener-Policy: same-origin` 与 `Cache-Control: private, no-store`。未配置或为空数组时，扩展自签的签发与验签均完全关闭，保持与上游一致的拒绝行为 |
 
 ---
 
@@ -152,7 +171,9 @@ curl -fsS -X PUT "http://127.0.0.1:18660/api/v1/assistant" \
      - 显式写入 `approval_inline_preview: true`（省略字段会保留已有 `false` 值）与 `approval_inline_preview_max_chars: 0`（或 `8000`）恢复默认预览行为；
      - 显式写入 `branch_default_permission_mode: "default"` 以确保退出 `"bypassPermissions"`（勿仅依赖写空串 `""`，因两处皆空时会继续回退继承通用 `default_permission_mode`，后者未配置时仍可能回退至 `"bypassPermissions"`）。
   2. **回滚 `manager.json` 中的 `connector_gate`**：**直接删除整条包含 `feishu_allow_targets` 的规则对象**（禁止只删 `feishu_allow_targets` 而保留 `"action": "*"` + `"decision": "allow"`，否则会扩大成通配放行）。
-  3. **回滚 `manager.json` 中的 `assistant.command_gate` 与 `assistant` 字段**：删除 `assistant.command_gate.feishu_allow_targets`，清空 `"disabled_builtin_rules": []`（即使 `disable_builtin_rules` 为 `false`，该列表仍会独立禁用对应内置规则），并将启用的例外字段（`allowlist_overrides_confirm_rules`、`allow_local_download_paths`、`relax_non_gated_bypass_scripts`、`allow_inbox_local_readonly_bash`、`relax_ambiguous_script_gate`、`disable_builtin_rules`）全部改回 `false`（或整段移除自定义例外块）；同步移除或清空 `assistant.branch_default_permission_mode`、`assistant.approval_mirror_exclude_internal` 与 `assistant.auto_approve_todo_complete`。
+  3. **回滚 `manager.json` 与 `hub.json` 中的闸门与扩展打开/自签字段**：
+     - `manager.json`：删除 `assistant.command_gate.feishu_allow_targets`，清空 `"disabled_builtin_rules": []`（即使 `disable_builtin_rules` 为 `false`，该列表仍会独立禁用对应内置规则），并将启用的例外字段（`allowlist_overrides_confirm_rules`、`allow_local_download_paths`、`relax_non_gated_bypass_scripts`、`allow_inbox_local_readonly_bash`、`relax_ambiguous_script_gate`、`disable_builtin_rules`）全部改回 `false`（或整段移除自定义例外块）；同步移除或清空 `assistant.branch_default_permission_mode`、`assistant.approval_mirror_exclude_internal` 与 `assistant.auto_approve_todo_complete`；如曾启用本地扩展打开开关，将顶层 `allow_local_extension_open_url` 设为 `false` 或删除；
+     - `hub.json`：将 `security.extension_self_url_sign` 设为空数组 `[]` 或删除该字段（重启 Hub 后扩展自签的签发与既有 `?sig=` 验签将同时立即关闭，恢复与上游一致的拒绝行为）。
   4. **重启加载并验证生效（必做）**：`connector_gate` 等 `manager.json` 规则由扩展管理器在启动时加载，仅修改磁盘文件不会撤销运行中进程已加载的放行规则。修改完毕后：
      - 内置管理器：重启 Hub（`personad` 服务）；
      - 独立管理器：重启对应管理器进程本身；

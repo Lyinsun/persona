@@ -316,8 +316,9 @@ func (h *Hub) auth(next http.Handler) http.Handler {
 			return
 		}
 		if p.Role == roleExtension {
-			// Public extensions must also present a fresh, single-use manager proof.
-			if public {
+			// Public extensions must also present a fresh, single-use manager proof; browser requests
+			// authenticated by a verified single-resource signed URL do not carry a manager relay proof.
+			if public && !signedAuth {
 				switch h.extensionProof(r, proof, tok, p.Manager) {
 				case proofOK:
 				case proofSkew:
@@ -339,7 +340,7 @@ func (h *Hub) auth(next http.Handler) http.Handler {
 					return
 				}
 			}
-			if ok, scope := p.extOpens, p.extScope; !ok {
+			if ok, scope := p.extOpens, p.extScope; !ok && !h.isExtensionSelfURLSignRequest(r, p) {
 				if scope == extwire.ScopeAgentsPermissionMode { // audited like every refused mode (extension_modes.go)
 					h.refuseModeScope(w, r, p)
 					return
@@ -400,8 +401,12 @@ func (h *Hub) auth(next http.Handler) http.Handler {
 		}
 		// Live responses default to no-store. Media can opt back into caching unless authenticated by a short-lived signed URL.
 		if signedAuth {
+			extSandbox := p.Role == roleExtension
 			w.Header().Set("Cache-Control", signedNoStoreHeader)
-			w = &signedNoStoreWriter{ResponseWriter: w}
+			if extSandbox {
+				enforceSignedExtSandboxHeaders(w.Header())
+			}
+			w = &signedNoStoreWriter{ResponseWriter: w, extSandbox: extSandbox}
 		} else {
 			w.Header().Set("Cache-Control", "no-store")
 		}

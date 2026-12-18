@@ -346,7 +346,7 @@ func (h *Manager) uiStream(ctx context.Context, call extwire.UIStreamCall) (json
 		callErr := err
 		var presentation json.RawMessage
 		if err == nil && result.Status == "accepted" {
-			presentation, err = pageResult(s, result.Result)
+			presentation, err = pageResultWithPolicy(s, result.Result, h.openURLPolicy())
 		}
 		ps.mu.Lock()
 		defer ps.mu.Unlock()

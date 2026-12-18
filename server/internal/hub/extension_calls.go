@@ -102,6 +102,7 @@ func extRelayPrefix(manager string) string { return "pext:" + manager + ":" }
 // dropRevokedToken ends what manager's extension token of hash has relayed now (the manager dropped it), and what a
 // request let in before that would start relaying. The number ended.
 func (h *Hub) dropRevokedToken(manager, hash string) int {
+	h.invalidateSignedExtToken(manager, hash)
 	calls := &h.ext.calls
 	calls.mu.Lock()
 	calls.rememberDropped(manager, hash, time.Now())
@@ -113,6 +114,7 @@ func (h *Hub) dropRevokedToken(manager, hash string) int {
 // start relaying: it left the bus, and a token it dropped meanwhile could not be told (dropRevokedToken). The number
 // ended.
 func (h *Hub) dropLeftManager(manager string) int {
+	h.invalidateSignedExtManager(manager)
 	prefix := extRelayPrefix(manager)
 	calls := &h.ext.calls
 	calls.mu.Lock()

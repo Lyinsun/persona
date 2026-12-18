@@ -14,7 +14,7 @@ import { extRoot } from "./extension-api";
 import { colorOf } from "./extension-ui-colors";
 import { imageLoadable } from "./extension-ui-v6";
 import { readV6 } from "./extension-ui-v6-read";
-import { isHttps, isObject, readAction, readPush } from "./extension-ui-read";
+import { isHttps, isObject, readAction, readPush, safeExtensionOpenURL } from "./extension-ui-read";
 import { decodeSettingsPrefill } from "./settings-prefill";
 import { t } from "../i18n";
 import type { Comment, Hunk, Thread, TreeEntry } from "./code-view";
@@ -605,7 +605,7 @@ export function outcome(
   item?: string,
   extension?: string,
 ): { view?: UIView; items?: UIItem[]; reload: boolean; toast?: string; url?: string; source?: true; settings?: ExtensionSettingsIntent; ask?: string; compose?: string; track?: Route; push?: UIPush; pop?: true } {
-  const url = r.open_url && isHttps(r.open_url) ? r.open_url : undefined;
+  const url = safeExtensionOpenURL(r.open_url);
   const track = r.open_url ? extensionTrackRoute(r.open_url) : undefined;
   const source = !!item && !!r.open_url && inboxSourceItem(r.open_url) === item;
   const settings = r.open_url && extension ? extensionSettingsIntent(r.open_url, extension) : undefined;

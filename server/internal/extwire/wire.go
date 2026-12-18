@@ -371,8 +371,11 @@ type WebShellsResponse struct {
 // APIPrefix is one extension's part of the API. Receipts: the sends under it the hub keeps a receipt for, as for its
 // own (GET /api/v1/ops/{id}).
 type APIPrefix struct {
-	Prefix   string       `json:"prefix"`
-	Receipts []APIReceipt `json:"receipts,omitempty"`
+	Prefix string `json:"prefix"`
+	// Extension is the canonical ID of the enabled extension serving Prefix on this manager.
+	// Hubs use it to verify ownership for extension self-URL-signing (fail-closed when empty).
+	Extension string       `json:"extension,omitempty"`
+	Receipts  []APIReceipt `json:"receipts,omitempty"`
 	// Events are the types its api.broadcast sends the apps: the hub passes on a manager's message of such a type
 	// (besides the managers' own types) only from the manager whose extension declares it.
 	Events []string `json:"events,omitempty"`

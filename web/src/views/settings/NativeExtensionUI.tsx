@@ -13,7 +13,7 @@ import { confirmedDefaultManager, onDefaultManager } from "../../lib/manager-cho
 import { uuid } from "../../lib/format";
 import { takeOverlayEntry, withoutOverlayState } from "../../lib/back-close";
 import { navigate } from "../../lib/router";
-import { safeWebURL } from "../../lib/format";
+import { safeExtensionOpenURL } from "../../lib/extension-ui-read";
 import { openLink } from "../../lib/links";
 import { wideView } from "../../lib/code-view";
 import { currentLanguage, t } from "../../i18n";
@@ -153,7 +153,7 @@ function ConnectedPage(props: Props & {
           if (prompt) composeAssistant(prompt);
           else if (settings) openOwnExtensionSettings(props.extension, props.manager, settings, props.client);
           else {
-            const safe = safeWebURL(result.open_url, true);
+            const safe = safeExtensionOpenURL(result.open_url);
             if (safe) openLink(safe);
           }
         }

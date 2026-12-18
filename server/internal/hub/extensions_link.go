@@ -732,6 +732,9 @@ func (h *Hub) relayTo(w http.ResponseWriter, r *http.Request, admin bool, id str
 			}
 			if signedURLOf(r.Context()) {
 				res.Header.Set("Cache-Control", signedNoStoreHeader)
+				if p.Role == roleExtension {
+					enforceSignedExtSandboxHeaders(res.Header)
+				}
 			}
 			return nil
 		},
