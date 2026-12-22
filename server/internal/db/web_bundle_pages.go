@@ -303,7 +303,8 @@ func (d *DB) WebBundleOwnerCommand(ctx context.Context, caller devicewire.Caller
 				return err
 			}
 		}
-		if op != extwire.WebBundleQuery && (p.PageRevision != intent.PageRevision || p.snapshot.Digest != intent.Digest) {
+		// Only a stale authorize is refused: Disable applies to the page, whatever version of it the owner was looking at.
+		if op == extwire.WebBundleAuthorize && (p.PageRevision != intent.PageRevision || p.snapshot.Digest != intent.Digest) {
 			decisionErr = ErrWebBundleStale
 			return nil // Commit the current snapshot even when the owner's click was stale.
 		}

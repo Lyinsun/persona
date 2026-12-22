@@ -80,6 +80,35 @@ func TestWebBundleConsentMigratedRevocation(t *testing.T) {
 	}
 }
 
+// The owner clicks Disable on a view an automatic upgrade has just replaced. The click still has to stick.
+func TestWebBundleStaleRevokeStillDisables(t *testing.T) {
+	database := open(t)
+	owner := webBundleDevice(t, database, "owner-device", true)
+	page := webBundleSnapshot(owner.OwnerSubject, "assistant")
+	page.Provenance = extwire.WebBundleOfficialSigned
+	seen, err := webBundleCommand(database, owner, page, extwire.PageSnapshotActivation{}, extwire.WebBundleQuery)
+	if err != nil || seen.Status.Grant == nil {
+		t.Fatalf("official page: %+v, %v", seen.Status, err)
+	}
+	stale := seen.Status.WebBundleIntent
+	page.Digest = extwire.PageDigest(strings.Repeat("b", 64))
+	if _, _, err := database.WebBundleOwnerCommand(t.Context(), owner, page.Identity.PageSnapshotRef, &page, extwire.WebBundleAuthorize, stale); !errors.Is(err, ErrWebBundleStale) {
+		t.Fatalf("a stale authorize must be refused: %v", err)
+	}
+	upgraded, err := webBundleCommand(database, owner, page, extwire.PageSnapshotActivation{}, extwire.WebBundleQuery)
+	if err != nil || upgraded.Status.Grant == nil {
+		t.Fatalf("upgraded page: %+v, %v", upgraded.Status, err)
+	}
+	reply, revoked, err := database.WebBundleOwnerCommand(t.Context(), owner, page.Identity.PageSnapshotRef, &page, extwire.WebBundleRevoke, stale)
+	if err != nil || revoked != upgraded.Status.Grant.ID || !reply.Status.Revoked || reply.Status.Grant != nil {
+		t.Fatalf("stale revoke: %+v, revoked %q, %v", reply.Status, revoked, err)
+	}
+	after, err := webBundleCommand(database, owner, page, extwire.PageSnapshotActivation{}, extwire.WebBundleQuery)
+	if err != nil || !after.Status.Revoked || after.Status.Grant != nil {
+		t.Fatalf("the page came back after Disable: %+v, %v", after.Status, err)
+	}
+}
+
 func TestWebBundleConsentSurvivesReplacementAndRevocation(t *testing.T) {
 	for _, source := range []extwire.WebBundleProvenance{extwire.WebBundleOfficialSigned, extwire.WebBundleThirdPartySigned, extwire.WebBundleUnsigned} {
 		t.Run(string(source), func(t *testing.T) {
