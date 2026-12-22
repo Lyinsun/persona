@@ -302,16 +302,16 @@ func (h *Hub) pushGradingForHello(ctx context.Context, id string) (bool, *assist
 		reasons = []string{}
 	}
 	return true, &assistantwire.PushGradingCards{
-			SupervisorHold:  cfg.Cards.SupervisorHold,
-			EscalateReasons: reasons,
-			HoldConclusions: cfg.Cards.HoldConclusions,
-			HoldAcceptance:  cfg.Cards.HoldAcceptance,
-			DecisionLevel:   cfg.Cards.DecisionLevel,
-			ReportLevel:     cfg.Cards.ReportLevel,
-		}, &assistantwire.PushGradingSnapshot{
-			Effective: wirePushGradingEffective(cfg),
-			Base:      wirePushGradingEffective(baseCfg),
-		}
+		SupervisorHold:  cfg.Cards.SupervisorHold,
+		EscalateReasons: reasons,
+		HoldConclusions: cfg.Cards.HoldConclusions,
+		HoldAcceptance:  cfg.Cards.HoldAcceptance,
+		DecisionLevel:   cfg.Cards.DecisionLevel,
+		ReportLevel:     cfg.Cards.ReportLevel,
+	}, &assistantwire.PushGradingSnapshot{
+		Effective: wirePushGradingEffective(cfg),
+		Base:      wirePushGradingEffective(baseCfg),
+	}
 }
 
 // deviceCallFrom answers device.call from manager from: the machines it lists are its own (the others' are in "others":

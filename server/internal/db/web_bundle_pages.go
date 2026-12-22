@@ -1,6 +1,7 @@
 package db
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -332,10 +333,11 @@ func (d *DB) WebBundleOwnerCommand(ctx context.Context, caller devicewire.Caller
 			if err := p.saveConsent(ctx, tx, true); err != nil {
 				return err
 			}
-			revoked, err = revokeWebBundleGrant(ctx, tx, p.ActivationID)
+			grant, err := revokeWebBundleGrant(ctx, tx, p.ActivationID)
 			if err != nil {
 				return err
 			}
+			revoked = cmp.Or(grant, revoked) // a replaced package's grant, retired above, is the one to announce
 			// An authorize click captured before revocation cannot re-enable the page.
 			out.Status.PageRevision = extwire.PageRevision(rand.Text())
 			out.Status.Grant = nil

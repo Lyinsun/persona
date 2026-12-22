@@ -6427,7 +6427,8 @@ admissions and active leases are rejected. Enrolled owners authorize under their
 The owner can query `GET /api/v1/extensions/{id}/-/web-bundles/{page}` on the manager that owns the installation.
 The response includes the verified provenance and publisher, allowed queries, action contract, file manifest, upgrade diff and
 static scan findings. A disabled page has `revoked: true`. To enable or disable the page, `POST` to `/authorize`
-or `/revoke` below that path with the opaque `page_revision` and `digest` from the status. Each operation returns
+or `/revoke` below that path with the opaque `page_revision` and `digest` from the status. An outdated
+revision or digest is refused for `/authorize`, but `/revoke` still disables the page. Each operation returns
 the current status. The Hub gives the selected manager a one-use proof for that exact request and rechecks the
 live credential and enrollment mode while applying the decision in the page transaction.
 Duplicate authorization returns the active grant. Revocation invalidates the grant and advances the revision so a

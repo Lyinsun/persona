@@ -107,6 +107,18 @@ func TestWebBundleStaleRevokeStillDisables(t *testing.T) {
 	if err != nil || !after.Status.Revoked || after.Status.Grant != nil {
 		t.Fatalf("the page came back after Disable: %+v, %v", after.Status, err)
 	}
+
+	// Disable can also be the first call to see the new package. It then retires the old grant itself, and must report it
+	// so that other open devices are told.
+	again, _, err := database.WebBundleOwnerCommand(t.Context(), owner, page.Identity.PageSnapshotRef, &page, extwire.WebBundleAuthorize, after.Status.WebBundleIntent)
+	if err != nil || again.Status.Grant == nil {
+		t.Fatalf("authorize again: %+v, %v", again.Status, err)
+	}
+	page.Digest = extwire.PageDigest(strings.Repeat("c", 64))
+	reply, revoked, err = database.WebBundleOwnerCommand(t.Context(), owner, page.Identity.PageSnapshotRef, &page, extwire.WebBundleRevoke, again.Status.WebBundleIntent)
+	if err != nil || revoked != again.Status.Grant.ID || !reply.Status.Revoked {
+		t.Fatalf("the retired grant was not reported: %+v, revoked %q, %v", reply.Status, revoked, err)
+	}
 }
 
 func TestWebBundleConsentSurvivesReplacementAndRevocation(t *testing.T) {
