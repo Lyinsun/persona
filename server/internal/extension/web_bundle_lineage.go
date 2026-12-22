@@ -2,6 +2,8 @@ package extension
 
 import (
 	"cmp"
+	"crypto/sha256"
+	"fmt"
 	"slices"
 	"time"
 
@@ -112,7 +114,7 @@ func (p *Extension) WebBundleOwnerSnapshot(manager, page string, source Verified
 			Manager: manager, ExtensionID: wireids.ExtensionID(p.Record.ID), PageID: extwire.WebBundlePageID(page),
 		}, InstallID: p.webBundleInstallID()},
 		SourceRevision: lineage.Revision, Digest: extwire.PageDigest(s.Digest()), Tier: extwire.WebBundleTier(s.Tier()),
-		ConsentDigest: extwire.PageDigest(s.ConsentDigest()), Provenance: source.kind,
+		ConsentDigest: p.pageConsentDigest(s, source), Provenance: source.kind,
 		PriorDigest: lineage.PriorDigest,
 		Entry:       s.Entry(), BackendArtifactDigest: extwire.PageDigest(s.backend), UpgradeDiff: lineage.Diff, UpgradeActions: lineage.Actions,
 		Publisher:      MarketKeyID(p.Record.MarketKey),
@@ -128,6 +130,15 @@ func (p *Extension) WebBundleOwnerSnapshot(manager, page string, source Verified
 		out.StaticScanSummary.Findings = append(out.StaticScanSummary.Findings, finding.Kind+" ("+finding.Path+")")
 	}
 	return out
+}
+
+// pageConsentDigest is what the owner's consent is bound to: the page's capabilities and, for a third-party page, the key
+// that signed the package. A market can trust several keys, and each is its own publisher on the card.
+func (p *Extension) pageConsentDigest(s *WebBundleSnapshot, source VerifiedProvenance) extwire.PageDigest {
+	if source != ThirdPartySigned() {
+		return extwire.PageDigest(s.ConsentDigest())
+	}
+	return extwire.PageDigest(fmt.Sprintf("%x", sha256.Sum256([]byte("persona:web_bundle:consent:signer:v1\n"+s.ConsentDigest()+"\n"+p.Record.MarketKey))))
 }
 
 func (p *Extension) ActiveWebBundle(page string) *WebBundleSnapshot {

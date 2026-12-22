@@ -6415,7 +6415,8 @@ produce a usable snapshot. Existing declarative contributions keep their usual b
 The Hub remembers consent by owner, manager, installation, extension and page. On first open, only an officially
 signed page receives a grant automatically. For third-party and unsigned pages, `reviewed_pending_owner` is the
 existing wire name for a page awaiting consent. One explicit authorization enables it. The Hub reuses consent
-only for the same provenance and capability digest. A new activation needs a fresh runtime grant. The Web client
+only for the same provenance and capability digest, and for a third-party page the same signing key: another key the
+market trusts is another publisher and asks again. A new activation needs a fresh runtime grant. The Web client
 opens an `enabled` page only when its grant has an ID and `granted_at` and matches the current `digest` and
 `page_revision`.
 

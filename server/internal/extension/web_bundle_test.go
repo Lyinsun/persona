@@ -509,6 +509,36 @@ func TestWebBundleLineageDistinguishesInstallFromAddOnlyUpgrade(t *testing.T) {
 	}
 }
 
+// The owner confirms a third-party page for the publisher shown on the card. Another key the same market trusts is
+// another publisher: the consent must not carry over to it.
+func TestWebBundleConsentBindsThirdPartySigner(t *testing.T) {
+	reg, _, _ := newTestRegistry(t)
+	page, _ := installWebFixture(t, reg, webPackageFixture(t, "1.0.0", "privileged",
+		map[string]string{"index.html": "<main>Example</main>"}, "preview"))
+	_, first := newPrivateKey(t)
+	_, second := newPrivateKey(t)
+	consent := func(key string, source VerifiedProvenance) extwire.PageDigest {
+		t.Helper()
+		page.Record.MarketKey = key
+		snapshot := page.WebBundleOwnerSnapshot("assistant", "page", source)
+		if snapshot == nil || !snapshot.ConsentDigest.Valid() {
+			t.Fatalf("no snapshot for %s", source)
+		}
+		return snapshot.ConsentDigest
+	}
+	byFirst := consent(first, ThirdPartySigned())
+	if byFirst != consent(first, ThirdPartySigned()) {
+		t.Error("the same signer changed the consent")
+	}
+	if byFirst == consent(second, ThirdPartySigned()) {
+		t.Error("consent given for one signer covers another")
+	}
+	capability := extwire.PageDigest(page.WebBundleSnapshot("page").ConsentDigest())
+	if consent("", Unsigned()) != capability || consent(Official.SigningKey, OfficialSigned()) != capability {
+		t.Error("an unsigned or official page has one publisher: its consent stays the capability digest")
+	}
+}
+
 func TestWebBundleQueryConsent(t *testing.T) {
 	reg, _, _ := newTestRegistry(t)
 	const entry = "<main>Example</main>"
