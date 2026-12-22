@@ -355,7 +355,7 @@ func (d *DB) WebBundleOwnerCommand(ctx context.Context, caller devicewire.Caller
 func (p webBundlePage) consent(ctx context.Context, tx pgx.Tx) (allowed, revoked bool, err error) {
 	snapshot := p.snapshot
 	id := snapshot.Identity
-	err = tx.QueryRow(ctx, `SELECT consent_digest=$6 AND provenance=$7, revoked_at IS NOT NULL FROM web_bundle_consents
+	err = tx.QueryRow(ctx, `SELECT COALESCE(consent_digest=$6 AND provenance=$7, false), revoked_at IS NOT NULL FROM web_bundle_consents
 		WHERE owner=$1 AND manager=$2 AND install_id=$3 AND extension_id=$4 AND page_id=$5`,
 		id.Owner, id.Manager, id.InstallID, id.ExtensionID, id.PageID, snapshot.ConsentDigest, snapshot.Provenance).Scan(&allowed, &revoked)
 	if errors.Is(err, pgx.ErrNoRows) {

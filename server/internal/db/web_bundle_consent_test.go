@@ -41,6 +41,45 @@ func TestWebBundleConsentMigration(t *testing.T) {
 	}
 }
 
+// A page whose grants were all revoked before the consent table existed is backfilled without a digest or provenance.
+// It must read as disabled and take a fresh authorization, not fail.
+func TestWebBundleConsentMigratedRevocation(t *testing.T) {
+	ctx := t.Context()
+	database, err := Attach(ctx, freshDatabase(t), HubSet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	if err := database.migrateFrom(ctx, buildOf(t, func(version int64) bool { return version < 20261213181023 }, nil)); err != nil {
+		t.Fatal(err)
+	}
+	owner := webBundleDevice(t, database, "owner-device", true)
+	page := webBundleSnapshot(owner.OwnerSubject, "assistant")
+	page.Provenance = extwire.WebBundleOfficialSigned
+	id := page.Identity
+	if _, err = database.pool.Exec(ctx, `INSERT INTO web_bundle_reviews
+		SELECT 'receipt',$1,$2,$3,$4,$5,'retired',$6,'privileged','["preview"]',$7,'job','machine','session','run','PASS','ok','[]','',now()`,
+		id.Owner, id.Manager, id.InstallID, id.ExtensionID, id.PageID, page.Digest, page.BackendArtifactDigest); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = database.pool.Exec(ctx, `INSERT INTO web_bundle_grants
+		SELECT 'old',owner,manager,install_id,extension_id,page_id,activation_id,digest_d,receipt_id,$1,'revision',now(),now() FROM web_bundle_reviews`,
+		owner.CredentialID); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	disabled, err := webBundleCommand(database, owner, page, extwire.PageSnapshotActivation{}, extwire.WebBundleQuery)
+	if err != nil || !disabled.Status.Revoked || disabled.Status.Grant != nil {
+		t.Fatalf("migrated revocation: %+v, %v", disabled.Status, err)
+	}
+	enabled, _, err := database.WebBundleOwnerCommand(ctx, owner, id.PageSnapshotRef, &page, extwire.WebBundleAuthorize, disabled.Status.WebBundleIntent)
+	if err != nil || enabled.Status.Grant == nil || enabled.Status.Revoked {
+		t.Fatalf("fresh authorization after a migrated revocation: %+v, %v", enabled.Status, err)
+	}
+}
+
 func TestWebBundleConsentSurvivesReplacementAndRevocation(t *testing.T) {
 	for _, source := range []extwire.WebBundleProvenance{extwire.WebBundleOfficialSigned, extwire.WebBundleThirdPartySigned, extwire.WebBundleUnsigned} {
 		t.Run(string(source), func(t *testing.T) {
