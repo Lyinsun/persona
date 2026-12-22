@@ -197,6 +197,8 @@ describe("ExtensionWebRiskCard", () => {
     expect(container.querySelector("[data-risk-sensitive]")?.textContent).toBe("reset, preview");
     expect(container.querySelector("[data-risk-confirm]")?.textContent).toBe("export_all");
     expect(container.querySelector('[data-risk-tier="routine"]')).toBeTruthy();
+    // Upstream's icon names differ from this fork's set, and an unknown name draws an empty box.
+    for (const svg of container.querySelectorAll("[data-risk-summary] svg")) expect(svg.childElementCount).toBeGreaterThan(0);
 
     // Technical details start collapsed for routine info findings with a neutral trait badge
     const techToggle = byTestId("ext-web-tech-toggle");

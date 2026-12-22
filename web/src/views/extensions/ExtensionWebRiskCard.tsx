@@ -215,7 +215,7 @@ export function ExtensionWebRiskCard({
 
             <li className="flex items-start gap-3 px-3.5 py-3" data-risk-tier="routine">
               <span className="mt-0.5 flex size-6 shrink-0 items-center justify-center rounded-control bg-surface text-ink-2 shadow-hairline">
-                <Icon name="shield-check" size={13} stroke={2.1} />
+                <Icon name="check" size={13} stroke={2.1} />
               </span>
               <div className="min-w-0 flex-1">
                 <p className="text-tree-row font-medium text-ink">
