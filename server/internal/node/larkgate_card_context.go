@@ -153,7 +153,7 @@ func gateContextReadPathWithAccountDigest(ctx context.Context, n *Node, g proto.
 		if err := n.peer.Call(ctx, proto.MethodGateRelay, params, &ans); err != nil {
 			return nil, "", false
 		}
-		if ans.Status < 200 || ans.Status >= 300 || len(ans.Body) == 0 || len(ans.Body) > larkCardContextMaxBytes {
+		if ans.Status != http.StatusOK || len(ans.Body) == 0 || len(ans.Body) > larkCardContextMaxBytes {
 			return nil, "", false
 		}
 		if ans.RouteDigest == "" || ans.RouteDigest != g.RelayRouteDigest {
@@ -203,7 +203,7 @@ func gateContextReadPathWithAccountDigest(ctx context.Context, n *Node, g proto.
 		return nil, "", false
 	}
 	defer res.Body.Close()
-	if res.StatusCode < 200 || res.StatusCode >= 300 {
+	if res.StatusCode != http.StatusOK { // a partial answer (206) proves nothing
 		return nil, "", false
 	}
 	body, err := io.ReadAll(io.LimitReader(res.Body, larkCardContextMaxBytes+1))

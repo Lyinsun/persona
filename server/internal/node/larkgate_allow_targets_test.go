@@ -1831,6 +1831,13 @@ func TestReplyInAllowedConversation(t *testing.T) {
 	answer("115", `{"item":{"id":"115","feedId":"`+allowed+`","conversationID":"`+other+`"}}`)
 	answer("116", `{"item":{"id":"116","feedId":"`+allowed+`","feed":{"id":"`+other+`"}}}`)
 	answer("109", `{"error":{"code":"MESSAGE_NOT_FOUND"},"feedId":"`+allowed+`"}`) // an error naming the conversation
+	answer("117", `{"item":{"id":"117","messageID":"101","feedId":"`+allowed+`"}}`)
+	answer("118", `{"item":{"id":"118","feedId":"`+allowed+`","Feed":{"ID":"`+other+`"}}}`)
+	answer("119", `{"Error":{"code":"PARTIAL"},"item":{"id":"119","feedId":"`+allowed+`"}}`)
+	mux.HandleFunc("/agent/v1/messages/120", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = w.Write([]byte(`{"item":{"id":"120","feedId":"` + allowed + `"}}`))
+	})
 	mux.HandleFunc("/agent/v1/messages/110", func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "{}", 500) })
 	mux.HandleFunc("/agent/v1/messages/111", func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }) // times out
 	srv := httptest.NewServer(mux)
@@ -1907,6 +1914,10 @@ func TestReplyInAllowedConversation(t *testing.T) {
 		{"a thread instead of the message", `ol POST /messages/114/replies ` + body},
 		{"another conversation under another spelling", `ol POST /messages/115/replies ` + body},
 		{"another conversation nested", `ol POST /messages/116/replies ` + body},
+		{"another message under another spelling", `ol POST /messages/117/replies ` + body},
+		{"another conversation nested under another spelling", `ol POST /messages/118/replies ` + body},
+		{"an error under another spelling", `ol POST /messages/119/replies ` + body},
+		{"a partial answer", `ol POST /messages/120/replies ` + body},
 		{"jq on a directory", `ol POST /messages/101/replies ` + body + ` | jq ~`},
 		{"error answer", `ol POST /messages/109/replies ` + body},
 		{"lookup fails", `ol POST /messages/110/replies ` + body},
@@ -2052,6 +2063,13 @@ func TestReplyInAllowedConversation(t *testing.T) {
 	asks("a connector deny behind its confirm", policy, proto.ModeBypass, []proto.LarkRule{
 		{Method: "POST", Path: "/messages/**", Action: "confirm"},
 		{Method: "POST", Path: "/messages/*/replies", Action: "deny"},
+	})
+	t.Run("a connector's confirm rule asks no more than without operator rules", func(t *testing.T) {
+		none := policy.Clone()
+		none.Rules, none.AllowRepliesPastRules = nil, nil
+		if out, cards, _ := check(t, none, proto.ModeBypass, reply, connector); out.decision != "allow" || cards != 0 {
+			t.Fatalf("out=%+v cards=%d, want Full access to let it through on its own", out, cards)
+		}
 	})
 	asks("the lookup itself needs a confirmation", policy, proto.ModeBypass, []proto.LarkRule{
 		{Method: "GET", Path: "/messages/**", Action: "confirm"},

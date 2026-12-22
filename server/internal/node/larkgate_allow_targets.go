@@ -1094,11 +1094,12 @@ func parseAuthoritativeGateConversationID(data []byte, resource, targetID string
 	if !ok || root == nil {
 		return "", errors.New("invalid or duplicate-key lookup JSON")
 	}
-	if raw, exists := root["error"]; exists && strings.TrimSpace(string(raw)) != "null" {
-		return "", errors.New("lookup response reports an error")
-	}
-	if strings.TrimSpace(string(root["ok"])) == "false" {
-		return "", errors.New("lookup response reports a failure")
+	// Field names count in any spelling (messageID, message_id): one that names something else is a contradiction.
+	fold := func(k string) string { return strings.ReplaceAll(strings.ToLower(k), "_", "") }
+	for k, raw := range root {
+		if value := strings.TrimSpace(string(raw)); fold(k) == "error" && value != "null" || fold(k) == "ok" && value == "false" {
+			return "", errors.New("lookup response reports a failure")
+		}
 	}
 	if _, exists := root["thread"]; exists && resource == "messages" {
 		return "", errors.New("thread in the answer to a message lookup")
@@ -1131,15 +1132,14 @@ func parseAuthoritativeGateConversationID(data []byte, resource, targetID string
 	}
 	// Require at least one explicit non-empty resource ID matching targetID on the selected object,
 	// and reject any null, non-string, empty, or mismatched ID field on either inner or outer object.
-	idKeys := []string{"id", "messageId", "message_id"}
+	idKeys := []string{"id", "messageid"}
 	if resource == "threads" {
-		idKeys = []string{"id", "threadId", "thread_id"}
+		idKeys = []string{"id", "threadid"}
 	}
 	checkIDs := func(m map[string]json.RawMessage, requireOne bool) error {
 		matchedID := false
-		for _, k := range idKeys {
-			raw, exists := m[k]
-			if !exists {
+		for k, raw := range m {
+			if !slices.Contains(idKeys, fold(k)) {
 				continue
 			}
 			var s string
@@ -1187,7 +1187,7 @@ func parseAuthoritativeGateConversationID(data []byte, resource, targetID string
 	collectConvFields := func(m map[string]json.RawMessage) error {
 		names := func(fields map[string]json.RawMessage) error {
 			for k, raw := range fields {
-				if slices.Contains([]string{"conversationid", "chatid", "feedid"}, strings.ReplaceAll(strings.ToLower(k), "_", "")) {
+				if slices.Contains([]string{"conversationid", "chatid", "feedid"}, fold(k)) {
 					if err := recordConvRaw(raw); err != nil {
 						return err
 					}
@@ -1198,9 +1198,8 @@ func parseAuthoritativeGateConversationID(data []byte, resource, targetID string
 		if err := names(m); err != nil {
 			return err
 		}
-		for _, nested := range []string{"conversation", "chat", "feed"} {
-			raw, exists := m[nested]
-			if !exists || strings.TrimSpace(string(raw)) == "null" {
+		for nested, raw := range m {
+			if !slices.Contains([]string{"conversation", "chat", "feed"}, fold(nested)) || strings.TrimSpace(string(raw)) == "null" {
 				continue
 			}
 			sub, subOK := decodeStrictJSONObject(string(raw))
@@ -1210,7 +1209,10 @@ func parseAuthoritativeGateConversationID(data []byte, resource, targetID string
 			if err := names(sub); err != nil {
 				return err
 			}
-			if idRaw, hasID := sub["id"]; hasID {
+			for k, idRaw := range sub {
+				if fold(k) != "id" {
+					continue
+				}
 				if err := recordConvRaw(idRaw); err != nil {
 					return err
 				}
@@ -1439,6 +1441,8 @@ func (n *Node) tryAllowReplyInAllowedConversation(ctx context.Context, snap assi
 		return larkCheckOutcome{}, false
 	}
 	// The checks below then also see a connector deny that an earlier confirm shadows (larkHasAnyConnectorDeny).
+	// A connector's confirm rule does not count: Full access lets it through with no operator rule in the way (#25228), and
+	// allowlist_overrides_confirm_rules, which makes it ask, lets an allowed conversation past it as well.
 	cfg.Policy.AllowlistOverridesConfirmRules = true
 	matched, valid := matchAllTighteningCommandGateRules(cfg.Policy.Rules, ruleReq)
 	if !valid || len(matched) == 0 || slices.ContainsFunc(matched, func(m customRuleVerdict) bool {
