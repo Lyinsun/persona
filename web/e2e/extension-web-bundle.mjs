@@ -184,7 +184,7 @@ async function verify(browser, width, theme, textSize, provenance) {
       await shot("risk");
       await risk.getByText(provenance === "unsigned" ? "Unsigned / Local" : "Third-party signature · fixture-key").waitFor();
       await risk.getByText("Can modify or delete data").waitFor();
-      await risk.getByText("Sensitive actions").waitFor();
+      assert.equal(await risk.getByText("Sensitive actions").count(), 0); // needs per-action verification (upstream #31661)
       await view.getByTestId("ext-web-authorize-btn").click();
     }
     await frame.getByText("Offline content", { exact: true }).waitFor();
