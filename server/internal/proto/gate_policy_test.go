@@ -115,6 +115,21 @@ func TestCommandGatePolicyCloneAndEqual(t *testing.T) {
 	if !overrideOnly.Equal(overrideOnly.Clone()) {
 		t.Fatalf("cloned AllowlistOverridesConfirmRules policy must compare equal")
 	}
+	repliesOnly := CommandGatePolicy{AllowRepliesPastRules: []string{"messages"}}
+	if repliesOnly.IsZero() || repliesOnly.Equal(CommandGatePolicy{}) || !repliesOnly.Equal(repliesOnly.Clone()) {
+		t.Fatalf("AllowRepliesPastRules must count in IsZero, Equal and Clone")
+	}
+	copied := repliesOnly.Clone()
+	copied.AllowRepliesPastRules[0] = "other"
+	if repliesOnly.AllowRepliesPastRules[0] != "messages" {
+		t.Fatalf("Clone must not share AllowRepliesPastRules")
+	}
+	if err := repliesOnly.Validate(); err != nil {
+		t.Fatalf("a name no rule has must not refuse the policy: %v", err)
+	}
+	if (CommandGatePolicy{AllowRepliesPastRules: []string{""}}).Validate() == nil { // an unnamed rule must not be reachable
+		t.Fatalf("an empty name must not validate")
+	}
 }
 
 func TestCommandGatePolicyValidate(t *testing.T) {

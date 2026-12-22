@@ -379,6 +379,13 @@ func (n *Node) larkCheckOutcome(ctx context.Context, session, cwd, command strin
 			}
 		}
 	}
+	// allow_replies_past_rules: a rule below sees only the message's ID in a reply's path, never its conversation, so a
+	// reply that only the named rules ask about is looked up first. Every refusal above and every other rule comes before.
+	if autoApprove && gatewayTier2 == nil && len(effectivePolicy.AllowRepliesPastRules) > 0 {
+		if outcome, ok := n.tryAllowReplyInAllowedConversation(ctx, snap, customRuleReq, session, command, v); ok {
+			return outcome, nil
+		}
+	}
 	// Level 2: operator-defined assistant.command_gate.rules (first applicable match wins), evaluated after
 	// Level 0/1 hard security redlines and before Full access auto-approve and canRelaxNonGatedBypassScript.
 	if verdict, ok := evalCustomRule(); ok {

@@ -1800,3 +1800,261 @@ func TestFeishuAllowlistSupportsConnectorBoundFeishuPlugin(t *testing.T) {
 		}
 	})
 }
+
+// TestReplyInAllowedConversation: a plain reply to a message of an allowed conversation passes the rules named in
+// allow_replies_past_rules without a card; whatever else the confirm rules cover still asks, and reads gain no card.
+func TestReplyInAllowedConversation(t *testing.T) {
+	needsLarkGate(t)
+	const allowed, other, person = "7000000000000000001", "7000000000000000002", "7000000000000000003"
+	var lookups []string
+	mux := http.NewServeMux()
+	answer := func(id, body string) {
+		mux.HandleFunc("/agent/v1/messages/"+id, func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodGet {
+				t.Errorf("the gate sent %s %s: a check only reads", r.Method, r.URL.Path)
+			}
+			lookups = append(lookups, r.URL.Path)
+			_, _ = w.Write([]byte(body))
+		})
+	}
+	answer("101", `{"item":{"id":"101","feedId":"`+allowed+`","chatType":"group","text":"q"},"attachments":[]}`)
+	answer("102", `{"item":{"id":"102","feedId":"`+other+`","chatType":"group"}}`)
+	answer("103", `{"item":{"id":"103","feedId":"`+person+`","chatType":"p2p"}}`)
+	answer("104", `{"item":{"id":"101","feedId":"`+allowed+`"}}`)                      // another message's answer
+	answer("105", `{"item":{"id":"105"}}`)                                             // no conversation
+	answer("106", `{"item":{"id":"106","feedId":"`+allowed+`"`)                        // cut off
+	answer("107", `{"item":{"id":"107","feedId":"`+allowed+`","chatId":"`+other+`"}}`) // two conversations
+	answer("108", `{"item":{"id":"108","feedId":"`+allowed+`1"}}`)                     // allowed ID as a prefix only
+	answer("112", `{"item":{"id":"112","feedId":"`+allowed+`"},"error":{"code":"PARTIAL"}}`)
+	answer("113", `{"ok":false,"item":{"id":"113","feedId":"`+allowed+`"}}`)
+	answer("114", `{"thread":{"id":"114","feedId":"`+allowed+`"}}`)
+	answer("115", `{"item":{"id":"115","feedId":"`+allowed+`","conversationID":"`+other+`"}}`)
+	answer("116", `{"item":{"id":"116","feedId":"`+allowed+`","feed":{"id":"`+other+`"}}}`)
+	answer("109", `{"error":{"code":"MESSAGE_NOT_FOUND"},"feedId":"`+allowed+`"}`) // an error naming the conversation
+	mux.HandleFunc("/agent/v1/messages/110", func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "{}", 500) })
+	mux.HandleFunc("/agent/v1/messages/111", func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }) // times out
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	policy := proto.CommandGatePolicy{
+		FeishuAllowTargets:    &proto.FeishuAllowTargets{ConversationIDs: []proto.FeishuTargetID{allowed}},
+		AllowRepliesPastRules: []string{"confirm-messages"},
+		Rules: []proto.CommandGateRule{{
+			Name:        "confirm-messages",
+			Executables: []string{"ol", "ol.sh"},
+			Regex:       `(?i)\bol\s+(?:POST|PUT|PATCH|DELETE)\s+['"]?/(?:messages|threads|conversations)\b`,
+			Action:      proto.CommandGateActionConfirm,
+		}},
+	}
+	connector := []proto.LarkRule{
+		{Method: "POST", Path: "/messages/**", Action: "confirm"},
+		{Method: "*", Path: "**", Action: "allow"},
+	}
+	check := func(t *testing.T, policy proto.CommandGatePolicy, mode, command string, rules []proto.LarkRule) (larkCheckOutcome, int, *Node) {
+		t.Helper()
+		n, fh := setupOLConfirmOverrideNode(t, policy, false, rules...)
+		n.mu.Lock()
+		n.larkCfg.Gates[0].BaseEnv = "OL_BASE"
+		n.larkCfg.Gates[0].PathPrefix = "/agent/v1"
+		n.larkCfg.Gates[0].Env = map[string]string{"OL_BASE": srv.URL}
+		n.mu.Unlock()
+		n.persistModes(testThread, mode, "")
+		out, err := n.larkCheckOutcome(context.Background(), testThread, t.TempDir(), command,
+			proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out, len(fh.interactions()), n
+	}
+
+	for _, command := range []string{
+		`ol POST /messages/101/replies '{"text":"done"}'`,
+		`ol POST /messages/101/reply '{"text":"done"}'`,
+		`timeout 60 ol POST /messages/101/replies '{"text":"done","replyMode":"thread"}'`,
+		`ol POST "/messages/101/replies" '{"text":"@A done","mentions":[{"userId":"1","name":"A"}],"replyMode":"thread"}'`,
+		`timeout 110 ol POST /messages/101/replies '{"text":"done"}' 2>&1 | head -c 600`,
+		`ol POST /messages/101/replies '{"text":"done"}' 2>/dev/null | tail -n 5 | wc -c`,
+		`ol POST /messages/101/replies '{"text":"it'\''s done"}' | jq '.id' -r`,
+		`ol POST /messages/101/replies '{"text":"done"}' 2>&1 | jq -c '{id:(.message.id//.id//null), err:(.error//null)}' 2>/dev/null | cut -c1-300`,
+	} {
+		t.Run("allow/"+command, func(t *testing.T) {
+			lookups = nil
+			out, cards, n := check(t, policy, proto.ModeBypass, command, connector)
+			if out.decision != "allow" || out.reasonCode != "allowed_conversation_reply" || cards != 0 || !slices.Equal(lookups, []string{"/agent/v1/messages/101"}) {
+				t.Fatalf("out=%+v cards=%d lookups=%v, want one lookup and no card", out, cards, lookups)
+			}
+			gp := n.gates()
+			gp.mu.Lock()
+			grants := len(gp.grants)
+			gp.mu.Unlock()
+			if grants != 1 {
+				t.Fatalf("grants=%d, want exactly the reply's", grants)
+			}
+		})
+	}
+
+	body := `'{"text":"hi"}'`
+	for _, tc := range []struct{ name, command string }{
+		{"another group", `ol POST /messages/102/replies ` + body},
+		{"a person", `ol POST /messages/103/replies ` + body},
+		{"answer about another message", `ol POST /messages/104/replies ` + body},
+		{"answer without a conversation", `ol POST /messages/105/replies ` + body},
+		{"answer cut off", `ol POST /messages/106/replies ` + body},
+		{"answer with two conversations", `ol POST /messages/107/replies ` + body},
+		{"conversation with the allowed one as prefix", `ol POST /messages/108/replies ` + body},
+		{"answer with an error beside the message", `ol POST /messages/112/replies ` + body},
+		{"answer that says it failed", `ol POST /messages/113/replies ` + body},
+		{"a thread instead of the message", `ol POST /messages/114/replies ` + body},
+		{"another conversation under another spelling", `ol POST /messages/115/replies ` + body},
+		{"another conversation nested", `ol POST /messages/116/replies ` + body},
+		{"jq on a directory", `ol POST /messages/101/replies ` + body + ` | jq ~`},
+		{"error answer", `ol POST /messages/109/replies ` + body},
+		{"lookup fails", `ol POST /messages/110/replies ` + body},
+		{"lookup times out", `ol POST /messages/111/replies ` + body},
+		{"made-up message", `ol POST /messages/999/replies ` + body},
+		{"forward", `ol POST /messages/101/forward '{"to":["1"]}'`},
+		{"recall", `ol POST /messages/101/recall`},
+		{"group recall", `ol POST /messages/101/group-recall`},
+		{"urgent", `ol POST /messages/101/urgent '{"type":"app"}'`},
+		{"reaction", `ol POST /messages/101/reactions '{"key":"OK"}'`},
+		{"edit", `ol PATCH /messages/101 ` + body},
+		{"delete", `ol DELETE /messages/101`},
+		{"longer path", `ol POST /messages/101/replies/forward ` + body},
+		{"trailing slash", `ol POST /messages/101/replies/ ` + body},
+		{"query", `ol POST "/messages/101/replies?feedId=2" ` + body},
+		{"other method by flag", `ol POST /messages/101/replies ` + body + ` -X DELETE`},
+		{"other account by header", `ol POST /messages/101/replies ` + body + ` -H "x-example-account: 2"`},
+		{"body names another conversation", `ol POST /messages/101/replies '{"text":"hi","feedId":"` + other + `"}'`},
+		{"body with a side effect", `ol POST /messages/101/replies '{"text":"hi","autoRecall":true}'`},
+		{"body with a nested target", `ol POST /messages/101/replies '{"text":"hi","mentions":[{"userId":"1","feedId":"2"}]}'`},
+		{"body with a field of another form", `ol POST /messages/101/replies '{"text":"hi","replyMode":{"feedId":"2"}}'`},
+		{"body without text", `ol POST /messages/101/replies '{"replyMode":"thread"}'`},
+		{"body field twice", `ol POST /messages/101/replies '{"text":"hi","text":"other"}'`},
+		{"output to a file", `ol POST /messages/101/replies ` + body + ` > ./out.json`},
+		{"output to xargs", `ol POST /messages/101/replies ` + body + ` | xargs echo`},
+		{"errors to a file", `ol POST /messages/101/replies ` + body + ` 2> ./err`},
+		{"output to /dev/null and a file", `ol POST /messages/101/replies ` + body + ` 2>/dev/null > ./out`},
+		{"head on a file", `ol POST /messages/101/replies ` + body + ` | head -5 ./notes`},
+		{"wc on a file", `ol POST /messages/101/replies ` + body + ` | wc -c ./notes`},
+		{"cut on a file", `ol POST /messages/101/replies ` + body + ` | cut -c1-5 ./notes`},
+		{"tail that follows", `ol POST /messages/101/replies ` + body + ` | tail -f`},
+		{"tail that follows a file", `ol POST /messages/101/replies ` + body + ` | tail -n 5 --follow=name ./notes`},
+		{"jq on a file", `ol POST /messages/101/replies ` + body + ` | jq . ./notes.json`},
+		{"jq program file", `ol POST /messages/101/replies ` + body + ` | jq -f ./p.jq`},
+		{"jq program file in a flag group", `ol POST /messages/101/replies ` + body + ` | jq -rf ./p.jq`},
+		{"jq long program file", `ol POST /messages/101/replies ` + body + ` | jq --from-file ./p.jq`},
+		{"jq rawfile", `ol POST /messages/101/replies ` + body + ` | jq --rawfile a ./notes .`},
+		{"jq slurpfile", `ol POST /messages/101/replies ` + body + ` | jq --slurpfile a ./notes .`},
+		{"jq module path", `ol POST /messages/101/replies ` + body + ` | jq -L ./lib .`},
+		{"jq env", `ol POST /messages/101/replies ` + body + ` | jq env`},
+		{"jq env in a string", `ol POST /messages/101/replies ` + body + ` | jq '"\\(env.HOME)"'`},
+		{"jq $ENV", `ol POST /messages/101/replies ` + body + ` | jq '$ENV.HOME'`},
+		{"jq import", `ol POST /messages/101/replies ` + body + ` | jq 'import "a" as a; .'`},
+		{"jq include", `ol POST /messages/101/replies ` + body + ` | jq 'include "a"; .'`},
+		{"two replies", `ol POST /messages/101/replies ` + body + `; ol POST /messages/101/replies ` + body},
+		{"reply and a send elsewhere", `ol POST /messages/101/replies ` + body + ` && ol POST /conversations/2/messages ` + body},
+	} {
+		t.Run("ask/"+tc.name, func(t *testing.T) {
+			if out, cards, _ := check(t, policy, proto.ModeBypass, tc.command, connector); out.decision != "deny" || cards != 1 {
+				t.Fatalf("%q: out=%+v cards=%d, want one card", tc.command, out, cards)
+			}
+		})
+	}
+	// These are refused before any rule, or have never been a call the gate can read.
+	for _, command := range []string{
+		`ol POST /messages/101/../102/replies ` + body,
+		`ol POST /messages/../messages/101/replies ` + body,
+		`ol POST /messages/%2e%2e/replies ` + body,
+		`ol POST /messages/101/replies/../forward ` + body,
+		`ID=101; ol POST /messages/$ID/replies ` + body,
+		`ol POST /messages/101/replies "$(cat ./body.json)"`,
+		`ol POST /messages/$(echo 101)/replies ` + body,
+		`cd /tmp && ol POST /messages/101/replies ` + body + ` && rm -rf ./x`,
+		`ol POST /messages/101/replies ` + body + ` | cat`,
+		`ol POST /messages/101/replies ` + body + ` | tee ./out`,
+		`ol POST /messages/101/replies ` + body + ` | sh`,
+		`bash -c "ol POST /messages/101/replies '{}'"`,
+	} {
+		t.Run("not allowed/"+command, func(t *testing.T) {
+			lookups = nil
+			if out, cards, _ := check(t, policy, proto.ModeBypass, command, connector); out.decision != "deny" || len(lookups) != 0 {
+				t.Fatalf("out=%+v cards=%d lookups=%v, want a refusal or a card, and no lookup", out, cards, lookups)
+			}
+		})
+	}
+	// Reads and read-only compounds stay without a card: this switch adds none (allowlist_overrides_confirm_rules does).
+	for _, command := range []string{
+		`ol GET /messages/101`,
+		`ol GET /messages/101 | head -c 300; echo ---; ol --help | head -5`,
+		`ol GET /me; which ol; ls /tmp`,
+	} {
+		t.Run("read/"+command, func(t *testing.T) {
+			if out, cards, _ := check(t, policy, proto.ModeBypass, command, connector); out.decision == "deny" || cards != 0 {
+				t.Fatalf("out=%+v cards=%d, want no card", out, cards)
+			}
+		})
+	}
+
+	const reply = `ol POST /messages/101/replies '{"text":"done"}'`
+	asks := func(name string, policy proto.CommandGatePolicy, mode string, rules []proto.LarkRule) {
+		t.Run(name, func(t *testing.T) {
+			if out, _, _ := check(t, policy, mode, reply, rules); out.decision != "deny" {
+				t.Fatalf("out=%+v, want a card or a refusal", out)
+			}
+		})
+	}
+	off := policy.Clone()
+	off.AllowRepliesPastRules = nil
+	asks("switch off", off, proto.ModeBypass, connector)
+	asks("outside Full access", policy, proto.ModeDefault, connector)
+	empty := policy.Clone()
+	empty.FeishuAllowTargets = nil
+	asks("no allowed conversation", empty, proto.ModeBypass, connector)
+	hold := policy.Clone()
+	hold.Rules = append(hold.Rules, proto.CommandGateRule{Name: "any-done", Regex: `done`, Action: proto.CommandGateActionConfirm})
+	asks("another confirm rule matches", hold, proto.ModeBypass, connector)
+	asks("a rule in a list that names another", func() proto.CommandGatePolicy {
+		p := policy.Clone()
+		p.Rules = append(p.Rules, proto.CommandGateRule{Name: "other", Regex: `^never$`, Action: proto.CommandGateActionConfirm})
+		p.AllowRepliesPastRules = []string{"other"}
+		return p
+	}(), proto.ModeBypass, connector)
+	// A rule nobody named asks, whatever it looks at: a word or number of the text, what the text lacks, the route.
+	const long = "7313812345678000001"
+	answer(long, `{"item":{"id":"`+long+`","feedId":"`+allowed+`"}}`)
+	for _, regex := range []string{`done`, `\d{17}[\dXx]`, `/messages/\d+.*1[3-9]\d{9}`, `/messages/\S+\s+'[^@]*'`, `^[^\p{Han}]*$`, `/replies '.{0,80}'`, `/messages/`, `\bol\s+POST\b`} {
+		t.Run("a rule not named/"+regex, func(t *testing.T) {
+			p := policy.Clone()
+			p.Rules = append(p.Rules, proto.CommandGateRule{Name: "unnamed", Executables: []string{"ol"}, Regex: regex, Action: proto.CommandGateActionConfirm})
+			if out, cards, _ := check(t, p, proto.ModeBypass, `ol POST /messages/`+long+`/replies '{"text":"done 11010519491231002X, 13912345678"}'`, connector); out.decision != "deny" || cards != 1 {
+				t.Fatalf("out=%+v cards=%d, want one card", out, cards)
+			}
+		})
+	}
+	t.Run("a long message ID", func(t *testing.T) {
+		if out, cards, _ := check(t, policy, proto.ModeBypass, `ol POST /messages/`+long+`/replies '{"text":"done 13912345678"}' 2>&1 | head -c 600`, connector); out.decision != "allow" || cards != 0 {
+			t.Fatalf("out=%+v cards=%d, want no card", out, cards)
+		}
+	})
+	t.Run("no rule asks, no lookup", func(t *testing.T) {
+		free := policy.Clone()
+		free.Rules, free.AllowRepliesPastRules = free.Rules[:1], []string{"confirm-messages"}
+		free.Rules[0].Regex = `^never$`
+		lookups = nil
+		if out, cards, _ := check(t, free, proto.ModeBypass, `ol POST /messages/101/replies '{"text":"done"}'`, nil); out.decision != "allow" || cards != 0 || len(lookups) != 0 {
+			t.Fatalf("out=%+v cards=%d lookups=%v, want what runs without the switch, and no lookup", out, cards, lookups)
+		}
+	})
+	refuse := policy.Clone()
+	refuse.AllowRepliesPastRules = append(refuse.AllowRepliesPastRules, "no-done") // naming a deny rule changes nothing
+	refuse.Rules = append(refuse.Rules, proto.CommandGateRule{Name: "no-done", Regex: `done`, Action: proto.CommandGateActionDeny})
+	asks("a deny rule matches", refuse, proto.ModeBypass, connector)
+	asks("a connector deny behind its confirm", policy, proto.ModeBypass, []proto.LarkRule{
+		{Method: "POST", Path: "/messages/**", Action: "confirm"},
+		{Method: "POST", Path: "/messages/*/replies", Action: "deny"},
+	})
+	asks("the lookup itself needs a confirmation", policy, proto.ModeBypass, []proto.LarkRule{
+		{Method: "GET", Path: "/messages/**", Action: "confirm"},
+		{Method: "*", Path: "**", Action: "allow"},
+	})
+}

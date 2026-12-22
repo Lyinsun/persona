@@ -91,6 +91,12 @@ type CommandGatePolicy struct {
 	// deny rules, non-Feishu confirm rules, destructive/hard-blocked writes, or isolation
 	// boundaries. Default false (strictly preserves legacy confirm-first precedence).
 	AllowlistOverridesConfirmRules bool `json:"allowlist_overrides_confirm_rules,omitempty"`
+	// AllowRepliesPastRules names the confirm rules in Rules that one plain `<command> POST /messages/<id>/replies BODY` in
+	// Full access may pass once a read-only lookup shows that the message belongs to a conversation listed in
+	// feishu_allow_targets.conversation_ids: the path names only the message, so a rule cannot tell the conversation. A
+	// reply that any rule not named here asks about still asks. Name rules about where a message goes, not about what it
+	// says. Unlike AllowlistOverridesConfirmRules it adds no card anywhere. Default empty: no reply passes any rule.
+	AllowRepliesPastRules []string `json:"allow_replies_past_rules,omitempty"`
 	// DisableBuiltinRules disables non-redline built-in command gate heuristic rules so command
 	// interception is controlled solely by manager.json's explicit rules. Hard security redlines
 	// remain enforced. Default false.

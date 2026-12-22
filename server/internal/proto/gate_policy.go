@@ -297,6 +297,7 @@ func (p CommandGatePolicy) IsZero() bool {
 		!p.RelaxAmbiguousScriptGate &&
 		p.FeishuAllowTargets.IsZero() &&
 		!p.AllowlistOverridesConfirmRules &&
+		len(p.AllowRepliesPastRules) == 0 &&
 		!p.DisableBuiltinRules &&
 		len(p.DisabledBuiltinRules) == 0 &&
 		len(p.Rules) == 0
@@ -311,6 +312,7 @@ func (p CommandGatePolicy) Equal(other CommandGatePolicy) bool {
 		p.RelaxAmbiguousScriptGate != other.RelaxAmbiguousScriptGate ||
 		!p.FeishuAllowTargets.Equal(other.FeishuAllowTargets) ||
 		p.AllowlistOverridesConfirmRules != other.AllowlistOverridesConfirmRules ||
+		!slices.Equal(p.AllowRepliesPastRules, other.AllowRepliesPastRules) ||
 		p.DisableBuiltinRules != other.DisableBuiltinRules ||
 		!slices.Equal(p.DisabledBuiltinRules, other.DisabledBuiltinRules) ||
 		len(p.Rules) != len(other.Rules) {
@@ -328,6 +330,7 @@ func (p CommandGatePolicy) Equal(other CommandGatePolicy) bool {
 func (p CommandGatePolicy) Clone() CommandGatePolicy {
 	out := p
 	out.FeishuAllowTargets = p.FeishuAllowTargets.Clone()
+	out.AllowRepliesPastRules = slices.Clone(p.AllowRepliesPastRules)
 	if len(p.DisabledBuiltinRules) > 0 {
 		out.DisabledBuiltinRules = slices.Clone(p.DisabledBuiltinRules)
 	} else {
@@ -393,6 +396,15 @@ func (p CommandGatePolicy) Validate() error {
 		}
 		if !IsKnownDisabledBuiltinRule(name) {
 			return fmt.Errorf("disabled_builtin_rules[%d] %q is not a recognized built-in rule ID", i, name)
+		}
+	}
+	if len(p.AllowRepliesPastRules) > MaxCommandGateRules {
+		return fmt.Errorf("allow_replies_past_rules count %d exceeds maximum %d", len(p.AllowRepliesPastRules), MaxCommandGateRules)
+	}
+	for i, name := range p.AllowRepliesPastRules {
+		// A name no rule has is no error: a renamed rule then asks again, where a refused policy would stop the manager.
+		if name == "" || len(name) > MaxCommandGateRuleNameBytes || hasControlRune(name) {
+			return fmt.Errorf("allow_replies_past_rules[%d] %q must be the name of a rule", i, name)
 		}
 	}
 	if len(p.Rules) > MaxCommandGateRules {

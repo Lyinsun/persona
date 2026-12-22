@@ -71,6 +71,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/voicelint"
 	"mvdan.cc/sh/v3/syntax"
@@ -1093,6 +1094,15 @@ func parseAuthoritativeGateConversationID(data []byte, resource, targetID string
 	if !ok || root == nil {
 		return "", errors.New("invalid or duplicate-key lookup JSON")
 	}
+	if raw, exists := root["error"]; exists && strings.TrimSpace(string(raw)) != "null" {
+		return "", errors.New("lookup response reports an error")
+	}
+	if strings.TrimSpace(string(root["ok"])) == "false" {
+		return "", errors.New("lookup response reports a failure")
+	}
+	if _, exists := root["thread"]; exists && resource == "messages" {
+		return "", errors.New("thread in the answer to a message lookup")
+	}
 	// Reject ambiguous multi-envelope payloads (e.g., both "item" and "message" present).
 	var (
 		obj          map[string]json.RawMessage
@@ -1175,14 +1185,20 @@ func parseAuthoritativeGateConversationID(data []byte, resource, targetID string
 		return nil
 	}
 	collectConvFields := func(m map[string]json.RawMessage) error {
-		for _, k := range []string{"conversationId", "conversation_id", "chatId", "chat_id", "feedId", "feed_id"} {
-			if raw, exists := m[k]; exists {
-				if err := recordConvRaw(raw); err != nil {
-					return err
+		names := func(fields map[string]json.RawMessage) error {
+			for k, raw := range fields {
+				if slices.Contains([]string{"conversationid", "chatid", "feedid"}, strings.ReplaceAll(strings.ToLower(k), "_", "")) {
+					if err := recordConvRaw(raw); err != nil {
+						return err
+					}
 				}
 			}
+			return nil
 		}
-		for _, nested := range []string{"conversation", "chat"} {
+		if err := names(m); err != nil {
+			return err
+		}
+		for _, nested := range []string{"conversation", "chat", "feed"} {
 			raw, exists := m[nested]
 			if !exists || strings.TrimSpace(string(raw)) == "null" {
 				continue
@@ -1190,6 +1206,9 @@ func parseAuthoritativeGateConversationID(data []byte, resource, targetID string
 			sub, subOK := decodeStrictJSONObject(string(raw))
 			if !subOK || sub == nil {
 				return errors.New("invalid nested conversation object in lookup response")
+			}
+			if err := names(sub); err != nil {
+				return err
 			}
 			if idRaw, hasID := sub["id"]; hasID {
 				if err := recordConvRaw(idRaw); err != nil {
@@ -1375,6 +1394,208 @@ func (n *Node) tryOverrideConfirmRuleWithFeishuAllowlist(
 		return outcome, true
 	}
 	return larkCheckOutcome{}, false
+}
+
+// plainReplyBody: the JSON holds only the fields that shape the reply itself, each of its documented form. Any other field
+// asks, nested ones too: it may add a side effect (autoRecall) or name another target.
+func plainReplyBody(body string) bool {
+	if !validateStrictJSONNoDuplicateKeys([]byte(body)) {
+		return false
+	}
+	dec := json.NewDecoder(strings.NewReader(body))
+	dec.DisallowUnknownFields()
+	var reply struct {
+		Text             string `json:"text"`
+		EditorType       string `json:"editorType"`
+		Title            string `json:"title"`
+		ClientID         string `json:"clientId"`
+		ExpectedSenderID string `json:"expectedSenderId"`
+		ReplyMode        string `json:"replyMode"`
+		Mentions         []struct {
+			UserID  string `json:"userId"`
+			Name    string `json:"name"`
+			IsOuter bool   `json:"isOuter"`
+		} `json:"mentions"`
+		Emojis []struct {
+			Key   string `json:"key"`
+			Label string `json:"label"`
+		} `json:"emojis"`
+		PartialReply *struct {
+			Position string `json:"position"`
+			Text     string `json:"text"`
+		} `json:"partialReply"`
+	}
+	return dec.Decode(&reply) == nil && slices.Contains([]string{"", "direct", "thread"}, reply.ReplyMode)
+}
+
+// tryAllowReplyInAllowedConversation lets one reply past the confirm rules named in command_gate.allow_replies_past_rules:
+// `ol POST /messages/<id>/replies` names a message, not its conversation, so a rule about messages asks even in a
+// conversation the owner has allowed. Any other rule the reply matches still asks. The caller has established an owner's
+// local, non-Inbox Full access conversation. The message's conversation is read through the call's own gate and
+// account; a failed, late or incomplete lookup, any other conversation, and anything but one plain reply still asks.
+func (n *Node) tryAllowReplyInAllowedConversation(ctx context.Context, snap assistantLarkSnapshot, ruleReq commandGateRuleRequest, session, command string, v larkVerdict) (larkCheckOutcome, bool) {
+	cfg := snap.cfg
+	if snap.invalid || snap.digest == "" || !hasAnyFeishuAllowTargets(cfg, cfg.Policy, false) {
+		return larkCheckOutcome{}, false
+	}
+	// The checks below then also see a connector deny that an earlier confirm shadows (larkHasAnyConnectorDeny).
+	cfg.Policy.AllowlistOverridesConfirmRules = true
+	matched, valid := matchAllTighteningCommandGateRules(cfg.Policy.Rules, ruleReq)
+	if !valid || len(matched) == 0 || slices.ContainsFunc(matched, func(m customRuleVerdict) bool {
+		return m.action != proto.CommandGateActionConfirm || !slices.Contains(cfg.Policy.AllowRepliesPastRules, m.rule.Name)
+	}) {
+		return larkCheckOutcome{}, false // with no rule asking there is nothing to look up
+	}
+	if v.deny != "" || v.other || v.unparsed || v.unknown || v.unsure || v.dynamic || v.executableEnv || len(v.unread) > 0 ||
+		v.nonCallMentionsGateOrCLI || len(v.calls) != 1 {
+		return larkCheckOutcome{}, false
+	}
+	c := v.calls[0]
+	if c.CLI || c.Gate < 0 || c.Gate >= len(cfg.Gates) || !isPlainReplyCommand(command, cfg.Gates[c.Gate].Command, c) ||
+		!feishuCallPrecheck(cfg, c, true) {
+		return larkCheckOutcome{}, false
+	}
+	if !plainReplyBody(c.Body) {
+		return larkCheckOutcome{}, false
+	}
+	target, _ := n.resolveFeishuReplyTarget(ctx, cfg, c)
+	if !feishuCallAllowedByPolicyOrRulesWithResolved(cfg, cfg.Policy, c, target, true) {
+		return larkCheckOutcome{}, false
+	}
+	// The grant is refused when the policy, the rules or the gate's route changed during the lookup.
+	if live := n.assistantLarkSnapshot(ctx); live.invalid || live.gen != snap.gen || live.digest != snap.digest {
+		return larkCheckOutcome{}, false
+	}
+	if mode, _ := n.modesOf(session); mode != proto.ModeBypass { // the owner took Full access away meanwhile
+		return larkCheckOutcome{}, false
+	}
+	if !n.grantBoundGateCallsWith(snap, session, v.calls, func(int, larkCall) (proto.LarkLetThrough, string) {
+		return proto.LarkLetThrough{
+			Kind: proto.LarkThroughRule,
+			Rule: &proto.LarkRule{Method: http.MethodPost, Path: c.Path, Action: "allow"},
+		}, target.relayDigest
+	}) {
+		return larkCheckOutcome{}, false
+	}
+	return larkCheckOutcome{
+		decision:   "allow",
+		reason:     "Reply in a conversation allowed by the configured Feishu target allowlist.",
+		reasonCode: "allowed_conversation_reply",
+	}, true
+}
+
+// isPlainReplyCommand: command is exactly `<name> POST /messages/<id>/replies BODY` (or /reply), at most under
+// `timeout <duration>`, every word written out, and it is the call c. Its output may pass through filters that only read
+// the pipe (replyOutputFilter), its errors to the output or /dev/null; nothing else is redirected, joined, assigned or
+// passed on as a curl flag.
+func isPlainReplyCommand(command, name string, c larkCall) bool {
+	tree, err := syntax.NewParser().Parse(strings.NewReader(command), "")
+	if err != nil || len(tree.Stmts) != 1 {
+		return false
+	}
+	pipeline := larkPipeline(tree.Stmts[0])
+	if len(pipeline) == 0 {
+		return false
+	}
+	words, ok := replyPipelineWords(pipeline[0])
+	if !ok {
+		return false
+	}
+	for _, stmt := range pipeline[1:] {
+		if filter, ok := replyPipelineWords(stmt); !ok || !replyOutputFilter(filter) {
+			return false
+		}
+	}
+	if len(words) == 6 && words[0] == "timeout" && timeoutArg.MatchString(words[1]) {
+		words = words[2:]
+	}
+	if len(words) != 4 || name == "" || words[0] != name || words[1] != http.MethodPost {
+		return false
+	}
+	id, ok := strings.CutPrefix(words[2], "/messages/")
+	if !ok {
+		return false
+	}
+	id, action, _ := strings.Cut(id, "/")
+	return plainMessageID(id) && (action == "replies" || action == "reply") &&
+		c.Method == http.MethodPost && c.Path == words[2] && c.Query == "" && c.Body == words[3]
+}
+
+// replyPipelineWords are the literal words of one simple command of a reply's pipeline, with no assignment and no
+// redirect but 2>&1 and 2>/dev/null.
+func replyPipelineWords(stmt *syntax.Stmt) ([]string, bool) {
+	call, ok := stmt.Cmd.(*syntax.CallExpr)
+	if !ok || stmt.Background || stmt.Coprocess || stmt.Negated || len(call.Assigns) != 0 || len(call.Args) == 0 {
+		return nil, false
+	}
+	for _, r := range stmt.Redirs {
+		target, dynamic := "", true
+		if r.Word != nil {
+			target, dynamic = executionWord(r.Word)
+		}
+		if dynamic || r.N == nil || r.N.Value != "2" || !(r.Op == syntax.DplOut && target == "1" || r.Op == syntax.RdrOut && target == "/dev/null") {
+			return nil, false
+		}
+	}
+	words := make([]string, len(call.Args))
+	for i, arg := range call.Args {
+		if wordHasDynamicOrGlobOrBrace(arg) {
+			return nil, false
+		}
+		if lit, ok := arg.Parts[0].(*syntax.Lit); ok && strings.HasPrefix(lit.Value, "~") { // the shell makes it a directory
+			return nil, false
+		}
+		words[i], _ = executionWord(arg)
+	}
+	return words, true
+}
+
+var (
+	replyCountArg = lazyre.New(`^(?:-[0-9]+|-[nc][+-]?[0-9]+|--(?:lines|bytes)=[+-]?[0-9]+)$`)
+	replyCountNum = lazyre.New(`^[+-]?[0-9]+$`)
+	replyWCArg    = lazyre.New(`^-[clmwL]+$`)
+	replyCutArg   = lazyre.New(`^(?:-[cbf][0-9,-]+|-d.|-s)$`)
+	replyCutList  = lazyre.New(`^[0-9,-]+$`)
+	replyJQFlags  = lazyre.New(`^(?:-[acejrsCMS]+|--(?:raw|compact)-output)$`)
+	replyJQUnsafe = lazyre.New(`(?i)\benv\b|\bimport\b|\binclude\b|\binput_filename\b|\bget_search_list\b|\bmodulemeta\b|\$__`)
+)
+
+// replyOutputFilter: head, tail, wc, cut or jq reading only the pipe, by an allowlist of their arguments. No file
+// operand, tail -f, or jq option or builtin that reads a file, a module or the environment.
+func replyOutputFilter(words []string) bool {
+	args := words[1:]
+	switch words[0] {
+	case "head", "tail":
+		for i := 0; i < len(args); i++ {
+			if (args[i] == "-n" || args[i] == "-c") && i+1 < len(args) && replyCountNum.MatchString(args[i+1]) {
+				i++
+			} else if !replyCountArg.MatchString(args[i]) {
+				return false
+			}
+		}
+		return true
+	case "wc":
+		return !slices.ContainsFunc(args, func(a string) bool { return !replyWCArg.MatchString(a) })
+	case "cut":
+		for i := 0; i < len(args); i++ {
+			switch {
+			case (args[i] == "-c" || args[i] == "-b" || args[i] == "-f") && i+1 < len(args) && replyCutList.MatchString(args[i+1]),
+				args[i] == "-d" && i+1 < len(args) && len(args[i+1]) == 1:
+				i++
+			case !replyCutArg.MatchString(args[i]):
+				return false
+			}
+		}
+		return len(args) > 0
+	case "jq":
+		filters := slices.DeleteFunc(slices.Clone(args), replyJQFlags.MatchString)
+		return len(filters) == 1 && !strings.HasPrefix(filters[0], "-") && !replyJQUnsafe.MatchString(filters[0])
+	}
+	return false
+}
+
+func plainMessageID(id string) bool {
+	return id != "" && len(id) <= 128 && strings.Trim(id, "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_-") == ""
 }
 
 func feishuMessageBodyPassesVoiceHardBlocks(c larkCall) bool {
