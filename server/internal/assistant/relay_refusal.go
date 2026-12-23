@@ -59,11 +59,34 @@ func relayErrCode(err error) (code string, coded bool) {
 	return "", false
 }
 
-// roleChangeBusy is the node's specific refusal to replace a still-working process after its task-follow-up role
-// changed. Other busy codes (compaction, an adapter, a hand-over) keep their ordinary retry behavior.
+// roleChangeBusy is the node's specific refusal to replace a still-working process after its task-follow-up role or
+// its information categories changed. Other busy codes (compaction, an adapter, a hand-over) keep their ordinary retry behavior.
 func roleChangeBusy(err error) bool {
 	code, _ := relayErrCode(err)
 	return code == assistantwire.CodeConversationBusy
+}
+
+// noteDirectTry holds conversation to's whole queue (relayBook.roleChange) when a direct try into it was refused because
+// its process is at work, before the refused message queues: no drain in between tries it again. The session read is
+// before the relay lock; if it fails the hold records no work seen, so the ordinary relayRetryGap still applies and a
+// later list can show background work.
+func (s *Service) noteDirectTry(ctx context.Context, machine, to string, err error) {
+	if err == nil || !roleChangeBusy(err) || relayInDoubt(err) {
+		return
+	}
+	c, seen := s.session(ctx, machine, to) // as it is now: the work may have begun during the try
+	b := &s.relays
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !s.relayLocked(ctx) {
+		return
+	}
+	if b.failedAt != nil {
+		b.failedAt[to] = b.clock()
+	}
+	if b.roleChange != nil {
+		b.roleChange[to] = seen && (c.Status == proto.StatusWorking || c.Starting || backgroundRunning(c))
+	}
 }
 
 // refusedForGood: the relay send failed with err, and the conversation will never take the message.

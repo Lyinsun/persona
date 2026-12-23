@@ -210,18 +210,15 @@ func (s *Service) extensionEvent(ctx context.Context, req assistantwire.Extensio
 		directFailed, directErr = true, err
 		s.logf("extension %s: event %q: %v; queued", req.Extension, ev.Key, err)
 	}
-	bg := backgroundRunning(c)
 	if directFailed {
 		if fresh, ok := s.session(ctx, machine, to); ok {
 			c = fresh
 			idle = fresh.Status != proto.StatusWorking && !fresh.Starting
-			bg = backgroundRunning(fresh)
 		} else {
 			idle = false
-			bg = false
 		}
 	}
-	delivery, shouldDrain, err := s.queueExtensionEvent(machine, to, targeted, msg, ev.replace, directFailed, directErr, bg)
+	delivery, shouldDrain, err := s.queueExtensionEvent(machine, to, targeted, msg, ev.replace, directFailed, directErr)
 	if err != nil {
 		return assistantwire.AssistantEventResult{}, err
 	}
@@ -238,7 +235,7 @@ func (s *Service) extensionEvent(ctx context.Context, req assistantwire.Extensio
 // the head of a non-draining queue, failure backoff (failedAt, stuck, roleChange) and drainAfterLocked are applied
 // atomically under b.mu before s.publish runs; if another message is already ahead at q[0], shouldDrain requests a
 // drain so a healthy head is not stalled.
-func (s *Service) queueExtensionEvent(machine, to string, targeted bool, msg relayMsg, replace, directFailed bool, directErr error, background bool) (delivery string, shouldDrain bool, err error) {
+func (s *Service) queueExtensionEvent(machine, to string, targeted bool, msg relayMsg, replace, directFailed bool, directErr error) (delivery string, shouldDrain bool, err error) {
 	book := &s.extEvents
 	book.mu.Lock()
 	defer book.mu.Unlock()
@@ -298,12 +295,8 @@ func (s *Service) queueExtensionEvent(machine, to string, targeted bool, msg rel
 				if b.stuck != nil {
 					b.stuck[to] = queuedCopy
 				}
-				if b.roleChange != nil {
-					if roleChangeBusy(directErr) {
-						b.roleChange[to] = background
-					} else {
-						delete(b.roleChange, to)
-					}
+				if !roleChangeBusy(directErr) { // noteDirectTry set it with the refusal
+					delete(b.roleChange, to)
 				}
 			}
 			s.drainAfterLocked(machine, to, wait)

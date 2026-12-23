@@ -1249,6 +1249,30 @@ func TestUndeliveredBackgroundTasksWakeAndStopAndSend(t *testing.T) {
 	if got := ownerSends(f); len(got) != 0 {
 		t.Fatalf("sent while background task still running: %v", got)
 	}
+	// Refused again and again for the same work, it is tried every backgroundRetryGap at most; other refusals keep the backoff.
+	for _, tc := range []struct {
+		err        error
+		most       time.Duration
+		checkFirst bool // the first try after another refusal must already use the new WaitBackground
+	}{
+		{&rpc.Error{Code: "machine_offline"}, 5 * time.Minute, false},
+		{&rpc.Error{Code: assistantwire.CodeConversationBusy, Data: json.RawMessage(`{"delivered":"none","reason":"background_tasks"}`)}, backgroundRetryGap, true},
+	} {
+		failSends(f, tc.err)
+		s.undeliveredPass(ctx, time.Now().Add(time.Hour))
+		if tc.checkFirst {
+			if wait := time.Until(undeliveredOf(t, s, "conv1")[0].NextAt); wait > tc.most || wait < tc.most-10*time.Second {
+				t.Fatalf("on the first %v refusal: the next try in %v, want %v", tc.err, wait, tc.most)
+			}
+		}
+		for range 4 {
+			s.undeliveredPass(ctx, time.Now().Add(time.Hour))
+		}
+		if wait := time.Until(undeliveredOf(t, s, "conv1")[0].NextAt); wait > tc.most || wait < tc.most-10*time.Second {
+			t.Fatalf("after %v: the next try in %v, want %v", tc.err, wait, tc.most)
+		}
+	}
+	failSends(f, nil)
 	// Owner stop-background-and-send calls assistant.stop_background_tasks and forwards stopped_background_tasks.
 	f.mu.Lock()
 	f.nodes = map[string]nodeAnswer{assistantwire.DeviceAssistantStopBackgroundTasks: func(string, json.RawMessage) (any, error) {

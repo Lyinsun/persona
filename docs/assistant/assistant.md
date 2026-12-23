@@ -2276,7 +2276,8 @@ operation then read as accepted and the bubble waited for the transcript and wen
   Nothing was typed, so the hub keeps it like a 5xx instead of answering the owner "try again later" on every send.
   It shows "Waits for this conversation's current work to finish" (`wait_idle`): a session list that still shows the
   conversation working does not wake it, one that shows it settled sends it at once, and that send resolves the role
-  again, so it starts the process on the new role. Other 409 refusals are answered as before.
+  again, so it starts the process on the new role. While only background work is left it is also tried every 90 s at
+  most (`backgroundRetryGap`), since the reason for a new process may pass before that work ends. Other 409 refusals are answered as before.
 - **Shown everywhere.** The row's `undelivered` (`proto.Session.Undelivered`) lists them; web, iOS and Android draw each as the
   owner's bubble marked "Not delivered", with why and "It will be sent automatically", and Delete; one that gave up
   in red with Retry and Delete. Every device sees it, not only the one that sent it (`web/src/lib/undelivered.ts`;
@@ -2284,7 +2285,8 @@ operation then read as accepted and the bubble waited for the transcript and wen
   under the bubble, Retry and Delete are a chunk of their own (`web/src/views/chat/UndeliveredBubbles.tsx`, strings in
   `chat-undeliveredbubbles`), off the first screen; until it is in, the message shows as the owner's failed bubble alone,
   so it never blinks out (#10357).
-- **Sent by itself, once.** The manager tries again with backoff (15 s, 30 s, 1 min, 2 min, then every 5 min), at once
+- **Sent by itself, once.** The manager tries again with backoff (15 s, 30 s, 1 min, 2 min, then every 5 min; at most
+  90 s apart while only background work holds it), at once
   when the conversation is seen running again on a session list, oldest first, one pass per conversation at a time.
   A try runs `SendParams` again (the live snapshot and the pick of now) and the node's `session.send` under the
   message's own `client_msg_id`: its transcript line is tied to the id, so the bubble turns into the real line. Before
@@ -2383,6 +2385,13 @@ operation then read as accepted and the bubble waited for the transcript and wen
   the message goes into its relay queue and is tried again under the same `once_id`. A conversation that failed to
   take a relayed message is tried again after `relayRetryGap` (30 s), not on every session list.
 
+  A `busy` refusal (the process has to be replaced for a new role or new information categories, and is at work) holds
+  the conversation's whole queue (`relayBook.roleChange`): nothing is tried during a turn, one message every
+  `backgroundRetryGap` (90 s) while only background tasks or monitors are left, by a timer because the session list may
+  not change for hours, and everything as soon as a list shows that work over. Each try resolves the role and the
+  categories again. While the reason stands the node keeps refusing, and the message waits above the receiver's
+  composer; the sender was told the node's reason, and the manager logs it on every try (`relay to <id>: …`).
+
   What a failed relay send means is decided once, by `relayFailureOf` (`server/internal/assistant/relay_refusal.go`,
   #11393), for every path that relays into an assistant conversation: `conversation_send`, the queue's drain,
   supervision messages, `relayOrQueue` (task ends, spawn notices, chat replies), the owner's card answers, approval
@@ -2392,7 +2401,7 @@ operation then read as accepted and the bubble waited for the transcript and wen
   | --- | --- | --- | --- |
   | In doubt | the time ran out, or the link dropped while it went (`relayInDoubt`) | queued | looked for in the conversation, then tried again under the same `once_id` (#10690) |
   | Not now | a node error with no code, `internal`, `machine_offline` (also in the shapes the bus and the manager's own computers give it), `node_closed` | queued | stays queued |
-  | Not now, by a code | `busy`, `adapter_busy`, `compacting`, `runtime_away`, `assistant_control_failed`, `adapter_timeout`, `adapter_unavailable`, `adapter_revision_mismatch`, `handover`, `node_restarting`, `deadline` | returned to the sender until decision 1 of #11393 is answered | stays queued |
+  | Not now, by a code | `busy`, `adapter_busy`, `compacting`, `runtime_away`, `assistant_control_failed`, `adapter_timeout`, `adapter_unavailable`, `adapter_revision_mismatch`, `handover`, `node_restarting`, `deadline` | `busy` that says nothing went in (`delivered: none`): queued, with the node's reason in the answer; the rest returned to the sender (decision 1 of #11393) | stays queued |
   | The owner fixes the setup | `claude_missing`, `launcher_missing`, `no_device`, `node_outdated` (the manager's devices layer answers it before the node is reached), the conversation's model pick that cannot run there (`launcher_out_of_scope`, `launcher_own_service`, `launcher_other_kind`, `assistant_launcher_profile_switch`), and every other refusal of an external launcher's connection (`adapter_disabled`, `adapter_credentials_missing`, `adapter_config_conflict` and the rest of `relayAdapterSetupCodes`) | returned | stays queued and goes in once the setup is fixed |
   | Gone | the conversation "is gone" | returned | dropped |
   | The manager's own | an error the manager raises without a code (a pick, model or connection that is gone or cannot be read) | returned | stays queued |

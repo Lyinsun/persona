@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
@@ -302,6 +303,155 @@ func TestQueuedRoleChangeRefusalWaitsForWorkCompletion(t *testing.T) {
 	}
 }
 
+// busyBackground is the node's refusal to replace a process that has only background tasks left.
+var busyBackground = &rpc.Error{Code: assistantwire.CodeConversationBusy, Message: "wait for 1 background task (watch CI)",
+	Data: json.RawMessage(`{"delivered":"none","reason":"background_tasks"}`)}
+
+// A message refused because background work holds the old process is tried again every backgroundRetryGap while that
+// work goes on, one per conversation and with no session list coming in: the reason for a new process may have passed
+// (categories unknown for a moment, a role put back). While the reason stands it waits; it never goes in during a turn,
+// and at once when the work ends. A direct send is queued with the node's reason, also over a manager's restart, and
+// every message goes in once.
+func TestBackgroundWorkRefusalIsTriedAgain(t *testing.T) {
+	for _, tc := range []string{"the reason passes", "the description says is gone", "no list changes", "the reason stands", "a turn starts", "the manager restarts"} {
+		t.Run(tc, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, st := context.Background(), &memStore{}
+				f := newFakeHub() // no model server of its own: its accept loop would hold the bubble's clock
+				f.settings, f.ownModels = &Settings{Timezone: "Asia/Shanghai"}, true
+				s := newQuietServiceOnHub(t, f, st, shortSuperviseTimings, Options{})
+				t.Cleanup(func() { stopRelayTimer(s, "conv1") })
+				f.known["conv2"] = true
+				watch := []proto.BackgroundTask{{ID: "bg1", Kind: proto.BackgroundTaskKindMonitor, Description: "watch CI"}}
+				become := func(status string, background []proto.BackgroundTask) DeviceSessions {
+					list := []proto.Session{{SessionID: "conv1", MachineID: "server", Assistant: true, Status: status, Background: background},
+						{SessionID: "conv2", MachineID: "server", Assistant: true, Status: proto.StatusIdle}}
+					f.setSessions("server", list...)
+					return DeviceSessions{MachineID: "server", Sessions: list}
+				}
+				pass := func(d time.Duration, list *DeviceSessions) { // with list, the computer sends it every 5 s
+					for end := time.Now().Add(d); time.Now().Before(end); {
+						if time.Sleep(5 * time.Second); list != nil { // sleep-ok: virtual time of the bubble
+							s.SessionsChanged(ctx, *list)
+						}
+					}
+					synctest.Wait()
+				}
+				var attemptAt []time.Time
+				f.mu.Lock()
+				f.onAssistantSend = func(_ *fakeHub, p map[string]any) {
+					if p["session_id"] == "conv1" {
+						attemptAt = append(attemptAt, time.Now())
+					}
+				}
+				f.mu.Unlock()
+				tries := relayTries(f, "conv1")
+				attemptTimes := func() []time.Time {
+					f.mu.Lock()
+					defer f.mu.Unlock()
+					return slices.Clone(attemptAt)
+				}
+				check := func(when string, tried, sent, queued int) {
+					t.Helper()
+					if n := len(triesOf(f, tries)); n != tried || f.sentTo("conv1") != sent || s.queuedFor("conv1") != queued {
+						t.Fatalf("%s: %d tries, %d sent, %d queued; want %d, %d, %d", when, n, f.sentTo("conv1"), s.queuedFor("conv1"), tried, sent, queued)
+					}
+				}
+				list := become(proto.StatusIdle, watch)
+				refusal := busyBackground
+				if tc == "the description says is gone" {
+					refusal = &rpc.Error{Code: assistantwire.CodeConversationBusy, Message: "wait for 1 background task (watch CI): wait until the old pod is gone",
+						Data: json.RawMessage(`{"delivered":"none","reason":"background_tasks","background_tasks":[{"description":"watch CI"}],"background_tasks_count":1}`)}
+				}
+				failRelays(f, refusal)
+				out, err := s.toolConversationSend(ctx, "conv2", []byte(`{"id":"conv1","text":"status?"}`))
+				if err != nil || !strings.Contains(out, "watch CI") || !strings.Contains(out, "is queued (1 waiting)") || !strings.Contains(out, "no need to send it again") {
+					t.Fatalf("the sender was told %q (%v)", out, err)
+				}
+				pass(85*time.Second, nil)
+				check("inside the interval", 1, 0, 1)
+				switch tc {
+				case "the reason passes":
+					failRelays(f, nil)
+					pass(10*time.Second, nil)
+					check("after the interval", 2, 1, 0)
+				case "the description says is gone":
+					pass(10*time.Second, nil)
+					check("the refused retry stays queued", 2, 0, 1)
+					failRelays(f, nil)
+					pass(90*time.Second, nil)
+					check("a later retry delivers", 3, 1, 0)
+				case "no list changes":
+					pass(8*time.Minute, nil) // no SessionsChanged: the timer alone must chain the retries
+					check("after several quiet rounds", 7, 0, 1)
+					gotAt := attemptTimes()
+					for i := 1; i < len(gotAt); i++ {
+						if gap := gotAt[i].Sub(gotAt[i-1]); gap != backgroundRetryGap {
+							t.Fatalf("try %d came %v after the previous one, want %v", i+1, gap, backgroundRetryGap)
+						}
+					}
+					failRelays(f, nil)
+					pass(100*time.Second, nil)
+					check("the last retry delivers", 8, 1, 0)
+				case "the reason stands":
+					s.queueRelay("conv1", relayMsg{From: "conv2", FromTitle: "Planning", Tool: "conversation_send", Text: "and the build?", At: time.Now().UTC()})
+					pass(8*time.Minute, &list)
+					check("in 9 min 25 s", 7, 0, 2)
+					failRelays(f, nil)
+					list = become(proto.StatusIdle, nil)
+					pass(10*time.Second, &list) // each goes in on the list that shows the conversation free
+					check("once the work ended", 9, 2, 0)
+				case "a turn starts":
+					list = become(proto.StatusWorking, watch)
+					failRelays(f, nil)
+					pass(5*time.Minute, &list)
+					check("during a turn", 1, 0, 1)
+					list = become(proto.StatusIdle, watch)
+					pass(5*time.Second, &list)
+					check("after the turn", 2, 1, 0)
+				case "the manager restarts":
+					stopRelayTimer(s, "conv1")
+					s = newQuietServiceOnHub(t, f, st, shortSuperviseTimings, Options{})
+					list = become(proto.StatusIdle, watch)
+					failRelays(f, nil)
+					pass(10*time.Second, &list)
+					check("after the restart", 2, 1, 0)
+				}
+				pass(5*time.Minute, &list)
+				if n := len(slices.Compact(slices.Sorted(slices.Values(triesOf(f, tries))))); n != f.sentTo("conv1") {
+					t.Fatalf("%d once_ids for %d messages", n, f.sentTo("conv1"))
+				}
+			})
+		})
+	}
+}
+
+// Every try of a queued relay asks again what the conversation's categories are: refused by the node while they are not
+// known (#13246), the next one carries them.
+func TestQueuedRelayAsksForTheCategoriesOnEachTry(t *testing.T) {
+	s, f, st := infoUseService(t)
+	setRelayRetryGap(t, 0)
+	row := proto.Session{SessionID: "qa-main", MachineID: "qa-machine", Assistant: true, Status: proto.StatusIdle}
+	f.setSessions("qa-machine", row)
+	f.mu.Lock()
+	f.known["qa-main"] = true
+	f.onAssistantSend = func(f *fakeHub, p map[string]any) {
+		if f.failAssistant = nil; p["categories_unknown"] == true {
+			f.failAssistant = busyBackground
+		}
+	}
+	f.mu.Unlock()
+	tries := relayTries(f, "qa-main")
+	st.readErr = errors.New("qa: store down")
+	s.queueRelay("qa-main", relayMsg{From: "conv2", FromTitle: "Planning", Tool: "conversation_send", Text: "status?", At: time.Now().UTC()})
+	drainSettled(t, s, row)
+	st.readErr = nil
+	drainSettled(t, s, row)
+	if n := len(triesOf(f, tries)); n != 2 || f.sentTo("qa-main") != 1 || s.queuedFor("qa-main") != 0 {
+		t.Fatalf("%d tries, %d sent, %d queued; want 2, 1, 0", n, f.sentTo("qa-main"), s.queuedFor("qa-main"))
+	}
+}
+
 // A queued message refused for good with a code nobody knows is tried once and ends as its kind says (#11393): a
 // supervision message ends in the owner's push and is not moved (decision 2 is open), a card answer moves to the main
 // conversation, Persona's own notices end in one push, a message from another conversation leaves with one line to its
@@ -569,11 +719,12 @@ func TestDirectRefusalForGoodEndsByKind(t *testing.T) {
 	})
 }
 
-// Until #11393's decision 1 is answered, conversation_send returns the coded "not now" refusals and the setups the
-// owner fixes to the sender and queues nothing, as before; a computer away still queues the message, in each shape
-// its refusal comes: the node's code, the bus's, and the bare error of the manager's own computers.
+// conversation_send returns the coded "not now" refusals and the setups the owner fixes to the sender and queues
+// nothing, a "busy" that does not say nothing went in included; a busy one that says it went nowhere and a computer
+// away queue the message (#11393, #10194), the latter in each shape its refusal comes: the node's code, the bus's, and
+// the bare error of the manager's own computers.
 func TestConversationSendNotNowRefusals(t *testing.T) {
-	try := func(t *testing.T, refusal error) (string, error, int) {
+	try := func(t *testing.T, refusal error) (*Service, string, error, int) {
 		s, f := newQuietService(t)
 		f.mu.Lock()
 		f.failAssistant = refusal
@@ -582,20 +733,45 @@ func TestConversationSendNotNowRefusals(t *testing.T) {
 		f.setSessions("server", proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle},
 			proto.Session{SessionID: "conv2", MachineID: "server", Assistant: true, Status: proto.StatusIdle})
 		out, err := s.toolConversationSend(context.Background(), "conv2", []byte(`{"id":"conv1","text":"status?"}`))
-		return out, err, s.queuedFor("conv1")
+		return s, out, err, s.queuedFor("conv1")
 	}
 	for _, code := range append(slices.Clone(relayBusyCodes), relaySetupCodes...) {
-		if out, err, queued := try(t, &rpc.Error{Code: code, Message: "not now"}); err == nil || queued != 0 {
+		_, out, err, queued := try(t, &rpc.Error{Code: code, Message: "not now"})
+		if err == nil || queued != 0 {
 			t.Errorf("%s: reported %q, %d queued", code, out, queued)
 		}
 	}
+	// "unknown" is the existing in-doubt path: queued with its try marked, so the queue looks before sending again.
+	// "yes" may have gone in but is not in doubt: fail closed to the sender rather than queue a second copy.
+	for _, tc := range []struct {
+		delivered string
+		wantErr   bool
+	}{{"unknown", false}, {"yes", true}} {
+		refusal := &rpc.Error{Code: assistantwire.CodeConversationBusy, Message: "not sure it went in",
+			Data: json.RawMessage(fmt.Sprintf(`{"delivered":%q}`, tc.delivered))}
+		s, out, err, queued := try(t, refusal)
+		if tc.wantErr {
+			if err == nil || queued != 0 {
+				t.Errorf("busy delivered=%s: reported %q, %v, %d queued", tc.delivered, out, err, queued)
+			}
+			continue
+		}
+		s.relays.mu.Lock()
+		tried := len(s.relays.st.Queue["conv1"]) == 1 && !s.relays.st.Queue["conv1"][0].TriedAt.IsZero()
+		s.relays.mu.Unlock()
+		if err != nil || queued != 1 || !tried {
+			t.Errorf("busy delivered=%s: %v, %d queued, tried mark %v", tc.delivered, err, queued, tried)
+		}
+	}
 	for name, away := range map[string]error{
+		"at work":                    busyBackground,
 		"the node's code":            &rpc.Error{Code: CodeMachineOffline, Message: "machine is offline"},
 		"the bus's coded error":      busError(&rpc.Error{Code: CodeMachineOffline, Message: "machine is offline"}),
 		"the manager's own computer": fmt.Errorf("%s: %w", "server", apierr.ErrOffline),
 	} {
-		if out, err, queued := try(t, away); err != nil || queued != 1 || !strings.Contains(out, "could not take the message now") {
-			t.Errorf("a computer away, as %s: %q, %v, %d queued", name, out, err, queued)
+		_, out, err, queued := try(t, away)
+		if err != nil || queued != 1 || !strings.Contains(out, "could not take the message now") {
+			t.Errorf("not now, as %s: %q, %v, %d queued", name, out, err, queued)
 		}
 	}
 }

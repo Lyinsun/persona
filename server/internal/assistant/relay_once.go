@@ -280,7 +280,8 @@ func (s *Service) recordQueuedDoubt(to string, msg *relayMsg) {
 
 // tryDirectRelay carries an immediate try's start into the queue if the send ends in doubt. Supervision sends always
 // confirm their user item in the destination transcript before completing delivery (#12567).
-func (s *Service) tryDirectRelay(ctx context.Context, machine, to string, msg *relayMsg) error {
+func (s *Service) tryDirectRelay(ctx context.Context, machine, to string, msg *relayMsg) (err error) {
+	defer func() { s.noteDirectTry(ctx, machine, to, err) }()
 	if _, hold, _ := s.maybeCompactMainBeforeRelay(ctx, machine, to, *msg, false); hold {
 		return &rpc.Error{Code: assistantwire.CodeConversationCompacting, Message: i18n.T(s.lang(ctx), "assistant-start.compacting")}
 	}

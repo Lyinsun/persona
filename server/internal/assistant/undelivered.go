@@ -64,6 +64,15 @@ func undeliveredWait(n int) time.Duration {
 	return undeliveredBackoff[min(max(n-1, 0), len(undeliveredBackoff)-1)]
 }
 
+// retryWait is the wait before k's next try after a refused one: undeliveredWait, at most backgroundRetryGap while only
+// background work holds it.
+func (k keptMessage) retryWait() time.Duration {
+	if k.WaitBackground {
+		return min(undeliveredWait(k.Attempts), backgroundRetryGap)
+	}
+	return undeliveredWait(k.Attempts)
+}
+
 // undeliveredTick is how often the kept messages are looked at without anything else waking the loop.
 var undeliveredTick = 15 * time.Second
 
@@ -667,7 +676,7 @@ func (s *Service) undeliveredSend(ctx context.Context, id string) string {
 		}); err != nil {
 			// Not saved: a try now could go in twice after a restart. None now; the next after a wait.
 			if m := s.keptLocked(id, k.ID); m != nil {
-				m.NextAt = tried.Add(undeliveredWait(m.Attempts))
+				m.NextAt = tried.Add(m.retryWait())
 			}
 			b.mu.Unlock()
 			changed = true
@@ -718,11 +727,12 @@ func (s *Service) undeliveredSend(ctx context.Context, id string) string {
 			waitBackground := code == assistantwire.CodeConversationBusy && blocker == proto.UndeliveredBlockerBackgroundTasks
 			now := time.Now().UTC()
 			saveErr = s.updateKeptLocked(id, k.ID, func(m *keptMessage) {
+				m.WaitIdle, m.WaitBackground, m.WaitCompaction, m.WaitBehind = code == assistantwire.CodeConversationBusy, waitBackground, compacting, false
 				if compacting {
 					m.NextAt = now.Add(undeliveredCompactionFallback)
 				} else {
 					m.Attempts++
-					m.NextAt = now.Add(undeliveredWait(m.Attempts))
+					m.NextAt = now.Add(m.retryWait())
 				}
 				if waitBackground {
 					m.Blocker, m.BackgroundTasks, m.BackgroundTasksCount = proto.UndeliveredBlockerBackgroundTasks, bgTasks, bgCount
@@ -731,7 +741,6 @@ func (s *Service) undeliveredSend(ctx context.Context, id string) string {
 					m.Blocker, m.BackgroundTasks, m.BackgroundTasksCount = "", nil, 0
 					m.Error = undeliveredbg.Reason(i18n.Lang(m.Lang), code)
 				}
-				m.WaitIdle, m.WaitBackground, m.WaitCompaction, m.WaitBehind = code == assistantwire.CodeConversationBusy, waitBackground, compacting, false
 				// Nothing typed: the mark is as before the try. A first try's is cleared (the next need not look
 				// first); an owner's Retry after a try in doubt still has that try to look for, and stays a Retry.
 				m.TriedAt, m.OwnerRetry = k.TriedAt, k.OwnerRetry

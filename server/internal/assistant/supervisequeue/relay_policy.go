@@ -65,7 +65,8 @@ func ClassifyRelayFailure(err error, code string, coded bool, switchingReason, m
 	if RelayInDoubt(err) {
 		return FailureInDoubt
 	}
-	if strings.Contains(err.Error(), "is gone") {
+	// A busy refusal quotes the background work holding the process, whose description may itself say something "is gone".
+	if code != assistantwire.CodeConversationBusy && strings.Contains(err.Error(), "is gone") {
 		return FailureGone
 	}
 	if errors.Is(err, apierr.ErrOffline) || errors.Is(err, rpc.ErrNotSent) || errors.Is(err, rpc.ErrNotWritten) {

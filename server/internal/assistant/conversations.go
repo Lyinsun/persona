@@ -75,6 +75,10 @@ const (
 // relayRetryGap is how long a conversation that did not take a message (relayBook.failedAt) waits for the next try.
 var relayRetryGap = 30 * time.Second
 
+// backgroundRetryGap is the most a message refused because background work holds the old process waits for its next try
+// (queued relays, the owner's kept messages): what made a new process necessary may have passed while the work goes on.
+var backgroundRetryGap = 90 * time.Second
+
 // relaySetupBackoffMax caps exponential backoff for setup-class relay failures (e.g. launcher_missing, claude_missing).
 var relaySetupBackoffMax = supervisequeue.SetupBackoffMax
 
@@ -501,9 +505,9 @@ type relayBook struct {
 	// msgBackoff: by conversation and relayMsgID, exponential retry backoff overriding relayRetryGap for repeated
 	// permanent RPC errors before relayPermanentMaxRetries retires the message. In memory.
 	msgBackoff map[string]map[string]time.Duration
-	// roleChange: by conversation, a role-change busy refusal waits for the old process's work to end. The value says a
-	// session list has shown that work since the refusal. While shown, no message goes; the first later idle list releases
-	// at once. If no list ever shows it, failedAt remains the bounded fallback (#13918). In memory, like failedAt.
+	// roleChange: by conversation, a busy refusal to replace a process at work. The value says a session list has shown
+	// that work since: no message goes during a turn, one per backgroundRetryGap while only background work is left, and
+	// the first list with all of it over releases at once. If none ever shows it, one per relayRetryGap (#13918). In memory.
 	roleChange map[string]bool
 	// placeholderGone: by relayMsgID, consecutive "is gone" failures observed while the receiver was projected as a
 	// LogicalPlaceholder (physical segment not yet listed by its node). In memory; cleared when the head leaves.
@@ -1582,18 +1586,15 @@ func (s *Service) drainRelays(machine string, list []proto.Session) {
 			delete(b.msgBackoff, id)
 			delete(b.stuck, id)
 		}
-		background := backgroundRunning(c)
+		background, running := backgroundRunning(c), c.Status == proto.StatusWorking || c.Starting
 		sawWork, waiting := b.roleChange[id]
-		if waiting && (c.Status == proto.StatusWorking || c.Starting || background) {
-			// A role-change refusal is an event gate, not a poll: the first list with all of the old process's work over
-			// releases it. This also covers background tasks, which do not make the node's foreground Status working.
+		if waiting && (running || background) {
 			b.roleChange[id] = true
+		}
+		if running || waiting && background && c.Status == proto.StatusBlocked {
 			continue
 		}
-		if c.Status == proto.StatusWorking || c.Starting {
-			continue
-		}
-		if waiting && sawWork {
+		if waiting && sawWork && !background {
 			delete(b.roleChange, id)
 			delete(b.failedAt, id) // work completion is the retry event; do not add another gap after it
 			delete(b.msgFailedAt, id)
@@ -1613,6 +1614,9 @@ func (s *Service) drainRelays(machine string, list []proto.Session) {
 			// A role-change refusal belongs to the conversation: pickLocked passing over b.stuck must not let two
 			// messages alternate around the gap (#13918). Other failures keep their per-message fairness (#10194).
 			want := relayRetryGap
+			if waiting && background {
+				want = backgroundRetryGap // the timer below comes back for it: the list may not change until the work ends
+			}
 			if d := b.msgBackoff[id][relayMsgID(id, b.st.Queue[id][i])]; d > want {
 				want = d
 			}
@@ -2808,11 +2812,11 @@ func (s *Service) toolConversationSend(ctx context.Context, self string, args js
 		return fmt.Sprintf("%q has messages waiting: the message is queued (%d waiting) and goes in after them.%s", name, n, back), nil
 	}
 	if err := s.tryDirectRelay(ctx, c.MachineID, c.SessionID, &msg); err != nil {
-		if f := relayFailureOf(err); f != relayFailedInDoubt && f != relayFailedNotNow {
-			// Back to the sender, nothing queued: a refusal for good, a conversation that is gone, a setup the owner fixes, the manager's own refusal (its model or connection gone, a pick that cannot be read), and, until #11393's decision 1 says otherwise, a conversation at work or away (relayFailedBusy). Fail closed.
+		if f := relayFailureOf(err); f != relayFailedInDoubt && f != relayFailedNotNow && !(roleChangeBusy(err) && sendNotTaken(err)) {
+			// Back to the sender, nothing queued: a refusal for good, a conversation that is gone, a setup the owner fixes, the manager's own refusal (its model or connection gone, a pick that cannot be read), a conversation away, or a busy one that does not say nothing went in (#11393). Fail closed.
 			return "", err
 		}
-		// It could not take the message now (it did not start, its computer is away, the answer did not come): kept in its queue and tried again, under the same once_id, until it goes in (#10194). Never dropped.
+		// It could not take the message now (it is at work, it did not start, its computer is away, the answer did not come): kept in its queue and tried again, under the same once_id, until it goes in (#10194). Never dropped.
 		b := &s.relays
 		b.mu.Lock()
 		if b.failedAt != nil && !relayInDoubt(err) {
@@ -2829,7 +2833,7 @@ func (s *Service) toolConversationSend(ctx context.Context, self string, args js
 		s.spawnReported(self, c.SessionID)
 		s.publish(ctx)
 		s.drainAfter(c.MachineID, c.SessionID, relayRetryGap)
-		return fmt.Sprintf("%q could not take the message now (%v): it is queued (%d waiting) and goes in once it can.%s", name, err, n, back), nil
+		return fmt.Sprintf("%q could not take the message now (%v): it is queued (%d waiting) and goes in once it can; no need to send it again.%s", name, err, n, back), nil
 	}
 	fanoutAccepted = true
 	s.spawnReported(self, c.SessionID)

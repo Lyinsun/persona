@@ -2075,6 +2075,20 @@ func relayTries(f *fakeHub, to string) *[]string {
 	return &ids
 }
 
+// setRelayRetryGap sets relayRetryGap for the test.
+func setRelayRetryGap(t testing.TB, gap time.Duration) {
+	old := relayRetryGap
+	relayRetryGap = gap
+	t.Cleanup(func() { relayRetryGap = old })
+}
+
+// failRelays makes every assistant.send of f's node fail with err (nil: go in).
+func failRelays(f *fakeHub, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.failAssistant = err
+}
+
 func triesOf(f *fakeHub, ids *[]string) []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()

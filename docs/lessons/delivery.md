@@ -188,3 +188,12 @@ association alongside it. Restore older watch slots without treating an unconfir
 A resolved association condition also retires a notice whose earlier send is in doubt: delivery uncertainty cannot
 make the resolved condition true again. Recheck before retrying a reporting notice, while retaining normal
 transcript reconciliation and the same retry identity when its association condition is still unresolved.
+
+## A refusal that waits for an event also needs a timer
+
+A node refuses a message when the conversation's process must be replaced and still has work. The queue used to wait for
+the session list to show all of that work over. A monitor can run for hours, and the reason can be gone in seconds
+(information categories are unknown for a moment while a turn is tagged), so messages sat behind a refusal that no longer
+held. Keep the event as the fast path and add a bounded retry for the state that can last: `backgroundRetryGap`, one try
+per conversation, with its own timer, because an unchanged list sends no event. Leave the decision to the node; the
+retry only asks again. Queue a refused direct send only when the refusal says nothing went in (`delivered: none`).
