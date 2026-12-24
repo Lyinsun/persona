@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 
+	"github.com/nwverse/persona/server/internal/assistant/managedworkspace"
 	"github.com/nwverse/persona/server/internal/assistant/spaceprofile/spaceprofileadapt"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -48,15 +49,35 @@ func workdirCatalog(m Device, tracks []trackEntry) spaceprofileadapt.Catalog {
 	return cat
 }
 
+func dispatchWorkdirBlocked(cat spaceprofileadapt.Catalog, m Device, cwd string) bool {
+	dir := identity.NodePath(cwd)
+	aliases := []string{
+		dir,
+		managedworkspace.HomeDirKey(dir, m.Home, m.HomeReal),
+		managedworkspace.HomeDirKey(dir, m.HomeReal, m.Home),
+	}
+	seen := make(map[string]bool, len(aliases))
+	for _, alias := range aliases {
+		if alias == "" || seen[alias] {
+			continue
+		}
+		seen[alias] = true
+		if cat.JudgeWorkdir(identity.NodePath(alias)).Rejected() {
+			return true
+		}
+	}
+	return false
+}
+
 // agentWorkdirBlocked is the unified SpaceProfile workdir check (G24): refuses assistant/space roots, allows <space>/work/.
 func (s *Service) agentWorkdirBlocked(ctx context.Context, m Device, cwd string) bool {
 	cat := workdirCatalog(m, s.tracks(ctx))
-	return cat.JudgeWorkdir(identity.NodePath(cwd)).Rejected()
+	return dispatchWorkdirBlocked(cat, m, cwd)
 }
 
 func assistantWorkspace(m Device, cwd string) bool {
 	cat := workdirCatalog(m, nil)
-	return cat.JudgeWorkdir(identity.NodePath(cwd)).Rejected()
+	return dispatchWorkdirBlocked(cat, m, cwd)
 }
 
 // checkPlanDirectory checks the submitted directory before saving a plan. An
