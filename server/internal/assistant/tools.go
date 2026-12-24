@@ -1317,8 +1317,10 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		} else if len(repoDupWarnings) > 0 {
 			note = " " + strings.Join(repoDupWarnings, " ") + note
 		}
-		if err := s.checkDispatchReuse(sctx, self, intent, origin.Request); err != nil {
+		if reuseNotice, err := s.checkDispatchReuseNotice(sctx, self, intent, origin.Request); err != nil {
 			return "", err
+		} else if reuseNotice != "" {
+			note = " " + reuseNotice + note
 		}
 		if branch != "" { // the machine's engine makes the worktree (herdr's or Orca's own), the agent starts in it
 			wt, err := s.newWorktree(sctx, am.ID, a.Cwd, branch)

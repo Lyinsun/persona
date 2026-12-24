@@ -44,7 +44,7 @@ func TestDispatchReuseStopsPlanAndDirectStart(t *testing.T) {
 	}
 }
 
-func TestDispatchReuseRechecksSavedPlanAtStart(t *testing.T) {
+func TestDispatchReuseRechecksSavedPlanAtStartAllowsSibling(t *testing.T) {
 	s, f, _ := briefService(t, "")
 	todo, err := s.createTodo(t.Context(), "Existing investigation", "", "conv1", "")
 	if err != nil {
@@ -62,15 +62,12 @@ func TestDispatchReuseRechecksSavedPlanAtStart(t *testing.T) {
 	}
 	id := fields[1]
 	s.briefFor(t.Context(), briefRecord{Request: &orig, StartedBy: briefByOwner}, todo, nil, 0)
-	if _, err := s.startPlan(t.Context(), id, nil, false); err == nil || !strings.Contains(err.Error(), todo.ID) {
-		t.Fatalf("Start accepted a new binding: %v", err)
+	started, err := s.startPlan(t.Context(), id, nil, false)
+	if err != nil {
+		t.Fatalf("Start blocked a different task from the same message: %v", err)
 	}
-	if n := todoCount(s); n != 1 || len(f.started()) != 0 {
-		t.Fatalf("Start changed state: todos=%d starts=%d", n, len(f.started()))
-	}
-	p, err := s.loadPlan(t.Context(), id)
-	if err != nil || p.State != planOpen {
-		t.Fatalf("plan did not stay open: %+v %v", p, err)
+	if started == nil || len(f.started()) == 0 {
+		t.Fatalf("sibling plan did not start: %+v", started)
 	}
 }
 

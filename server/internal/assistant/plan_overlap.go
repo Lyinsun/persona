@@ -517,19 +517,11 @@ func (s *Service) deterministicTaskOverlap(ctx context.Context, self, excludePla
 			continue
 		}
 
-		// 4. Same originating user message (conversation, message_id).
-		sameReq := false
-		if req != nil && req.Conversation != "" && req.MessageID != "" && todo.DoneAt == nil {
-			if brief, ok := s.briefOfTodo(todo.ID); ok && brief.Request != nil {
-				sameReq = brief.Request.Conversation == req.Conversation && brief.Request.MessageID == req.MessageID
-			}
-		}
-		if sameReq {
+		// 4. Same originating user message (conversation, message_id): only a same-title repeat is an overlap.
+		// Different tasks split from one message are siblings; dispatch_reuse carries their nonblocking reminder.
+		if s.sameDispatchRequest(req, todo) {
 			if dispatchmatch.SameTitle(task.Title, todo.Title) {
 				return s.makeOverlapMatch(ctx, taskIndex, assistantwire.PlanOverlapCertaintyConfirmed, false, todo)
-			}
-			if suspected == nil {
-				suspected = s.makeOverlapMatch(ctx, taskIndex, assistantwire.PlanOverlapCertaintySuspected, false, todo)
 			}
 			continue
 		}
@@ -1000,6 +992,7 @@ func (s *Service) resolvePlanStartOverlaps(ctx context.Context, p *TaskPlan, fro
 					todoURL:      s.planOverlapTodoURL(ctx, ov.todoID),
 					todoState:    ov.todoState,
 					hardIdentity: ov.hardIdentity,
+					extraTodos:   ov.extraTodos,
 					err:          err,
 				})
 				continue

@@ -132,8 +132,12 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 				value := s.briefOrigin(ctx, machine, sessionID)
 				origin = &value
 			}
-			if err := s.checkDispatchReuse(ctx, sessionID, *task, origin.Request); err != nil {
+			warning, err := s.checkDispatchReuseNotice(ctx, sessionID, *task, origin.Request)
+			if err != nil {
 				return "", err
+			}
+			if warning != "" {
+				policyWarnings = append(policyWarnings, warning)
 			}
 		}
 	}
