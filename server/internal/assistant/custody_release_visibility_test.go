@@ -415,13 +415,13 @@ func TestCustodyVisibilityAgentsListA2AReadAndOverlapG12(t *testing.T) {
 		s.todos.mu.Unlock()
 
 		// Main is authorized -> suggests agent_send.
-		mainErr := s.overlapErrorForMatch(ctx, "conv1", 0, PlanTask{}, todo, assistantwire.PlanOverlapCertaintySuspected, false, false)
+		mainErr := s.dispatchOverlapError(ctx, "conv1", PlanTask{}, []planOverlapMatch{s.makeOverlapMatch(ctx, 0, assistantwire.PlanOverlapCertaintySuspected, false, todo)})
 		if !strings.Contains(mainErr.Error(), "Use agent_send to machine=box session_id=worker-main-1") {
 			t.Fatalf("authorized caller overlap missing agent_send suggestion: %v", mainErr)
 		}
 
 		// Unrelated space conversation is NOT authorized -> omits agent_send suggestion.
-		spaceErr := s.overlapErrorForMatch(ctx, "space-conv", 0, PlanTask{}, todo, assistantwire.PlanOverlapCertaintySuspected, false, false)
+		spaceErr := s.dispatchOverlapError(ctx, "space-conv", PlanTask{}, []planOverlapMatch{s.makeOverlapMatch(ctx, 0, assistantwire.PlanOverlapCertaintySuspected, false, todo)})
 		if strings.Contains(spaceErr.Error(), "agent_send") {
 			t.Fatalf("unauthorized caller overlap still suggested agent_send: %v", spaceErr)
 		}

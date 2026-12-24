@@ -197,7 +197,7 @@ func TestReadonlyOverlapExplainsScopeInsteadOfDuplicateDispatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.s.restage(context.Background(), todo.ID, func(stage *todoStage) { stage.Readonly = true })
-	err = e.s.overlapErrorForMatch(context.Background(), "m1", 0, PlanTask{}, todo, assistantwire.PlanOverlapCertaintyConfirmed, false, false)
+	err = e.s.dispatchOverlapError(context.Background(), "m1", PlanTask{}, []planOverlapMatch{e.s.makeOverlapMatch(context.Background(), 0, assistantwire.PlanOverlapCertaintyConfirmed, false, todo)})
 	if err == nil || !strings.Contains(err.Error(), "needs_user") || !strings.Contains(err.Error(), "continues=") {
 		t.Fatalf("readonly overlap error = %v", err)
 	}

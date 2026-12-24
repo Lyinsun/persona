@@ -66,10 +66,13 @@ func TestDispatchReuseRechecksSavedPlanAtStartAllowsSibling(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Start blocked a different task from the same message: %v", err)
 	}
-	if started == nil {
-		t.Fatal("Start returned no plan")
+	if started == nil || started.State != planStarted || len(started.Tasks) != 1 || started.Tasks[0].Skipped || started.Tasks[0].TodoID == "" {
+		t.Fatalf("sibling plan did not start: %+v", started)
 	}
-	waitFor(t, "the sibling plan's Agent start", func() bool { return len(f.started()) > 0 })
+	if warnings := strings.Join(placementSchedulerWarnings(started.Tasks), "\n"); !strings.Contains(warnings, todo.ID) || !strings.Contains(warnings, todo.Title) {
+		t.Fatalf("Start dropped the sibling reminder for %s (%q): %q", todo.ID, todo.Title, warnings)
+	}
+	waitFor(t, "the sibling plan's Agent start", func() bool { return len(f.started()) != 0 }) // startPlan starts Agents in the background
 }
 
 func TestDispatchReuseAllowsSeparateWorkAndKeepsReason(t *testing.T) {

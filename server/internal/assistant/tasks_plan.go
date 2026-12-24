@@ -55,6 +55,8 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 	var schedulerWarnings []string
 	ctx = context.WithValue(ctx, placementWarningsContextKey{}, &schedulerWarnings)
 	defer func() {
+		// A plan that starts at once repeats the reminder its own check above already put in the answer.
+		schedulerWarnings = slices.DeleteFunc(schedulerWarnings, func(w string) bool { return strings.Contains(result, w) })
 		if returnErr == nil && len(schedulerWarnings) > 0 {
 			raw, _ := json.Marshal(map[string]any{"warnings": schedulerWarnings})
 			result += "\n" + string(raw)
