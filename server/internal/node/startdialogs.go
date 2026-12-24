@@ -58,7 +58,7 @@ func (p startDialogPolicy) permits(d *startDialog) bool {
 var claudeStartDialogs = []startDialog{
 	{Name: "claude_folder_trust", Keys: trustKeys, ChangesUserSettings: true, Started: true,
 		Shows: func(s string) bool {
-			return strings.Contains(s, "trust this folder") || strings.Contains(s, "Do you trust")
+			return trustDialogShown(s)
 		}},
 	{Name: "claude_theme_picker", Keys: themePickerKeys, ChangesUserSettings: true,
 		Shows: func(s string) bool { return strings.Contains(unframed(s), themePickerQuestion) }},

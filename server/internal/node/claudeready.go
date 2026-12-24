@@ -322,9 +322,15 @@ func inputBoxVisible(screen string) bool {
 		strings.Contains(screen, "manual mode on") || strings.Contains(screen, "← for agents")
 }
 
-// trustKeys returns the keys that select "Yes, I trust this folder" on Claude Code's trust dialog.
+// trustDialogShown reports Claude Code's folder or repository trust question.
+func trustDialogShown(screen string) bool {
+	return strings.Contains(screen, "trust this folder") || strings.Contains(screen, "trust this repository") ||
+		strings.Contains(screen, "Do you trust")
+}
+
+// trustKeys returns the keys that select "Yes, I trust this folder" (or repository) on Claude Code's trust dialog.
 func trustKeys(screen string) []string {
-	if !strings.Contains(screen, "trust this folder") && !strings.Contains(screen, "Do you trust") {
+	if !trustDialogShown(screen) {
 		return nil
 	}
 	lines := strings.Split(screen, "\n")
