@@ -153,8 +153,8 @@ func PlanSupervisionMove(
 	if target == "" {
 		target = mainID
 	}
-	if t.closed || !t.hasSupervision {
-		return MovePlan{}, nil
+	if t.closed {
+		return MovePlan{}, fmt.Errorf("to-do %q (%s) is closed: supervision cannot be transferred", t.title, t.id)
 	}
 	cur := cmp.Or(t.supervisor, t.origin)
 	if cur == target && t.origin != "" {

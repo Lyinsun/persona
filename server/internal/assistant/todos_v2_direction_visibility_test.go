@@ -517,14 +517,14 @@ func TestTodoUpdateTransferSupervision(t *testing.T) {
 			})
 		}
 	})
-	t.Run("a to-do with no ledger gets none", func(t *testing.T) {
+	t.Run("a no-ledger task already at its origin stays unledgered", func(t *testing.T) {
 		s, _ := transferEnv(t)
 		todo := mustTodoFrom(t, s, "Sketch the release notes", "lead0002")
-		out := mustUpdateTodo(t, s, "server", "conv1", label(todo.ID, "lead0001", true))
-		if got := todoNow(s, todo.ID); got.Supervision != nil || got.DirectionID != "lead0001" || taskCardWake(s, "lead0001", todo.ID) != "" {
-			t.Fatalf("transfer made ledger for unassigned to-do: %+v", got)
+		out := mustUpdateTodo(t, s, "server", "conv1", label(todo.ID, "lead0002", true))
+		if got := todoNow(s, todo.ID); got.Supervision != nil || got.DirectionID != "lead0002" || taskCardWake(s, "lead0002", todo.ID) != "" {
+			t.Fatalf("transfer to the existing origin changed an unassigned to-do: %+v", got)
 		}
-		mustContainsAll(t, out, "This to-do has no supervision ledger, so there was none to transfer.", "It belongs to direction lead0001 by its label: lead0001 pulls it and can take it.")
+		mustContainsAll(t, out, "This to-do has no supervision ledger, so there was none to transfer.", "It belongs to direction lead0002 by its label: lead0002 pulls it and can take it.")
 		out = mustUpdateTodo(t, s, "server", "conv1", map[string]any{"id": todo.ID, "direction_id": ""})
 		mustContainsAll(t, out, "This to-do has no supervision ledger. It now belongs to the direction lead lead0002 by the conversation that opened it.")
 		if got := todoNow(s, todo.ID); got.DirectionID != "" || got.Supervision != nil {

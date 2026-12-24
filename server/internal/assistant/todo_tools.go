@@ -723,27 +723,37 @@ func (s *Service) toolTodoUpdate(ctx context.Context, machine, self string, args
 			return "", fmt.Errorf("the change could not be saved, nothing changed: %w", err)
 		}
 	}
-	notMoved := ""
+	var transferErr error
 	if move.Target() != "" {
-		if out, notMoved = s.moveTodoSupervision(ctx, out, move); notMoved != "" && changed {
-			notMoved = "Fields saved. " + notMoved
+		if out, transferErr = s.moveTodoSupervision(ctx, out, move); transferErr != nil {
+			out, _ = s.todoNow(t.ID)
 		}
 	}
+	var outwardErr error
 	if a.OutwardReply != nil {
 		if _, err := s.prepareOutbound(ctx, outward, a.OutwardReply.SentAt); err != nil {
-			return "", fmt.Errorf("outward reply receipt not recorded; retry recording it without resending: %w", err)
-		}
-		if err := s.finishOutbound(ctx, outward, a.OutwardReply.SentAt); err != nil {
-			return "", fmt.Errorf("outward reply receipt not recorded; retry recording it without resending: %w", err)
+			outwardErr = fmt.Errorf("outward reply receipt not recorded; retry recording it without resending: %w", err)
+		} else if err := s.finishOutbound(ctx, outward, a.OutwardReply.SentAt); err != nil {
+			outwardErr = fmt.Errorf("outward reply receipt not recorded; retry recording it without resending: %w", err)
 		}
 		out, _ = s.todoNow(t.ID)
 	}
-	receipt := "Updated: " + todoLine(out, now, loc) + tododir.SavedReceipt(s.savedStatus(ctx, out.ID), tododir.UnknownArgs(args, a))
-	if notMoved != "" {
-		receipt += "\n" + notMoved
+	if transferErr != nil {
+		message := fmt.Sprintf("supervision was not transferred: %v", transferErr)
+		if changed {
+			message = "fields saved, but " + message
+		}
+		if outwardErr != nil {
+			message += "; " + outwardErr.Error()
+		}
+		return "", errors.New(message)
 	}
+	if outwardErr != nil {
+		return "", outwardErr
+	}
+	receipt := "Updated: " + todoLine(out, now, loc) + tododir.SavedReceipt(s.savedStatus(ctx, out.ID), tododir.UnknownArgs(args, a))
 	if a.DirectionID != nil || a.ConversationID != nil || a.TransferSupervision {
-		for _, line := range s.todoOwnershipNotes(ctx, out, a.TransferSupervision && move.Target() == "", notMoved != "") {
+		for _, line := range s.todoOwnershipNotes(ctx, out, a.TransferSupervision && move.Target() == "", false) {
 			receipt += "\n" + line
 		}
 	}
@@ -767,17 +777,15 @@ func (s *Service) planTodoSupervisionMove(ctx context.Context, self string, t To
 		func(target string) error { return s.transferTarget(ctx, cfg, target) })
 }
 
-func (s *Service) moveTodoSupervision(ctx context.Context, t Todo, move tododir.MovePlan) (out Todo, notMoved string) {
+func (s *Service) moveTodoSupervision(ctx context.Context, t Todo, move tododir.MovePlan) (out Todo, err error) {
 	s.supervise.routingMu.Lock()
 	defer s.supervise.routingMu.Unlock()
 	live, ok := s.todoNow(t.ID)
 	switch {
 	case !ok:
-		return t, "Supervision was not transferred: the to-do is gone."
+		return t, errors.New("the to-do is gone")
 	case live.closedForGood():
-		return live, "Supervision was not transferred: the to-do is closed."
-	case live.Supervision == nil:
-		return live, "Supervision was not transferred: the to-do has no supervision ledger any more."
+		return live, errors.New("the to-do is closed")
 	}
 	describe := func(id string) string { return s.conversationPhrase(ctx, id) }
 	moved, blockedBy, err := s.transferTaskLocked(ctx, live, move.Target(), move.RequireSupervisor())
@@ -785,16 +793,16 @@ func (s *Service) moveTodoSupervision(ctx context.Context, t Todo, move tododir.
 		if cur, ok := s.todoNow(t.ID); ok {
 			live = cur
 		}
-		return live, fmt.Sprintf("Supervision was not transferred: %v.%s", err, tododir.StillSupervisedSuffix(cmp.Or(supervisorOf(live), live.Origin), describe))
+		return live, fmt.Errorf("%v.%s", err, tododir.StillSupervisedSuffix(cmp.Or(supervisorOf(live), live.Origin), describe))
 	}
 	if blockedBy != "" {
-		return moved, fmt.Sprintf("Supervision was not transferred: %s took it over in the meantime.%s",
+		return moved, fmt.Errorf("%s took it over in the meantime.%s",
 			describe(blockedBy), tododir.StillSupervisedSuffix(cmp.Or(supervisorOf(moved), moved.Origin), describe))
 	}
 	if cur, ok := s.todoNow(t.ID); ok {
 		moved = cur
 	}
-	return moved, ""
+	return moved, nil
 }
 
 func (s *Service) todoOwnershipNotes(ctx context.Context, t Todo, noLedgerAsked, notMoved bool) []string {

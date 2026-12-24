@@ -132,8 +132,8 @@ func TestPlanSupervisionMoveAndOwnershipNotes(t *testing.T) {
 		t.Fatalf("no label transfer: %v", err)
 	}
 	unsupervised := NewTodoRef("t5", "Backlog", "lead2", "lead1", "", "", false, false)
-	if plan, err := PlanSupervisionMove("conv1", "conv1", unsupervised, strPtr("lead1"), isMain, isLeader, describe, checkTarget); err != nil || plan.Target() != "" {
-		t.Fatalf("unsupervised transfer should be no-op: %+v %v", plan, err)
+	if plan, err := PlanSupervisionMove("conv1", "conv1", unsupervised, strPtr("lead1"), isMain, isLeader, describe, checkTarget); err != nil || plan.Target() != "lead1" {
+		t.Fatalf("unsupervised transfer should create a ledger at the target: %+v %v", plan, err)
 	}
 
 	notes := OwnershipNotes(NewTodoRef("t1", "Ship", "conv1", "lead1", "conv1", "conv1", true, false), false, false, isLeader, isOutside, describe)
