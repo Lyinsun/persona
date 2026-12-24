@@ -399,7 +399,7 @@ func TestTaskPlanRepositoryDuplicateLeaderCannotBypass(t *testing.T) {
 	if err != nil || len(tasks) != 1 || len(tasks[0].DistinctFrom) != 1 {
 		t.Fatal("leader schema lost the explicit distinction", tasks, err)
 	}
-	if err := s.checkPlanRepositoryDuplicates(t.Context(), tasks); err != nil {
+	if _, err := s.checkPlanRepositoryDuplicates(t.Context(), tasks, false); err != nil {
 		t.Fatal(err)
 	}
 }

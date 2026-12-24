@@ -1099,10 +1099,8 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		if err := s.ensureTodosLoaded(ctx); err != nil {
 			return "", err
 		}
-		if _, err := s.checkPlanRepositoryDuplicatesForPolicy(ctx, []PlanTask{intent}, s.modelLedOrchestration(ctx)); err != nil {
-			return "", err
-		}
-		if err := s.checkDispatchReuse(ctx, self, intent, origin.Request); err != nil {
+		request := func() *BriefRequest { return origin.Request }
+		if _, err := s.checkDispatchOverlaps(ctx, self, []PlanTask{intent}, request); err != nil {
 			return "", err
 		}
 		if a.Pool != "" {
@@ -1312,15 +1310,10 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		if swapped != "" {
 			note = " Note: " + swapped + "." + note
 		}
-		if repoDupWarnings, err := s.checkPlanRepositoryDuplicatesForPolicy(sctx, []PlanTask{intent}, s.modelLedOrchestration(sctx)); err != nil {
+		if warnings, err := s.checkDispatchOverlaps(sctx, self, []PlanTask{intent}, request); err != nil {
 			return "", err
-		} else if len(repoDupWarnings) > 0 {
-			note = " " + strings.Join(repoDupWarnings, " ") + note
-		}
-		if reuseNotice, err := s.checkDispatchReuseNotice(sctx, self, intent, origin.Request); err != nil {
-			return "", err
-		} else if reuseNotice != "" {
-			note = " " + reuseNotice + note
+		} else if len(warnings) > 0 {
+			note = " " + strings.Join(warnings, " ") + note
 		}
 		if branch != "" { // the machine's engine makes the worktree (herdr's or Orca's own), the agent starts in it
 			wt, err := s.newWorktree(sctx, am.ID, a.Cwd, branch)

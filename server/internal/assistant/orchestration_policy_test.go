@@ -196,7 +196,7 @@ func TestOrchestrationPolicyClassBCeremonySoftening(t *testing.T) {
 				Role:     "worker",
 				DoneWhen: []string{"comments addressed"},
 			}}
-			warnings, dupErr := s.checkPlanRepositoryDuplicatesForPolicy(ctx, tasks, policy == orchestrationModelLed)
+			warnings, dupErr := s.checkPlanRepositoryDuplicates(ctx, tasks, policy == orchestrationModelLed)
 			if policy == orchestrationGuided {
 				if dupErr == nil {
 					t.Fatalf("guided allowed duplicate repo link without distinct_from")

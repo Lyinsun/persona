@@ -78,6 +78,7 @@ type planOverlapConflict struct {
 	certainty    assistantwire.PlanOverlapCertainty
 	todo         wireids.TodoID
 	extraTodos   []wireids.TodoID
+	matching     string // every matching to-do in one line, when there are several
 	todoTitle    string
 	todoURL      string
 	todoState    assistantwire.PlanOverlapTodoState
@@ -472,8 +473,8 @@ func (s *Service) deterministicTaskOverlap(ctx context.Context, self, excludePla
 }
 
 // deterministicTaskOverlaps is the O(N) in-memory matcher: confirmed overlaps may auto-reconcile, suspected ones need
-// review. A reused, reserved or Inbox identity settles the task by itself; otherwise every same-title to-do comes back,
-// strongest first (orderOverlapMatches).
+// review. A task that names the to-do it reuses is checked against that one only; any other gets every reserved, Inbox
+// and same-title match, strongest first (orderOverlapMatches).
 func (s *Service) deterministicTaskOverlaps(ctx context.Context, self, excludePlanID string, taskIndex int, task PlanTask, candidates []Todo) []planOverlapMatch {
 	if task.Skipped || strings.TrimSpace(task.Continues) != "" {
 		return nil
@@ -493,16 +494,17 @@ func (s *Service) deterministicTaskOverlaps(ctx context.Context, self, excludePl
 		return nil
 	}
 
+	var matches []planOverlapMatch
+
 	// 2. ReservedTodoID already exists as a live or completed non-cancelled to-do outside this plan.
 	if reservedID := strings.TrimSpace(task.ReservedTodoID); reservedID != "" {
 		todo, ok, err := s.todo(ctx, reservedID)
 		if err == nil && ok && !todo.Cancelled() && !todo.failedStart() && (excludePlanID == "" || todo.PlanID != excludePlanID) {
-			return []planOverlapMatch{s.makeOverlapMatch(ctx, taskIndex, assistantwire.PlanOverlapCertaintyConfirmed, true, todo)}
+			matches = append(matches, s.makeOverlapMatch(ctx, taskIndex, assistantwire.PlanOverlapCertaintyConfirmed, true, todo))
 		}
 	}
 
 	// 3. Strong InboxItem identity match against an open non-cancelled to-do.
-	var matches []planOverlapMatch
 	if inboxID := strings.TrimSpace(task.InboxItem); inboxID != "" {
 		for _, todo := range candidates {
 			if todo.DoneAt != nil || (excludePlanID != "" && todo.PlanID == excludePlanID) {
@@ -511,9 +513,6 @@ func (s *Service) deterministicTaskOverlaps(ctx context.Context, self, excludePl
 			if todo.InboxItem == inboxID {
 				matches = append(matches, s.makeOverlapMatch(ctx, taskIndex, assistantwire.PlanOverlapCertaintyConfirmed, true, todo))
 			}
-		}
-		if len(matches) > 0 {
-			return orderOverlapMatches(matches)
 		}
 	}
 
@@ -869,55 +868,65 @@ func (s *Service) overlapAuthorizedAgentSendTarget(ctx context.Context, caller s
 	return "its Agent", true
 }
 
-// planTaskConflict collects what a waiting task overlaps now, as at most one conflict that names every match, and the
-// reminder it carries if it may start. repo is the repository-link conflict already found for the task, if any.
-func (s *Service) planTaskConflict(ctx context.Context, p *TaskPlan, i int, found []planOverlapMatch, repo *planOverlapConflict) (*planOverlapConflict, string, error) {
-	task := p.Tasks[i]
-	notice := ""
-	if !overlapConfirmed(found) { // a confirmed one covers the task whatever else matches
-		known := slices.Clone(found)
-		if repo != nil {
-			for _, id := range append([]wireids.TodoID{repo.todo}, repo.extraTodos...) {
-				if todo, ok := s.todoNow(string(id)); ok {
-					known = append(known, s.makeOverlapMatch(ctx, i, repo.certainty, repo.hardIdentity, todo))
-				}
+// taskOverlapConflict collects everything a new task overlaps, as at most one conflict that names every match, and the
+// reminder the task carries if it may start. Every matcher runs whatever the others found: only then does the strongest
+// match decide between covering the task and refusing it. found holds the deterministic matches the caller already has,
+// repo the task's repository-link conflict.
+func (s *Service) taskOverlapConflict(ctx context.Context, self, excludePlanID string, i int, task PlanTask, request *BriefRequest, found []planOverlapMatch, repo *planOverlapConflict) (*planOverlapConflict, string, error) {
+	known := slices.Clone(found)
+	if repo != nil {
+		for _, id := range append([]wireids.TodoID{repo.todo}, repo.extraTodos...) {
+			if todo, ok := s.todoNow(string(id)); ok {
+				known = append(known, s.makeOverlapMatch(ctx, i, repo.certainty, repo.hardIdentity, todo))
 			}
 		}
-		var req *BriefRequest
-		if task.Brief != nil {
-			req = task.Brief.Request
-		}
-		repoMatches := len(known) - len(found)
-		var err error
-		if found, notice, err = s.dispatchReuseMatches(ctx, p.Conversation, p.ID, i, task, req, known); err != nil {
-			return nil, "", err
-		}
-		if repo != nil && len(found) == repoMatches {
-			return repo, notice, nil // nothing beyond the shared links: its own wording names them
-		}
 	}
-	if len(found) == 0 {
+	matches, notice, err := s.dispatchReuseMatches(ctx, self, excludePlanID, i, task, request, known)
+	if err != nil {
+		return nil, "", err
+	}
+	if repo != nil && len(found) == 0 && len(matches) == len(known) {
+		return repo, notice, nil // nothing beyond the shared links: its own wording names them
+	}
+	if len(matches) == 0 {
 		return nil, notice, nil
 	}
-	err := s.dispatchOverlapError(ctx, p.Conversation, task, found)
+	first := matches[0]
 	conflict := &planOverlapConflict{
 		taskIndex:    i,
-		certainty:    found[0].overlap.Certainty,
-		todo:         found[0].overlap.TodoID,
-		todoTitle:    found[0].overlap.TodoTitle,
-		todoURL:      found[0].overlap.TodoURL,
-		todoState:    found[0].overlap.TodoState,
-		hardIdentity: found[0].hardIdentity,
-		err:          err,
+		certainty:    first.overlap.Certainty,
+		todo:         first.overlap.TodoID,
+		todoTitle:    first.overlap.TodoTitle,
+		todoURL:      first.overlap.TodoURL,
+		todoState:    first.overlap.TodoState,
+		hardIdentity: first.hardIdentity,
+		err:          s.dispatchOverlapError(ctx, self, task, matches),
 	}
-	for _, m := range found[1:] {
-		conflict.extraTodos = append(conflict.extraTodos, m.overlap.TodoID)
+	if len(matches) > 1 {
+		todos := make([]Todo, 0, len(matches))
+		for _, m := range matches {
+			todos = append(todos, m.todo)
+		}
+		conflict.matching = listOverlapTodos(todos)
+		for _, m := range matches[1:] {
+			conflict.extraTodos = append(conflict.extraTodos, m.overlap.TodoID)
+		}
 	}
 	return conflict, notice, nil
 }
 
-func overlapConfirmed(matches []planOverlapMatch) bool {
-	return len(matches) > 0 && matches[0].overlap.Certainty == assistantwire.PlanOverlapCertaintyConfirmed
+func conflictsByTask(conflicts []planOverlapConflict) map[int]*planOverlapConflict {
+	byIdx := make(map[int]*planOverlapConflict, len(conflicts))
+	for i := range conflicts {
+		byIdx[conflicts[i].taskIndex] = &conflicts[i]
+	}
+	return byIdx
+}
+
+// warnTask puts one line for the caller of Start on the task (the HTTP answer) and into the tool call's warnings.
+func warnTask(ctx context.Context, task *PlanTask, warning string) {
+	task.schedulerWarnings = append(task.schedulerWarnings, warning)
+	addPlacementWarning(ctx, warning)
 }
 
 func appendDistinctFrom(task *PlanTask, todoID, reason string) {
@@ -971,22 +980,11 @@ func (s *Service) resolvePlanStartOverlaps(ctx context.Context, p *TaskPlan, fro
 		p.Tasks[i].Skipped = true
 	}
 
-	matched := make([][]planOverlapMatch, len(p.Tasks))
-	skipRepo := make(map[int]bool, len(p.Tasks))
-	for i := range p.Tasks {
-		if !p.Tasks[i].Skipped {
-			matched[i] = s.deterministicTaskOverlaps(ctx, p.Conversation, p.ID, i, p.Tasks[i], candidates)
-		}
-		skipRepo[i] = p.Tasks[i].Skipped || overlapConfirmed(matched[i])
-	}
-	repoConflicts, _, repoErr := s.checkPlanRepositoryDuplicatesAll(ctx, p.Tasks, skipRepo, s.modelLedOrchestration(ctx))
+	repoConflicts, _, repoErr := s.checkPlanRepositoryDuplicatesAll(ctx, p.Tasks, nil, s.modelLedOrchestration(ctx))
 	if repoErr != nil {
 		return false, nil, planInvalid{repoErr}
 	}
-	repoByIdx := make(map[int]*planOverlapConflict, len(repoConflicts))
-	for i := range repoConflicts {
-		repoByIdx[repoConflicts[i].taskIndex] = &repoConflicts[i]
-	}
+	repoByIdx := conflictsByTask(repoConflicts)
 
 	var conflicts []planOverlapConflict
 	notices := make([]string, len(p.Tasks))
@@ -994,7 +992,12 @@ func (s *Service) resolvePlanStartOverlaps(ctx context.Context, p *TaskPlan, fro
 		if p.Tasks[i].Skipped {
 			continue
 		}
-		conflict, notice, err := s.planTaskConflict(ctx, p, i, matched[i], repoByIdx[i])
+		var req *BriefRequest
+		if p.Tasks[i].Brief != nil {
+			req = p.Tasks[i].Brief.Request
+		}
+		found := s.deterministicTaskOverlaps(ctx, p.Conversation, p.ID, i, p.Tasks[i], candidates)
+		conflict, notice, err := s.taskOverlapConflict(ctx, p.Conversation, p.ID, i, p.Tasks[i], req, found, repoByIdx[i])
 		if err != nil {
 			return false, nil, err
 		}
@@ -1014,6 +1017,10 @@ func (s *Service) resolvePlanStartOverlaps(ctx context.Context, p *TaskPlan, fro
 				TodoTitle: c.todoTitle,
 				TodoURL:   c.todoURL,
 				Auto:      true,
+			}
+			if c.matching != "" { // the card names one covering to-do; the answer names the rest
+				warnTask(ctx, &p.Tasks[c.taskIndex], fmt.Sprintf("Task %d (%s) was not started: to-do %s (%q) already covers it. All matching to-dos: %s.",
+					c.taskIndex+1, p.Tasks[c.taskIndex].Title, c.todo, c.todoTitle, c.matching))
 			}
 			autoCoveredAny = true
 			continue
@@ -1056,8 +1063,7 @@ func (s *Service) resolvePlanStartOverlaps(ctx context.Context, p *TaskPlan, fro
 		remaining++
 		// Same-message siblings bound since the plan was saved: the task starts, the Start result says so.
 		if notices[i] != "" {
-			p.Tasks[i].schedulerWarnings = append(p.Tasks[i].schedulerWarnings, notices[i])
-			addPlacementWarning(ctx, notices[i])
+			warnTask(ctx, &p.Tasks[i], notices[i])
 		}
 	}
 	if remaining == 0 {

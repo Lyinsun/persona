@@ -30,29 +30,38 @@ type dispatchOverlap struct {
 
 func (e dispatchOverlap) Unwrap() error { return e.error }
 
-// checkDispatchReuse requires a choice for an exact match or a high-confidence overlap before dispatch.
-func (s *Service) checkDispatchReuse(ctx context.Context, self string, task PlanTask, request *BriefRequest) error {
-	_, err := s.checkDispatchReuseNotice(ctx, self, task, request)
-	return err
-}
-
-// checkDispatchReuseNotice is checkDispatchReuse that also returns the reminder a dispatch which may proceed carries.
-func (s *Service) checkDispatchReuseNotice(ctx context.Context, self string, task PlanTask, request *BriefRequest) (string, error) {
-	matches, notice, err := s.dispatchReuseMatches(ctx, self, "", 0, task, request, nil)
+// checkDispatchOverlaps requires a choice for every exact match, shared repository link or high-confidence overlap
+// before task_plan or agent_start dispatches anything. The answer carries what may proceed with a word of warning.
+// request is read only when a task is new work.
+func (s *Service) checkDispatchOverlaps(ctx context.Context, self string, tasks []PlanTask, request func() *BriefRequest) ([]string, error) {
+	conflicts, warnings, err := s.checkPlanRepositoryDuplicatesAll(ctx, tasks, nil, s.modelLedOrchestration(ctx))
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	if len(matches) > 0 {
-		return "", s.dispatchOverlapError(ctx, self, task, matches)
+	repo := conflictsByTask(conflicts)
+	for i, task := range tasks {
+		if task.Continues != "" || task.ReuseTodo != "" {
+			continue
+		}
+		conflict, notice, err := s.taskOverlapConflict(ctx, self, "", i, task, request(), nil, repo[i])
+		if err != nil {
+			return nil, err
+		}
+		if conflict != nil {
+			return nil, conflict.err
+		}
+		if notice != "" {
+			warnings = append(warnings, notice)
+		}
 	}
-	return notice, nil
+	return warnings, nil
 }
 
 // dispatchReuseMatches adds to known (what another matcher already found for this task) every to-do the caller has not
-// declared separate: repeated titles, to-dos bound to the same Inbox item, the to-do the request names and, only when
-// nothing else blocks, the one the semantic check picks. All of them come back at once so one refusal can name them
-// all, strongest first. The notice names same-message siblings; it never blocks and is returned beside the matches
-// because an owner may still allow those.
+// declared separate: repeated titles, to-dos bound to the same Inbox item, the one the semantic check picks when nothing
+// else blocks, and the to-dos the request names. Several named to-dos alone are only context, but they join a refusal
+// that is given anyway. All of them come back at once so one refusal can name them all, strongest first. The notice
+// names same-message siblings; it never blocks and is returned beside the matches because an owner may still allow those.
 func (s *Service) dispatchReuseMatches(ctx context.Context, self, excludePlanID string, taskIndex int, task PlanTask, request *BriefRequest, known []planOverlapMatch) ([]planOverlapMatch, string, error) {
 	if task.Skipped || task.ReuseTodo != "" || strings.TrimSpace(task.Continues) != "" || self == "" {
 		return orderOverlapMatches(known), "", nil
@@ -134,19 +143,16 @@ func (s *Service) dispatchReuseMatches(ctx context.Context, self, excludePlanID 
 	for _, todo := range bound {
 		add(todo, assistantwire.PlanOverlapCertaintyConfirmed, true, false)
 	}
-	if len(named) == 1 {
-		add(named[0], assistantwire.PlanOverlapCertaintySuspected, false, false)
-	}
 	// One identity the caller declared separate settles the question; several IDs can be mentioned for context, so the
 	// proposed work itself is still compared.
-	if len(matches) == 0 && len(named) != 1 && (len(named) > 1 || len(bound) != 1) {
+	if len(matches) == 0 && (len(named) > 1 || len(named) == 0 && len(bound) != 1) {
 		if todo, found := s.similarDispatch(ctx, task, request, eligible); found {
 			add(todo, assistantwire.PlanOverlapCertaintySuspected, false, true)
-			if len(matches) > 0 { // refused anyway: name the other to-dos the request mentions in the same answer
-				for _, other := range named {
-					add(other, assistantwire.PlanOverlapCertaintySuspected, false, false)
-				}
-			}
+		}
+	}
+	if len(named) == 1 || len(matches) > 0 {
+		for _, todo := range named {
+			add(todo, assistantwire.PlanOverlapCertaintySuspected, false, false)
 		}
 	}
 	return orderOverlapMatches(matches), notice, nil

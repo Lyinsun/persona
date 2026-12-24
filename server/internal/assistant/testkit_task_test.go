@@ -2954,3 +2954,21 @@ func countDeviceCalls(f *fakeHub, device, method string) int {
 	}
 	return n
 }
+
+// checkDispatchReuse is the reuse part of a dispatch check for one task: every matcher but the repository links.
+func (s *Service) checkDispatchReuse(ctx context.Context, self string, task PlanTask, request *BriefRequest) error {
+	conflict, _, err := s.taskOverlapConflict(ctx, self, "", 0, task, request, nil, nil)
+	if err == nil && conflict != nil {
+		err = conflict.err
+	}
+	return err
+}
+
+// checkPlanRepositoryDuplicates is the repository-link part alone; its first conflict is the error.
+func (s *Service) checkPlanRepositoryDuplicates(ctx context.Context, tasks []PlanTask, modelLed bool) ([]string, error) {
+	conflicts, warnings, err := s.checkPlanRepositoryDuplicatesAll(ctx, tasks, nil, modelLed)
+	if err == nil && len(conflicts) > 0 {
+		err = conflicts[0].err
+	}
+	return warnings, err
+}

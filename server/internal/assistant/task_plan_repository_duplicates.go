@@ -58,30 +58,10 @@ func planRepositoryReferences(t PlanTask) (map[string]bool, error) {
 	return refs, nil
 }
 
-// checkPlanRepositoryDuplicates uses saved associations only, never the legacy
-// import-on-read path, title similarity, agent activity or bare issue numbers.
-func (s *Service) checkPlanRepositoryDuplicates(ctx context.Context, tasks []PlanTask) error {
-	_, err := s.checkPlanRepositoryDuplicatesForPolicy(ctx, tasks, false)
-	return err
-}
-
-func (s *Service) checkPlanRepositoryDuplicatesForPolicy(ctx context.Context, tasks []PlanTask, modelLed bool) ([]string, error) {
-	warnings, conflicts, err := s.scanPlanRepositoryDuplicates(ctx, tasks, nil, modelLed, false)
-	if err != nil {
-		return nil, err
-	}
-	if len(conflicts) > 0 {
-		return nil, conflicts[0].err
-	}
-	return warnings, nil
-}
-
+// checkPlanRepositoryDuplicatesAll returns one conflict per task that shares links with open to-dos, and the advisories a
+// model-led plan gets instead. It uses saved associations only, never the legacy import-on-read path, title similarity,
+// agent activity or bare issue numbers.
 func (s *Service) checkPlanRepositoryDuplicatesAll(ctx context.Context, tasks []PlanTask, skip map[int]bool, modelLed bool) ([]planOverlapConflict, []string, error) {
-	warnings, conflicts, err := s.scanPlanRepositoryDuplicates(ctx, tasks, skip, modelLed, true)
-	return conflicts, warnings, err
-}
-
-func (s *Service) scanPlanRepositoryDuplicates(ctx context.Context, tasks []PlanTask, skip map[int]bool, modelLed, collectAll bool) ([]string, []planOverlapConflict, error) {
 	var warnings []string
 	var foundConflicts []planOverlapConflict
 	type linkedTodo struct {
@@ -208,11 +188,8 @@ func (s *Service) scanPlanRepositoryDuplicates(ctx context.Context, tasks []Plan
 				todoState:  ovErr.todoState,
 				err:        ovErr,
 			}
-			if !collectAll {
-				return nil, []planOverlapConflict{conflict}, nil
-			}
 			foundConflicts = append(foundConflicts, conflict)
 		}
 	}
-	return warnings, foundConflicts, nil
+	return foundConflicts, warnings, nil
 }

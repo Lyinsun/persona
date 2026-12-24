@@ -122,26 +122,16 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 	}
 	modelLed := s.modelLedOrchestration(ctx)
 	// Inspect the original fields before goal clipping or any workspace/brief side effects.
-	policyWarnings, err := s.checkPlanRepositoryDuplicatesForPolicy(ctx, a.Tasks, modelLed)
+	var origin *briefRecord
+	policyWarnings, err := s.checkDispatchOverlaps(ctx, sessionID, a.Tasks, func() *BriefRequest {
+		if origin == nil {
+			value := s.briefOrigin(ctx, machine, sessionID)
+			origin = &value
+		}
+		return origin.Request
+	})
 	if err != nil {
 		return "", err
-	}
-	var origin *briefRecord
-	for i := range a.Tasks {
-		task := &a.Tasks[i]
-		if task.Continues == "" && task.ReuseTodo == "" {
-			if origin == nil {
-				value := s.briefOrigin(ctx, machine, sessionID)
-				origin = &value
-			}
-			warning, err := s.checkDispatchReuseNotice(ctx, sessionID, *task, origin.Request)
-			if err != nil {
-				return "", err
-			}
-			if warning != "" {
-				policyWarnings = append(policyWarnings, warning)
-			}
-		}
 	}
 	reused := map[string]bool{}
 	modes := map[string]string{} // each computer's Claude Code default mode, read once for this plan
