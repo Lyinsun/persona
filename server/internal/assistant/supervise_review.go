@@ -177,9 +177,6 @@ func readTaskReviewArgs(args json.RawMessage, modelLed bool, now time.Time) (tas
 	if (a.DeferredScope != "" || a.FollowUpTodoID != "") && a.Verdict != reviewAccepted {
 		return taskReviewCall{}, fmt.Errorf("deferred_scope and follow_up_todo_id apply to accepted only")
 	}
-	if a.FollowUpTodoID != "" && a.DeferredScope == "" {
-		return taskReviewCall{}, fmt.Errorf("follow_up_todo_id requires deferred_scope")
-	}
 	switch a.Outcome = strings.TrimSpace(a.Outcome); a.Outcome {
 	case "", outcomeDone, outcomeCannot:
 	default:
@@ -360,6 +357,11 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 		deferredScopeAdvisory += " Note: deferred_scope was recorded without a linked follow_up_todo_id."
 	}
 	if t.DoneAt != nil && t.DoneBy == db.DoneByReview && a.Verdict == reviewAccepted && !a.UserCheck {
+		if a.FollowUpTodoID != "" {
+			if err := s.linkReviewFollowUp(ctx, t, a.FollowUpTodoID); err != nil {
+				return "", fmt.Errorf("task %s was already accepted and its review is recorded, but follow-up %s was not linked: %v", t.ID, a.FollowUpTodoID, err)
+			}
+		}
 		plan, _, _ := s.taskTerminalPlan(ctx, t)
 		if plan.CloseTabOnAccept || plan.TerminalCleanup != "" {
 			s.sendsAccepted(ctx, t.ID, time.Now())
@@ -510,7 +512,7 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 		(s.investigationDecisionPiece(ctx, self, t, decision.Reason) ||
 			decision.Headline != "" && decision.Headline != decision.Reason && s.investigationDecisionPiece(ctx, self, t, decision.Headline))
 	ledger := t.Supervision != nil || isMain && verdict == reviewAccepted || a.UserCheck || decisionPiece || ownerDelivery != nil
-	if err := deferredScopeLedgerError(ledger, a.DeferredScope); err != nil {
+	if err := deferredScopeLedgerError(ledger, cmp.Or(a.DeferredScope, a.FollowUpTodoID)); err != nil {
 		return "", err
 	}
 	if t.Supervision == nil && (verdict == reviewRework || verdict == reviewNeedsUser && !decisionPiece || parkRequested) {
@@ -637,6 +639,7 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 	}
 	if ledger {
 		var followUpInvalid bool
+		var followUpLinkErr error
 		var ownerResultChanged bool
 		var guard func(Todo) bool
 		if selectorsResolved || a.FollowUpTodoID != "" || verdict == reviewParked || verdict == reviewAccepted || verdict == reviewCancelled {
@@ -646,12 +649,25 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 					return false
 				}
 				if a.FollowUpTodoID != "" {
-					// Read the linked to-do inside the manager's write boundary.
-					followUp, ok := s.todoNow(a.FollowUpTodoID)
-					followUpInvalid = !ok || followUp.ID == cur.ID || followUp.DoneAt != nil ||
-						(followUp.PartOf != cur.ID && !slices.Contains(followUp.After, cur.ID))
-					if followUpInvalid {
+					followUpInvalid, followUpLinkErr = false, nil
+					// Read the linked to-do inside the manager's write boundary. An unlinked open follow-up is
+					// accepted and gets its After edge after the review commits; an invalid graph is refused here,
+					// before any review record is written.
+					followUp, err := s.reviewFollowUpTodo(cur, a.FollowUpTodoID)
+					if err != nil {
+						followUpInvalid = true
 						return false
+					}
+					if a.DeferredScope == "" {
+						a.DeferredScope = clip(oneLine(cmp.Or(followUp.Title, followUp.Notes)), 600)
+					}
+					if !reviewFollowUpLinked(followUp, cur.ID) {
+						after := append([]string(nil), followUp.After...)
+						after = append(after, cur.ID)
+						if _, err := s.checkPieces(followUp.ID, pieceEdit{After: &after}); err != nil {
+							followUpLinkErr = err
+							return false
+						}
 					}
 				}
 				if verdict != reviewParked && verdict != reviewAccepted && verdict != reviewCancelled {
@@ -821,6 +837,9 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 			}
 			return true
 		}, closing, db.TodoSupervisionGuard{Run: run, Delivery: deliveryRecheckGuard})
+		if followUpLinkErr != nil {
+			return "", fmt.Errorf("accepted: follow-up %q cannot be linked after %s: %v. Nothing was written.", a.FollowUpTodoID, t.ID, followUpLinkErr)
+		}
 		if followUpInvalid {
 			return "", deferredScopeError(a.FollowUpTodoID)
 		}
@@ -868,6 +887,11 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 	}
 	if withdrawGone {
 		return "", fmt.Errorf("task %s no longer waits for the user (needs_user): nothing to withdraw; review it as usual", t.ID)
+	}
+	if verdict == reviewAccepted && a.FollowUpTodoID != "" {
+		if err := s.linkReviewFollowUp(ctx, t, a.FollowUpTodoID); err != nil {
+			return "", fmt.Errorf("task %s acceptance review was recorded, but follow-up %s was not linked: %v; repeat the accepted review to retry the link", t.ID, a.FollowUpTodoID, err)
+		}
 	}
 	if restartUserCheck {
 		open := false
@@ -1250,6 +1274,62 @@ func deferredScopeLedgerError(ledger bool, deferredScope string) error {
 		return errors.New("accepted: deferred scope requires a review ledger. Ask the main conversation to review it or use accepted with user_check: true. Nothing was written.")
 	}
 	return nil
+}
+
+var errReviewFollowUpAlreadyLinked = errors.New("follow-up is already linked")
+
+func reviewFollowUpLinked(followUp Todo, parentID string) bool {
+	return followUp.PartOf == parentID || slices.Contains(followUp.After, parentID)
+}
+
+func (s *Service) reviewFollowUpTodo(parent Todo, followUpID string) (Todo, error) {
+	followUp, ok := s.todoNow(followUpID)
+	switch {
+	case !ok:
+		return Todo{}, errors.New("the follow-up no longer exists")
+	case followUp.ID == parent.ID:
+		return Todo{}, errors.New("a task cannot follow itself")
+	case followUp.DoneAt != nil:
+		return Todo{}, errors.New("the follow-up is closed or cancelled")
+	}
+	return followUp, nil
+}
+
+// linkReviewFollowUp adds the accepted task to an open follow-up's After list. The edit is independently locked and
+// revalidated against the graph at write time, so a concurrent change cannot drop newly added prerequisites or form
+// a cycle. Callers invoke it only after the review commit, or while repairing an already accepted review.
+func (s *Service) linkReviewFollowUp(ctx context.Context, parent Todo, followUpID string) error {
+	followUp, err := s.reviewFollowUpTodo(parent, followUpID)
+	if err != nil {
+		return err
+	}
+	if reviewFollowUpLinked(followUp, parent.ID) {
+		return nil
+	}
+	after := append(append([]string(nil), followUp.After...), parent.ID)
+	links, err := s.checkPieces(followUp.ID, pieceEdit{After: &after})
+	if err != nil {
+		return err
+	}
+	_, err = s.editTodoChecked(ctx, followUp.ID, links, false, todoBlockerBindings{}, func(cur Todo) error {
+		if cur.DoneAt != nil {
+			return errors.New("the follow-up was closed meanwhile")
+		}
+		if reviewFollowUpLinked(cur, parent.ID) {
+			return errReviewFollowUpAlreadyLinked
+		}
+		currentAfter := append(append([]string(nil), cur.After...), parent.ID)
+		checked, err := s.checkPieces(cur.ID, pieceEdit{After: &currentAfter})
+		if err != nil {
+			return err
+		}
+		links = checked
+		return nil
+	})
+	if errors.Is(err, errReviewFollowUpAlreadyLinked) {
+		return nil
+	}
+	return err
 }
 
 func deferredScopeError(followUpTodoID string) error {

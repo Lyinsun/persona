@@ -28,7 +28,7 @@ func TestAcceptedReviewDeferredScopeRequiresLedger(t *testing.T) {
 // leaves another part of the original request for a separate owner decision.
 func TestAcceptedReviewDeferredScope(t *testing.T) {
 	const deferred = "Decide whether to repair existing affected work and adjust the paging rules."
-	for _, route := range []string{"bare", "unlinked", "closed", "follow-up", "after-only", "user_check", "existing_decide"} {
+	for _, route := range []string{"bare", "auto-linked", "closed", "follow-up", "after-only", "user_check", "existing_decide"} {
 		t.Run(route, func(t *testing.T) {
 			ctx := context.Background()
 			s, f := newQuietServiceOn(t, nil)
@@ -50,10 +50,10 @@ func TestAcceptedReviewDeferredScope(t *testing.T) {
 				"deferred_scope": deferred,
 			}
 			switch route {
-			case "unlinked", "closed", "follow-up", "after-only":
+			case "auto-linked", "closed", "follow-up", "after-only":
 				parent := todo.ID
 				var after []string
-				if route == "unlinked" {
+				if route == "auto-linked" {
 					parent = ""
 				}
 				if route == "after-only" {
@@ -91,7 +91,7 @@ func TestAcceptedReviewDeferredScope(t *testing.T) {
 			cur := todoNow(s, todo.ID)
 			ask, hasAsk := s.askCopy(todo.ID)
 			switch route {
-			case "bare", "unlinked", "closed", "user_check":
+			case "bare", "closed", "user_check":
 				if err == nil {
 					t.Fatalf("accepted with deferred scope and no owner action: %s", result)
 				}
@@ -103,7 +103,7 @@ func TestAcceptedReviewDeferredScope(t *testing.T) {
 				if cur.DoneAt != nil || cur.Supervision.State != reviewPending || len(cur.Supervision.Reviews) != 0 || hasAsk {
 					t.Fatalf("refusal changed the to-do or created an ask: %+v, %+v", cur.Supervision, ask)
 				}
-			case "follow-up", "after-only":
+			case "auto-linked", "follow-up", "after-only":
 				if err != nil || cur.DoneAt == nil || cur.Supervision.State != reviewAccepted {
 					t.Fatalf("linked follow-up did not allow acceptance: %s, %v", result, err)
 				}

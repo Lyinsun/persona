@@ -4,6 +4,7 @@ package assistant
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 
@@ -95,16 +96,14 @@ func TestAcceptGuardAcceptsStructuredResearch(t *testing.T) {
 				!strings.Contains(err.Error(), "deferred scope has no owner action") {
 				t.Fatalf("accepted with unhandled deferred scope: %v", err)
 			}
-			unrelated := createRequestAndPiece(t, s, "conv1", deferred, "", "", nil)
-			if _, err := review(map[string]any{"checks": checks, "deferred_scope": deferred, "follow_up_todo_id": unrelated.ID}); err == nil ||
-				!strings.Contains(err.Error(), "must be open and linked") {
-				t.Fatalf("accepted with an unrelated follow-up: %v", err)
-			}
-			followUp := createRequestAndPiece(t, s, "conv1", deferred, "", todo.ID, nil)
+			followUp := createRequestAndPiece(t, s, "conv1", deferred, "", "", nil)
 			res, err := review(map[string]any{"checks": checks, "deferred_scope": deferred, "follow_up_todo_id": followUp.ID})
 			cur := todoNow(s, todo.ID)
 			if err != nil || cur.DoneAt == nil || cur.Supervision.State != reviewAccepted {
 				t.Fatalf("structured research acceptance: %s, %v", res, err)
+			}
+			if linked := todoNow(s, followUp.ID); linked.PartOf != todo.ID && !slices.Contains(linked.After, todo.ID) {
+				t.Fatalf("unrelated follow-up was not automatically linked: %+v", linked)
 			}
 			if saved := triageLatestReview(cur.Supervision); saved.DeferredScope != deferred || saved.FollowUpTodoID != followUp.ID {
 				t.Fatalf("accepted review lost its linked handoff: %+v", saved)
