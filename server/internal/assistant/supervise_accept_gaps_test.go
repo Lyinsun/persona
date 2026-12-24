@@ -4,10 +4,12 @@ package assistant
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -56,18 +58,32 @@ func TestAcceptanceGapsRefuseBareAccepted(t *testing.T) {
 }
 
 func TestAcceptanceGapsDispositions(t *testing.T) {
-	for _, disposition := range []string{"linked follow-up", "no follow-up", "unrelated decision", "invalid follow-up", "unrelated scope"} {
+	for _, disposition := range []string{"linked follow-up", "unlinked follow-up", "no follow-up", "unrelated decision", "closed follow-up", "cyclic follow-up", "unrelated scope"} {
 		t.Run(disposition, func(t *testing.T) {
 			s, _, todo := acceptanceGapTask(t, gapReport("Missing", "Production validation"))
 			setSettings(t, s, func(v *Settings) { v.OrchestrationPolicy = "model_led" })
 			fields := map[string]any{"verdict": reviewAccepted, "checks": metChecks(), "note": "The report is complete"}
+			followUp := ""
 			switch disposition {
-			case "linked follow-up", "invalid follow-up", "unrelated scope":
+			case "linked follow-up", "unlinked follow-up", "closed follow-up", "cyclic follow-up", "unrelated scope":
 				parent := todo.ID
-				if disposition == "invalid follow-up" {
+				if disposition != "linked follow-up" && disposition != "unrelated scope" {
 					parent = ""
 				}
 				next := createRequestAndPiece(t, s, "conv1", "Production validation", "", parent, nil)
+				followUp = next.ID
+				switch disposition {
+				case "closed follow-up":
+					done := true
+					if _, err := s.editTodo(t.Context(), next.ID, db.TodoEdit{Done: &done}); err != nil {
+						t.Fatal(err)
+					}
+				case "cyclic follow-up":
+					after := []string{next.ID}
+					if _, err := s.editTodo(t.Context(), todo.ID, db.TodoEdit{After: &after}); err != nil {
+						t.Fatal(err)
+					}
+				}
 				fields["deferred_scope"], fields["follow_up_todo_id"] = "Production validation", next.ID
 				if disposition == "unrelated scope" {
 					fields["deferred_scope"] = "Documentation polish"
@@ -78,13 +94,25 @@ func TestAcceptanceGapsDispositions(t *testing.T) {
 				fields["note"] = "No follow-up: Documentation polish. It has no value."
 			}
 			_, err := s.runTool(t.Context(), "server", "conv1", "task_review", reviewRaw(t, todo.ID, fields))
-			refuse := disposition == "unrelated decision" || disposition == "invalid follow-up" || disposition == "unrelated scope"
+			refuse := disposition == "unrelated decision" || disposition == "closed follow-up" || disposition == "cyclic follow-up" || disposition == "unrelated scope"
 			if (err != nil) != refuse {
 				t.Fatalf("disposition=%s err=%v", disposition, err)
 			}
 			current := todoNow(s, todo.ID)
 			if (current.DoneAt == nil) != refuse {
 				t.Fatalf("wrong completion: %+v", current.Supervision)
+			}
+			if refuse && triageLatestReview(current.Supervision) != nil {
+				t.Fatalf("a refused acceptance recorded a review: %+v", triageLatestReview(current.Supervision))
+			}
+			if followUp != "" {
+				next := todoNow(s, followUp)
+				if refuse && slices.Contains(next.After, todo.ID) {
+					t.Fatalf("a refused acceptance linked the follow-up: %v", next.After)
+				}
+				if disposition == "unlinked follow-up" && !slices.Contains(next.After, todo.ID) {
+					t.Fatalf("the open follow-up was not linked: %v", next.After)
+				}
 			}
 			if !refuse && disposition == "no follow-up" && triageLatestReview(current.Supervision).Note != fields["note"] {
 				t.Fatal("decision not persisted")

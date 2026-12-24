@@ -336,6 +336,16 @@ func (s *Service) editTodoWithBlockers(ctx context.Context, id string, e db.Todo
 
 // editTodoChecked runs an entry point's restriction against the current row while the ledger writer is held.
 func (s *Service) editTodoChecked(ctx context.Context, id string, e db.TodoEdit, checkActivity bool, blockers todoBlockerBindings, check func(Todo) error) (Todo, error) {
+	var rebase func(Todo, *db.TodoEdit) error
+	if check != nil {
+		rebase = func(cur Todo, _ *db.TodoEdit) error { return check(cur) }
+	}
+	return s.editTodoRebased(ctx, id, e, checkActivity, blockers, rebase)
+}
+
+// editTodoRebased is editTodoChecked whose check may also rebuild the part_of/after it writes from that current row,
+// so a write made since the caller read it is kept. The links are rechecked after it.
+func (s *Service) editTodoRebased(ctx context.Context, id string, e db.TodoEdit, checkActivity bool, blockers todoBlockerBindings, check func(Todo, *db.TodoEdit) error) (Todo, error) {
 	if e.Audience != nil {
 		if err := db.ValidateTodoAudience(*e.Audience); err != nil {
 			return Todo{}, err
@@ -398,7 +408,7 @@ func (s *Service) editTodoChecked(ctx context.Context, id string, e db.TodoEdit,
 			unlock()
 			return Todo{}, db.ErrTodoNotFound
 		}
-		if err := check(current); err != nil {
+		if err := check(current, &e); err != nil {
 			unlock()
 			return Todo{}, err
 		}

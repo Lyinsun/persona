@@ -66,9 +66,10 @@ func TestDispatchReuseRechecksSavedPlanAtStartAllowsSibling(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Start blocked a different task from the same message: %v", err)
 	}
-	if started == nil || len(f.started()) == 0 {
-		t.Fatalf("sibling plan did not start: %+v", started)
+	if started == nil {
+		t.Fatal("Start returned no plan")
 	}
+	waitFor(t, "the sibling plan's Agent start", func() bool { return len(f.started()) > 0 })
 }
 
 func TestDispatchReuseAllowsSeparateWorkAndKeepsReason(t *testing.T) {

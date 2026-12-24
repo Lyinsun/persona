@@ -101,17 +101,22 @@ func TestDoneAgentFollowupAfterUserCheckAndSendTask(t *testing.T) {
 }
 
 // An accepted explanation is local to its declared task. It must not exempt
-// other overlapping work from the original request/Inbox/semantic checks.
+// other overlapping work from the same-request-and-title/Inbox/semantic checks,
+// nor drop the reminder of a different task split from the same message.
 func TestDispatchSeparationDoesNotHideOtherWork(t *testing.T) {
 	for _, accepted := range []string{"unavailable", "independent"} {
-		for _, match := range []string{"inbox", "request", "semantic"} {
+		for _, match := range []string{"inbox", "request", "semantic", "sibling"} {
 			t.Run(accepted+"/"+match, func(t *testing.T) {
 				s, f, _ := briefService(t, "Reproduce the landscape login crash")
 				cleared, err := s.createTodo(t.Context(), "Reproduce the landscape login crash", "", "conv1", "")
 				if err != nil {
 					t.Fatal(err)
 				}
-				blocked, err := s.createTodo(t.Context(), "Fix the landscape crash on login", "", "conv1", "")
+				title := "Fix the landscape crash on login"
+				if match == "request" {
+					title = "Reproduce the landscape login crash" // the same request repeated under the same title
+				}
+				blocked, err := s.createTodo(t.Context(), title, "", "conv1", "")
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -140,10 +145,16 @@ func TestDispatchSeparationDoesNotHideOtherWork(t *testing.T) {
 					s.todos.todos[blocked.ID].InboxItem = item.ID
 					s.todos.mu.Unlock()
 					over["inbox_item"] = item.ID
-				case "request":
+				case "request", "sibling":
 					s.briefFor(t.Context(), briefRecord{Request: &request, StartedBy: briefByOwner}, blocked, nil, 0)
 				}
 				got, refused := tool(t, s, "task_plan", briefTask(over))
+				if match == "sibling" {
+					if refused || !strings.Contains(got, blocked.ID) || !strings.Contains(got, "same message") {
+						t.Fatalf("accepted %s declaration dropped the sibling reminder: %v %s", accepted, refused, got)
+					}
+					return
+				}
 				if !refused || !strings.Contains(got, blocked.ID) || !strings.Contains(got, "blocked-session") {
 					t.Fatalf("accepted %s declaration hid %s match: %v %s", accepted, match, refused, got)
 				}

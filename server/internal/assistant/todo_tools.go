@@ -724,7 +724,7 @@ func (s *Service) toolTodoUpdate(ctx context.Context, machine, self string, args
 		}
 	}
 	var transferErr error
-	if move.Target() != "" {
+	if move.Target() != "" || move.Repair() != "" {
 		if out, transferErr = s.moveTodoSupervision(ctx, out, move); transferErr != nil {
 			out, _ = s.todoNow(t.ID)
 		}
@@ -739,7 +739,10 @@ func (s *Service) toolTodoUpdate(ctx context.Context, machine, self string, args
 		out, _ = s.todoNow(t.ID)
 	}
 	if transferErr != nil {
-		message := fmt.Sprintf("supervision was not transferred: %v", transferErr)
+		message := transferErr.Error()
+		if !errors.Is(transferErr, errTransferPartly) {
+			message = "supervision was not transferred: " + message
+		}
 		if changed {
 			message = "fields saved, but " + message
 		}
@@ -788,10 +791,26 @@ func (s *Service) moveTodoSupervision(ctx context.Context, t Todo, move tododir.
 		return live, errors.New("the to-do is closed")
 	}
 	describe := func(id string) string { return s.conversationPhrase(ctx, id) }
+	partly := func(live Todo, err error) error {
+		return fmt.Errorf("%w. %s supervises it now; repeat the transfer with the same direction_id to finish it",
+			err, tododir.CapitalizeFirst(describe(supervisorOf(live))))
+	}
+	if sup := move.Repair(); sup != "" {
+		if now := supervisorOf(live); now != sup {
+			return live, fmt.Errorf("%s took it over in the meantime.%s", describe(now), tododir.StillSupervisedSuffix(now, describe))
+		}
+		if err := s.transferPendingAsks(ctx, live); err != nil {
+			return live, partly(live, fmt.Errorf("%w: %w", errTransferPartly, err))
+		}
+		return live, nil
+	}
 	moved, blockedBy, err := s.transferTaskLocked(ctx, live, move.Target(), move.RequireSupervisor())
 	if err != nil {
 		if cur, ok := s.todoNow(t.ID); ok {
 			live = cur
+		}
+		if errors.Is(err, errTransferPartly) {
+			return live, partly(live, err)
 		}
 		return live, fmt.Errorf("%v.%s", err, tododir.StillSupervisedSuffix(cmp.Or(supervisorOf(live), live.Origin), describe))
 	}

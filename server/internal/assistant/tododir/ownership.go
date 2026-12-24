@@ -27,10 +27,16 @@ func NewTodoRef(id, title, origin, directionID, conversationID, supervisor strin
 // requireSupervisor is the conversation that must still supervise it when the move lands ("" for main).
 type MovePlan struct {
 	target, requireSupervisor string
+	// repair names the supervisor the ledger already holds: nothing changes hands, but the cards an earlier transfer
+	// could not move are sent after it.
+	repair string
 }
 
 // Target returns the target supervisor conversation ID, or "" when no supervision move is needed.
 func (m MovePlan) Target() string { return m.target }
+
+// Repair returns the supervisor whose pending cards are to be sent after it again, or "" when there is none.
+func (m MovePlan) Repair() string { return m.repair }
 
 // RequireSupervisor returns the supervisor required to still hold the task at transfer time, or "" for main.
 func (m MovePlan) RequireSupervisor() string { return m.requireSupervisor }
@@ -157,14 +163,18 @@ func PlanSupervisionMove(
 		return MovePlan{}, fmt.Errorf("to-do %q (%s) is closed: supervision cannot be transferred", t.title, t.id)
 	}
 	cur := cmp.Or(t.supervisor, t.origin)
-	if cur == target && t.origin != "" {
-		return MovePlan{}, nil
+	held := cur == target && t.origin != ""
+	if held && t.supervisor == "" {
+		return MovePlan{}, nil // no ledger: the conversation that opened it already holds it
 	}
 	if t.origin == "" && t.supervisor == "" {
 		return MovePlan{}, fmt.Errorf("to-do %q (%s) is the owner's own: it stays theirs", t.title, t.id)
 	}
 	if !main && cur != self {
 		return MovePlan{}, TransferRefused(t.title, t.id, cur, isMain, isLeader, describe)
+	}
+	if held {
+		return MovePlan{repair: target}, nil
 	}
 	if target == "" {
 		return MovePlan{}, errors.New("there is no main conversation to hand the to-do back to")

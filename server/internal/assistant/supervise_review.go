@@ -249,7 +249,7 @@ func readTaskReviewArgs(args json.RawMessage, modelLed bool, now time.Time) (tas
 		recommendedHasFollowUp: recommendedHasFollowUp}, nil
 }
 
-func (s *Service) toolTaskReview(ctx context.Context, self string, args json.RawMessage) (string, error) {
+func (s *Service) toolTaskReview(ctx context.Context, self string, args json.RawMessage) (reply string, err error) {
 	modelLed := s.modelLedOrchestration(ctx)
 	reworkCap := s.maxReworkRounds(ctx)
 	rc, err := readTaskReviewArgs(args, modelLed, time.Now())
@@ -357,15 +357,25 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 		deferredScopeAdvisory += " Note: deferred_scope was recorded without a linked follow_up_todo_id."
 	}
 	if t.DoneAt != nil && t.DoneBy == db.DoneByReview && a.Verdict == reviewAccepted && !a.UserCheck {
+		// A repeat with a follow-up only adds the edge the recorded review promised: it records and announces nothing.
+		linked := ""
 		if a.FollowUpTodoID != "" {
+			if r := triageLatestReview(t.Supervision); r == nil || r.FollowUpTodoID != a.FollowUpTodoID {
+				return "", fmt.Errorf("task %s is already accepted and its latest review does not name follow-up %q: nothing was written. To order other work after it, set after with todo_update", t.ID, a.FollowUpTodoID)
+			}
 			if err := s.linkReviewFollowUp(ctx, t, a.FollowUpTodoID); err != nil {
 				return "", fmt.Errorf("task %s was already accepted and its review is recorded, but follow-up %s was not linked: %v", t.ID, a.FollowUpTodoID, err)
 			}
+			linked = fmt.Sprintf(" Follow-up %s is linked to it.", a.FollowUpTodoID)
 		}
+		closed := fmt.Sprintf("Task %s is already accepted and closed.", t.ID) + linked
 		plan, _, _ := s.taskTerminalPlan(ctx, t)
 		if plan.CloseTabOnAccept || plan.TerminalCleanup != "" {
 			s.sendsAccepted(ctx, t.ID, time.Now())
-			return fmt.Sprintf("Task %s is already accepted and closed.", t.ID) + terminalCleanupWords(terminalCleanupStatus(plan)), nil
+			return closed + terminalCleanupWords(terminalCleanupStatus(plan)), nil
+		}
+		if linked != "" {
+			return closed, nil
 		}
 	}
 	if decided && slices.ContainsFunc(decision.Options, func(o DecisionOption) bool { return terminalResumeLabel(o.Label, t.Agents) }) {
@@ -889,8 +899,11 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 		return "", fmt.Errorf("task %s no longer waits for the user (needs_user): nothing to withdraw; review it as usual", t.ID)
 	}
 	if verdict == reviewAccepted && a.FollowUpTodoID != "" {
-		if err := s.linkReviewFollowUp(ctx, t, a.FollowUpTodoID); err != nil {
-			return "", fmt.Errorf("task %s acceptance review was recorded, but follow-up %s was not linked: %v; repeat the accepted review to retry the link", t.ID, a.FollowUpTodoID, err)
+		if linkErr := s.linkReviewFollowUp(ctx, t, a.FollowUpTodoID); linkErr != nil {
+			// The review stands: let everything it sets off run, then report the missing link. A repeat adds only that.
+			defer func() {
+				reply, err = "", errors.Join(fmt.Errorf("task %s acceptance review was recorded, but follow-up %s was not linked: %w; repeat the accepted review to retry the link", t.ID, a.FollowUpTodoID, linkErr), err)
+			}()
 		}
 	}
 	if restartUserCheck {
@@ -1295,35 +1308,27 @@ func (s *Service) reviewFollowUpTodo(parent Todo, followUpID string) (Todo, erro
 	return followUp, nil
 }
 
-// linkReviewFollowUp adds the accepted task to an open follow-up's After list. The edit is independently locked and
-// revalidated against the graph at write time, so a concurrent change cannot drop newly added prerequisites or form
-// a cycle. Callers invoke it only after the review commit, or while repairing an already accepted review.
+// linkReviewFollowUp adds the accepted task to an open follow-up's After list. The list is rebuilt from the row under
+// the to-do writer and the graph is rechecked there (recheckPieces), so a concurrent change to its prerequisites is
+// neither dropped nor undone. Callers invoke it only after the review commit, or while repairing an accepted review.
 func (s *Service) linkReviewFollowUp(ctx context.Context, parent Todo, followUpID string) error {
+	if followUp, ok := s.todoNow(followUpID); ok && reviewFollowUpLinked(followUp, parent.ID) {
+		return nil // whatever became of it since
+	}
 	followUp, err := s.reviewFollowUpTodo(parent, followUpID)
 	if err != nil {
 		return err
 	}
-	if reviewFollowUpLinked(followUp, parent.ID) {
-		return nil
-	}
-	after := append(append([]string(nil), followUp.After...), parent.ID)
-	links, err := s.checkPieces(followUp.ID, pieceEdit{After: &after})
-	if err != nil {
-		return err
-	}
-	_, err = s.editTodoChecked(ctx, followUp.ID, links, false, todoBlockerBindings{}, func(cur Todo) error {
+	after := append(slices.Clone(followUp.After), parent.ID)
+	_, err = s.editTodoRebased(ctx, followUp.ID, db.TodoEdit{After: &after}, false, todoBlockerBindings{}, func(cur Todo, e *db.TodoEdit) error {
 		if cur.DoneAt != nil {
 			return errors.New("the follow-up was closed meanwhile")
 		}
 		if reviewFollowUpLinked(cur, parent.ID) {
 			return errReviewFollowUpAlreadyLinked
 		}
-		currentAfter := append(append([]string(nil), cur.After...), parent.ID)
-		checked, err := s.checkPieces(cur.ID, pieceEdit{After: &currentAfter})
-		if err != nil {
-			return err
-		}
-		links = checked
+		after = append(slices.Clone(cur.After), parent.ID)
+		e.After = &after
 		return nil
 	})
 	if errors.Is(err, errReviewFollowUpAlreadyLinked) {
@@ -1335,7 +1340,7 @@ func (s *Service) linkReviewFollowUp(ctx context.Context, parent Todo, followUpI
 func deferredScopeError(followUpTodoID string) error {
 	detail := ""
 	if followUpTodoID != "" {
-		detail = fmt.Sprintf(" Follow-up %q must be open and linked through part_of or after.", followUpTodoID)
+		detail = fmt.Sprintf(" Follow-up %q must be open; an unlinked follow-up will be linked through after.", followUpTodoID)
 	}
 	return fmt.Errorf("accepted: deferred scope has no owner action.%s Use needs_user for a decision or "+
 		"name an open linked follow-up to-do in follow_up_todo_id. Nothing was written.", detail)

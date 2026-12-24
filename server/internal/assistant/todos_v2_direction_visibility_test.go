@@ -662,17 +662,23 @@ func TestTodoUpdateTransferStepFailingKeepsFieldsAndSaysSo(t *testing.T) {
 			t.Error(err)
 		}
 	}()
-	out := mustUpdateTodo(t, s, "qa-machine", "qa-health-1", map[string]any{
-		"id": todo.ID, "direction_id": "qa-lead-2", "notes": "over to you", "transfer_supervision": true})
+	out, err := s.toolTodoUpdate(t.Context(), "qa-machine", "qa-health-1", todoUpdateArgs(t, map[string]any{
+		"id": todo.ID, "direction_id": "qa-lead-2", "notes": "over to you", "transfer_supervision": true}))
 	<-done
+	if err == nil || out != "" {
+		t.Fatalf("a move that lost the race reported success: %q, %v", out, err)
+	}
+	if n := s.queuedFor("qa-lead-2"); n != 0 {
+		t.Fatalf("the refused target was queued %d cards", n)
+	}
 	got := todoNow(s, todo.ID)
 	if got.Notes != "over to you" || got.DirectionID != "qa-lead-2" || got.Supervision == nil ||
 		got.Supervision.Supervisor != "qa-main-chat" || taskCardWake(s, "qa-lead-2", todo.ID) != "" {
 		t.Fatalf("unexpected state after blocked move: %+v", got)
 	}
-	mustContainsAll(t, out, "Updated: ", "Fields saved. Supervision was not transferred: the main conversation (qa-main-chat) took it over in the meantime.", "The main conversation (qa-main-chat) still supervises it.")
-	if strings.Contains(out, "transfer_supervision=true") {
-		t.Fatalf("receipt repeats hand-over advice after transfer failure: %q", out)
+	mustContainsAll(t, err.Error(), "fields saved, but supervision was not transferred: the main conversation (qa-main-chat) took it over in the meantime.", "The main conversation (qa-main-chat) still supervises it.")
+	if strings.Contains(err.Error(), "Updated") || strings.Contains(err.Error(), "transfer_supervision=true") {
+		t.Fatalf("the error reads as a receipt or repeats hand-over advice: %q", err)
 	}
 }
 

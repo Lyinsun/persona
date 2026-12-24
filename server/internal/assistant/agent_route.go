@@ -186,6 +186,12 @@ func (s *Service) transferTarget(ctx context.Context, cfg Settings, lead string)
 	return nil
 }
 
+var (
+	errTransferClosed = errors.New("the to-do was closed meanwhile")
+	// errTransferPartly: the new supervisor is saved but what follows it there is not; repeating the transfer finishes it.
+	errTransferPartly = errors.New("the supervisor was saved, but pending supervision cards were not transferred")
+)
+
 // transferTaskLocked is the move itself, the same for Move to, agent_transfer and an ended direction's hand-back
 // (handBackDirectionTasks): open task t becomes an explicit assignment of lead (supervisor_source "explicit", kept
 // across restarts), its card follows it (the old conversation keeps its history), and its supervisor-held cards,
@@ -197,9 +203,14 @@ func (s *Service) transferTaskLocked(ctx context.Context, t Todo, lead, requireS
 	if !s.isLeader(ctx, lead) {
 		direction = ""
 	}
+	if f := s.transferWriteHook; f != nil {
+		f(t.ID)
+	}
+	closed := false
 	v, changed, err := s.updateSupervisionGuarded(ctx, t.ID, func(live Todo) bool {
 		t = live
-		return !live.closedForGood()
+		closed = live.closedForGood()
+		return !closed
 	}, func(v *Supervision) bool {
 		if requireSupervisor != "" {
 			cur := cmp.Or(v.Supervisor, t.Origin)
@@ -217,6 +228,9 @@ func (s *Service) transferTaskLocked(ctx context.Context, t Todo, lead, requireS
 	if err != nil {
 		return Todo{}, "", err
 	}
+	if closed {
+		return t, "", errTransferClosed
+	}
 	if blockedBy != "" {
 		return t, blockedBy, nil
 	}
@@ -227,13 +241,13 @@ func (s *Service) transferTaskLocked(ctx context.Context, t Todo, lead, requireS
 	if t.Origin == "" && !t.closedForGood() && lead != "" {
 		updated, err := s.editTodo(ctx, t.ID, db.TodoEdit{Origin: &lead})
 		if err != nil {
-			return Todo{}, "", err
+			return Todo{}, "", fmt.Errorf("%w: %w", errTransferPartly, err)
 		}
 		t.Origin = updated.Origin
 	}
 	t.Supervision = &v
 	if err := s.transferPendingAsks(ctx, t); err != nil {
-		return Todo{}, "", err
+		return Todo{}, "", fmt.Errorf("%w: %w", errTransferPartly, err)
 	}
 	return t, "", nil
 }

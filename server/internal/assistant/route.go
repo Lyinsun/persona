@@ -350,7 +350,10 @@ func (s *Service) handBackDirectionTasks(ctx context.Context, id string) int {
 				return // closed meanwhile
 			}
 			// Only while id still supervises it: one moved meanwhile stays where it went.
-			if _, blockedBy, err := s.transferTaskLocked(ctx, cur, main, id); err != nil {
+			if _, blockedBy, err := s.transferTaskLocked(ctx, cur, main, id); errors.Is(err, errTransferPartly) {
+				s.logf("direction %s ended: task %s: %v (Move to finishes it)", short(id), t.ID, err)
+				moved++
+			} else if err != nil {
 				s.logf("direction %s ended: task %s keeps it as supervisor: %v (Move to moves it)", short(id), t.ID, err)
 			} else if blockedBy == "" {
 				moved++
