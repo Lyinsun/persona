@@ -92,6 +92,11 @@ type TerminalList struct {
 	TopologyRevisions map[string]int64
 	// Truncated: Orca left terminals out (more than its list limit).
 	Truncated bool
+	// TotalCount is Orca's totalCount for an unfiltered query (the returned row count when the runtime omits it).
+	TotalCount int
+	// TotalCountKnown: TotalCount covers the whole machine. It is false when an incomplete answer omits totalCount,
+	// and for a handles-filtered query, whose total counts only the requested handles.
+	TotalCountKnown bool
 	// InventoryIncomplete: the list cannot prove a terminal absent, including
 	// runtimes that omit the truncation flag.
 	InventoryIncomplete bool
@@ -115,16 +120,26 @@ func (c *Client) terminals(ctx context.Context, layouts, fresh bool) (*TerminalL
 // when the ordinary list was cut short. An older Orca that ignores handles answers its usual limited page; callers
 // must therefore still respect InventoryIncomplete and never read absence out of an incomplete answer.
 func (c *Client) TerminalsByHandles(ctx context.Context, layouts bool, handles []string) (*TerminalList, error) {
+	return c.terminalsByHandles(ctx, layouts, false, handles)
+}
+
+// CloseTerminalsByHandles is TerminalsByHandles for a close decision: it bypasses the runtime's cached PTY liveness.
+func (c *Client) CloseTerminalsByHandles(ctx context.Context, handles []string) (*TerminalList, error) {
+	return c.terminalsByHandles(ctx, false, true, handles)
+}
+
+func (c *Client) terminalsByHandles(ctx context.Context, layouts, fresh bool, handles []string) (*TerminalList, error) {
 	if len(handles) == 0 || len(handles) > 64 {
 		return nil, fmt.Errorf("orca terminal.list: %d handles, want 1–64", len(handles))
 	}
-	return c.terminalList(ctx, layouts, false, handles)
+	return c.terminalList(ctx, layouts, fresh, handles)
 }
 
 func (c *Client) terminalList(ctx context.Context, layouts, fresh bool, handles []string) (*TerminalList, error) {
 	var res struct {
 		Terminals         []Terminal       `json:"terminals"`
 		Truncated         *bool            `json:"truncated"`
+		TotalCount        *int             `json:"totalCount"`
 		TopologyRevisions map[string]int64 `json:"topologyRevisions"`
 		VisualLayouts     []struct {
 			WorktreeID string     `json:"worktreeId"`
@@ -142,8 +157,15 @@ func (c *Client) terminalList(ctx context.Context, layouts, fresh bool, handles 
 		return nil, err
 	}
 	truncated := res.Truncated != nil && *res.Truncated
+	incomplete := res.Terminals == nil || res.Truncated == nil || truncated
+	total := len(res.Terminals)
+	if res.TotalCount != nil {
+		total = max(*res.TotalCount, len(res.Terminals))
+	}
 	out := &TerminalList{Terminals: res.Terminals, HasTabs: layouts, TopologyRevisions: res.TopologyRevisions,
-		Truncated: truncated, InventoryIncomplete: res.Terminals == nil || res.Truncated == nil || truncated}
+		Truncated: truncated, TotalCount: total,
+		TotalCountKnown:     len(handles) == 0 && (res.TotalCount != nil || !incomplete),
+		InventoryIncomplete: incomplete}
 	for _, l := range res.VisualLayouts {
 		l.Root.tabs(l.WorktreeID, &out.Tabs)
 	}

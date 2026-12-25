@@ -174,6 +174,9 @@ func TestOrcaCloseTargetTruncatedListResolvesReceiptHandle(t *testing.T) {
 	if len(lists) != 2 || lists[1]["handles"] == nil {
 		t.Fatalf("terminal.list calls = %v, want an exact handles query", lists)
 	}
+	if lists[0]["requireFreshPtyLiveness"] != true || lists[1]["requireFreshPtyLiveness"] != true {
+		t.Fatalf("terminal.list calls = %v, want fresh PTY liveness for both close inventories", lists)
+	}
 }
 
 func TestOrcaRekeyedFinishedTerminalKeepsItsOwner(t *testing.T) {

@@ -156,9 +156,10 @@ func (h *orcaHost) orcaCloseTarget(ctx context.Context, pane string, owner *orca
 		return orcart.Terminal{}, orcaTerminalRefusal()
 	}
 	if found.Handle == "" && list.InventoryIncomplete && !task {
-		// The receipt's terminal may be beyond the returned page. Ask for that handle exactly; an older Orca that
-		// ignores the filter still answers incompletely, and then absence remains unproved.
-		exact, qerr := h.c.TerminalsByHandles(ctx, false, []string{owner.Handle})
+		// The receipt's terminal may be beyond the returned page. Ask for that handle exactly, with fresh PTY
+		// liveness just like the main close inventory; an older Orca that ignores the filter still answers
+		// incompletely, and then absence remains unproved.
+		exact, qerr := h.c.CloseTerminalsByHandles(ctx, []string{owner.Handle})
 		if qerr != nil {
 			return orcart.Terminal{}, orcaErr(qerr)
 		}
