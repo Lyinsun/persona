@@ -4302,3 +4302,47 @@ func deadlinePushes(f *fakeHub, id string) int {
 	}
 	return n
 }
+
+// fakeRepoDupStore is a plan store that also answers to-dos' saved repository links.
+type fakeRepoDupStore struct {
+	*planMemStore
+	links map[string][]string
+}
+
+func (f *fakeRepoDupStore) TodoRepositories(_ context.Context, id string) (repository.TaskSet, error) {
+	urls := f.links[id]
+	if len(urls) == 0 {
+		return repository.TaskSet{}, nil
+	}
+	var links []repository.TaskLink
+	for _, u := range urls {
+		links = append(links, repository.TaskLink{CanonicalURL: u})
+	}
+	return repository.TaskSet{
+		Repositories: []repository.TaskRepository{{Links: links}},
+	}, nil
+}
+
+func (f *fakeRepoDupStore) CreateTodoWithRepositories(context.Context, db.TodoRow, repository.CreateBindings) error {
+	return nil
+}
+
+func (f *fakeRepoDupStore) SetTodoRepositories(context.Context, string, repository.SetInput) (repository.TaskSet, error) {
+	return repository.TaskSet{}, nil
+}
+
+func (f *fakeRepoDupStore) UpdateTaskPlan(_ context.Context, id, from, to string, tasks json.RawMessage, at time.Time) (bool, error) {
+	f.pmu.Lock()
+	defer f.pmu.Unlock()
+	p, ok := f.plans[id]
+	if !ok || (from != "" && p.State != from) {
+		return false, nil
+	}
+	p.State, p.Tasks, p.UpdatedAt = to, append([]byte(nil), tasks...), at
+	f.plans[id] = p
+	return true, nil
+}
+
+func (f *fakeRepoDupStore) SetTodoRepositoryLinks(context.Context, string, string, repository.LinksInput) (repository.TaskSet, error) {
+	return repository.TaskSet{}, nil
+}
