@@ -212,7 +212,7 @@ func (s *Service) keepRelayLaterWithStatus(to string, msg relayMsg, now time.Tim
 		b.st.Later = map[string][]relayMsg{}
 	}
 	q := b.st.Later[to]
-	if msg.Tool == prFollowupTool && msg.OnceID != "" && slices.ContainsFunc(q, func(old relayMsg) bool {
+	if msg.OnceID != "" && (msg.Tool == prFollowupTool || msg.Tool == orcaTabsRelayTool) && slices.ContainsFunc(q, func(old relayMsg) bool {
 		return old.Tool == msg.Tool && old.OnceID == msg.OnceID
 	}) {
 		s.deleteRelayLaterBestEffortLocked(ls, expiredIDs, nil, noted)

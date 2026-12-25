@@ -3,7 +3,9 @@
 package assistant
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -384,5 +386,145 @@ func TestFleetButtonsOnlyForDecidableCards(t *testing.T) {
 	}
 	if st.Items[0].Interaction != "ix_a" || st.Items[1].Interaction != "" {
 		t.Fatalf("buttons: %+v", st.Items)
+	}
+}
+
+type orcaTabNoticeMemoryStore struct {
+	values   map[string]json.RawMessage
+	readErr  error
+	writeErr error
+}
+
+func (s *orcaTabNoticeMemoryStore) Setting(_ context.Context, key string, out any) (bool, error) {
+	if s.readErr != nil {
+		return false, s.readErr
+	}
+	raw, ok := s.values[key]
+	if !ok {
+		return false, nil
+	}
+	return true, json.Unmarshal(raw, out)
+}
+
+func (s *orcaTabNoticeMemoryStore) PutSetting(_ context.Context, key string, value any) error {
+	if s.writeErr != nil {
+		return s.writeErr
+	}
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return err
+	}
+	s.values[key] = raw
+	return nil
+}
+
+func TestOrcaTabNoticeOncePerHighEpisodeAcrossRestartsAndMachines(t *testing.T) {
+	st := &orcaTabNoticeMemoryStore{values: map[string]json.RawMessage{}}
+	ctx := context.Background()
+	now := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+	var onceIDs []string
+	enqueue := func(id string) error { onceIDs = append(onceIDs, id); return nil }
+	call := func(b *orcaTabNoticeBook, machine string, count int, want bool) {
+		t.Helper()
+		got, err := b.due(ctx, st, machine, count, now, enqueue)
+		if err != nil || got != want {
+			t.Fatalf("machine %s count %d: enqueued = %v, %v; want %v", machine, count, got, err, want)
+		}
+	}
+
+	first := &orcaTabNoticeBook{}
+	call(first, "machine-a", 179, false)
+	call(first, "machine-a", 180, true)
+	for count := 181; count <= 300; count++ {
+		call(first, "machine-a", count, false)
+	}
+
+	// A new book is a hub restart: the persisted marker still says this high episode was told.
+	restarted := &orcaTabNoticeBook{}
+	call(restarted, "machine-a", 190, false)
+	call(restarted, "machine-b", 180, true) // each machine has its own episode
+
+	call(restarted, "machine-a", 151, false) // inside the hysteresis band: still told
+	call(restarted, "machine-a", 150, false) // low enough to arm again
+
+	// The reset is durable too, and the next crossing sends once more with a new episode id.
+	afterReset := &orcaTabNoticeBook{}
+	call(afterReset, "machine-a", 150, false)
+	call(afterReset, "machine-a", 179, false)
+	call(afterReset, "machine-a", 180, true)
+	call(afterReset, "machine-b", 200, false)
+	call(&orcaTabNoticeBook{}, "machine-a", 180, false) // restart after the second notice
+
+	wantIDs := []string{"orca-tabs:machine-a:0", "orca-tabs:machine-b:0", "orca-tabs:machine-a:1"}
+	if strings.Join(onceIDs, ",") != strings.Join(wantIDs, ",") {
+		t.Fatalf("once ids = %v, want %v", onceIDs, wantIDs)
+	}
+}
+
+func TestOrcaTabNoticeStoreReadFailureDoesNotTellAndCanRetry(t *testing.T) {
+	st := &orcaTabNoticeMemoryStore{values: map[string]json.RawMessage{}, readErr: errors.New("database unavailable")}
+	b := &orcaTabNoticeBook{}
+	ctx := context.Background()
+	enqueued := 0
+	enqueue := func(string) error { enqueued++; return nil }
+	if got, err := b.due(ctx, st, "machine-a", 180, time.Now(), enqueue); err == nil || got {
+		t.Fatalf("read failure: enqueued = %v, %v; want false and an error", got, err)
+	}
+	st.readErr = nil
+	if got, err := b.due(ctx, st, "machine-a", 180, time.Now(), enqueue); err != nil || !got {
+		t.Fatalf("retry after read recovery: enqueued = %v, %v; want true", got, err)
+	}
+	if enqueued != 1 {
+		t.Fatalf("enqueue calls = %d, want 1", enqueued)
+	}
+}
+
+func TestOrcaTabNoticeFailedEnqueueCanRetry(t *testing.T) {
+	st := &orcaTabNoticeMemoryStore{values: map[string]json.RawMessage{}}
+	b := &orcaTabNoticeBook{}
+	ctx := context.Background()
+	calls := 0
+	enqueue := func(string) error {
+		calls++
+		if calls == 1 {
+			return errors.New("queue unavailable")
+		}
+		return nil
+	}
+	if got, err := b.due(ctx, st, "machine-a", 180, time.Now(), enqueue); err == nil || got {
+		t.Fatalf("failed enqueue: got = %v, %v; want false and an error", got, err)
+	}
+	if _, ok := st.values[orcaTabsNoticeKey]; ok {
+		t.Fatal("the notice was marked told before it was queued")
+	}
+	if got, err := b.due(ctx, st, "machine-a", 180, time.Now(), enqueue); err != nil || !got {
+		t.Fatalf("retry after failed enqueue: got = %v, %v; want true", got, err)
+	}
+	if got, err := b.due(ctx, st, "machine-a", 181, time.Now(), enqueue); err != nil || got {
+		t.Fatalf("retry after successful enqueue: got = %v, %v; want false", got, err)
+	}
+	if calls != 2 {
+		t.Fatalf("enqueue calls = %d, want a failed attempt and one retry", calls)
+	}
+}
+
+func TestOrcaTabNoticeMarkerWriteFailureStillDeduplicatesAndRetries(t *testing.T) {
+	st := &orcaTabNoticeMemoryStore{values: map[string]json.RawMessage{}, writeErr: errors.New("database unavailable")}
+	b := &orcaTabNoticeBook{}
+	ctx := context.Background()
+	calls := 0
+	enqueue := func(string) error { calls++; return nil }
+	if got, err := b.due(ctx, st, "machine-a", 180, time.Now(), enqueue); err == nil || !got {
+		t.Fatalf("marker write failure: got = %v, %v; want the queued notice and an error", got, err)
+	}
+	st.writeErr = nil
+	if got, err := b.due(ctx, st, "machine-a", 181, time.Now(), enqueue); err != nil || got {
+		t.Fatalf("later event after marker recovery: got = %v, %v; want false", got, err)
+	}
+	if got, err := (&orcaTabNoticeBook{}).due(ctx, st, "machine-a", 190, time.Now(), enqueue); err != nil || got {
+		t.Fatalf("restart after marker retry: got = %v, %v; want false", got, err)
+	}
+	if calls != 1 {
+		t.Fatalf("enqueue calls = %d, want exactly 1", calls)
 	}
 }

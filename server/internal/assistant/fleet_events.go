@@ -5,8 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/cardreceipt"
@@ -24,8 +27,160 @@ import (
 // nodeEventCheckWait bounds the tombstone check of a node's event (#18578: never hold the node's read loop).
 const nodeEventCheckWait = 3 * time.Second
 
+// Orca's own default terminal.list page is 200, and older nodes and other tools still read only that page. Tell the
+// main conversation once when a machine reaches 180 tabs, and arm it again only after the count falls to 150 or below,
+// so a busy machine does not get a reminder on every new tab. The marker is a setting keyed by machine: a hub restart
+// must not tell it again while it is still high. No new table or protocol field is involved; the node sends an internal
+// orca.tabs event with the count it already read.
+const (
+	orcaTabsEvent     = "orca.tabs"
+	orcaTabsRelayTool = "orca_tabs"
+	orcaTabsHigh      = 180
+	orcaTabsReset     = 150
+	orcaTabsNoticeKey = "assistant.orca_tabs_notices"
+	orcaTabsEventWait = 3 * time.Second
+)
+
+type orcaTabNoticeStore interface {
+	Setting(context.Context, string, any) (bool, error)
+	PutSetting(context.Context, string, any) error
+}
+
+type orcaTabNoticeState struct {
+	Told    bool      `json:"told"`
+	Episode int       `json:"episode,omitempty"` // increments when the count falls enough to arm a new reminder
+	Count   int       `json:"count,omitempty"`
+	At      time.Time `json:"at,omitzero"`
+}
+
+type orcaTabNoticeBook struct {
+	mu       sync.Mutex
+	loaded   bool
+	machines map[string]orcaTabNoticeState
+	// dirty holds transitions whose setting write failed. They stay authoritative in memory (no duplicate notice in
+	// this process) and are written again before any later transition for that machine.
+	dirty map[string]bool
+}
+
+func (b *orcaTabNoticeBook) loadLocked(ctx context.Context, st orcaTabNoticeStore) error {
+	if b.loaded {
+		return nil
+	}
+	saved := map[string]orcaTabNoticeState{}
+	found, err := st.Setting(ctx, orcaTabsNoticeKey, &saved)
+	if err != nil {
+		return err // leave loaded false: a later count change tries the read again
+	}
+	if !found || saved == nil {
+		saved = map[string]orcaTabNoticeState{}
+	}
+	b.machines, b.loaded, b.dirty = saved, true, map[string]bool{}
+	return nil
+}
+
+func (b *orcaTabNoticeBook) saveLocked(ctx context.Context, st orcaTabNoticeStore) error {
+	next := maps.Clone(b.machines)
+	if err := st.PutSetting(ctx, orcaTabsNoticeKey, next); err != nil {
+		return err
+	}
+	clear(b.dirty) // the whole map was written, including every other pending transition
+	return nil
+}
+
+// due enqueues at most one notice for this high episode. enqueue runs before Told is persisted, so a failed queue
+// append leaves the episode unsent and a later event can retry it with the same once id. After a successful append a
+// failed setting write still marks the in-memory episode told and is retried later; the once id prevents a duplicate
+// queue row if the process restarts before the marker is durable.
+func (b *orcaTabNoticeBook) due(ctx context.Context, st orcaTabNoticeStore, machine string, count int, now time.Time,
+	enqueue func(onceID string) error) (bool, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if err := b.loadLocked(ctx, st); err != nil {
+		return false, err
+	}
+	if b.dirty[machine] {
+		if err := b.saveLocked(ctx, st); err != nil {
+			return false, err
+		}
+	}
+	state := b.machines[machine]
+	if count <= orcaTabsReset {
+		if state.Told {
+			state.Told, state.Count, state.At = false, count, now
+			state.Episode++
+			b.machines[machine] = state
+			b.dirty[machine] = true
+			if err := b.saveLocked(ctx, st); err != nil {
+				return false, err
+			}
+		}
+		return false, nil
+	}
+	if count < orcaTabsHigh || state.Told {
+		return false, nil
+	}
+	onceID := "orca-tabs:" + machine + ":" + strconv.Itoa(state.Episode)
+	if err := enqueue(onceID); err != nil {
+		return false, err
+	}
+	state.Told, state.Count, state.At = true, count, now
+	b.machines[machine] = state
+	b.dirty[machine] = true
+	if err := b.saveLocked(ctx, st); err != nil {
+		return true, err
+	}
+	return true, nil
+}
+
+func (s *Service) noteOrcaTabsEvent(machine string, raw json.RawMessage) {
+	var p struct {
+		Count int `json:"count"`
+	}
+	if json.Unmarshal(raw, &p) != nil || p.Count < 0 || p.Count > 1_000_000 {
+		return
+	}
+	// This runs on the node event path: both the store read/write and any settings/hello read are bounded, and every
+	// failure is logged here rather than propagated into event delivery.
+	ctx, cancel := context.WithTimeout(context.Background(), orcaTabsEventWait)
+	defer cancel()
+	main := s.settings(ctx).Main
+	if main == "" {
+		return // no main conversation to tell yet; the next count change tries again
+	}
+	st := s.store()
+	if st == nil {
+		return
+	}
+	now := time.Now().UTC()
+	queued, err := s.relays.orcaTabs.due(ctx, st, machine, p.Count, now, func(onceID string) error {
+		lang := s.lang(ctx)
+		text := i18n.T(lang, "assistant-orca_tabs.high_body", i18n.Args{
+			"machine": s.machineName(machine), "count": p.Count, "limit": 200, "reset": orcaTabsReset,
+		})
+		_, ok := s.keepRelayLater(main, relayMsg{
+			OnceID: onceID, From: orcaTabsRelayTool,
+			FromTitle: i18n.T(lang, "assistant-orca_tabs.high_title"),
+			Tool:      orcaTabsRelayTool, Text: text, At: now, Internal: true,
+		})
+		if !ok {
+			return errRelayLaterUnavailable
+		}
+		return nil
+	})
+	if err != nil && s.logf != nil {
+		s.logf("assistant: orca tab reminder for %s: %v", machine, err)
+	}
+	if queued {
+		s.publish(ctx)
+	}
+}
+
 // NodeEvent takes a node's event before the hub does (devices.Options.Event); false: the hub does not get it.
 func (s *Service) nodeEvent(machine, event string, params json.RawMessage) bool {
+	if event == orcaTabsEvent { // internal capacity notice: kept out of the apps' event stream
+		s.noteOrcaTabsEvent(machine, params)
+		return false
+	}
 	if event == "launchers.changed" {
 		s.models().LaunchersChanged(machine)
 		s.resumeSetupRelays(context.Background(), machine, "", false)

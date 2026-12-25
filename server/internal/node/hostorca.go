@@ -39,15 +39,18 @@ type orcaHost struct {
 	// termSize reads the window size of the terminal a process runs on (hostorca_fit.go); nil: orcaTTYSize.
 	termSize func(context.Context, int) (int, int, error)
 
-	mu       sync.Mutex
-	terms    map[string]orcart.Terminal // pane key -> terminal, from the last terminal.list
-	termsAt  time.Time                  // when that list came
-	procs    map[string][]orcaProc
-	procsErr error
-	procsAt  time.Time
-	cwds     map[string]orcaCwdObservation // macOS backend pane observations
-	failedAt time.Time                     // when the last terminal.list failed (failErr), for Agents right after a failed Snapshot
-	failErr  error
+	mu      sync.Mutex
+	terms   map[string]orcart.Terminal // pane key -> terminal, from the last terminal.list
+	termsAt time.Time                  // when that list came
+	// terminalTotal is Orca's totalCount from the last complete-enough answer, for the high-tab reminder.
+	terminalTotal      int
+	terminalTotalKnown bool
+	procs              map[string][]orcaProc
+	procsErr           error
+	procsAt            time.Time
+	cwds               map[string]orcaCwdObservation // macOS backend pane observations
+	failedAt           time.Time                     // when the last terminal.list failed (failErr), for Agents right after a failed Snapshot
+	failErr            error
 	// The layouts (tabs) are costly for Orca: asked for only when the terminals or a worktree's topology changed, or
 	// every orcaLayoutMaxAge.
 	tabs     []orcart.Tab
@@ -282,7 +285,17 @@ func (h *orcaHost) listTerminals(ctx context.Context, fresh bool) ([]orcart.Term
 		}
 	}
 	h.failErr, h.terms, h.rekeyed, h.termsAt = nil, byPane, rekeyed, time.Now()
+	if l.TotalCountKnown {
+		h.terminalTotal, h.terminalTotalKnown = l.TotalCount, true
+	}
 	return terms, tabs, nil
+}
+
+// terminalCount returns the last list's total terminal count, false until a list has answered.
+func (h *orcaHost) terminalCount() (int, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.terminalTotal, h.terminalTotalKnown
 }
 
 // orcaTopology is what decides whether the layouts must be read again: the terminals (by pane) and each worktree's

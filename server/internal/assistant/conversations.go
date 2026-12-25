@@ -472,7 +472,8 @@ const (
 )
 
 type relayBook struct {
-	cardWakeActions cardLocks // serialized transcript reconciliation, by conversation
+	cardWakeActions cardLocks         // serialized transcript reconciliation, by conversation
+	orcaTabs        orcaTabNoticeBook // fleet_events.go: once-per-high-episode terminal tab reminders, per machine
 	mu              sync.Mutex
 	loaded          bool
 	st              relayState

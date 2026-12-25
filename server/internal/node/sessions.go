@@ -1069,6 +1069,30 @@ func (b *hostFailBackoff) record(kind string, failed bool, now time.Time) {
 	b.retryAt[kind] = now.Add(next)
 }
 
+const orcaTabsEvent = "orca.tabs"
+
+// orcaTabsReporter sends a machine's terminal count when it changes. A failed send is not marked, so the next host
+// refresh retries it; an unchanged count after a successful send produces no duplicate event.
+type orcaTabsReporter struct {
+	last map[string]int
+	sent map[string]bool
+}
+
+func (r *orcaTabsReporter) observe(kind string, count int, known bool, send func() bool) {
+	if !known || r.sent[kind] && r.last[kind] == count {
+		return
+	}
+	if send() {
+		if r.last == nil {
+			r.last = map[string]int{}
+		}
+		if r.sent == nil {
+			r.sent = map[string]bool{}
+		}
+		r.last[kind], r.sent[kind] = count, true
+	}
+}
+
 // pollAgents refreshes the hosts' state every second (only the ones due) and pushes sessions.changed when anything
 // visible changes. Each watcher host is snapshotted on its own stream's changes and at most every slowSnapshot while
 // its stream is live, independently of the other hosts (the combined engine): a herdr-core event never snapshots
@@ -1077,6 +1101,7 @@ func (n *Node) pollAgents(ctx context.Context) {
 	t := time.NewTicker(time.Second)
 	defer t.Stop()
 	last := map[string]time.Time{} // host kind → its last snapshot
+	tabs := &orcaTabsReporter{}
 	backoff := newHostFailBackoff()
 	var listed time.Time
 	for {
@@ -1104,6 +1129,13 @@ func (n *Node) pollAgents(ctx context.Context) {
 			for _, h := range due {
 				last[h.Kind()] = now
 				backoff.record(h.Kind(), failed[h.Kind()], now)
+				if o, ok := h.(*orcaHost); ok {
+					count, known := o.terminalCount()
+					tabs.observe(h.Kind(), count, known, func() bool {
+						peer := n.peer
+						return peer != nil && peer.Notify(orcaTabsEvent, map[string]any{"count": count}) == nil
+					})
+				}
 			}
 		}
 		gen := n.outsideListGen.Load()

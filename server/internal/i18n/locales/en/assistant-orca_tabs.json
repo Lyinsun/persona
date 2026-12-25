@@ -1,0 +1,4 @@
+{
+  "high_title": "Too many terminal tabs",
+  "high_body": "{machine} has {count} terminal tabs open. Orca's default list holds {limit}; beyond that it is truncated, so older nodes and other tools that still read only that page will not see the extra terminals. Close a few unused tabs. This reminder can be sent again after the count falls to {reset} or below."
+}

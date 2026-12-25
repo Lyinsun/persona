@@ -841,10 +841,8 @@ func (c *Client) CreateTerminal(ctx context.Context, worktree, title, mutationID
 }
 
 // createdTerminalState is how terminal.list treated the handle from terminal.create's receipt.
-type createdTerminalState int
-
 const (
-	createdResolved createdTerminalState = iota
+	createdResolved = iota
 	createdMissing
 	createdOrphaned
 	createdIdentityChanged
@@ -853,7 +851,7 @@ const (
 // inspectCreatedTerminal finds only the receipt's handle and checks that the listed terminal still matches the
 // receipt. An orphan keeps the handle and process but can have no tab/leaf, so missing placement fields do not by
 // themselves make it a different terminal.
-func inspectCreatedTerminal(list *TerminalList, receipt Terminal, paneKey string) (*Terminal, createdTerminalState) {
+func inspectCreatedTerminal(list *TerminalList, receipt Terminal, paneKey string) (*Terminal, int) {
 	var found *Terminal
 	for _, current := range list.Terminals {
 		if current.Handle != receipt.Handle {

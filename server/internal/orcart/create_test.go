@@ -62,6 +62,10 @@ func TestCreateTerminalBeyondDefaultListLimit(t *testing.T) {
 	if params := fake.Params("terminal.list"); len(params) == 0 || params[0]["limit"] == nil {
 		t.Fatalf("terminal.list did not ask for a larger limit: %v", params)
 	}
+	list, err := c.Terminals(context.Background(), false)
+	if err != nil || list.TotalCount != 201 || len(list.Terminals) != 201 || list.Truncated {
+		t.Fatalf("list = %+v, %v; want all 201 entries and totalCount 201", list, err)
+	}
 }
 
 func createdTestTerminal() map[string]any {
@@ -186,6 +190,24 @@ func TestCreateTerminalCleanupFailureIsReported(t *testing.T) {
 		t.Fatalf("error = %v, want the original failure plus the open-tab note", err)
 	}
 	assertCreatedClose(t, f, 1)
+}
+
+func TestSplitBeyondTruncatedListResolvesExactHandle(t *testing.T) {
+	f := orcarttest.New(t)
+	parent := orcarttest.Terminal("term_parent", "tab_1", "leaf_1", "wt-1", "/tmp/p", "", "shell", "")
+	f.SetTerminals(parent)
+	split := orcarttest.Terminal("term_split_1", "tab_1", "leaf_split_1", "wt-1", "/tmp/p", "", "", "")
+	f.Handle("terminal.list", func(p map[string]any) any {
+		if handles, ok := p["handles"].([]any); ok && len(handles) == 1 && handles[0] == "term_split_1" {
+			return completeTerminalList(split)
+		}
+		return map[string]any{"terminals": []any{}, "totalCount": 201, "truncated": true}
+	})
+	c := &orcart.Client{MetaPath: f.MetaPath}
+	got, err := c.Split(context.Background(), orcart.Target{Handle: "term_parent", Incarnation: "inc-term_parent"}, orcart.SplitDown, "")
+	if err != nil || got.Handle != "term_split_1" || got.LeafID != "leaf_split_1" {
+		t.Fatalf("split = %+v, %v; want the exact-handle result", got, err)
+	}
 }
 
 func TestRenameAndPaneTitle(t *testing.T) {
