@@ -477,6 +477,14 @@ func TestOrcaTabNoticeStoreReadFailureDoesNotTellAndCanRetry(t *testing.T) {
 	if enqueued != 1 {
 		t.Fatalf("enqueue calls = %d, want 1", enqueued)
 	}
+	// The node repeats an unchanged high count after its own retry interval. The recovered marker must still
+	// deduplicate that repeat, so the owner gets one reminder for the episode.
+	if got, err := b.due(ctx, st, "machine-a", 180, time.Now(), enqueue); err != nil || got {
+		t.Fatalf("unchanged repeat after recovery: enqueued = %v, %v; want false and nil", got, err)
+	}
+	if enqueued != 1 {
+		t.Fatalf("enqueue calls after the repeated event = %d, want exactly 1", enqueued)
+	}
 }
 
 func TestOrcaTabNoticeFailedEnqueueCanRetry(t *testing.T) {

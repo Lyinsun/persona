@@ -36,7 +36,7 @@ const (
 	orcaTabsEvent     = "orca.tabs"
 	orcaTabsRelayTool = "orca_tabs"
 	orcaTabsHigh      = 180
-	orcaTabsReset     = 150
+	orcaTabsReset     = devicewire.OrcaTabsReset
 	orcaTabsNoticeKey = "assistant.orca_tabs_notices"
 	orcaTabsEventWait = 3 * time.Second
 )

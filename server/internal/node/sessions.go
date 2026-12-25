@@ -1071,16 +1071,32 @@ func (b *hostFailBackoff) record(kind string, failed bool, now time.Time) {
 
 const orcaTabsEvent = "orca.tabs"
 
+// orcaTabsRepeat retries an unchanged count at or above devicewire.OrcaTabsReset. The manager may have received the
+// first event but failed to read or persist its reminder state, so the node cannot know that a reminder was handled.
+// The manager's per-episode once id prevents a duplicate reminder after these repeats reach it.
+const orcaTabsRepeat = 10 * time.Minute
+
 // orcaTabsReporter sends a machine's terminal count when it changes. A failed send is not marked, so the next host
-// refresh retries it; an unchanged count after a successful send produces no duplicate event.
+// refresh retries it. An unchanged count below the manager's reset threshold stays quiet; a high unchanged count is
+// still resent every orcaTabsRepeat to cover a manager-side storage failure.
 type orcaTabsReporter struct {
-	last map[string]int
-	sent map[string]bool
+	last   map[string]int
+	sent   map[string]bool
+	sentAt map[string]time.Time
 }
 
 func (r *orcaTabsReporter) observe(kind string, count int, known bool, send func() bool) {
-	if !known || r.sent[kind] && r.last[kind] == count {
+	r.observeAt(kind, count, known, time.Now(), send)
+}
+
+func (r *orcaTabsReporter) observeAt(kind string, count int, known bool, now time.Time, send func() bool) {
+	if !known {
 		return
+	}
+	if r.sent[kind] && r.last[kind] == count {
+		if count < devicewire.OrcaTabsReset || now.Sub(r.sentAt[kind]) < orcaTabsRepeat {
+			return
+		}
 	}
 	if send() {
 		if r.last == nil {
@@ -1089,7 +1105,10 @@ func (r *orcaTabsReporter) observe(kind string, count int, known bool, send func
 		if r.sent == nil {
 			r.sent = map[string]bool{}
 		}
-		r.last[kind], r.sent[kind] = count, true
+		if r.sentAt == nil {
+			r.sentAt = map[string]time.Time{}
+		}
+		r.last[kind], r.sent[kind], r.sentAt[kind] = count, true, now
 	}
 }
 
@@ -1131,7 +1150,7 @@ func (n *Node) pollAgents(ctx context.Context) {
 				backoff.record(h.Kind(), failed[h.Kind()], now)
 				if o, ok := h.(*orcaHost); ok {
 					count, known := o.terminalCount()
-					tabs.observe(h.Kind(), count, known, func() bool {
+					tabs.observeAt(h.Kind(), count, known, now, func() bool {
 						peer := n.peer
 						return peer != nil && peer.Notify(orcaTabsEvent, map[string]any{"count": count}) == nil
 					})

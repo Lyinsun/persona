@@ -34,8 +34,8 @@ var (
 	// may close it now (a deploy restarts the hub first and the resident node once it is idle: the old one is asked,
 	// which does not know session.retire).
 	taskCloseRetry = 10 * time.Minute
-	// taskCloseTerminalBatch bounds the fresh inventories and retire requests the ended-terminal part of one sweep
-	// can start. Candidates are ordered by when they were last checked, so repeated failures cannot starve the rest.
+	// taskCloseTerminalBatch bounds the inventory confirmations and retire requests the ended-terminal part of one
+	// sweep can start. Candidates are ordered by when they were last checked, so repeated failures cannot starve the rest.
 	taskCloseTerminalBatch = 5
 )
 
@@ -383,7 +383,7 @@ func (seen doneSeen) see(key [2]string, done time.Time, c proto.Session, now tim
 }
 
 // doneTaskTerminalCandidate is one still-unsettled offline task agent. The cached row only earns it a place in the
-// batch; a complete fresh machine inventory confirms it before any close request.
+// batch; a second inventory snapshot confirms it before any close request.
 type doneTaskTerminalCandidate struct {
 	a         doneTaskAgent
 	c         proto.Session
@@ -392,7 +392,9 @@ type doneTaskTerminalCandidate struct {
 
 // closeDoneTaskTerminalCandidates handles at most taskCloseTerminalBatch candidates per sweep. Ordering by the last
 // check, then by stable session identity, advances through the whole backlog even when the first candidates always
-// fail. The fresh-list cache is local to this sweep and is populated only for candidates actually selected.
+// fail. The inventory cache is local to this sweep and is populated only for candidates actually selected. On the
+// fleet path it is the manager's latest node-list snapshot, not a new node request; the node's own pre-close check is
+// the final authority.
 func (s *Service) closeDoneTaskTerminalCandidates(ctx context.Context, now time.Time, refused taskCloseRefused,
 	seen doneSeen, candidates []doneTaskTerminalCandidate, lists map[string]doneTaskTerminalInventory) {
 	sort.Slice(candidates, func(i, j int) bool {
@@ -414,30 +416,30 @@ func (s *Service) closeDoneTaskTerminalCandidates(ctx context.Context, now time.
 		w.terminalCheckedAt = now
 		seen[key] = w
 
-		fresh, listed := s.doneTaskConfirmedTerminalRow(ctx, a.machine, a.session, lists)
+		listed, found := s.doneTaskListedTerminalRow(ctx, a.machine, a.session, lists)
 		if err := lists[a.machine].err; err != nil {
 			refused[key] = taskCloseRefusal{updated: candidate.c.UpdatedAt, at: now, why: err.Error()}
 			continue
 		}
-		if !listed {
+		if !found {
 			// A complete list without this row is not the node's authoritative closed=false. Leave it unsettled; the
 			// next pass can confirm it again if the row reappears.
 			continue
 		}
-		if !doneTaskEndedTerminal(fresh) {
-			// The fresh row may show a resume or changed provenance; update the completion state from it rather than
+		if !doneTaskEndedTerminal(listed) {
+			// The listed row may show a resume or changed provenance; update the completion state from it rather than
 			// letting the stale cached row select the same candidate again on every pass.
-			seen.see(key, a.doneAt, fresh, now, false)
+			seen.see(key, a.doneAt, listed, now, false)
 			continue
 		}
-		c := fresh
+		c := listed
 		if r, ok := refused[key]; ok && r.updated.Equal(c.UpdatedAt) && now.Sub(r.at) < taskCloseRetry {
 			continue
 		}
-		if !s.doneTaskAgentStillLinked(a) || s.sessionActivityReason(ctx, a.machine, a.session, now) != "" {
+		closed, attempted, err := s.closeDoneTaskTerminalIfStillSafe(ctx, a, c)
+		if !attempted {
 			continue
 		}
-		closed, err := s.closeEndedTerminal(ctx, a.machine, a.session, proto.StopUnknown)
 		if err != nil {
 			s.noteTaskCloseError(refused, "task "+a.todo, a.machine, c, now, err)
 			// Network failures back off too; they must not become a request and log line every minute.
@@ -458,16 +460,47 @@ func (s *Service) closeDoneTaskTerminalCandidates(ctx context.Context, now time.
 	}
 }
 
-// doneTaskTerminalInventory is one fresh, complete machine list used to confirm stopped shells in a pass.
+// closeDoneTaskTerminalIfStillSafe closes an ended shell only when its task ownership and the owner's activity still
+// allow it. The to-do writer protects the ownership recheck and fence installation; no storage read or node RPC runs
+// under it. The fence stays held until the close returns so a reopen, reassignment or responsible-session write waits
+// for the irreversible operation. Owner messages do not take that writer, hence the second activity read after the
+// fence and immediately before the RPC; the node's recovery/input locks and exact shell checks guard the RPC itself.
+func (s *Service) closeDoneTaskTerminalIfStillSafe(ctx context.Context, a doneTaskAgent, c proto.Session) (closed, attempted bool, err error) {
+	if !s.doneTaskAgentStillLinked(a) || s.sessionActivityReason(ctx, a.machine, a.session, time.Now()) != "" {
+		return false, false, nil
+	}
+	candidates := sessionCandidateIDs(a.session, c, true, c, true)
+	s.todos.writing.Lock()
+	if !s.doneTaskAgentStillLinked(a) {
+		s.todos.writing.Unlock()
+		return false, false, nil
+	}
+	release, _, ok := s.acquireIdleCloseFenceLocked(a.machine, candidates)
+	s.todos.writing.Unlock()
+	if !ok {
+		return false, false, nil
+	}
+	defer release()
+	if s.sessionActivityReason(ctx, a.machine, a.session, time.Now()) != "" {
+		return false, false, nil
+	}
+	closed, err = s.closeEndedTerminal(ctx, a.machine, a.session, proto.StopUnknown)
+	return closed, true, err
+}
+
+// doneTaskTerminalInventory is one complete machine inventory snapshot used to confirm stopped shells in a pass.
+// On the fleet path this is the manager's cached node list, not a fresh node request; errors and a missing row remain
+// unknown, never evidence that a terminal is safe to close.
 type doneTaskTerminalInventory struct {
 	rows map[string]proto.Session
 	err  error
 }
 
-// doneTaskConfirmedTerminalRow reloads a stopped task agent from a complete machine inventory. Errors and a missing
-// row are unknown, never evidence that its terminal is safe to close; the caller inspects the cached inventory error
-// and settles only the request, not a successful close.
-func (s *Service) doneTaskConfirmedTerminalRow(ctx context.Context, machine, session string,
+// doneTaskListedTerminalRow reloads a stopped task agent from the inventory snapshot for this pass. On the fleet path
+// that snapshot is the manager's latest decorated node list; outside fleet it is a sessions.list RPC. It is a second
+// local confirmation only, not proof of the node's current shell: closeEndedTerminal's node-side recheck is final.
+// The caller inspects the inventory error and settles only the request, not a successful close.
+func (s *Service) doneTaskListedTerminalRow(ctx context.Context, machine, session string,
 	cache map[string]doneTaskTerminalInventory) (proto.Session, bool) {
 	inv, loaded := cache[machine]
 	if !loaded {

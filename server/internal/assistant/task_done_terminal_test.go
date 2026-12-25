@@ -3,9 +3,11 @@
 package assistant
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -192,7 +194,7 @@ func TestDoneTaskEndedTerminalRequiresReachableMachineAndCompleteList(t *testing
 		}
 	})
 
-	t.Run("second read fails", func(t *testing.T) {
+	t.Run("confirmation inventory read fails", func(t *testing.T) {
 		row := endedTaskShell(proto.StopUnknown)
 		s, f := doneTaskShellService(t, row)
 		var lists atomic.Int32
@@ -207,6 +209,194 @@ func TestDoneTaskEndedTerminalRequiresReachableMachineAndCompleteList(t *testing
 			t.Fatalf("closed with an unconfirmed inventory: %v", retireCalls(f))
 		}
 	})
+}
+
+func TestDoneTaskTerminalCloseReopenWaitsForRetire(t *testing.T) {
+	row := endedTaskShell(proto.StopUnknown)
+	s, f := doneTaskShellService(t, row)
+	retireStarted := make(chan struct{})
+	releaseRetire := make(chan struct{})
+	defer func() {
+		select {
+		case <-releaseRetire:
+		default:
+			close(releaseRetire)
+		}
+	}()
+	f.beforeNodeCall(deviceSessionRetire, func(context.Context, DeviceCall) error {
+		close(retireStarted)
+		<-releaseRetire
+		return nil
+	})
+	closeDone := make(chan struct{})
+	go func() {
+		s.closeDoneTaskAgents(t.Context(), taskCloseRefused{}, doneSeen{})
+		close(closeDone)
+	}()
+	select {
+	case <-retireStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("retire RPC did not start")
+	}
+
+	atEditWrite := make(chan struct{})
+	s.editWriteHook = func(id string) {
+		if id == "done-task" {
+			close(atEditWrite)
+		}
+	}
+	reopened := make(chan error, 1)
+	go func() {
+		_, err := s.editTodo(t.Context(), "done-task", todoDoneEdit(false))
+		reopened <- err
+	}()
+	select {
+	case <-atEditWrite:
+	case <-time.After(5 * time.Second):
+		t.Fatal("reopen did not reach its write boundary")
+	}
+	select {
+	case err := <-reopened:
+		close(releaseRetire)
+		<-closeDone
+		t.Fatalf("reopen completed while retire was in flight: %v", err)
+	case <-time.After(150 * time.Millisecond):
+	}
+	if !s.todos.writing.TryLock() {
+		t.Fatal("reopen held the to-do writer while waiting for the close fence")
+	}
+	s.todos.writing.Unlock()
+
+	close(releaseRetire)
+	select {
+	case <-closeDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("terminal close did not finish")
+	}
+	select {
+	case err := <-reopened:
+		if err != nil {
+			t.Fatalf("reopen after close: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("reopen remained blocked after the close fence was released")
+	}
+}
+
+func TestDoneTaskTerminalCloseRechecksWritesBeforeRetire(t *testing.T) {
+	for _, name := range []string{"reopen", "reassign", "owner message"} {
+		t.Run(name, func(t *testing.T) {
+			row := endedTaskShell(proto.StopUnknown)
+			s, f := doneTaskShellService(t, row)
+
+			// Hold the first activity read at its fleet lock. The mutation therefore lands after the
+			// old single ownership/activity check and before any retire request.
+			s.fleet.mu.Lock()
+			fleetLocked := true
+			defer func() {
+				if fleetLocked {
+					s.fleet.mu.Unlock()
+				}
+			}()
+			closeDone := make(chan struct{})
+			go func() {
+				s.closeDoneTaskAgents(t.Context(), taskCloseRefused{}, doneSeen{})
+				close(closeDone)
+			}()
+			waitFor(t, "close at its first activity check", func() bool {
+				for _, stack := range goroutineStacks() {
+					if strings.Contains(stack, "sessionActivitySnapshotReason") && strings.Contains(stack, "sync.Mutex.Lock") {
+						return true
+					}
+				}
+				return false
+			})
+
+			writeDone := make(chan error, 1)
+			switch name {
+			case "reopen":
+				go func() {
+					_, err := s.editTodo(t.Context(), "done-task", todoDoneEdit(false))
+					writeDone <- err
+				}()
+			case "reassign":
+				putTodo(s, Todo{ID: "other-task", Origin: "conv1"})
+				go func() {
+					writeDone <- s.linkTodoAgent(t.Context(), "other-task", "box", "s1", "", "", "")
+				}()
+			case "owner message":
+				go func() {
+					s.rememberSessionActivity(t.Context(), "box", "s1")
+					writeDone <- nil
+				}()
+			}
+			waitFor(t, name+" mutation", func() bool {
+				switch name {
+				case "reopen":
+					cur, ok := s.todoNow("done-task")
+					return ok && cur.DoneAt == nil
+				case "reassign":
+					s.todos.mu.RLock()
+					_, open := s.todos.activeBySession[[2]string{"box", "s1"}]
+					s.todos.mu.RUnlock()
+					return open
+				default:
+					at, _ := s.taskUserActivityAt("box", "s1")
+					return !at.IsZero()
+				}
+			})
+			s.fleet.mu.Unlock()
+			fleetLocked = false
+
+			select {
+			case <-closeDone:
+			case <-time.After(5 * time.Second):
+				t.Fatal("terminal close did not finish")
+			}
+			select {
+			case err := <-writeDone:
+				if err != nil {
+					t.Fatalf("%s: %v", name, err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatalf("%s did not finish", name)
+			}
+			if got := len(endedTerminalCalls(f)); got != 0 {
+				t.Fatalf("%s after the first safety check caused %d retire calls", name, got)
+			}
+		})
+	}
+}
+
+func TestDoneTaskTerminalCloseFenceChecksAliases(t *testing.T) {
+	row := endedTaskShell(proto.StopUnknown)
+	row.SetAliases([]string{"runtime-thread-1"})
+	s, f := doneTaskShellService(t, row)
+	putTodo(s, Todo{ID: "open-alias-task", Origin: "conv1",
+		Agents: []TodoAgent{{MachineID: "box", SessionID: "runtime-thread-1"}}})
+
+	s.closeDoneTaskAgents(t.Context(), taskCloseRefused{}, doneSeen{})
+	if got := len(endedTerminalCalls(f)); got != 0 {
+		t.Fatalf("an open to-do linked through an alias did not protect the terminal: %d calls", got)
+	}
+}
+
+func TestDoneTaskTerminalCloseFailureReleasesFence(t *testing.T) {
+	row := endedTaskShell(proto.StopUnknown)
+	s, f := doneTaskShellService(t, row)
+	f.answerNode(deviceSessionRetire, func(string, json.RawMessage) (any, error) {
+		return nil, errors.New("node unavailable")
+	})
+	s.closeDoneTaskAgents(t.Context(), taskCloseRefused{}, doneSeen{})
+	if s.idleCloseFenceActive("box", "s1") {
+		t.Fatal("failed terminal close left the idle-close fence installed")
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	if _, err := s.editTodo(ctx, "done-task", todoDoneEdit(false)); err != nil {
+		t.Fatalf("todo write after failed terminal close: %v", err)
+	}
 }
 
 func TestDoneTaskEndedTerminalRefusalWaitsForRetry(t *testing.T) {
