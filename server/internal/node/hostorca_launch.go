@@ -351,24 +351,47 @@ func (h *orcaHost) Run(ctx context.Context, pane host.PaneRef, command string) e
 	// By its handle, not its pane key: Orca re-keys a terminal its UI did not adopt, orphaned, with the same handle
 	// and process (#5547), and a background terminal still runs what it is sent. Orphaned is accepted only so: the
 	// terminal this host made, re-keyed. A handle that changed is not ours (#972).
-	for _, t := range terms.Terminals {
-		if t.Handle != launch.terminal.Handle {
-			continue
+	tryList := func(list *orcart.TerminalList) (bool, error) {
+		for _, t := range list.Terminals {
+			if t.Handle != launch.terminal.Handle {
+				continue
+			}
+			if t.IncarnationID != launch.terminal.IncarnationID || !t.IsLocal() || !t.Writable ||
+				t.AgentIdentity != "" && !launch.adopted || t.Orphaned && t.PaneKey() == launch.terminal.PaneKey() {
+				return true, host.Mark(fmt.Errorf("orca: the newly created shell was replaced or is no longer writable"), host.ErrNotDelivered)
+			}
+			if launch.adopted {
+				if err := h.shellInFront(ctx, launch.terminal); err != nil {
+					return true, err
+				}
+			}
+			line := "cd -- " + shellQuote(launch.cwd) + " && " + command
+			if orcaOnWindows() {
+				line = localDirectoryCommand(launch.cwd, command)
+			}
+			return true, orcaInputErr(h.c.Send(ctx, launch.terminal.Target(), line+"\r"))
 		}
-		if t.IncarnationID != launch.terminal.IncarnationID || !t.IsLocal() || !t.Writable ||
-			t.AgentIdentity != "" && !launch.adopted || t.Orphaned && t.PaneKey() == launch.terminal.PaneKey() {
-			break
-		}
-		if launch.adopted {
-			if err := h.shellInFront(ctx, launch.terminal); err != nil {
+		return false, nil
+	}
+	found, err := tryList(terms)
+	if err != nil {
+		return err
+	}
+	if !found && terms.InventoryIncomplete {
+		// The handle may be beyond the page Orca returned; ask for it exactly before treating it as replaced.
+		if exact, qerr := h.c.TerminalsByHandles(ctx, false, []string{launch.terminal.Handle}); qerr == nil {
+			terms = exact
+			found, err = tryList(exact)
+			if err != nil {
 				return err
 			}
 		}
-		line := "cd -- " + shellQuote(launch.cwd) + " && " + command
-		if orcaOnWindows() {
-			line = localDirectoryCommand(launch.cwd, command)
-		}
-		return orcaInputErr(h.c.Send(ctx, launch.terminal.Target(), line+"\r"))
+	}
+	if found {
+		return nil
+	}
+	if terms.InventoryIncomplete {
+		return host.Mark(fmt.Errorf("orca: could not confirm that the newly created shell is still ours: terminal.list is incomplete"), host.ErrNotDelivered)
 	}
 	return host.Mark(fmt.Errorf("orca: the newly created shell was replaced or is no longer writable"), host.ErrNotDelivered)
 }

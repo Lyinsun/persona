@@ -44,11 +44,28 @@ func (c *Client) Split(ctx context.Context, t Target, direction, command string)
 	if err != nil {
 		return nil, fmt.Errorf("orca terminal.split: split into %s but could not list it: %w", s.Handle, err)
 	}
-	for _, current := range list.Terminals {
-		if current.Handle == s.Handle && current.IsLocal() && current.TabID != "" && current.LeafID != "" &&
-			(s.LeafID == "" || current.LeafID == s.LeafID) {
-			return &current, nil
+	find := func(list *TerminalList) *Terminal {
+		for _, current := range list.Terminals {
+			if current.Handle == s.Handle && current.IsLocal() && current.TabID != "" && current.LeafID != "" &&
+				(s.LeafID == "" || current.LeafID == s.LeafID) {
+				return &current
+			}
 		}
+		return nil
+	}
+	found := find(list)
+	if found == nil && list.InventoryIncomplete {
+		// A list cut at Orca's 200-terminal default does not prove the split is absent.
+		if exact, qerr := c.TerminalsByHandles(ctx, false, []string{s.Handle}); qerr == nil {
+			list = exact
+			found = find(exact)
+		}
+	}
+	if found != nil {
+		return found, nil
+	}
+	if list.InventoryIncomplete {
+		return nil, fmt.Errorf("orca terminal.split: split into %s is not in the terminal list Orca returned, which is incomplete; it may still exist", s.Handle)
 	}
 	return nil, fmt.Errorf("orca terminal.split: split into %s, which terminal.list does not list", s.Handle)
 }

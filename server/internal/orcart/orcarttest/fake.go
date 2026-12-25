@@ -308,12 +308,34 @@ func (f *Fake) answerLocked(method string, p map[string]any) any {
 		}
 	case "terminal.list":
 		// Copies of each terminal: the answer is encoded after the lock is let go, while another request may rename one.
-		terms := make([]map[string]any, len(f.terms))
-		for i, t := range f.terms {
-			terms[i] = maps.Clone(t)
+		// Orca's default page is 200; limit asks for a larger one, and handles narrows the query (at most 64).
+		terms := make([]map[string]any, 0, len(f.terms))
+		for _, t := range f.terms {
+			if wanted, filtered := p["handles"].([]any); filtered && len(wanted) > 0 {
+				match := false
+				for _, h := range wanted {
+					if h == t["handle"] {
+						match = true
+						break
+					}
+				}
+				if !match {
+					continue
+				}
+			}
+			terms = append(terms, maps.Clone(t))
+		}
+		totalCount := len(terms)
+		limit := 200
+		if v, ok := p["limit"].(float64); ok {
+			limit = int(v)
+		}
+		truncated := len(terms) > limit
+		if truncated {
+			terms = terms[:limit]
 		}
 		out := map[string]any{"terminals": terms, "topologyRevisions": maps.Clone(f.revisions),
-			"hostScope": map[string]any{"hostIds": []string{"local"}}, "totalCount": len(f.terms), "truncated": false}
+			"hostScope": map[string]any{"hostIds": []string{"local"}}, "totalCount": totalCount, "truncated": truncated}
 		if p["includeVisualLayouts"] != false { // absent includes them, as for older clients
 			out["visualLayouts"] = slices.Clone(f.layouts)
 		}
@@ -679,7 +701,27 @@ func validate(method string, p map[string]any) string {
 	case "status.get":
 		return ""
 	case "terminal.list":
-		return first(boolean("includeVisualLayouts"), boolean("includePreview"), boolean("requireFreshPtyLiveness"))
+		if r := first(boolean("includeVisualLayouts"), boolean("includePreview"), boolean("requireFreshPtyLiveness")); r != "" {
+			return r
+		}
+		if v, ok := p["limit"]; ok {
+			n, isNumber := v.(float64)
+			if !isNumber || n < 1 || n > 10000 || n != math.Trunc(n) {
+				return "limit must be an integer of 1–10000"
+			}
+		}
+		if v, ok := p["handles"]; ok {
+			handles, isList := v.([]any)
+			if !isList || len(handles) > 64 {
+				return "handles must be a list of at most 64 terminal handles"
+			}
+			for _, h := range handles {
+				if s, isString := h.(string); !isString || s == "" {
+					return "handles must be a list of terminal handles"
+				}
+			}
+		}
+		return ""
 	case "worktree.ps":
 		if v, ok := p["afterSnapshotId"]; ok && v != nil {
 			if s, isStr := v.(string); !isStr || s == "" || len(s) > 128 {

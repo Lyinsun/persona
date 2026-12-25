@@ -150,6 +150,32 @@ func TestOrcaCloseAfterExitVerifiesIdleOriginal(t *testing.T) {
 	}
 }
 
+// When the first inventory is cut short, the receipt's own handle is queried exactly. Finding it there proves this
+// terminal is still the one to close even though other terminals were omitted; absence alone stays unproved.
+func TestOrcaCloseTargetTruncatedListResolvesReceiptHandle(t *testing.T) {
+	f := newOrcaCloseFixture(t)
+	tab, leaf, _ := strings.Cut(host.ParsePane(f.owner.Pane).ID, ":")
+	term := orcarttest.Terminal(f.owner.Handle, tab, leaf, f.owner.Workspace, f.cwd, "", "Agent", "")
+	term["incarnationId"] = f.owner.Incarnation
+	f.o.Handle("terminal.list", func(p map[string]any) any {
+		handles, filtered := p["handles"].([]any)
+		if filtered && len(handles) == 1 && handles[0] == f.owner.Handle {
+			return map[string]any{"terminals": []any{term}, "totalCount": 201, "truncated": false}
+		}
+		return map[string]any{"terminals": []any{}, "totalCount": 201, "truncated": true}
+	})
+	f.o.Reset()
+
+	got, err := f.h.orcaCloseTarget(t.Context(), f.owner.Pane, &f.owner, false)
+	if err != nil || got.Handle != f.owner.Handle || got.IncarnationID != f.owner.Incarnation {
+		t.Fatalf("close target = %+v, %v; want the receipt's terminal", got, err)
+	}
+	lists := f.o.Params("terminal.list")
+	if len(lists) != 2 || lists[1]["handles"] == nil {
+		t.Fatalf("terminal.list calls = %v, want an exact handles query", lists)
+	}
+}
+
 func TestOrcaRekeyedFinishedTerminalKeepsItsOwner(t *testing.T) {
 	for _, mode := range []string{"manual", "grace", "after exit"} {
 		t.Run(mode, func(t *testing.T) {

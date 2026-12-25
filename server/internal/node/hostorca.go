@@ -255,15 +255,30 @@ func (h *orcaHost) listTerminals(ctx context.Context, fresh bool) ([]orcart.Term
 		return terms, tabs, nil
 	}
 	h.listApplied = seq
+	if l.Truncated {
+		// Omission is not absence: keep the last known entry for a pane this answer did not include, so a lookup
+		// retries or sends against its fenced handle instead of reporting the terminal gone. The returned snapshot
+		// still contains only what Orca listed.
+		for key, t := range h.terms {
+			if _, live := byPane[key]; !live {
+				byPane[key] = t
+			}
+		}
+	}
 	for key := range made {
+		if l.Truncated {
+			break // an omitted terminal may still be live
+		}
 		if !listed[key] {
 			delete(h.made, key) // gone
 			delete(h.agentTabs, key)
 		}
 	}
 	for key := range h.cwds {
-		if _, live := byPane[key]; !live {
-			delete(h.cwds, key)
+		if !l.Truncated {
+			if _, live := byPane[key]; !live {
+				delete(h.cwds, key)
+			}
 		}
 	}
 	h.failErr, h.terms, h.rekeyed, h.termsAt = nil, byPane, rekeyed, time.Now()

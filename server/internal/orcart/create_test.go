@@ -2,6 +2,8 @@ package orcart_test
 
 import (
 	"context"
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/orcart"
@@ -38,6 +40,152 @@ func TestCreateTerminal(t *testing.T) {
 	if got := fake.Params("terminal.create")[1]["shell"]; got != "git-bash" {
 		t.Errorf("shell = %v, want git-bash", got)
 	}
+}
+
+func TestCreateTerminalBeyondDefaultListLimit(t *testing.T) {
+	fake := orcarttest.New(t)
+	existing := make([]map[string]any, 200)
+	for i := range existing {
+		handle := fmt.Sprintf("term_old_%d", i)
+		existing[i] = orcarttest.Terminal(handle, fmt.Sprintf("tab_old_%d", i), "leaf", "wt-1", "/tmp/p", "", "shell", "")
+	}
+	fake.SetTerminals(existing...)
+	c := &orcart.Client{MetaPath: fake.MetaPath}
+
+	created, err := c.CreateTerminal(context.Background(), "id:wt-1", "new", "mut-201", "")
+	if err != nil {
+		t.Fatalf("the new terminal is the 201st entry and must still be resolved: %v", err)
+	}
+	if created.Handle == "" || created.IncarnationID == "" || created.TabID == "" {
+		t.Fatalf("created terminal was not resolved from the list: %+v", created)
+	}
+	if params := fake.Params("terminal.list"); len(params) == 0 || params[0]["limit"] == nil {
+		t.Fatalf("terminal.list did not ask for a larger limit: %v", params)
+	}
+}
+
+func createdTestTerminal() map[string]any {
+	return orcarttest.Terminal("term_fake_1", "tab_1", "leaf_1", "wt-1", "/tmp/p", "", "new", "")
+}
+
+func completeTerminalList(terms ...map[string]any) map[string]any {
+	rows := make([]any, len(terms))
+	for i, term := range terms {
+		rows[i] = term
+	}
+	return map[string]any{"terminals": rows, "totalCount": len(rows), "truncated": false}
+}
+
+func assertCreatedClose(t *testing.T, f *orcarttest.Fake, want int) {
+	t.Helper()
+	calls := f.Params("terminal.close")
+	if len(calls) != want {
+		t.Fatalf("terminal.close calls = %v, want %d", calls, want)
+	}
+	for _, call := range calls {
+		if call["terminal"] != "term_fake_1" || call["expectedIncarnationId"] != "inc_1" {
+			t.Fatalf("close was not fenced by the create receipt: %+v", call)
+		}
+	}
+}
+
+// A create that fails before any command was sent cleans up its own empty terminal for every failure shape:
+// the list could not be read, the handle is absent from a complete list, or Orca made it an orphan.
+func TestCreateTerminalFailureClosesItsEmptyTab(t *testing.T) {
+	cases := []struct {
+		name    string
+		list    func() any
+		wantErr string
+	}{
+		{"list read failed", func() any { return orcarttest.Fail{Code: "unavailable"} }, "could not resolve its identity"},
+		{"absent from a complete list", func() any { return completeTerminalList() }, "absent from terminal.list"},
+		{"orphaned", func() any {
+			term := createdTestTerminal()
+			term["incarnationId"] = "inc_1"
+			term["orphaned"] = true
+			term["tabId"], term["leafId"] = "", ""
+			return completeTerminalList(term)
+		}, "did not register its tab"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := orcarttest.New(t)
+			f.Handle("terminal.list", func(map[string]any) any { return tc.list() })
+			c := &orcart.Client{MetaPath: f.MetaPath}
+			_, err := c.CreateTerminal(context.Background(), "id:wt-1", "new", "mut-1", "")
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("error = %v, want it to contain %q", err, tc.wantErr)
+			}
+			assertCreatedClose(t, f, 1)
+		})
+	}
+}
+
+// A truncated list does not prove absence. An older Orca that ignores handles keeps answering incompletely, so the
+// error says absence is unconfirmed (not "does not exist") and the empty terminal is still cleaned up.
+func TestCreateTerminalTruncatedListDoesNotClaimAbsent(t *testing.T) {
+	f := orcarttest.New(t)
+	f.Handle("terminal.list", func(map[string]any) any {
+		return map[string]any{"terminals": []any{}, "totalCount": 201, "truncated": true}
+	})
+	c := &orcart.Client{MetaPath: f.MetaPath}
+	_, err := c.CreateTerminal(context.Background(), "id:wt-1", "new", "mut-1", "")
+	if err == nil || !strings.Contains(err.Error(), "list is incomplete") || strings.Contains(err.Error(), "absent from terminal.list") {
+		t.Fatalf("error = %v, want an unconfirmed-absence error", err)
+	}
+	assertCreatedClose(t, f, 1)
+}
+
+// A listed terminal whose identity contradicts the receipt may already belong to someone else: leave it open.
+func TestCreateTerminalIdentityChangedIsNotClosed(t *testing.T) {
+	f := orcarttest.New(t)
+	term := createdTestTerminal()
+	term["incarnationId"] = "inc_other"
+	f.Handle("terminal.list", func(map[string]any) any { return completeTerminalList(term) })
+	c := &orcart.Client{MetaPath: f.MetaPath}
+	_, err := c.CreateTerminal(context.Background(), "id:wt-1", "new", "mut-1", "")
+	if err == nil || !strings.Contains(err.Error(), "identity changed") {
+		t.Fatalf("error = %v, want identity changed", err)
+	}
+	assertCreatedClose(t, f, 0)
+}
+
+// WithCommand put a command into the new shell as part of create, so it is not an empty tab and stays open.
+func TestCreateTerminalWithCommandIsNotClosed(t *testing.T) {
+	f := orcarttest.New(t)
+	f.Handle("terminal.list", func(map[string]any) any { return completeTerminalList() })
+	c := &orcart.Client{MetaPath: f.MetaPath}
+	_, err := c.CreateTerminal(context.Background(), "id:wt-1", "new", "mut-1", "", orcart.WithCommand("cd /tmp"))
+	if err == nil {
+		t.Fatal("expected the unresolved create to fail")
+	}
+	assertCreatedClose(t, f, 0)
+}
+
+// Without a handle in the create receipt there is nothing proven to be ours to close.
+func TestCreateTerminalWithoutReceiptHandleClosesNothing(t *testing.T) {
+	f := orcarttest.New(t)
+	f.Handle("terminal.create", func(map[string]any) any {
+		return map[string]any{"terminal": map[string]any{}}
+	})
+	c := &orcart.Client{MetaPath: f.MetaPath}
+	if _, err := c.CreateTerminal(context.Background(), "id:wt-1", "new", "mut-1", ""); err == nil {
+		t.Fatal("expected a create without a handle to fail")
+	}
+	assertCreatedClose(t, f, 0)
+}
+
+// A failed cleanup does not replace the original failure; it says the tab remains.
+func TestCreateTerminalCleanupFailureIsReported(t *testing.T) {
+	f := orcarttest.New(t)
+	f.Handle("terminal.list", func(map[string]any) any { return completeTerminalList() })
+	f.Handle("terminal.close", func(map[string]any) any { return orcarttest.Fail{Code: "unavailable"} })
+	c := &orcart.Client{MetaPath: f.MetaPath}
+	_, err := c.CreateTerminal(context.Background(), "id:wt-1", "new", "mut-1", "")
+	if err == nil || !strings.Contains(err.Error(), "absent from terminal.list") || !strings.Contains(err.Error(), "still there") {
+		t.Fatalf("error = %v, want the original failure plus the open-tab note", err)
+	}
+	assertCreatedClose(t, f, 1)
 }
 
 func TestRenameAndPaneTitle(t *testing.T) {

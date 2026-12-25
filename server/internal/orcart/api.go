@@ -8,7 +8,14 @@ import (
 	"maps"
 	"strconv"
 	"strings"
+	"time"
 )
+
+// terminalListLimit asks Orca for a large terminal inventory in one answer. Its default page holds only 200
+// terminals and marks the answer truncated, after which a new terminal can look absent and a close can be refused;
+// Orca itself uses 10000 as its internal bound, so this stays within what it accepts. An older runtime that ignores
+// the field still says truncated (or omits the flag, which TerminalList.InventoryIncomplete treats as unknown).
+const terminalListLimit = 10000
 
 // Terminal is one terminal of terminal.list (the fields Persona reads).
 type Terminal struct {
@@ -101,6 +108,20 @@ func (c *Client) CloseInventory(ctx context.Context, layouts bool) (*TerminalLis
 }
 
 func (c *Client) terminals(ctx context.Context, layouts, fresh bool) (*TerminalList, error) {
+	return c.terminalList(ctx, layouts, fresh, nil)
+}
+
+// TerminalsByHandles is terminal.list restricted to handles (Orca accepts at most 64), for resolving one terminal
+// when the ordinary list was cut short. An older Orca that ignores handles answers its usual limited page; callers
+// must therefore still respect InventoryIncomplete and never read absence out of an incomplete answer.
+func (c *Client) TerminalsByHandles(ctx context.Context, layouts bool, handles []string) (*TerminalList, error) {
+	if len(handles) == 0 || len(handles) > 64 {
+		return nil, fmt.Errorf("orca terminal.list: %d handles, want 1–64", len(handles))
+	}
+	return c.terminalList(ctx, layouts, false, handles)
+}
+
+func (c *Client) terminalList(ctx context.Context, layouts, fresh bool, handles []string) (*TerminalList, error) {
 	var res struct {
 		Terminals         []Terminal       `json:"terminals"`
 		Truncated         *bool            `json:"truncated"`
@@ -110,7 +131,10 @@ func (c *Client) terminals(ctx context.Context, layouts, fresh bool) (*TerminalL
 			Root       layoutNode `json:"root"`
 		} `json:"visualLayouts"`
 	}
-	params := map[string]any{"includeVisualLayouts": layouts, "includePreview": false}
+	params := map[string]any{"includeVisualLayouts": layouts, "includePreview": false, "limit": terminalListLimit}
+	if len(handles) > 0 {
+		params["handles"] = handles
+	}
 	if fresh {
 		params["requireFreshPtyLiveness"] = true
 	}
@@ -759,32 +783,123 @@ func (c *Client) CreateTerminal(ctx context.Context, worktree, title, mutationID
 	}
 	// Orca 1.4.242/243 return paneKey instead of leafId, and may omit the incarnation in the create receipt.
 	// Resolve only the exact returned handle; a newer terminal or a matching title is not proof of ownership.
+	withCommand := o.command != ""
 	list, err := c.Terminals(ctx, false)
 	if err != nil {
-		return nil, fmt.Errorf("orca terminal.create: created %s but could not resolve its identity: %w", t.Handle, err)
+		return nil, c.closeCreatedEmptyTerminal(ctx, t, withCommand,
+			fmt.Errorf("orca terminal.create: created %s but could not resolve its identity: %w", t.Handle, err))
 	}
+	found, state := inspectCreatedTerminal(list, t, res.Terminal.PaneKey)
+	// The ordinary list can be cut at Orca's default 200 after a busy machine filled its tabs. Ask for the exact
+	// handle before concluding anything; an older Orca that ignores the filter still answers incompletely.
+	if state == createdMissing && list.InventoryIncomplete {
+		if exact, qerr := c.TerminalsByHandles(ctx, false, []string{t.Handle}); qerr == nil {
+			list = exact
+			found, state = inspectCreatedTerminal(exact, t, res.Terminal.PaneKey)
+		}
+	}
+	switch state {
+	case createdResolved:
+		found.ProcessID, found.AcceptedCreateEnv = t.ProcessID, withEnv
+		return found, nil
+	case createdOrphaned:
+		return nil, c.closeCreatedEmptyTerminal(ctx, t, withCommand,
+			fmt.Errorf("orca terminal.create: created %s but Orca did not register its tab; no command was sent", t.Handle))
+	case createdIdentityChanged:
+		// The handle now names something else, or its placement contradicts the receipt: do not close a terminal
+		// that may belong to the user or another start.
+		return nil, fmt.Errorf("orca terminal.create: created %s but its identity changed; no command was sent; the tab was left open", t.Handle)
+	}
+	if list.InventoryIncomplete {
+		return nil, c.closeCreatedEmptyTerminal(ctx, t, withCommand,
+			fmt.Errorf("orca terminal.create: created %s is not in the terminal list Orca returned and that list is incomplete, so its absence is not confirmed; no command was sent", t.Handle))
+	}
+	return nil, c.closeCreatedEmptyTerminal(ctx, t, withCommand,
+		fmt.Errorf("orca terminal.create: created %s is absent from terminal.list; no command was sent", t.Handle))
+}
+
+// createdTerminalState is how terminal.list treated the handle from terminal.create's receipt.
+type createdTerminalState int
+
+const (
+	createdResolved createdTerminalState = iota
+	createdMissing
+	createdOrphaned
+	createdIdentityChanged
+)
+
+// inspectCreatedTerminal finds only the receipt's handle and checks that the listed terminal still matches the
+// receipt. An orphan keeps the handle and process but can have no tab/leaf, so missing placement fields do not by
+// themselves make it a different terminal.
+func inspectCreatedTerminal(list *TerminalList, receipt Terminal, paneKey string) (*Terminal, createdTerminalState) {
 	var found *Terminal
 	for _, current := range list.Terminals {
-		if current.Handle != t.Handle {
+		if current.Handle != receipt.Handle {
 			continue
 		}
-		if current.Orphaned {
-			return nil, fmt.Errorf("orca terminal.create: created %s but Orca did not register its tab; no command was sent", t.Handle)
+		if found != nil || !createdReceiptMatches(receipt, current, paneKey) {
+			return nil, createdIdentityChanged
 		}
-		if found != nil || !current.IsLocal() || current.IncarnationID == "" || current.TabID == "" || current.LeafID == "" ||
-			t.IncarnationID != "" && current.IncarnationID != t.IncarnationID ||
-			t.TabID != "" && current.TabID != t.TabID || t.LeafID != "" && current.LeafID != t.LeafID ||
-			res.Terminal.PaneKey != "" && current.PaneKey() != res.Terminal.PaneKey ||
-			t.WorktreeID != "" && current.WorktreeID != t.WorktreeID {
-			return nil, fmt.Errorf("orca terminal.create: created %s but its identity changed; no command was sent", t.Handle)
+		if current.Orphaned {
+			return nil, createdOrphaned
+		}
+		if current.IncarnationID == "" || current.TabID == "" || current.LeafID == "" ||
+			receipt.IncarnationID != "" && current.IncarnationID != receipt.IncarnationID ||
+			receipt.TabID != "" && current.TabID != receipt.TabID ||
+			receipt.LeafID != "" && current.LeafID != receipt.LeafID ||
+			paneKey != "" && current.PaneKey() != paneKey ||
+			receipt.WorktreeID != "" && current.WorktreeID != receipt.WorktreeID {
+			return nil, createdIdentityChanged
 		}
 		found = &current
 	}
 	if found == nil {
-		return nil, fmt.Errorf("orca terminal.create: created %s is absent from terminal.list; no command was sent", t.Handle)
+		return nil, createdMissing
 	}
-	found.ProcessID, found.AcceptedCreateEnv = t.ProcessID, withEnv
-	return found, nil
+	return found, createdResolved
+}
+
+// createdReceiptMatches reports whether current can still be the terminal the receipt made. A field the runtime
+// omitted is not a contradiction; a field that differs is.
+func createdReceiptMatches(receipt, current Terminal, paneKey string) bool {
+	if !current.IsLocal() {
+		return false
+	}
+	if receipt.IncarnationID != "" && current.IncarnationID != "" && current.IncarnationID != receipt.IncarnationID {
+		return false
+	}
+	if receipt.WorktreeID != "" && current.WorktreeID != "" && current.WorktreeID != receipt.WorktreeID {
+		return false
+	}
+	if receipt.TabID != "" && current.TabID != "" && current.TabID != receipt.TabID {
+		return false
+	}
+	if receipt.LeafID != "" && current.LeafID != "" && current.LeafID != receipt.LeafID {
+		return false
+	}
+	if paneKey != "" && current.TabID != "" && current.LeafID != "" && current.PaneKey() != paneKey {
+		return false
+	}
+	return true
+}
+
+// createdTerminalCloseTimeout bounds the best-effort cleanup of a terminal whose start failed before any command
+// reached it. It is independent of the caller's context, which may already be cancelled.
+const createdTerminalCloseTimeout = 5 * time.Second
+
+// closeCreatedEmptyTerminal closes the terminal this create made and nothing else, fenced by the receipt's
+// incarnation when it has one. A create that already carried a command may have started the Agent, so it is never
+// cleaned up here. Closing failure is appended to the original error, which stays the failure the caller sees.
+func (c *Client) closeCreatedEmptyTerminal(ctx context.Context, receipt Terminal, withCommand bool, cause error) error {
+	if withCommand || receipt.Handle == "" || !receipt.IsLocal() {
+		return cause
+	}
+	closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), createdTerminalCloseTimeout)
+	defer cancel()
+	if err := c.Close(closeCtx, Target{Handle: receipt.Handle, Incarnation: receipt.IncarnationID}); err != nil {
+		return fmt.Errorf("%w; the empty terminal tab it opened is still there because closing it failed: %v", cause, err)
+	}
+	return cause
 }
 
 // RenameTerminal sets the title of the terminal tab in Orca's layout.

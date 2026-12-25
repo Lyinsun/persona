@@ -140,40 +140,67 @@ func terminalChangedRefusal() error {
 
 // orcaCloseTarget uses a direct inventory. A missing key is idempotent only
 // when the inventory is complete and the old handle did not move elsewhere.
+// A truncated list can still prove that the receipt's own terminal is present; only the absent case needs a
+// complete answer (or an exact handles query), and task acceptance additionally needs the whole tab layout.
 func (h *orcaHost) orcaCloseTarget(ctx context.Context, pane string, owner *orcaTerminalOwner, task bool) (orcart.Terminal, error) {
 	list, err := h.c.CloseInventory(ctx, task)
 	if err != nil {
 		return orcart.Terminal{}, orcaErr(err)
 	}
-	if list.InventoryIncomplete || owner == nil || owner.Pane != pane || owner.Handle == "" || owner.Incarnation == "" {
+	if owner == nil || owner.Pane != pane || owner.Handle == "" || owner.Incarnation == "" {
 		return orcart.Terminal{}, orcaTerminalRefusal()
 	}
 	key := host.ParsePane(pane).ID
-	var found orcart.Terminal
+	found, ok := h.scanOrcaCloseTarget(list, key, owner, task)
+	if !ok {
+		return orcart.Terminal{}, orcaTerminalRefusal()
+	}
+	if found.Handle == "" && list.InventoryIncomplete && !task {
+		// The receipt's terminal may be beyond the returned page. Ask for that handle exactly; an older Orca that
+		// ignores the filter still answers incompletely, and then absence remains unproved.
+		exact, qerr := h.c.TerminalsByHandles(ctx, false, []string{owner.Handle})
+		if qerr != nil {
+			return orcart.Terminal{}, orcaErr(qerr)
+		}
+		found, ok = h.scanOrcaCloseTarget(exact, key, owner, task)
+		if !ok {
+			return orcart.Terminal{}, orcaTerminalRefusal()
+		}
+		list = exact
+	}
+	if list.InventoryIncomplete && (task || found.Handle == "") {
+		return orcart.Terminal{}, orcaTerminalRefusal()
+	}
+	if task && found.Handle != "" && !orcaTaskTabInBackground(list, found) {
+		return orcart.Terminal{}, orcaTerminalRefusal()
+	}
+	return found, nil
+}
+
+// scanOrcaCloseTarget checks every listed terminal that is the receipt's handle or occupies its pane. ok is false
+// when one of them contradicts the receipt or makes the match ambiguous.
+func (h *orcaHost) scanOrcaCloseTarget(list *orcart.TerminalList, key string, owner *orcaTerminalOwner, task bool) (found orcart.Terminal, ok bool) {
 	for _, t := range list.Terminals {
 		if t.PaneKey() != key && t.Handle != owner.Handle {
 			continue
 		}
 		if found.Handle != "" || t.Handle != owner.Handle || t.IncarnationID != owner.Incarnation ||
 			t.WorktreeID != owner.Workspace || !t.Local() || !t.Connected || t.Verdict == "unverifiable" {
-			return orcart.Terminal{}, orcaTerminalRefusal()
+			return orcart.Terminal{}, false
 		}
 		if t.Orphaned {
 			// An orphan has no tab layout to authorize task acceptance. For a
 			// stopped shell, follow only a re-key of the terminal this host made,
 			// not a user-moved pane or an unproved orphan after reconnect.
 			if task || t.PaneKey() == key || t.TabID == "" || t.LeafID == "" || !h.originalOrcaPlacement(key, t) {
-				return orcart.Terminal{}, orcaTerminalRefusal()
+				return orcart.Terminal{}, false
 			}
 		} else if t.PaneKey() != key {
-			return orcart.Terminal{}, orcaTerminalRefusal()
+			return orcart.Terminal{}, false
 		}
 		found = t
 	}
-	if task && found.Handle != "" && !orcaTaskTabInBackground(list, found) {
-		return orcart.Terminal{}, orcaTerminalRefusal()
-	}
-	return found, nil
+	return found, true
 }
 
 // originalOrcaPlacement is the live creation record for the old pane key.
