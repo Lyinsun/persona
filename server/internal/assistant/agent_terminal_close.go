@@ -20,11 +20,13 @@ import (
 //     seen by this pass as running in a pane and then stopped. The node closes the marked, idle shell it left
 //     (after_exit, close_after_exit.go; Herdr and Orca).
 //
-// Not an end, so the terminal stays: the user's Stop (stop cause user), a stop for being idle (idle), a restart that
-// cut it off (restart, interrupted). Never closed: a busy Agent (agentCloseBusy: working, waiting for an answer,
-// background work, running subagents or workflows, a /loop, queued messages, a server it runs), assistant
-// conversations, other tools' sessions, Agents Persona did not start, and panes Persona did not open for the session
-// (the node checks its mark). The node checks again under the session's locks before it closes anything.
+// Not an end for the setting-driven sweep: the user's Stop (stop cause user), a stop for being idle (idle), or a
+// restart that cut it off (restart, interrupted). The completed-task sweep has a separate, narrower rule: once its
+// task is done and all ownership, activity and freshness guards pass, idle- and user-stopped shells may be closed too
+// (doneTaskEndedTerminal). Never closed: a busy Agent (agentCloseBusy: working, waiting for an answer, background
+// work, running subagents or workflows, a /loop, queued messages, a server it runs), assistant conversations, other
+// tools' sessions, Agents Persona did not start, and panes Persona did not open for the session (the node checks its
+// mark). The node checks again under the session's locks before it closes anything.
 
 // endedSeen: (machine, session) → seen running in a pane by closeEndedAgentTerminals. In memory: after a manager
 // restart an Agent has to be seen running again before its end closes anything, so a terminal is closed later or
@@ -85,13 +87,15 @@ func endedTerminalAtRest(c proto.Session) bool {
 }
 
 // doneTaskEndedTerminal allows the completed-task sweep to close a shell left by an Agent that had already exited,
-// including the stop that sweep itself requested. Other provenance stays with the existing close-on-end behavior.
+// including the stop that sweep itself requested and an idle or user stop of a task already done. Other provenance
+// stays with the existing close-on-end behavior. Terminal=false is the row's direct evidence that there is no
+// terminal to inspect (transcript-only history), so those rows must not cause a fresh machine list or a retire RPC.
 func doneTaskEndedTerminal(c proto.Session) bool {
-	if !endedTerminalAtRest(c) || c.AwaitsReply {
+	if !endedTerminalAtRest(c) || c.AwaitsReply || !c.Capabilities.Terminal {
 		return false
 	}
 	switch c.Capabilities.StopCause {
-	case proto.StopUnknown, proto.StopExit, proto.StopTaskCompleted:
+	case proto.StopUnknown, proto.StopExit, proto.StopIdle, proto.StopUser, proto.StopTaskCompleted:
 		return true
 	}
 	return false

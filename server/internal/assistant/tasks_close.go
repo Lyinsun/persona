@@ -3,6 +3,7 @@ package assistant
 import (
 	"context"
 	"errors"
+	"sort"
 	"strings"
 	"time"
 
@@ -33,6 +34,9 @@ var (
 	// may close it now (a deploy restarts the hub first and the resident node once it is idle: the old one is asked,
 	// which does not know session.retire).
 	taskCloseRetry = 10 * time.Minute
+	// taskCloseTerminalBatch bounds the fresh inventories and retire requests the ended-terminal part of one sweep
+	// can start. Candidates are ordered by when they were last checked, so repeated failures cannot starve the rest.
+	taskCloseTerminalBatch = 5
 )
 
 // taskCloseRefusal is a node's refusal to close an agent: the session's updated_at then, when, and why.
@@ -65,6 +69,12 @@ type doneSeenAgent struct {
 	// terminalClosed: this completion's ended shell was closed; do not ask again while the stale offline row remains.
 	// Seeing the Agent running again starts a new end and clears it.
 	terminalClosed bool
+	// terminalMissing: the node confirmed with closed=false that no shell it can close remains. Like terminalClosed,
+	// this lasts for this completion and is cleared when the Agent runs again.
+	terminalMissing bool
+	// terminalCheckedAt rotates the bounded terminal batch across all candidates, including ones whose owner was
+	// active or whose fresh inventory failed; a few persistent failures never hold the queue at the front.
+	terminalCheckedAt time.Time
 }
 
 func (s *Service) taskCloseLoop(ctx context.Context) {
@@ -212,6 +222,8 @@ func (s *Service) closeDoneTaskAgents(ctx context.Context, refused taskCloseRefu
 	}
 	lists := map[string]map[string]proto.Session{}
 	terminalLists := map[string]doneTaskTerminalInventory{}
+	var terminalCandidates []doneTaskTerminalCandidate
+	terminalQueued := map[[2]string]bool{}
 	done := make(map[[2]string]bool, len(agents))
 	completions := make(map[string]time.Time, len(agents))
 	for _, a := range agents {
@@ -232,35 +244,12 @@ func (s *Service) closeDoneTaskAgents(ctx context.Context, refused taskCloseRefu
 			stops.note(id, a.doneAt)
 		}
 		if doneTaskEndedTerminal(c) {
-			if w.terminalClosed || !s.doneTaskAgentStillLinked(a) {
-				continue
-			}
-			// The cached row only decides whether to make this check. A stopped shell is closed from one complete,
-			// fresh machine inventory; a failed or incomplete read leaves it alone.
-			fresh, ok := s.doneTaskConfirmedTerminalRow(ctx, a.machine, a.session, terminalLists)
-			if !ok || !doneTaskEndedTerminal(fresh) {
-				continue
-			}
-			c = fresh
-			key := [2]string{a.machine, a.session}
-			if r, ok := refused[key]; ok && r.updated.Equal(c.UpdatedAt) && now.Sub(r.at) < taskCloseRetry {
-				continue
-			}
-			if s.sessionActivityReason(ctx, a.machine, a.session, now) != "" {
-				continue
-			}
-			closed, err := s.closeEndedTerminal(ctx, a.machine, a.session, proto.StopUnknown)
-			if err != nil {
-				s.noteTaskCloseError(refused, "task "+a.todo, a.machine, c, now, err)
-				// Network failures back off too; they must not become a request and log line every minute.
-				refused[key] = taskCloseRefusal{updated: c.UpdatedAt, at: now, why: err.Error()}
-			} else if !closed {
-				refused[key] = taskCloseRefusal{updated: c.UpdatedAt, at: now, why: "ended terminal not confirmed closed"}
-			} else {
-				delete(refused, key)
-				w.terminalClosed = true
-				seen[key] = w
-				s.logf("task %s: closed agent %s/%s's ended terminal", a.todo, a.machine, a.session)
+			if !w.terminalClosed && !w.terminalMissing && s.doneTaskAgentStillLinked(a) && !terminalQueued[key] {
+				if r, ok := refused[key]; ok && r.updated.Equal(c.UpdatedAt) && now.Sub(r.at) < taskCloseRetry {
+					continue
+				}
+				terminalCandidates = append(terminalCandidates, doneTaskTerminalCandidate{a: a, c: c, checkedAt: w.terminalCheckedAt})
+				terminalQueued[key] = true
 			}
 			continue
 		}
@@ -301,6 +290,7 @@ func (s *Service) closeDoneTaskAgents(ctx context.Context, refused taskCloseRefu
 			s.archiveRetiredTaskAgent(ctx, a, c)
 		}
 	}
+	s.closeDoneTaskTerminalCandidates(ctx, now, refused, seen, terminalCandidates, terminalLists)
 	for k := range seen {
 		if !done[k] { // its task reopened, or the agent left it
 			delete(seen, k)
@@ -376,19 +366,96 @@ func (seen doneSeen) see(key [2]string, done time.Time, c proto.Session, now tim
 	w.stopped = w.stopped || stopped
 	switch {
 	case c.Starting: // still launching (the task was done before it started, #2954): neither stopped nor running yet
+		w.terminalClosed, w.terminalMissing = false, false
 	case c.Status == proto.StatusOffline || (!runtimeCanClose(c) && c.PaneID == ""):
 		w.stopped, w.running = true, time.Time{}
 	default:
 		if w.stopped {
 			w.resumed = true
 		}
-		w.terminalClosed = false
+		w.terminalClosed, w.terminalMissing = false, false
 		if w.running.IsZero() {
 			w.running = now
 		}
 	}
 	seen[key] = w
 	return w
+}
+
+// doneTaskTerminalCandidate is one still-unsettled offline task agent. The cached row only earns it a place in the
+// batch; a complete fresh machine inventory confirms it before any close request.
+type doneTaskTerminalCandidate struct {
+	a         doneTaskAgent
+	c         proto.Session
+	checkedAt time.Time
+}
+
+// closeDoneTaskTerminalCandidates handles at most taskCloseTerminalBatch candidates per sweep. Ordering by the last
+// check, then by stable session identity, advances through the whole backlog even when the first candidates always
+// fail. The fresh-list cache is local to this sweep and is populated only for candidates actually selected.
+func (s *Service) closeDoneTaskTerminalCandidates(ctx context.Context, now time.Time, refused taskCloseRefused,
+	seen doneSeen, candidates []doneTaskTerminalCandidate, lists map[string]doneTaskTerminalInventory) {
+	sort.Slice(candidates, func(i, j int) bool {
+		if !candidates[i].checkedAt.Equal(candidates[j].checkedAt) {
+			return candidates[i].checkedAt.Before(candidates[j].checkedAt)
+		}
+		if candidates[i].a.machine != candidates[j].a.machine {
+			return candidates[i].a.machine < candidates[j].a.machine
+		}
+		return candidates[i].a.session < candidates[j].a.session
+	})
+	if len(candidates) > taskCloseTerminalBatch {
+		candidates = candidates[:taskCloseTerminalBatch]
+	}
+	for _, candidate := range candidates {
+		a := candidate.a
+		key := [2]string{a.machine, a.session}
+		w := seen[key]
+		w.terminalCheckedAt = now
+		seen[key] = w
+
+		fresh, listed := s.doneTaskConfirmedTerminalRow(ctx, a.machine, a.session, lists)
+		if err := lists[a.machine].err; err != nil {
+			refused[key] = taskCloseRefusal{updated: candidate.c.UpdatedAt, at: now, why: err.Error()}
+			continue
+		}
+		if !listed {
+			// A complete list without this row is not the node's authoritative closed=false. Leave it unsettled; the
+			// next pass can confirm it again if the row reappears.
+			continue
+		}
+		if !doneTaskEndedTerminal(fresh) {
+			// The fresh row may show a resume or changed provenance; update the completion state from it rather than
+			// letting the stale cached row select the same candidate again on every pass.
+			seen.see(key, a.doneAt, fresh, now, false)
+			continue
+		}
+		c := fresh
+		if r, ok := refused[key]; ok && r.updated.Equal(c.UpdatedAt) && now.Sub(r.at) < taskCloseRetry {
+			continue
+		}
+		if !s.doneTaskAgentStillLinked(a) || s.sessionActivityReason(ctx, a.machine, a.session, now) != "" {
+			continue
+		}
+		closed, err := s.closeEndedTerminal(ctx, a.machine, a.session, proto.StopUnknown)
+		if err != nil {
+			s.noteTaskCloseError(refused, "task "+a.todo, a.machine, c, now, err)
+			// Network failures back off too; they must not become a request and log line every minute.
+			refused[key] = taskCloseRefusal{updated: c.UpdatedAt, at: now, why: err.Error()}
+			continue
+		}
+		delete(refused, key)
+		w = seen[key]
+		if closed {
+			w.terminalClosed = true
+			s.logf("task %s: closed agent %s/%s's ended terminal", a.todo, a.machine, a.session)
+		} else {
+			// The node authoritatively found no closeable shell. Do not ask again for this completion; a resume clears
+			// terminalMissing through see and allows the next shell to be handled.
+			w.terminalMissing = true
+		}
+		seen[key] = w
+	}
 }
 
 // doneTaskTerminalInventory is one fresh, complete machine list used to confirm stopped shells in a pass.
@@ -398,7 +465,8 @@ type doneTaskTerminalInventory struct {
 }
 
 // doneTaskConfirmedTerminalRow reloads a stopped task agent from a complete machine inventory. Errors and a missing
-// row are unknown, never evidence that its terminal is safe to close.
+// row are unknown, never evidence that its terminal is safe to close; the caller inspects the cached inventory error
+// and settles only the request, not a successful close.
 func (s *Service) doneTaskConfirmedTerminalRow(ctx context.Context, machine, session string,
 	cache map[string]doneTaskTerminalInventory) (proto.Session, bool) {
 	inv, loaded := cache[machine]
