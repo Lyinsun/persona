@@ -7,10 +7,11 @@ import (
 )
 
 // Closing an Agent's terminal when its session ends (#10355): the owner's setting assistant.close_ended_terminals,
-// off by default. Off, nothing here runs and every Agent keeps its terminal after it stops (#4754). On, the manager
-// closes the tab Persona opened for an Agent once its session has ended, through the node's existing close, the
-// "Archive and close" one (session.retire with close_terminal, node retire.go); nothing is archived and the
-// transcript stays, so a message or the owner's Resume brings it back in a new tab.
+// off by default. With it on, the manager closes the tab Persona opened for an Agent once its session has ended,
+// through the node's existing close, the "Archive and close" one (session.retire with close_terminal, node retire.go);
+// nothing is archived and the transcript stays, so a message or the owner's Resume brings it back in a new tab.
+// Independently of the setting, the completed-task sweep closes only the already exited, verified shell left by one
+// of its done tasks (tasks_close.go); it never stops a running or idle Agent for that rule.
 //
 // What counts as an end, from the session's states:
 //   - its task is done or cancelled (tasks_close.go): after the Agent and owner inactivity grace, the guarded
@@ -62,6 +63,12 @@ func (s *Service) closeEndedTerminal(ctx context.Context, machine, session strin
 // endedOnItsOwn: c, an Agent Persona started that was running, stopped because it quit (told to or by itself), not
 // because the user stopped it, it was idle or a restart cut it off; and nothing in it is still going on.
 func endedOnItsOwn(c proto.Session) bool {
+	return endedTerminalAtRest(c) && (c.Capabilities.StopCause == proto.StopUnknown || c.Capabilities.StopCause == proto.StopExit)
+}
+
+// endedTerminalAtRest is the inventory evidence that c is a stopped terminal Agent with no work or unanswered
+// interaction. The node still verifies the saved terminal identity, foreground shell, process tree and placement.
+func endedTerminalAtRest(c proto.Session) bool {
 	switch {
 	case c.Assistant, c.SourceKind != "", !c.StartedByPersona, c.Starting:
 		return false
@@ -72,11 +79,19 @@ func endedOnItsOwn(c proto.Session) bool {
 	}
 	switch c.Agent {
 	case "", "claude", "codex", "traex":
-	default:
+		return true
+	}
+	return false
+}
+
+// doneTaskEndedTerminal allows the completed-task sweep to close a shell left by an Agent that had already exited,
+// including the stop that sweep itself requested. Other provenance stays with the existing close-on-end behavior.
+func doneTaskEndedTerminal(c proto.Session) bool {
+	if !endedTerminalAtRest(c) || c.AwaitsReply {
 		return false
 	}
 	switch c.Capabilities.StopCause {
-	case proto.StopUnknown, proto.StopExit:
+	case proto.StopUnknown, proto.StopExit, proto.StopTaskCompleted:
 		return true
 	}
 	return false

@@ -15,9 +15,11 @@ import (
 // Stopping the agents of finished tasks (docs/assistant/todos.md "Stop Agents of completed tasks"). Once a task opened from an
 // assistant conversation is done — by the user or by the assistant's judge (done.go) — its agents that have stayed
 // still for a while are stopped: the node quits the agent process and keeps its terminal, the shell it ran in (node
-// retire.go, session.stop; #4754; the node closes that terminal itself only after its grace period, #10111). The todo keeps the agents
-// (machine, session id, directory) and the node keeps how each was started (launcher, model, modes), so reading one
-// goes on from its transcript and its terminal stays open on its computer.
+// retire.go, session.stop; #4754). Once that session is offline, or was already offline when the task completed, this
+// sweep separately asks the node to close only the same task tab's verified idle shell (agent_terminal_close.go),
+// regardless of close_ended_terminals. The todo keeps the agents (machine, session id, directory) and the node keeps
+// how each was started (launcher, model, modes), so reading one goes on from its transcript and its terminal can be
+// reopened by Resume.
 //
 // A done task's never-started agent can also be stopped at a startup screen. Agents that have run and wait for the
 // user, those with background work, and those still linked to an open task are kept.
@@ -60,6 +62,9 @@ type doneSeenAgent struct {
 	// resumed: running again after that. Someone brought it back on purpose (the owner's Resume, a message that
 	// resumed it): this pass leaves it to the idle rule (tasks_idle.go), which covers resumed agents.
 	resumed bool
+	// terminalClosed: this completion's ended shell was closed; do not ask again while the stale offline row remains.
+	// Seeing the Agent running again starts a new end and clears it.
+	terminalClosed bool
 }
 
 func (s *Service) taskCloseLoop(ctx context.Context) {
@@ -206,6 +211,7 @@ func (s *Service) closeDoneTaskAgents(ctx context.Context, refused taskCloseRefu
 		reachable[d.ID] = d.Reachable
 	}
 	lists := map[string]map[string]proto.Session{}
+	terminalLists := map[string]doneTaskTerminalInventory{}
 	done := make(map[[2]string]bool, len(agents))
 	completions := make(map[string]time.Time, len(agents))
 	for _, a := range agents {
@@ -224,6 +230,39 @@ func (s *Service) closeDoneTaskAgents(ctx context.Context, refused taskCloseRefu
 		w := seen.see(key, a.doneAt, c, now, stopped)
 		if w.stopped {
 			stops.note(id, a.doneAt)
+		}
+		if doneTaskEndedTerminal(c) {
+			if w.terminalClosed || !s.doneTaskAgentStillLinked(a) {
+				continue
+			}
+			// The cached row only decides whether to make this check. A stopped shell is closed from one complete,
+			// fresh machine inventory; a failed or incomplete read leaves it alone.
+			fresh, ok := s.doneTaskConfirmedTerminalRow(ctx, a.machine, a.session, terminalLists)
+			if !ok || !doneTaskEndedTerminal(fresh) {
+				continue
+			}
+			c = fresh
+			key := [2]string{a.machine, a.session}
+			if r, ok := refused[key]; ok && r.updated.Equal(c.UpdatedAt) && now.Sub(r.at) < taskCloseRetry {
+				continue
+			}
+			if s.sessionActivityReason(ctx, a.machine, a.session, now) != "" {
+				continue
+			}
+			closed, err := s.closeEndedTerminal(ctx, a.machine, a.session, proto.StopUnknown)
+			if err != nil {
+				s.noteTaskCloseError(refused, "task "+a.todo, a.machine, c, now, err)
+				// Network failures back off too; they must not become a request and log line every minute.
+				refused[key] = taskCloseRefusal{updated: c.UpdatedAt, at: now, why: err.Error()}
+			} else if !closed {
+				refused[key] = taskCloseRefusal{updated: c.UpdatedAt, at: now, why: "ended terminal not confirmed closed"}
+			} else {
+				delete(refused, key)
+				w.terminalClosed = true
+				seen[key] = w
+				s.logf("task %s: closed agent %s/%s's ended terminal", a.todo, a.machine, a.session)
+			}
+			continue
 		}
 		if w.resumed || w.running.IsZero() {
 			continue
@@ -343,12 +382,39 @@ func (seen doneSeen) see(key [2]string, done time.Time, c proto.Session, now tim
 		if w.stopped {
 			w.resumed = true
 		}
+		w.terminalClosed = false
 		if w.running.IsZero() {
 			w.running = now
 		}
 	}
 	seen[key] = w
 	return w
+}
+
+// doneTaskTerminalInventory is one fresh, complete machine list used to confirm stopped shells in a pass.
+type doneTaskTerminalInventory struct {
+	rows map[string]proto.Session
+	err  error
+}
+
+// doneTaskConfirmedTerminalRow reloads a stopped task agent from a complete machine inventory. Errors and a missing
+// row are unknown, never evidence that its terminal is safe to close.
+func (s *Service) doneTaskConfirmedTerminalRow(ctx context.Context, machine, session string,
+	cache map[string]doneTaskTerminalInventory) (proto.Session, bool) {
+	inv, loaded := cache[machine]
+	if !loaded {
+		list, err := s.listedSessions(ctx, machine)
+		inv = doneTaskTerminalInventory{rows: make(map[string]proto.Session, len(list)), err: err}
+		for _, c := range list {
+			inv.rows[c.SessionID] = c
+		}
+		cache[machine] = inv
+	}
+	if inv.err != nil {
+		return proto.Session{}, false
+	}
+	c, ok := inv.rows[session]
+	return c, ok
 }
 
 // doneTaskAgentRow is a's session as the apps get it (the state and the cards waiting count). With the fleet in this
