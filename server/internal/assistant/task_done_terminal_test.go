@@ -283,6 +283,85 @@ func TestDoneTaskTerminalCloseReopenWaitsForRetire(t *testing.T) {
 	}
 }
 
+// A session can join a done task after a reopen read that task and before it takes the to-do writer. The reopen must
+// wait for the close of that late member too, not only for the members it first read.
+func TestDoneTaskTerminalCloseReopenWaitsForLateMember(t *testing.T) {
+	for _, name := range []string{"reopen", "retry failed start"} {
+		t.Run(name, func(t *testing.T) {
+			s, f := doneTaskShellService(t, endedTaskShell(proto.StopUnknown))
+			done, ok := s.todoNow("done-task")
+			if !ok {
+				t.Fatal("done task missing")
+			}
+			withoutMember := done
+			withoutMember.Agents = nil
+			putTodo(s, withoutMember) // what the reopen reads first
+
+			retireStarted, releaseRetire, closeDone := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			f.beforeNodeCall(deviceSessionRetire, func(context.Context, DeviceCall) error {
+				close(retireStarted)
+				<-releaseRetire
+				return nil
+			})
+			// The to-do writer is held while the reopen passes its first read, so the late member and the close both
+			// land in between.
+			s.todos.writing.Lock()
+			reopened := make(chan error, 1)
+			go func() {
+				var err error
+				if name == "reopen" {
+					_, err = s.editTodo(t.Context(), "done-task", todoDoneEdit(false))
+				} else {
+					_, _, _, err = s.reopenFailedTodo(t.Context(), "done-task")
+				}
+				reopened <- err
+			}()
+			waitFor(t, name+" at the to-do writer", func() bool {
+				for _, stack := range goroutineStacks() {
+					if strings.Contains(stack, "lockTodoWritingFor") && strings.Contains(stack, "sync.Mutex.Lock") {
+						return true
+					}
+				}
+				return false
+			})
+			putTodo(s, done)
+			release, why, ok := s.acquireIdleCloseFenceLocked("box", []string{"s1"})
+			if !ok {
+				s.todos.writing.Unlock()
+				t.Fatalf("close fence refused: %s", why)
+			}
+			s.todos.writing.Unlock()
+			go func() {
+				defer close(closeDone)
+				defer release()
+				_, _ = s.closeEndedTerminal(t.Context(), "box", "s1", proto.StopUnknown)
+			}()
+			select {
+			case <-retireStarted:
+			case <-time.After(5 * time.Second):
+				t.Fatal("retire RPC did not start")
+			}
+			select {
+			case err := <-reopened:
+				close(releaseRetire)
+				<-closeDone
+				t.Fatalf("%s completed while its late member's terminal was closing: %v", name, err)
+			case <-time.After(150 * time.Millisecond):
+			}
+			close(releaseRetire)
+			<-closeDone
+			select {
+			case err := <-reopened:
+				if err != nil {
+					t.Fatalf("%s after close: %v", name, err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("reopen remained blocked after the close fence was released")
+			}
+		})
+	}
+}
+
 func TestDoneTaskTerminalCloseRechecksWritesBeforeRetire(t *testing.T) {
 	for _, name := range []string{"reopen", "reassign", "owner message"} {
 		t.Run(name, func(t *testing.T) {

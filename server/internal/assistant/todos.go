@@ -2896,7 +2896,7 @@ func (s *Service) reopenFailedTodo(ctx context.Context, id string, failureAt ...
 	if !ok {
 		return Todo{}, nil, false, db.ErrTodoNotFound
 	}
-	if err := s.lockTodoWritingForSessions(ctx, todoProtectedSessions(cur, nil)); err != nil {
+	if err := s.lockTodoWritingForSessions(ctx, func() [][2]string { return todoProtectedSessions(s.todoNowOr(cur), nil) }); err != nil {
 		return Todo{}, nil, false, err
 	}
 	now := time.Now().UTC()

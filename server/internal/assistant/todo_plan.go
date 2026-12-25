@@ -377,11 +377,14 @@ func (s *Service) editTodoRebased(ctx context.Context, id string, e db.TodoEdit,
 		f(id)
 	}
 	reopening := e.Done != nil && !*e.Done
-	var fencedSessions [][2]string
-	if reopening {
-		fencedSessions = todoProtectedSessions(cur, e.Responsible)
-	} else if e.SetResponsible && e.Responsible != nil && e.Responsible.Kind == db.ResponsibleSession && e.Responsible.SessionID != "" {
-		fencedSessions = [][2]string{{e.Responsible.MachineID, e.Responsible.SessionID}}
+	fencedSessions := func() [][2]string {
+		if reopening {
+			return todoProtectedSessions(s.todoNowOr(cur), e.Responsible)
+		}
+		if e.SetResponsible && e.Responsible != nil && e.Responsible.Kind == db.ResponsibleSession && e.Responsible.SessionID != "" {
+			return [][2]string{{e.Responsible.MachineID, e.Responsible.SessionID}}
+		}
+		return nil
 	}
 	var staleChecked []TodoAgent
 	var staleGone bool

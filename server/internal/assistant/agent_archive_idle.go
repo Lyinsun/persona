@@ -434,10 +434,13 @@ func (svc *Service) lockTodoWritingWithIdleFence(ctx context.Context, mid string
 	}
 }
 
-func (svc *Service) lockTodoWritingForSessions(ctx context.Context, sessions [][2]string) error {
+// lockTodoWritingForSessions takes the to-do writer once no close is in flight for the sessions the write is about.
+// sessions is asked again with the writer held on every try: a session can join a done to-do after the caller read it,
+// and a list made from that read would miss the late member's close.
+func (svc *Service) lockTodoWritingForSessions(ctx context.Context, sessions func() [][2]string) error {
 	for {
 		svc.todos.writing.Lock()
-		if ch := svc.idleCloseFenceForSessions(sessions); ch != nil {
+		if ch := svc.idleCloseFenceForSessions(sessions()); ch != nil {
 			svc.todos.writing.Unlock()
 			select {
 			case <-ch:
@@ -448,6 +451,14 @@ func (svc *Service) lockTodoWritingForSessions(ctx context.Context, sessions [][
 		}
 		return nil
 	}
+}
+
+// todoNowOr is the to-do t as it is now, or t itself when it is gone.
+func (svc *Service) todoNowOr(t Todo) Todo {
+	if now, ok := svc.todoNow(t.ID); ok {
+		return now
+	}
+	return t
 }
 
 func todoProtectedSessions(t Todo, nextResp *db.TodoResponsible) [][2]string {
