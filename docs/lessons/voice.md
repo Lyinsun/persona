@@ -162,6 +162,7 @@ Unboxed (control group):
 - Billing: `session.usage.updated` arrives every 0.5–2 s; `usage.seconds` ≈ session duration (including silence) + model-generated audio duration. A 15-minute session with only a dozen or so seconds of model speech billed 948 s; a 51 s session with a long model story (about 134 s of generated audio) billed 184 s.
 - `expires_at` in `session.started` does not actually impose a time limit. Service docs say it disconnects after 30 minutes without any client frames, which continuous microphone sending never reaches.
 - `response.event` can include undocumented subtypes; ignore unknown ones (`liveResponseEvent` already does).
+- **Retention is not implied by `store: false`** in the compatible deployment's protocol documented for #50686: omitting the policy retains the session, while `store: false` disables only recoverable storage and can leave traces and transcripts. `data_retention: "none"` is the stronger mode: content is not persisted or sent to traces/memory, recovery and forking are unavailable, and only operational metadata remains. It implies `store: false`; do not send `store: true` alongside it. The setting is startup-only, unsupported deployments reject it, and model-provider logs are outside that service's guarantee. Persona makes it opt-in per provider and requires the `session.started` echo; this is a documented protocol conclusion, not a real-key verification.
 
 ## `personad voice` end-to-end
 

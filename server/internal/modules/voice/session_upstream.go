@@ -292,6 +292,7 @@ func (c *conversation) instructions(in prompts.VoiceInstructions, tools []string
 // onStarted, when given, receives the started event before the return (dictation reads its interim-caption grant;
 // calls inspect echoed output_modalities).
 func startUpstream(ctx context.Context, up upLink, w wire, p *Provider, s session, onStarted ...func(event)) (int, error) {
+	s.DataRetention = p.DataRetention
 	if err := writeJSON(ctx, up, w.start(s)); err != nil {
 		_ = up.CloseNow()
 		return 0, err
@@ -312,6 +313,10 @@ func startUpstream(ctx context.Context, up upLink, w wire, p *Provider, s sessio
 					// OpenAI Realtime sends session.created with the server's default modalities before answering
 					// session.update; wait for session.updated (or an error refusing it).
 					continue
+				}
+				if err := p.confirmDataRetention(e.dataRetention); err != nil {
+					_ = up.CloseNow()
+					return 0, err
 				}
 				if len(onStarted) > 0 {
 					onStarted[0](e)
