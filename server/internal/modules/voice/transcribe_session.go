@@ -338,7 +338,8 @@ func (j *trJob) startOne(ctx context.Context, partial, textOnly bool, instructio
 	if err != nil {
 		return nil, tevent{}, err
 	}
-	if err := writeJSON(ctx, up, transcribeStart(j.model, instructions, j.p.DataRetention, partial, textOnly)); err != nil {
+	if err := writeJSON(ctx, up, transcribeStart(session{Model: j.model, Instructions: instructions,
+		DataRetention: j.p.DataRetention}, partial, textOnly)); err != nil {
 		_ = up.CloseNow()
 		return nil, tevent{}, err
 	}

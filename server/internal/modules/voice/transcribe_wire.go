@@ -35,8 +35,9 @@ func captionExtensionGranted(extensions map[string]any) bool {
 // transcribeStart is a transcription session's session.start: the live dialect's, at 16 kHz, without a voice or
 // tools and without any language setting (the language is never locked: mixed speech stays mixed), with text-only
 // output unless textOnly is false (a service that refused it), and asking for interim captions when partial.
-func transcribeStart(model, instructions, dataRetention string, partial, textOnly bool) map[string]any {
-	start := liveWire{}.start(session{Model: model, InputRate: trRate, Instructions: instructions, DataRetention: dataRetention}).(map[string]any)
+func transcribeStart(s session, partial, textOnly bool) map[string]any {
+	s.InputRate = trRate
+	start := liveWire{}.start(s).(map[string]any)
 	sess := start["session"].(map[string]any)
 	if textOnly {
 		sess["output_modalities"] = []string{"text"}
@@ -91,10 +92,7 @@ func decodeTranscribe(raw []byte) []tevent {
 			Seconds *float64 `json:"seconds"`
 		} `json:"usage"`
 		Session struct {
-			Extensions       map[string]any `json:"extensions"`
-			OutputModalities []string       `json:"output_modalities"`
-			DataRetention    string         `json:"data_retention"`
-			ExpiresAt        *float64       `json:"expires_at"` // Unix seconds (or milliseconds)
+			ExpiresAt *float64 `json:"expires_at"` // Unix seconds (or milliseconds)
 		} `json:"session"`
 		Event struct {
 			Type string `json:"type"`
@@ -112,8 +110,14 @@ func decodeTranscribe(raw []byte) []tevent {
 	}
 	switch {
 	case f.Type == "session.started":
-		granted := captionExtensionGranted(f.Session.Extensions)
-		e := tevent{kind: tevStarted, captions: granted, modalities: f.Session.OutputModalities, dataRetention: f.Session.DataRetention}
+		e := tevent{kind: tevStarted}
+		for _, shared := range (liveWire{}).decode(raw) {
+			if shared.kind == evStarted {
+				e.captions = shared.captions
+				e.modalities = shared.modalities
+				e.dataRetention = shared.dataRetention
+			}
+		}
 		if x := f.Session.ExpiresAt; x != nil && *x > 0 && *x < 1e15 {
 			at := *x
 			if at >= 1e11 { // milliseconds (seconds that large are thousands of years away)
