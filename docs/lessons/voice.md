@@ -340,6 +340,8 @@ Other values: allowing 450 tokens per append (500-token limit, rejection observe
 - Do not tell "working" from `status` alone (#5500, end-to-end on a local hub with a real Claude Code and the main chat): the main chat (headless claude) stays `working` while its permission hook waits for a tap (`state: needs_you`, `pending_interactions: 1`), and a herdr Claude Code asking through its hook is listed `working` too.
   Read as working, the call said "the main chat is still processing" every 2 minutes while it waited for an approval. A wait on the user is `blocked`, `needs_you` or a pending card, whatever `status` says (`atWork`).
   The other way round, a terminal dialog shows as `blocked` about 1.5 s before the node's screen reading makes it a card: a turn that says "check your phone" the moment it sees `blocked` says it twice, once more by the card's kind (`cardGrace`).
+- Models behind the same live-compatible provider are not interchangeable: one may work for voice while another is suitable only for text or `speak`. Verify each model for each use, and do not count a commentary acknowledgement as an answer.
+- A provider's `default_model` or the top-level default can change which provider and model meeting transcription selects. Keep the verified transcription provider explicit when changing defaults, and check the provider and model selected for the job.
 
 ## The iOS voice mode (#3508, 2026-11-06)
 
