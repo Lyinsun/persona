@@ -36,6 +36,7 @@ type session struct {
 	Model, Voice, Instructions string
 	InputRate                  int
 	Tools                      []toolDecl
+	DataRetention              string
 	// Dictation: an unbound transcription session (dictation.go), with no delegation, voice or tools.
 	// DictationCaptions requests interim user captions; TextOnly requests text-only output (output_modalities
 	// ["text"], omitting any output voice) until refused, for dictation or calls using external TTS.
@@ -79,6 +80,7 @@ type event struct {
 	rate             int
 	captions         bool     // evStarted: the interim-caption extension was granted
 	modalities       []string // evStarted: output_modalities echoed by the service, if any
+	dataRetention    string   // evStarted: session.data_retention echoed by the service
 }
 
 func newWire(dialect string) wire {
@@ -127,6 +129,10 @@ func (liveWire) start(s session) any {
 	}
 	if s.TextOnly {
 		sess["output_modalities"] = []string{"text"}
+	}
+	if s.DataRetention != "" {
+		// "none" implies store:false on upstreams that define it; sending store:true as well is rejected.
+		sess["data_retention"] = s.DataRetention
 	}
 	if s.Instructions != "" {
 		sess["instructions"] = s.Instructions
@@ -180,6 +186,7 @@ func (liveWire) decode(raw []byte) []event {
 		Session struct {
 			Extensions       map[string]any `json:"extensions"`
 			OutputModalities []string       `json:"output_modalities"`
+			DataRetention    string         `json:"data_retention"`
 			Audio            struct {
 				Format struct {
 					Rate int `json:"rate"`
@@ -215,7 +222,8 @@ func (liveWire) decode(raw []byte) []event {
 		if rate == 0 {
 			rate = f.Session.Audio.Format.Rate
 		}
-		return []event{{kind: evStarted, rate: rate, captions: captionExtensionGranted(f.Session.Extensions), modalities: f.Session.OutputModalities}}
+		return []event{{kind: evStarted, rate: rate, captions: captionExtensionGranted(f.Session.Extensions), modalities: f.Session.OutputModalities,
+			dataRetention: f.Session.DataRetention}}
 	case "session.output_audio.delta":
 		pcm, err := base64.StdEncoding.DecodeString(f.Delta)
 		if err != nil || len(pcm) == 0 {

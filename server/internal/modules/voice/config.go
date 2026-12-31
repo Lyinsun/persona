@@ -270,7 +270,12 @@ type Provider struct {
 	Tools *bool `json:"tools,omitempty"`
 	// InputRate is the microphone's sample rate (16000 or 24000); 0 is the dialect's (live 16000, codex 24000).
 	InputRate int `json:"input_rate,omitempty"`
+	// DataRetention "none" asks a live upstream not to persist this session's content. Empty leaves the upstream's
+	// default unchanged. This is manager.json-only because it is a privacy policy for the whole provider.
+	DataRetention string `json:"data_retention,omitempty"`
 }
+
+const dataRetentionNone = "none"
 
 var (
 	providerIDPattern = lazyre.New(`^[a-z0-9][a-z0-9_-]{0,31}$`)
@@ -469,6 +474,14 @@ func (p *Provider) validate() error {
 	if p.Dialect != DialectLive && p.Dialect != DialectCodex && p.Dialect != DialectRealtime && p.Dialect != DialectFake && p.Dialect != DialectVolc {
 		return fmt.Errorf("config: provider %s: dialect %q (live, codex, realtime, volc or fake)", p.ID, p.Dialect)
 	}
+	if p.DataRetention != "" {
+		if p.Dialect != DialectLive {
+			return fmt.Errorf("config: provider %s: data_retention is supported only by the live dialect", p.ID)
+		}
+		if p.DataRetention != dataRetentionNone {
+			return fmt.Errorf("config: provider %s: data_retention must be %q or omitted", p.ID, dataRetentionNone)
+		}
+	}
 	if p.Dialect == DialectFake {
 		if p.URL != "" || p.SSH != "" {
 			return fmt.Errorf("config: provider %s: the fake dialect connects nowhere (no url, no ssh)", p.ID)
@@ -497,6 +510,17 @@ func (p *Provider) name() string {
 		return p.Name
 	}
 	return p.ID
+}
+
+var errDataRetentionUnconfirmed = errors.New("the service did not confirm the requested data retention")
+
+// confirmDataRetention fails closed when an opted-in service accepts the WebSocket but does not echo the requested
+// policy in session.started. With no request, any echo (including none) keeps the existing behavior.
+func (p *Provider) confirmDataRetention(echo string) error {
+	if p.DataRetention == "" || echo == p.DataRetention {
+		return nil
+	}
+	return errDataRetentionUnconfirmed
 }
 
 // toolsMode is whether the provider's sessions declare Persona's function tools, and whether that is auto (Tools

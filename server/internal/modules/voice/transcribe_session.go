@@ -338,7 +338,8 @@ func (j *trJob) startOne(ctx context.Context, partial, textOnly bool, instructio
 	if err != nil {
 		return nil, tevent{}, err
 	}
-	if err := writeJSON(ctx, up, transcribeStart(j.model, instructions, partial, textOnly)); err != nil {
+	if err := writeJSON(ctx, up, transcribeStart(session{Model: j.model, Instructions: instructions,
+		DataRetention: j.p.DataRetention}, partial, textOnly)); err != nil {
 		_ = up.CloseNow()
 		return nil, tevent{}, err
 	}
@@ -354,6 +355,10 @@ func (j *trJob) startOne(ctx context.Context, partial, textOnly bool, instructio
 		for _, e := range decodeTranscribe(b) {
 			switch e.kind {
 			case tevStarted:
+				if err := j.p.confirmDataRetention(e.dataRetention); err != nil {
+					_ = up.CloseNow()
+					return nil, tevent{}, err
+				}
 				if textOnly && len(e.modalities) > 0 && !(len(e.modalities) == 1 && e.modalities[0] == "text") {
 					j.logf("provider %s: the service answers with %v output, not text only: output audio is billed", j.p.ID, e.modalities)
 				}

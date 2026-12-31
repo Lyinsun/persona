@@ -22,7 +22,7 @@ func TestTranscribeWireStartShape(t *testing.T) {
 		{false, false, `{"session":{"audio":{"format":{"rate":16000,"type":"audio/pcm"}},"delegation":{"type":"client"},` +
 			`"instructions":"listen","model":"m1"},"type":"session.start"}`},
 	} {
-		b, _ := json.Marshal(transcribeStart("m1", "listen", tt.partial, tt.textOnly))
+		b, _ := json.Marshal(transcribeStart(session{Model: "m1", Instructions: "listen"}, tt.partial, tt.textOnly))
 		if string(b) != tt.want {
 			t.Errorf("partial %v, text only %v:\n%s\nwant\n%s", tt.partial, tt.textOnly, b, tt.want)
 		}
